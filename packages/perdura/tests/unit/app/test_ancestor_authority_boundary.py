@@ -11,6 +11,7 @@ from hashlib import sha256
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
+from helpers.communication_state import with_messages
 from helpers.context_definitions import context_commands
 from helpers.context_plugin_services import _call
 from helpers.long_context_history import LONG_CONTEXT_ID, long_context
@@ -59,7 +60,6 @@ from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
 from perdura.app.im_ingress_envelope import NormalizedIngressEnvelope
 from perdura.app.interaction_use_cases import InteractionUseCases
 from perdura.contracts.public.interaction.responses import InteractionReply
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import (
     ImEndpointDescriptor,
@@ -69,16 +69,16 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
 )
 from perdura.kernel.communication.queries import interaction_response_for
-from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.definitions import context_message_definitions
-from perdura.kernel.context.goal import ContextGoalReturned
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.security_commands import ChangeContextPermissions
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import CancellationMode, CancellationReason
 from perdura.kernel.instance.gateways import GatewayProfile, GatewayProfileId
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.command_registry import CommandFingerprint
 from perdura.kernel.messaging.idempotency import derive_message_id
@@ -136,9 +136,7 @@ class _Store:
 
     def _command_definition(self, name):
         if self._definitions is None:
-            self._definitions = context_commands(
-                StepExecutionConfig(runtime_operation_timeout_seconds=30)
-            )
+            self._definitions = context_commands()
             self._reducers = {
                 item.name: item.reducer for item in context_message_definitions()
             }
@@ -310,7 +308,7 @@ def _ancestor(
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title=str(writer.context_id),
-            goal="Hold the blocking rule",
+            instructions="Hold the blocking rule",
             revision=writer.live_revision,
             opened_message_id=MessageId(f"{writer.context_id}-opened"),
             declarations=ContextDeclarations(
@@ -361,8 +359,8 @@ def _requesting(blocks: tuple[AuthorizationBlock, ...]):
         occurred_at=_CLOCK,
         origin=None,
     )
-    communication = state.communication.model_copy(
-        update={"messages": (*state.communication.messages, posted)}
+    communication = with_messages(
+        state.communication, (*state.communication.all_messages(), posted)
     )
     state = state.model_copy(update={"communication": communication})
     return state, request_id, channel_id, run.invocation.run_id, request
@@ -462,10 +460,10 @@ def _retarget_dashboard_owner(world: _World, owner: ContextId) -> None:
 
 def _services(world: _World):
     dashboard = InteractionUseCases(
-        _DashboardRuntime(world.store), goal_grants=GoalApprovalGrants()
+        _DashboardRuntime(world.store), approval_grants=HostApprovalGrants()
     )
     gateway = CommunicationIngressService(
-        _GatewayRuntime(world.store), goal_grants=GoalApprovalGrants()
+        _GatewayRuntime(world.store), approval_grants=HostApprovalGrants()
     )
     return dashboard, gateway
 
@@ -598,7 +596,7 @@ async def test_a_changed_object_with_the_same_rule_id_writes_nothing() -> None:
 async def test_an_expired_goal_writes_no_ancestor() -> None:
     world = _world(_one())
     state = world.store.states[_REQUESTING]
-    message = state.communication.messages[-1]
+    message = state.communication.all_messages()[-1]
     request = message.content.request.model_copy(
         update={"goal_epoch": state.record.permission_goal_epoch + 1}
     )
@@ -607,16 +605,12 @@ async def test_an_expired_goal_writes_no_ancestor() -> None:
     )
     messages = tuple(
         replaced if item.message_id == world.request_id else item
-        for item in state.communication.messages
+        for item in state.communication.all_messages()
     )
     _replace_requesting(
         world,
         state.model_copy(
-            update={
-                "communication": state.communication.model_copy(
-                    update={"messages": messages}
-                )
-            }
+            update={"communication": with_messages(state.communication, messages)}
         ),
     )
     result = await _respond(world, "expired-goal")
@@ -645,7 +639,7 @@ async def test_a_paused_context_writes_no_ancestor() -> None:
 async def test_a_cancelled_run_writes_no_ancestor() -> None:
     world = _world(_one())
     state = world.store.states[_REQUESTING]
-    run = state.run(world.run_id)
+    run = run_by_id(state, world.run_id)
     _replace_requesting(
         world,
         state.with_execution(
@@ -668,7 +662,7 @@ async def test_a_cancelled_run_writes_no_ancestor() -> None:
 async def test_a_run_from_another_goal_epoch_writes_no_ancestor() -> None:
     world = _world(_one())
     state = world.store.states[_REQUESTING]
-    run = state.run(world.run_id)
+    run = run_by_id(state, world.run_id)
     _replace_requesting(
         world,
         state.with_execution(
@@ -684,28 +678,15 @@ async def test_a_run_from_another_goal_epoch_writes_no_ancestor() -> None:
     _unchanged(world)
 
 
-async def test_a_finished_goal_writes_no_ancestor() -> None:
+async def test_a_returned_run_writes_no_ancestor() -> None:
     world = _world(_one())
     state = world.store.states[_REQUESTING]
-    run = state.run(world.run_id)
+    run = run_by_id(state, world.run_id)
     _replace_requesting(
         world,
-        state.model_copy(
-            update={
-                "record": state.record.model_copy(
-                    update={
-                        "goal_outcome": ContextGoalReturned(
-                            message_id=MessageId("goal-done"),
-                            occurred_at=_CLOCK,
-                            execution_id=run.invocation.run_id,
-                            step_id=run.step_ids[-1],
-                        )
-                    }
-                )
-            }
-        ),
+        state.with_execution(run.model_copy(update={"phase": RunPhase.SUCCEEDED})),
     )
-    result = await _respond(world, "finished-goal")
+    result = await _respond(world, "returned-run")
     assert isinstance(result, Failure)
     assert result.failure().kind.value == "conflict"
     assert "no longer current" in result.failure().problem.message
@@ -773,7 +754,9 @@ async def test_an_applied_answer_retry_after_run_completion_writes_nothing():
     _replace_requesting(
         world,
         state.with_execution(
-            state.run(world.run_id).model_copy(update={"phase": RunPhase.SUCCEEDED})
+            run_by_id(state, world.run_id).model_copy(
+                update={"phase": RunPhase.SUCCEEDED}
+            )
         ),
     )
     repeated = await _respond(world, "answered-before-completion")
@@ -793,7 +776,9 @@ async def test_an_incomplete_answer_cannot_finish_after_its_run_stops():
     _replace_requesting(
         world,
         state.with_execution(
-            state.run(world.run_id).model_copy(update={"phase": RunPhase.SUCCEEDED})
+            run_by_id(state, world.run_id).model_copy(
+                update={"phase": RunPhase.SUCCEEDED}
+            )
         ),
     )
     repeated = await _respond(world, "incomplete-before-completion")

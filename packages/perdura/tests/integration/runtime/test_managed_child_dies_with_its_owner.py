@@ -43,8 +43,6 @@ from perdura.infra.runtime.sandbox.subprocess_launcher import (
     SandboxSubprocessKind,
     build_isolated_subprocess_cmd,
 )
-from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
-from perdura.primitive.identities import ContextId, RunId
 
 # A child with a grandchild in its own process group. It reports the
 # grandchild's pid, which is the process an owner that signals only the child's
@@ -249,9 +247,7 @@ async def test_a_confined_bootstrap_dies_when_its_host_and_broker_die_together(
         kind=SandboxSubprocessKind.BOOTSTRAP,
         base_cmd=(sys.executable, "-c", _ARMED_BOOTSTRAP),
         workdir=workdir,
-        runtime_identity=derive_run_runtime_identity(
-            ContextId("context-managed-child"), RunId("run-dies-with-owner"), 1
-        ),
+        runtime_identity="managed-child-dies-with-owner",
         process_boundary=ResolvedProcessBoundary(
             kind=ProcessBoundaryKind.SEATBELT,
             executable=Path(_sandbox_exec),
@@ -259,7 +255,7 @@ async def test_a_confined_bootstrap_dies_when_its_host_and_broker_die_together(
                 ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,
                 ProcessBoundaryGuarantee.PYTHON_CONFINEMENT,
                 ProcessBoundaryGuarantee.RESOURCE_LIMITS,
-                ProcessBoundaryGuarantee.ZMQ_HANDSHAKE_TIMEOUT,
+                ProcessBoundaryGuarantee.HANDSHAKE_TIMEOUT,
                 ProcessBoundaryGuarantee.FILESYSTEM_ISOLATION,
                 ProcessBoundaryGuarantee.SYSCALL_RESTRICTIONS,
                 ProcessBoundaryGuarantee.NETWORK_ISOLATION,

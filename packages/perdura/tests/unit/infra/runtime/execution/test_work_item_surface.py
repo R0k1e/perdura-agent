@@ -18,12 +18,11 @@ from typing import ClassVar
 
 import pytest
 from helpers.context_execution import responsible_descriptor
+from helpers.instance_rows import with_views
 from helpers.native_run_operation_boundary import (
     NativeProviderContext,
     NativeRunOperationBoundary,
 )
-from perdura.abi.context import ContextRevision
-from perdura.abi.execution.agent_failure import is_developer_text
 from perdura.abi.execution.current_context import set_sandbox_ctx
 from perdura.abi.execution.syscall import (
     OperationOutcome,
@@ -38,35 +37,16 @@ from perdura.abi.execution.tool_outcome import ToolOutcomeReport, ToolReturned
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.notice.message import (
     MessageAuthority,
-    MessageSourceKind,
-    RuntimeMessageSource,
 )
-from perdura.abi.notice.message_name import parse_message_name
-from perdura.abi.notice.message_transform import (
-    MESSAGE_POSTED,
-    AgentVisibleMessage,
-    AgentVisibleMessageMeta,
-)
-from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.ownership import contribution_owner_chain
-from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.effect import ToolEffect
 from perdura.abi.tool.handle import project_local_handle_state
 from perdura.abi.tool.handle_ready import ContextGoalIdentity
-from perdura.abi.tool.visible_handles import (
-    ChannelReplyHandle,
-    ChooseOneRequestHandle,
-    ConfirmationRequestHandle,
-    InputRequestHandle,
-    UserChannelHandle,
-)
-from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.bootstrap_builtins import (
     invoke_visible_tool_async,
     tool_contract_payload,
 )
-from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.kernel.context.change import (
     CONTEXT_CHANGED,
     ContextChanged,
@@ -74,7 +54,6 @@ from perdura.kernel.context.change import (
     WorkChangeLine,
     WorkChangeTransition,
 )
-from perdura.kernel.context.goal import ContextGoalCreator, ContextGoalSignature
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.scheduling.models import ScheduleState
 from perdura.kernel.context.state import ContextState
@@ -84,28 +63,12 @@ from perdura.kernel.context.work.messages import (
 )
 from perdura.kernel.context.work.models import (
     CancelWorkItem,
-    RegisterWorkWait,
     WorkCancellationOutcome,
     WorkCancellationReason,
     WorkCancelled,
     WorkItemRecord,
     WorkPhase,
     WorkState,
-)
-from perdura.kernel.context.work.wait import (
-    DeadlineWorkWait,
-    MessageMatch,
-    MessageWorkWait,
-    OperationWorkWait,
-)
-from perdura.kernel.execution.handle_registry import HANDLE_CLASS_REGISTRY
-from perdura.kernel.execution.namespace_state import (
-    RuntimeMailboxHandleType,
-    RuntimeMailboxItem,
-    StepContextBinding,
-    StepDashboardBinding,
-    StepRuntimeMailboxHandleBinding,
-    StepRuntimePreparation,
 )
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
@@ -115,7 +78,6 @@ from perdura.kernel.instance.context_provisioning import (
 )
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
@@ -123,20 +85,16 @@ from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.builtin.primitives.execution_provider import (
     PrimitiveExecutionProvider,
 )
-from perdura.plugins.builtin.primitives.package import PackagesHandle
 from perdura.plugins.builtin.work.execution_provider import WorkExecutionProvider
 from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle
 from perdura.plugins.builtin.work.tools.work_tool_defs import WorkCreateTool
 from perdura.primitive.identities import (
-    ChannelId,
     ContextId,
     MessageId,
     OccurredAt,
     OperationId,
     RunId,
-    RuntimeComponentId,
     StepId,
-    StepSeq,
     WorkItemId,
 )
 from pydantic import ValidationError
@@ -177,7 +135,7 @@ def _message_definitions() -> EffectiveMessageDefinitionRegistry:
 
     bootstrap = MessageDefinitionRegistry()
     bootstrap.close()
-    definitions, _installer = compose_effective_message_definition_registry(bootstrap)
+    definitions = EffectiveMessageDefinitionRegistry(bootstrap)
     return definitions
 
 
@@ -277,15 +235,8 @@ class _Access(NativeRunOperationBoundary):
             context_id=ContextId("child-context"),
             parent_context_id=_CONTEXT_ID,
             layer=AgentRole.WORKSPACE,
-            goal="Await the next result",
+            instructions="Await the next result",
             opened_message_id=MessageId("child-opened"),
-            goal_signature=ContextGoalSignature(
-                creator=ContextGoalCreator(
-                    context_id=_CONTEXT_ID,
-                    execution_id=_RUN_ID,
-                    operation_id=_AWAITED_OPERATION_ID,
-                )
-            ),
         )
         self.peers = ChildSnapshots(ContextState(record=child_record))
         entries = tuple(
@@ -297,8 +248,7 @@ class _Access(NativeRunOperationBoundary):
                     operation_id=operation_id,
                     source_context_id=source_context,
                     source_run_id=source_run,
-                    goal=record.goal,
-                    goal_signature=record.goal_signature,
+                    instructions=record.instructions,
                     initial_responsible=responsible_descriptor(record.context_id),
                     initial_declarations=record.declarations,
                     parent_endpoint=responsible_descriptor(_CONTEXT_ID)
@@ -314,12 +264,9 @@ class _Access(NativeRunOperationBoundary):
                 (child_record, _AWAITED_OPERATION_ID, _CONTEXT_ID, _RUN_ID),
             )
         )
-        instance = self.template.services.instance_state().model_copy(
-            update={
-                "contexts": ContextDirectory(
-                    personal_context_id=_CONTEXT_ID, entries=entries
-                ),
-            }
+        instance = with_views(
+            self.template.services.instance_state(),
+            contexts=ContextDirectory(personal_context_id=_CONTEXT_ID, entries=entries),
         )
         self.template = replace(
             self.template,
@@ -357,25 +304,8 @@ class _Sandbox:
         del tool_name
         yield None
 
-    def append_tool_call(
-        self,
-        *,
-        invocation: object,
-        args: object,
-        result: object,
-        duration_ms: float,
-        error: str | None,
-    ) -> None:
-        del invocation, args, result, duration_ms, error
-
     async def report_tool_outcome(self, report: ToolOutcomeReport) -> None:
         self.tool_outcome_reports.append(report)
-
-    def mark_work_item_started(self, item_id: str) -> None:
-        del item_id
-
-    def mark_work_item_terminal(self, item_id: str) -> None:
-        del item_id
 
     async def sys_call(self, name: str, arguments: JsonObject) -> JsonValue:
         self.calls.append((name, arguments))
@@ -406,38 +336,10 @@ def _bound_work_item(access: _Access) -> tuple[WorkItemHandle, _Sandbox]:
     return handle, sandbox
 
 
-def _mailbox_item(message_id: MessageId = _MAILBOX_MESSAGE_ID) -> RuntimeMailboxItem:
-    """Build the real runtime mailbox item shape Agent code actually holds.
+def _mailbox_item(message_id: MessageId = _MAILBOX_MESSAGE_ID) -> str:
+    """The Message id Agent code cites as a Work ref."""
 
-    Every Work ref an Agent supplies (``reply_to=``, an output ref, a
-    ``resolve`` argument) comes from ``me.mailbox[step][index]``, which
-    `_bind_runtime_mailbox_messages` (bootstrap.py) always wraps into a
-    `_RuntimeMailboxItem` before Agent code can see it -- a bare
-    `AgentVisibleMessage` never crosses that boundary in production, so this
-    fixture wraps it the same way instead of imitating the wrapper's shape.
-    """
-
-    visible = AgentVisibleMessage(
-        meta=AgentVisibleMessageMeta(
-            message_id=message_id,
-            name=MESSAGE_POSTED,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("test:work-item-surface"),
-            ),
-            authority=MessageAuthority.RUNTIME,
-            at="1970-01-01T00:00:01+00:00",
-        ),
-        data={},
-    )
-    return _prepared_mailbox_item(visible)
-
-
-def _registered_wait(
-    access: _Access,
-) -> MessageWorkWait | DeadlineWorkWait | OperationWorkWait:
-    return RegisterWorkWait.model_validate(access.commands[-1].data).wait
+    return str(message_id)
 
 
 def _committed_cancellation(access: _Access) -> WorkCancelled:
@@ -486,415 +388,6 @@ async def test_work_mutation_refuses_a_malformed_explicit_context_receiver(
             "work.cancel", {"context_id": receiver, "work_item_id": _WORK_ITEM_ID}
         )
     assert access.commands == []
-
-
-@pytest.mark.anyio
-async def test_a_mailbox_item_registers_one_reply_constrained_message_wait(
-    tmp_path,
-) -> None:
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
-
-    await work_item.wait(_mailbox_item())
-
-    assert _registered_wait(access) == MessageWorkWait(
-        matches=(MessageMatch(reply_to=_MAILBOX_MESSAGE_ID),)
-    )
-    assert len(access.commands) == 1
-    item = access.state.work.require(_WORK_ITEM_ID)
-    assert item.phase is WorkPhase.ACTIVE
-    assert item.active_wait is not None
-
-
-@pytest.mark.anyio
-async def test_confirmation_handle_registers_one_reply_constrained_message_wait(
-    tmp_path,
-) -> None:
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
-    request = ConfirmationRequestHandle(message_id=str(_MAILBOX_MESSAGE_ID))
-
-    await work_item.wait(request)
-
-    assert _registered_wait(access) == MessageWorkWait(
-        matches=(MessageMatch(reply_to=_MAILBOX_MESSAGE_ID),)
-    )
-    assert len(access.commands) == 1
-
-
-@pytest.mark.anyio
-async def test_choice_request_handle_registers_one_reply_constrained_message_wait(
-    tmp_path,
-) -> None:
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
-    request = ChooseOneRequestHandle(message_id=str(_MAILBOX_MESSAGE_ID))
-
-    await work_item.wait(request)
-
-    assert _registered_wait(access) == MessageWorkWait(
-        matches=(MessageMatch(reply_to=_MAILBOX_MESSAGE_ID),)
-    )
-    assert len(access.commands) == 1
-
-
-@pytest.mark.anyio
-async def test_interaction_request_handle_is_a_generic_reply_anchor(tmp_path) -> None:
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
-    request = InputRequestHandle(message_id=str(_MAILBOX_MESSAGE_ID))
-
-    await work_item.wait(request)
-
-    assert _registered_wait(access) == MessageWorkWait(
-        matches=(MessageMatch(reply_to=_MAILBOX_MESSAGE_ID),)
-    )
-    assert len(access.commands) == 1
-
-
-@pytest.mark.anyio
-async def test_condition_registers_one_agent_visible_message_cel_predicate(
-    tmp_path,
-) -> None:
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
-    expression = (
-        f'message.meta.name == "{MESSAGE_POSTED}" && '
-        'message.gist.content.kind == "interaction_response" && '
-        'message.gist.content.response.intent == "collect_input" && '
-        "size(message.gist.content.response.answers) > 0"
-    )
-
-    await work_item.wait(
-        _mailbox_item(),
-        cel_condition=expression,
-    )
-
-    assert _registered_wait(access).model_dump(mode="json") == {
-        "kind": "message",
-        "matches": [
-            {
-                "reply_to": str(_MAILBOX_MESSAGE_ID),
-                "cel_condition": {"expression": expression},
-                "awaited_identity": None,
-            }
-        ],
-        "deadline_at": None,
-    }
-    assert len(access.commands) == 1
-
-
-@pytest.mark.anyio
-async def test_the_old_condition_keyword_is_rejected_not_silently_accepted(
-    tmp_path,
-) -> None:
-    """CEL-CONDITION-RENAME-001: the public tool surface has one keyword.
-
-    `condition=` is not a permanent dual-name alias; a caller (or a stale
-    historical example) that still passes it gets an ordinary Python
-    TypeError for an unexpected keyword argument, exactly like any other
-    rename, never a silent acceptance under the old name.
-    """
-
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
-
-    with pytest.raises(TypeError, match="condition"):
-        await work_item.wait(
-            _mailbox_item(),
-            condition='message.meta.name == "custom.ready"',
-        )
-
-    assert access.commands == []
-    assert access.state.work.require(_WORK_ITEM_ID).active_wait is None
-
-
-@pytest.mark.anyio
-async def test_condition_must_read_the_message_binding(tmp_path) -> None:
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
-
-    with pytest.raises(ValueError, match="does not read the message binding"):
-        await work_item.wait(
-            _mailbox_item(),
-            cel_condition='data.content.kind == "interaction_response"',
-        )
-
-    assert access.commands == []
-    assert access.state.work.require(_WORK_ITEM_ID).active_wait is None
-
-
-@pytest.mark.anyio
-async def test_wait_for_async_handle_registers_its_exact_ready_message(
-    tmp_path,
-) -> None:
-    access = _Access(tmp_path)
-    work_item, sandbox = _bound_work_item(access)
-    child = AgentHandle(
-        operation_id=_AWAITED_OPERATION_ID,
-        context_id=ContextId("child-context"),
-    )
-
-    await work_item.wait(child)
-
-    registered = _registered_wait(access)
-    assert isinstance(registered, MessageWorkWait)
-    assert len(registered.matches) == 1
-    assert registered.matches[0].awaited_identity == ContextGoalIdentity(
-        context_id=child.context_id
-    )
-    # The Tool names the awaited Handle; the matching text is the kernel's.
-    _name, arguments = sandbox.calls[-1]
-    assert arguments == {
-        "context_id": str(_CONTEXT_ID),
-        "work_item_id": str(_WORK_ITEM_ID),
-        "awaited_operation_ids": [str(_AWAITED_OPERATION_ID)],
-    }
-    item = access.state.work.require(_WORK_ITEM_ID)
-    assert item.phase is WorkPhase.ACTIVE
-    assert item.active_wait is not None
-    assert item.active_wait.wait == registered
-
-
-@pytest.mark.anyio
-async def test_wait_refuses_a_context_reference_without_a_creator_result(
-    tmp_path,
-) -> None:
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
-    child = AgentHandle(context_id=ContextId("child-context"))
-
-    with pytest.raises(ValueError):
-        await work_item.wait(child)
-
-    assert access.commands == []
-    assert access.state.work.require(_WORK_ITEM_ID).active_wait is None
-
-
-@pytest.mark.anyio
-async def test_wait_for_context_goal_before_target_identity_is_known(
-    tmp_path,
-) -> None:
-    """A agents.create source Operation is a Handle before its target settles."""
-
-    access = _Access(tmp_path, include_handle_identity=False)
-    work_item, _sandbox = _bound_work_item(access)
-    child = AgentHandle(
-        operation_id=_AWAITED_OPERATION_ID,
-        context_id=ContextId("child-context"),
-    )
-
-    await work_item.wait(child)
-
-    registered = _registered_wait(access)
-    assert isinstance(registered, MessageWorkWait)
-    assert registered.matches[0].awaited_identity == ContextGoalIdentity(
-        context_id=child.context_id
-    )
-
-
-@pytest.mark.anyio
-async def test_wait_refuses_an_operation_that_is_not_a_handle(tmp_path) -> None:
-    access = _Access(
-        tmp_path,
-        include_handle_identity=False,
-        operation_name="ordinary.tool",
-    )
-    work_item, _sandbox = _bound_work_item(access)
-
-    with pytest.raises(ValueError) as refused:
-        await work_item.wait(
-            AgentHandle(
-                operation_id=_AWAITED_OPERATION_ID,
-                context_id=ContextId("child-context"),
-            )
-        )
-
-    assert not is_developer_text(str(refused.value))
-    assert access.commands == []
-    assert access.state.work.require(_WORK_ITEM_ID).active_wait is None
-
-
-@pytest.mark.anyio
-async def test_wait_for_settled_handle_stays_registered_until_step_admission(
-    tmp_path,
-) -> None:
-    access = _Access(tmp_path, settled_operation=True)
-    work_item, sandbox = _bound_work_item(access)
-    child = AgentHandle(
-        operation_id=_AWAITED_OPERATION_ID,
-        context_id=ContextId("child-context"),
-    )
-
-    await work_item.wait(child)
-
-    assert sandbox.calls[-1][1]["awaited_operation_ids"] == [str(_AWAITED_OPERATION_ID)]
-    item = access.state.work.require(_WORK_ITEM_ID)
-    assert item.phase is WorkPhase.ACTIVE
-    assert item.active_wait is not None
-    assert isinstance(item.active_wait.wait, MessageWorkWait)
-    assert item.active_wait.wait.matches[0].awaited_identity == ContextGoalIdentity(
-        context_id=child.context_id
-    )
-
-
-@pytest.mark.anyio
-async def test_wait_for_settled_handle_with_deadline_keeps_its_schedule_until_admission(
-    tmp_path,
-) -> None:
-    """A terminal operation consumes a bounded wait without a stale schedule id."""
-
-    access = _Access(tmp_path, settled_operation=True)
-    work_item, sandbox = _bound_work_item(access)
-    child = AgentHandle(
-        operation_id=_AWAITED_OPERATION_ID,
-        context_id=ContextId("child-context"),
-    )
-
-    await work_item.wait(child, timeout=300)
-
-    assert sandbox.calls[-1][1]["awaited_operation_ids"] == [str(_AWAITED_OPERATION_ID)]
-    item = access.state.work.require(_WORK_ITEM_ID)
-    assert item.phase is WorkPhase.ACTIVE
-    assert item.active_wait is not None
-    assert len(access.state.schedules.schedules) == 1
-
-
-@pytest.mark.anyio
-async def test_cel_condition_alone_is_refused_without_a_reply_anchor_target(
-    tmp_path,
-) -> None:
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
-
-    with pytest.raises(ValueError):
-        await work_item.wait(cel_condition='message.meta.name == "custom.ready"')
-
-    assert access.commands == []
-    assert access.state.work.require(_WORK_ITEM_ID).active_wait is None
-
-
-@pytest.mark.anyio
-async def test_a_message_wait_names_no_awaited_handle(tmp_path) -> None:
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
-
-    await work_item.wait(
-        _mailbox_item(),
-        cel_condition='message.meta.name == "custom.ready"',
-    )
-
-    item = access.state.work.require(_WORK_ITEM_ID)
-    assert item.active_wait is not None
-    assert all(
-        match.awaited_identity is None for match in item.active_wait.wait.matches
-    )
-
-
-@pytest.mark.anyio
-async def test_wait_for_refuses_a_handle_this_context_never_submitted(tmp_path) -> None:
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
-    stranger = AgentHandle(
-        operation_id=OperationId("operation-stranger"),
-        context_id=ContextId("foreign-context"),
-    )
-
-    with pytest.raises(ValueError) as refused:
-        await work_item.wait(stranger)
-
-    assert not is_developer_text(str(refused.value))
-    assert access.commands == []
-    assert access.state.work.require(_WORK_ITEM_ID).active_wait is None
-
-
-@pytest.mark.anyio
-async def test_wait_refuses_a_bare_string(tmp_path) -> None:
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
-
-    with pytest.raises(ValueError):
-        await work_item.wait(str(_MAILBOX_MESSAGE_ID))
-
-    assert access.commands == []
-    assert access.state.work.require(_WORK_ITEM_ID).active_wait is None
-
-
-@pytest.mark.anyio
-async def test_wait_refuses_a_runtime_opening_brief_naming_the_record(tmp_path) -> None:
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
-    brief = _prepared_mailbox_item(
-        AgentVisibleMessage(
-            meta=AgentVisibleMessageMeta(
-                message_id=MessageId("opening-brief"),
-                name=parse_message_name("task.opening_brief"),
-                source=RuntimeMessageSource(
-                    kind=MessageSourceKind.RUNTIME,
-                    content_authority=MessageAuthority.RUNTIME,
-                    component_id=RuntimeComponentId("test:work-item-surface"),
-                ),
-                authority=MessageAuthority.RUNTIME,
-                at="1970-01-01T00:00:01+00:00",
-            ),
-            data={},
-        )
-    )
-
-    with pytest.raises(ValueError, match=r"task\.opening_brief"):
-        await work_item.wait(brief)
-
-    assert access.commands == []
-    assert access.state.work.require(_WORK_ITEM_ID).active_wait is None
-
-
-@pytest.mark.anyio
-async def test_a_wait_with_no_constraint_is_refused_at_registration(tmp_path) -> None:
-    """A `wait()` call with neither a target nor timeout is refused."""
-
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
-
-    with pytest.raises(ValueError):
-        await work_item.wait()
-
-    assert access.commands == []
-    assert access.state.work.require(_WORK_ITEM_ID).active_wait is None
-
-
-@pytest.mark.anyio
-async def test_wait_reply_to_keyword_is_gone(tmp_path) -> None:
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
-
-    with pytest.raises(TypeError, match="reply_to"):
-        await work_item.wait(reply_to=_mailbox_item())
-
-    assert access.commands == []
-    assert access.state.work.require(_WORK_ITEM_ID).active_wait is None
-
-
-@pytest.mark.anyio
-async def test_wait_surface_has_message_deadline_and_async_handle_forms() -> None:
-    wait_methods = frozenset(
-        method.name
-        for method in WorkItemHandle.contract.methods
-        if method.name.startswith("wait")
-    )
-
-    assert wait_methods == frozenset({"wait"})
-
-
-@pytest.mark.anyio
-async def test_wait_until_keyword_is_gone(tmp_path) -> None:
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
-
-    with pytest.raises(TypeError, match="until"):
-        await work_item.wait(until=4102444800.0)
-
-    assert access.commands == []
-    assert access.state.work.require(_WORK_ITEM_ID).active_wait is None
 
 
 @pytest.mark.anyio
@@ -1032,26 +525,20 @@ async def test_a_failed_cancel_travels_from_the_call_to_the_row_and_the_line(
     ],
     ids=["omitted", "none", "blank"],
 )
-async def test_a_failed_cancel_without_a_note_is_refused(
+async def test_a_failed_cancel_without_a_note_settles(
     tmp_path,
     kwargs: dict[str, object],
 ) -> None:
-    """CANCEL-OUTCOME-002: the negative contract, refused at the call.
-
-    The WorkItem is untouched and no Operation exists: this is a refusal of the
-    call, not an outcome the kernel recorded and then took back.
-    """
+    """CANCEL-OUTCOME-002: the note is optional; a failed cancel settles."""
 
     access = _Access(tmp_path)
     work_item, _sandbox = _bound_work_item(access)
 
-    with pytest.raises(ValueError):
-        await work_item.cancel(**kwargs)  # type: ignore[arg-type]
+    after = await work_item.cancel(**kwargs)  # type: ignore[arg-type]
 
-    assert access.commands == []
-    assert access.batches == []
-    assert access.state.work.require(_WORK_ITEM_ID).phase is WorkPhase.ACTIVE
-    assert work_item.phase == WorkPhase.ACTIVE.value
+    submitted = CancelWorkItem.model_validate(access.commands[-1].data)
+    assert submitted.result is WorkCancellationOutcome.FAILED
+    assert after["phase"] == WorkPhase.CANCELLED.value
 
 
 @pytest.mark.anyio
@@ -1147,22 +634,21 @@ async def test_work_create_refuses_a_non_list_refs_as_a_type_error(
 
 
 @pytest.mark.anyio
-async def test_work_create_without_done_when_fails_at_the_call(tmp_path) -> None:
+async def test_work_create_without_done_when_records_no_clause(tmp_path) -> None:
     access = _Access(tmp_path)
     _work_item, sandbox = _bound_work_item(access)
     cited = _mailbox_item()
 
-    with pytest.raises(TypeError):
-        await _call_create(sandbox, "Book the hotel", refs=[cited])
+    await _call_create(sandbox, "Book the hotel", refs=[cited])
 
-    assert access.commands == []
+    assert not access.commands[-1].data.done_when
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "done_when",
-    [None, [], "", {"source": "return True"}],
-    ids=["none", "empty-list", "blank", "legacy-mapping"],
+    [[], "", {"source": "return True"}],
+    ids=["empty-list", "blank", "legacy-mapping"],
 )
 async def test_work_create_refuses_ill_shaped_done_when_before_any_operation(
     tmp_path,
@@ -1197,110 +683,6 @@ async def test_a_work_create_operation_with_no_initial_refs_is_refused_at_the_ho
 
 
 @pytest.mark.anyio
-async def test_wait_timeout_alone_registers_a_deadline_relative_to_registration(
-    tmp_path,
-) -> None:
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
-
-    await work_item.wait(timeout=30)
-
-    assert _registered_wait(access) == DeadlineWorkWait(
-        due_at=OccurredAt(_EXECUTOR_CLOCK + 30.0)
-    )
-    assert access.state.work.require(_WORK_ITEM_ID).phase is WorkPhase.ACTIVE
-    assert len(access.state.schedules.schedules) == 1
-
-
-@pytest.mark.anyio
-async def test_wait_handle_with_a_timeout_registers_the_or_deadline_beside_the_handle(
-    tmp_path,
-) -> None:
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
-    child = AgentHandle(
-        operation_id=_AWAITED_OPERATION_ID,
-        context_id=ContextId("child-context"),
-    )
-
-    await work_item.wait(child, timeout=300)
-
-    registered = _registered_wait(access)
-    assert isinstance(registered, MessageWorkWait)
-    assert registered.matches[0].awaited_identity == ContextGoalIdentity(
-        context_id=child.context_id
-    )
-    assert registered.deadline_at == OccurredAt(_EXECUTOR_CLOCK + 300.0)
-    assert len(access.state.schedules.schedules) == 1
-
-
-@pytest.mark.anyio
-async def test_wait_reply_to_with_a_timeout_registers_the_deadline_on_the_message_wait(
-    tmp_path,
-) -> None:
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
-
-    await work_item.wait(_mailbox_item(), timeout=30)
-
-    assert _registered_wait(access) == MessageWorkWait(
-        matches=(MessageMatch(reply_to=_MAILBOX_MESSAGE_ID),),
-        deadline_at=OccurredAt(_EXECUTOR_CLOCK + 30.0),
-    )
-
-
-@pytest.mark.anyio
-async def test_wait_cel_condition_with_a_timeout_registers_the_deadline(
-    tmp_path,
-) -> None:
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
-
-    await work_item.wait(
-        _mailbox_item(),
-        cel_condition='message.meta.name == "custom.ready"',
-        timeout=45.5,
-    )
-
-    registered = _registered_wait(access)
-    assert isinstance(registered, MessageWorkWait)
-    assert registered.deadline_at == OccurredAt(_EXECUTOR_CLOCK + 45.5)
-
-
-@pytest.mark.anyio
-async def test_the_recorded_wait_carries_the_absolute_deadline_not_the_relative_number(
-    tmp_path,
-) -> None:
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
-
-    await work_item.wait(timeout=30)
-
-    command_data = access.commands[-1].data
-    assert isinstance(command_data, RegisterWorkWait)
-    assert command_data.wait == DeadlineWorkWait(due_at=OccurredAt(40.0))
-    assert command_data.occurred_at == OccurredAt(_EXECUTOR_CLOCK)
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    "bad_timeout",
-    [0, -1, 0.0, float("nan"), float("inf"), True, "30"],
-)
-async def test_wait_timeout_that_is_not_positive_finite_seconds_registers_nothing(
-    tmp_path,
-    bad_timeout: object,
-) -> None:
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
-
-    with pytest.raises(ValueError):
-        await work_item.wait(_mailbox_item(), timeout=bad_timeout)
-
-    assert access.commands == []
-
-
-@pytest.mark.anyio
 async def test_a_work_mutation_returns_the_items_declared_projection(tmp_path) -> None:
     """The terminal value extends the item projection with live subscriptions."""
 
@@ -1316,21 +698,6 @@ async def test_a_work_mutation_returns_the_items_declared_projection(tmp_path) -
     reported = sandbox.tool_outcome_reports[-1]
     assert isinstance(reported, ToolReturned)
     assert reported.value == cancelled
-
-
-@pytest.mark.anyio
-async def test_a_wait_and_a_withdraw_state_the_registered_wait(tmp_path) -> None:
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
-
-    waiting = await work_item.wait(timeout=30)
-    resumed = await work_item.withdraw()
-    assert isinstance(waiting, dict)
-    assert isinstance(resumed, dict)
-
-    assert waiting["phase"] == WorkPhase.ACTIVE.value
-    assert "wait" in waiting
-    assert resumed["phase"] == WorkPhase.ACTIVE.value
 
 
 @pytest.mark.anyio
@@ -1412,64 +779,3 @@ async def test_a_null_work_receiver_selects_the_current_context(tmp_path):
         "work.cancel", {"context_id": None, "work_item_id": _WORK_ITEM_ID}
     )
     assert access.state.work.require(_WORK_ITEM_ID).phase is WorkPhase.CANCELLED
-
-
-def _prepared_mailbox_item(visible: AgentVisibleMessage) -> RuntimeMailboxItem:
-    for handle_class in (
-        ChannelReplyHandle,
-        UserChannelHandle,
-        PackagesHandle,
-        AgentHandle,
-    ):
-        HANDLE_CLASS_REGISTRY.register_class(handle_class)
-    namespace = TaskExecutionNamespace(
-        SandboxProcessContext(
-            patch={},
-            workdir="/sandbox",
-            context_id=_CONTEXT_ID,
-            run_id=_RUN_ID,
-            runtime_identity="mailbox-test",
-        )
-    )
-    communication = visible.meta.name == MESSAGE_POSTED
-    binding = namespace.prepare_step_runtime(
-        StepRuntimePreparation(
-            context_id=_CONTEXT_ID,
-            run_id=_RUN_ID,
-            step_id=StepId("mailbox-step"),
-            endpoint_id=context_endpoint_id(_CONTEXT_ID),
-            step=StepSeq(0),
-            workdir=Path("/sandbox"),
-            shared=Path("/sandbox/shared"),
-            user_root=Path("/sandbox"),
-            started_at=OccurredAt(1),
-            arguments=None,
-            return_contract=None,
-            context=StepContextBinding(
-                revision=ContextRevision(context_id=_CONTEXT_ID, revision=0),
-                goal="Observe work",
-            ),
-            mailbox=(visible,),
-            mailbox_handle_bindings=(
-                StepRuntimeMailboxHandleBinding(
-                    step=StepSeq(0),
-                    message_id=visible.meta.message_id,
-                    handle_type=RuntimeMailboxHandleType.CHANNEL_REPLY,
-                    channel_id=ChannelId("channel"),
-                    owner_context_id=_CONTEXT_ID,
-                    reply_to_message_id=visible.meta.message_id,
-                ),
-            )
-            if communication
-            else (),
-            dashboard=StepDashboardBinding(
-                session_id="test",
-                channel_id="channel",
-                context_id=_CONTEXT_ID,
-                owner_context_id=_CONTEXT_ID,
-                status="open",
-                display_name="Test",
-            ),
-        )
-    )
-    return binding.mailbox[0][0]

@@ -1,7 +1,7 @@
 import { useState, type MouseEvent } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { dashboardReceiptsPeriod } from "@/generated/ui/client";
-import type { DashboardRunSummaryViewOutput } from "@/generated/ui/schemas";
+import type { DashboardInferenceSummaryViewOutput } from "@/generated/ui/schemas";
 import { requireApiClient } from "@/infra/platform/apiClient";
 import { queryKeys } from "@/infra/query/keys";
 import { useWorkspaceStore } from "@/app/workspaceStore";
@@ -58,7 +58,7 @@ export function GlobalReceiptsRoute() {
   // never lists Personal. Its own work is listed first, under its own name; it has no children.
   const workspaces = directory.data?.items ?? [];
   // A failed job is listed in a period only when it stopped inside it, so an earlier period can still be empty.
-  const failedInPeriod = (run: DashboardRunSummaryViewOutput | null | undefined) => {
+  const failedInPeriod = (run: DashboardInferenceSummaryViewOutput | null | undefined) => {
     const at = run == null ? null : run.settled_at ?? run.admitted_at;
     return at != null && (dates === null || (at >= window.since && at < window.until)) ? run : null;
   };
@@ -67,7 +67,7 @@ export function GlobalReceiptsRoute() {
     ...workspaces.map(item => ({
       id: item.context_id, title: viewWorkspaceTitle(item), closed: item.lifecycle === "closed", available: item.availability === "available",
       contextIds: [item.context_id, ...(item.descendant_context_ids ?? [])],
-      failed: (item.failed_run_count ?? 0) > 0 ? failedInPeriod(item.latest_run) : null,
+      failed: (item.failed_inference_count ?? 0) > 0 ? failedInPeriod(item.latest_inference) : null,
     })),
   ];
   const visibleOwners = owners.filter(owner => includeArchived || !owner.closed);
@@ -75,7 +75,7 @@ export function GlobalReceiptsRoute() {
   const workspaceOptions = [{ value: "all", label: t("personal.allWork") }, ...visibleOwners.map(owner => ({ value: owner.id, label: owner.title }))];
   const sources = owners.filter(owner => owner.available).flatMap(owner => owner.contextIds.map(id => ({ id, group: { id: owner.id, title: owner.title }, failed: id === owner.id ? owner.failed : null })));
   const receiptQuery = (id: string, bounds?: { since: number; until: number; include_open: boolean }) =>
-    workspaceReceiptOptions(api, connectionId === null ? null : { connectionId, contextId: id, runId: null }, bounds);
+    workspaceReceiptOptions(api, connectionId === null ? null : { connectionId, contextId: id, inferenceId: null }, bounds);
   const bounds = dates === null ? undefined : { ...window, include_open: false };
   const receipts = useQueries({ queries: sources.map(source => receiptQuery(source.id, bounds)) });
   const periodItems = receipts.flatMap((read, index) => read.data === undefined ? [] : listEntries(read.data, sources[index].group, sources[index].failed));
@@ -112,7 +112,7 @@ export function GlobalReceiptsRoute() {
       {period.isPending ? <LoadingIndicator label={t("app.router.pendingLabel")} /> : null}
       {overview === undefined ? null : <WorkFigures layout="period" totals={[
         { key: "time", label: t("personal.receipt.total.activeTime"), value: formatSpanTotal(overview.active_seconds) },
-        { key: "steps", label: t("personal.receipt.total.steps"), value: countFormat.format(overview.step_count) },
+        { key: "code_runs", label: t("personal.receipt.total.codeRuns"), value: countFormat.format(overview.code_run_count) },
         { key: "cost", label: t("personal.receipt.total.cost"), ...summaryCost(overview) },
         { key: "received", label: t("personal.receiptPeriod.received"), value: countFormat.format(overview.received_count), link: activityLink("replies") },
         { key: "answered", label: t("personal.receiptPeriod.answered"), value: countFormat.format(overview.answered_count), link: activityLink("decisions") },

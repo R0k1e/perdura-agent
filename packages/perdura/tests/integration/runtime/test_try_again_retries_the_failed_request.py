@@ -3,9 +3,9 @@
 The scripted provider refuses the first request as overloaded, with retries
 off, so the Context's work fails on its model request. Try again through the
 Dashboard starts new work on the same conversation: the provider receives the
-failed request again, followed only by what changed since, the work completes,
+same original input again, the work completes,
 and no Channel holds a message it did not hold before. Work that did not fail,
-a stale control revision and a failure the Agent reported itself are refused.
+a stale control revision and a failed WorkItem already reported by the Agent are refused.
 """
 
 from __future__ import annotations
@@ -23,8 +23,8 @@ from helpers.queued_inference import (
     execute_python_turn,
     scripted_inference,
 )
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.kernel.execution.models import StepTerminalKind
+from perdura.abi.execution.run_owned_operations import WorkCancellationOutcome
+from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
@@ -37,16 +37,18 @@ _OVERLOADED = ProviderRefusal(
     status=503,
     body={"error": {"message": "The model is overloaded.", "type": "overloaded"}},
 )
-_DONE = execute_python_turn("Done.", "return True")
+_DONE = execute_python_turn("Done.", "True")
 _REPORTS_FAILURE = execute_python_turn(
-    "The folder is not there.", 'raise RunFailed("the export folder does not exist")'
+    "The folder is not there.",
+    "item = await work.create('Export the folder', done_when='The export is ready')\n"
+    "await item.cancel(result='failed', note='The export folder does not exist')",
 )
 
 
 async def _create(host: LaneHost, key: str) -> str:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Summarise the exports",
+            instructions="Summarise the exports",
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey(key),
@@ -96,7 +98,9 @@ async def test_try_again_retries_the_failed_request_without_a_message(
 ) -> None:
     store_root = tmp_path / "instance"
     async with scripted_inference(
-        store_root, monkeypatch, (_OVERLOADED, _DONE, _REPORTS_FAILURE)
+        store_root,
+        monkeypatch,
+        (_OVERLOADED, _DONE, "Done.", _REPORTS_FAILURE, "The export is unavailable."),
     ) as inference:
         await set_instance_settings(
             store_root, ("--retry", json.dumps({"max_attempts": 1}))
@@ -107,18 +111,26 @@ async def test_try_again_retries_the_failed_request_without_a_message(
             failed = await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda snapshot: bool(snapshot.runs)
-                and snapshot.runs[-1].phase is RunPhase.FAILED,
+                predicate=lambda snapshot: bool(snapshot.code_runs.admissions)
+                and snapshot.code_runs.admissions[-1].lifecycle is not None
+                and snapshot.code_runs.admissions[-1].lifecycle.phase
+                is InferencePhase.FAILED,
                 what="the model request to fail the work",
             )
             progress = await host.http.get(f"/ui-api/v1/contexts/{context_id}/progress")
             assert progress.status_code == 200, progress.text
-            assert progress.json()["runs"][0]["failure_cause"] == (
+            assert progress.json()["inferences"][0]["failure_cause"] == (
                 "model_request_failed"
             )
-            (failed_step,) = failed.steps
-            assert failed_step.terminal is not None
-            assert failed_step.terminal.kind is StepTerminalKind.ERROR
+            (failed_admission,) = failed.code_runs.admissions
+            assert failed_admission.lifecycle is not None
+            assert failed_admission.lifecycle.failure is not None
+            (failed_turn,) = failed.code_runs.turns
+            assert failed_turn.inference_id == failed_admission.origin.operation_id
+            assert failed_turn.finish_reason == "error"
+            assert failed_turn.code_run_id is None
+            assert not failed.runs
+            assert not failed.code_runs.records
             before = await _conversation(host, context_id)
             revision = await _revision(host, context_id)
 
@@ -127,27 +139,49 @@ async def test_try_again_retries_the_failed_request_without_a_message(
             retried = await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda snapshot: len(snapshot.runs) == 2
-                and snapshot.runs[-1].phase is RunPhase.SUCCEEDED,
+                predicate=lambda snapshot: len(snapshot.code_runs.admissions) == 2
+                and snapshot.code_runs.admissions[-1].lifecycle is not None
+                and snapshot.code_runs.admissions[-1].lifecycle.phase
+                is InferencePhase.SUCCEEDED,
                 what="the retried work to complete",
             )
             assert await _conversation(host, context_id) == before
-            # The failed Step stays as recorded; the retry is one new Step in
-            # one new execution, which ran the code its request got back.
-            assert [step.run_id for step in retried.steps] == [
-                failed_step.run_id,
-                retried.runs[-1].invocation.run_id,
-            ]
-            assert retried.steps[0].terminal == failed_step.terminal
-            assert retried.steps[1].terminal is not None
-            assert retried.steps[1].terminal.kind is StepTerminalKind.COMPLETED
-            # The retry sent the failed request again, followed by one turn
-            # stating what changed since: the new execution's state.
+            original, replacement = retried.code_runs.admissions
+            assert original == failed_admission
+            assert replacement.origin.operation_id != original.origin.operation_id
+            assert replacement.continued_from == original.origin.operation_id
+            assert (
+                replacement.origin.input_message_id == original.origin.input_message_id
+            )
+            assert replacement.request_message_id == retried.record.control_message_id
+            assert retried.record.control_inference_id == original.origin.operation_id
+            assert retried.record.control_execution_id is None
+            assert retried.code_runs.turns[0] == failed_turn
+            (code,) = retried.code_runs.records
+            assert code.inference_id == replacement.origin.operation_id
+            assert code.run_id is None
+            assert replacement.origin.run_id is None
+            (settlement,) = retried.code_runs.settled
+            assert settlement.outcome is CodeRunOutcome.SUCCEEDED
+            assert settlement.value_excerpt == "True"
+            assert not retried.runs
+            assert not retried.steps
             failed_request, retry_request = (
                 _messages(payload) for payload in inference.received_payloads[:2]
             )
-            assert retry_request[: len(failed_request)] == failed_request
-            assert len(retry_request) == len(failed_request) + 1
+
+            def original_input(messages: list[object]) -> str:
+                content = [
+                    str(message["content"])
+                    for message in messages
+                    if isinstance(message, dict) and message.get("role") == "user"
+                ]
+                return "\n".join(content).split("[Input]\n", 1)[1].splitlines()[0]
+
+            assert original_input(retry_request) == original_input(failed_request)
+            assert str(original.origin.input_message_id) in original_input(
+                retry_request
+            )
 
             done_revision = await _revision(host, context_id)
             # A returned goal has nothing to try again; Perdura may already have
@@ -158,13 +192,17 @@ async def test_try_again_retries_the_failed_request_without_a_message(
             }
 
             reported = await _create(host, "try-again-reported")
-            await wait_for_context_state(
+            reported_state = await wait_for_context_state(
                 server,
                 context_id=reported,
-                predicate=lambda snapshot: bool(snapshot.runs)
-                and snapshot.runs[-1].phase is RunPhase.FAILED,
-                what="the Agent to report the failure",
+                predicate=lambda snapshot: bool(snapshot.code_runs.admissions)
+                and snapshot.code_runs.admissions[-1].lifecycle is not None
+                and snapshot.code_runs.admissions[-1].lifecycle.phase
+                is InferencePhase.SUCCEEDED,
+                what="the Agent to report the failed WorkItem and finish inference",
             )
+            (item,) = reported_state.work.items
+            assert item.cancellation_outcome is WorkCancellationOutcome.FAILED
             reported_revision = await _revision(host, reported)
             assert (
                 await _retry(host, reported, "try-stale", reported_revision + 1) == 409
@@ -172,4 +210,4 @@ async def test_try_again_retries_the_failed_request_without_a_message(
             assert (
                 await _retry(host, reported, "try-reported", reported_revision) == 409
             )
-            assert len(inference.received_payloads) == 3
+            assert len(inference.received_payloads) == 5

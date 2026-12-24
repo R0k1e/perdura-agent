@@ -24,7 +24,6 @@ filter has meanwhile begun to admit.
 
 from __future__ import annotations
 
-import types
 from collections.abc import Mapping
 from typing import Final
 
@@ -110,30 +109,6 @@ def operation_named_in(text: str) -> str | None:
     return None
 
 
-def operation_at_raise_site(exc: BaseException) -> str | None:
-    """The innermost frame of *exc*'s traceback that names a known operation.
-
-    A C-implemented callable such as ``os.utime`` contributes no traceback frame
-    at all, so a direct ``os.utime`` call leaves nothing here to read and the
-    caller pairs this with :func:`operation_named_in` over the failing line. A
-    ``shutil.copy2`` does leave one -- it raises inside ``shutil.copystat`` --
-    and the innermost such frame is the closest attribution the traceback holds.
-    """
-
-    candidates: list[str] = []
-    traceback: types.TracebackType | None = exc.__traceback__
-    while traceback is not None:
-        frame = traceback.tb_frame
-        module_name = frame.f_globals.get("__name__")
-        if isinstance(module_name, str):
-            candidates.append(f"{module_name}.{frame.f_code.co_name}")
-        traceback = traceback.tb_next
-    for candidate in reversed(candidates):
-        if candidate in _OPERATION_SYSCALLS:
-            return candidate
-    return None
-
-
 def explain_syscall_refusal(operation: str) -> str | None:
     """Name the syscalls this boundary does not admit for *operation*.
 
@@ -160,6 +135,5 @@ def explain_syscall_refusal(operation: str) -> str | None:
 
 __all__ = [
     "explain_syscall_refusal",
-    "operation_at_raise_site",
     "operation_named_in",
 ]

@@ -489,12 +489,7 @@ def redact_instance_text(store_root: Path, value: str) -> str:
     return redact_text_value(value, load_registered_secret_replacements(store_root))
 
 
-def is_text_content_type(content_type: str) -> bool:
-    return content_type in _TEXT_CONTENT_TYPES
-
-
 __all__ = [
-    "is_text_content_type",
     "load_registered_secret_replacements",
     "redact_text_value",
 ]

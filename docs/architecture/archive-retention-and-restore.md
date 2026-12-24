@@ -13,7 +13,8 @@ Archive is the existing close cascade. User copy says 归档 / Archive.
 `POST /api/v1/workspaces/{id}:archive` and its Dashboard twin submit
 `context.request_close` for that workspace. The cascade stops every agent in
 the workspace, cancels nonterminal executions, releases email connections and
-residency, and keeps state. Canonical lifecycle remains:
+residency, and keeps state. A workspace persists until the person archives or
+deletes it; idleness reclaims only its resident process. Canonical lifecycle remains:
 
 ```text
 OPEN -> CLOSING -> CLOSED -> (explicit delete) -> deleted tombstone
@@ -28,85 +29,76 @@ same cascade while it is CLOSING or CLOSED. The expected revision must name
 that cascade's original OPEN revision, its CLOSING revision or its CLOSED
 revision. The ownership fact preserves the cascade's revision and descendants
 and prevents messages from implicitly restoring the workspace.
-The close settlement (`ContextRunClosing`) runs under the admission hold on every log
-advance and at Host start. It cancels the Context's own nonterminal executions,
-except the one whose Step closed the Context while that Step is still active (a
-closing Context starts no further Step, so that execution is cancelled once the
-Step settles without ending it), and submits `context.request_close` to every OPEN descendant, each under an
+The close settlement runs under the admission hold on every log
+advance and at Host start. It cancels the Context's running CodeRuns with
+standard asyncio cancellation and its grace period. A submitted CodeRun
+that never started receives a cancellation-only claim and settlement, and
+no code is dispatched for it. Closing starts no further inference and submits
+`context.request_close` to every OPEN descendant, each under an
 identity derived from the closing Context's revision. A Context commits
-`context.closed` only when its executions are settled, its residency is released and
+`context.closed` only when its CodeRuns are settled, its residency is released and
 every descendant is CLOSED, so a CLOSED Context never has an open descendant.
 Optional `wait_for_archived` uses log-advance subscriptions and a bounded deadline;
-a timeout reports unfinished closure, not success. A goal with no outcome at
-`context.closed` reads as `closed` on the public completion and result reads,
-which release their waiters then.
+a timeout reports unfinished closure, not success.
 
 Restore reopens the workspace through `context.reopen`, then every descendant
 whose close command identity is the archive cascade of that workspace,
 ancestor-first. Independently closed children stay closed. One restore
 authority (`WorkspaceRestore`) serves the operator surfaces and Personal's
-`AgentHandle.reopen()`, which restores a closed workspace Personal opened with
-`workspace.open`, at the lifecycle revision it observes under the admission
-hold. Workspace and child Agents have no restore, and an operator-created
-workspace is restored by the operator only. A workspace agent may still
-`AgentHandle.close()` a descendant; see
+`AgentHandle.reopen()`, which restores any closed workspace, the person's
+included, at the lifecycle revision it observes under the admission hold. A
+Workspace or child Agent may close or reopen a Context below its own; see
 [Agent-visible tool surfaces](agent-visible-tool-surfaces.md).
 
-No Agent closes, cancels or pauses its own Context: it ends its goal with
-return or `RunFailed`. Perdura reclaims a settled workspace instead.
-`app/workspace_reclaim.py` is asked about every open workspace by the
-residency reconcile loop, at each log advance and at Host start, before that
-workspace's views open. Under the admission hold it closes a workspace that is
-open and not paused, whose goal returned or completed (never a failed one; an
-empty-goal `--worker` container once each Agent in it returned or completed),
-whose subtree has no Context that failed -- a failed goal or a finally failed
-latest execution, the failed work the Dashboard shows the person, a descendant
-that failed for a system reason included -- and whose subtree has no unsettled execution other than a parked one, no
-unsettled operation, no pending schedule, no message still being delivered, no
-input waiting to admit an execution, no active event subscription an Agent
+No Agent closes, cancels or pauses its own Context: it ends its work by
+settling its WorkItems. A workspace is never closed by Perdura; only the
+person's archive or delete closes it. Perdura closes an idle child Agent
+instead. The reclaim decision is asked about every open child Agent by the
+residency reconcile loop, at each log advance and at Host start, before its
+views open. Under the admission hold it closes a child Agent that is open and
+not paused, that owns no open WorkItem, and whose subtree has no running
+CodeRun, no unsettled operation, no pending schedule, no message still being
+delivered, no unclaimed Inbox input, no active event subscription an Agent
 made, no Context-owned IM connection, mailbox connection or email binding, no human request
 still shown (a stale approval included), no message an Agent sent the person that
 the person has not seen (an alert included; reading it is the log advance that asks
-again), no open
-WorkItem, no Run naming under way and no app that a Context in it owns (an
+again) and no app that a Context in it owns (an
 enabled Plugin it declares itself with a loaded UI). The close identity derives from
-the workspace and its open revision, and the archive cascade above does the
+the child and its open revision, and the close cascade above does the
 rest; nothing is deleted. An open browser session or page does not keep a
-workspace from being reclaimed: releasing each closing Context's residency
+child Agent from being closed: releasing each closing Context's residency
 releases its drivers, and the browser driver closes every session, with its
-pages, that the Context holds. A reopened workspace restores no session or
-page; its Agent opens what it needs again, and a Handle it kept for the old
-session no longer reads open.
+pages, that the Context holds. A reopened Agent restores no session or
+page; it opens what it needs again, and a Handle it kept for the old
+session no longer reads open. Its namespace and context are restored from
+their latest snapshots.
 
-Every actionable message to a workspace reaches it through one entry,
+Every actionable message to a workspace or an automatically closed child Agent
+reaches it through one entry,
 `deliver_to_workspace` in `app/reclaimed_workspace_reopening.py`: the person's
-message, request answer, rename or goal revision, an Agent's
-`AgentHandle.send` or reply on a Channel the workspace owns, and an inbound
+message, request answer, rename or instructions revision, an Agent's
+`AgentHandle.send`, `delegate` or reply on a Channel the workspace owns, and an inbound
 IM message, live or from a committed webhook, on a conversation bound to a
 Context in the workspace. Under the
 admission hold the entry admits the sender's call and resolves the workspace
 the message reaches. A reclaim still closing that workspace is waited for
-outside the hold, on its log advance and bounded; a workspace Perdura
-reclaimed is restored through `WorkspaceRestore` with the Contexts its reclaim
-closed; then the message is delivered under the same hold. Senders differ only
+outside the hold, on its log advance and bounded; a child Agent Perdura
+closed is reopened with the Contexts its close cascade
+closed; then the message is delivered under the same hold. The parent's
+`await child.reopen()` uses the same reopening. Senders differ only
 in the authority adapter (`ReclaimedWorkspaceSender`) the entry reads and
 restores with: the operator's call, the Agent's admitted operation, which
-may restore only a workspace below its own Context, or the runtime's own
+may reopen only a Context below its own, or the runtime's own
 authority (`InboundWorkspaces` in `app/inbound_workspace_delivery.py`) for an
 inbound IM message, whose refused-item facts, attachments and Message commit
 under the entry's hold. A workspace the person
-archived refuses messages until restored. The reclaim close identity and the
+archived refuses messages until restored. The automatic close identity and the
 operator ownership fact tell the two apart, and the Dashboard detail read
 states it as `reopens_on_message`. The cross-workspace Results read
-(`/ui-api/v1/results`) uses the same fact: by default it leaves out the results
-of a workspace the person archived, and of the Contexts inside it, while a
-reclaimed workspace's results stay listed; `include_archived` lists both. A
-read filtered to one workspace lists it whatever its lifecycle.
-
-When a delegated Context finishes closing without a goal outcome, the close
-completion settles its creator's result operation with the typed failure
-`context_closed`, so the parent wakes and `child.result()` raises. Reclaim
-requires an outcome and never produces `closed`.
+(`/ui-api/v1/results`) uses the same fact: by default it leaves out the
+WorkItem results of a workspace the person archived, and of the Contexts
+inside it; `include_archived` lists them. A read filtered to one workspace
+lists it whatever its lifecycle.
 
 Kernel single-target reopen of one closed Context whose ancestors are OPEN
 remains; user surfaces do not offer it. Reopen carries the Context's lineage,
@@ -117,12 +109,16 @@ reconciliation.
 
 Releasing a closing Context's residency runs the Instance cache's reclaim pass,
 so a package root only that Context held is removed while the Host runs.
-Closing removes no other file under a Context root: the Context's store, runs,
+Closing removes no other file under a Context root: the Context's store, records,
 workspace and memory are state. The one exception is the Python environment's
 `.venv`: once the Context is CLOSED, the residency coordinator records what the
 venv holds (`uv pip freeze`) in a Host-private install record beside the
 environment birth receipt and discards the venv by one rename; Host start does
-the same for any CLOSED Context that still has one. Restore leaves the record in
+the same for any CLOSED Context that still has one. Host start reads that a
+Context is CLOSED from its committed metadata and opens no owner for it.
+Creation recovery, the list of Contexts that share memory and a delegator whose
+helper's end is already recorded also read committed records only. The first
+read, restore or message that needs the Context opens it. Restore leaves the record in
 place, and the next residency reinstalls it before the first sandbox starts.
 
 Public and Dashboard list, read, archive, restore and delete use
@@ -224,7 +220,7 @@ scoped and cursor-paged; they do not start a Python execution or mutate the cano
 log. A closed Context admits reopen, archive ownership of an automatic reclaim
 and the Dashboard reader's read-cursor advance, so a message delivered before the archive
 can still be read; it opens no execution. Metadata comes from the actual current
-Context record, not from its original provisioning title or goal. Restart loads
+Context record, not from its original provisioning title or instructions. Restart loads
 the same records.
 
 The physical layout builder keeps a Context's store, resources, and content in
@@ -248,7 +244,7 @@ file read. Unlinking a reference does not delete source data.
   own facts, transitions and reducers.
 - [Context supervisor](../../packages/perdura/src/perdura/infra/runtime/context_supervisor.py)
   owns current-state and retained history access.
-- [Context execution](../../packages/perdura/src/perdura/infra/runtime/context_execution.py)
+- [Context scheduling](../../packages/perdura/src/perdura/infra/inbox/scheduler.py)
   owns live execution settlement before closure.
 - [Context layout](../../packages/perdura/src/perdura/infra/persistence/context/layout.py)
   owns store and content paths.

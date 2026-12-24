@@ -8,6 +8,7 @@ from perdura.abi.plugin.im_operation import IMOperation
 from perdura.abi.tool.handle_ready import IMActivationIdentity
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_transport_preparation import ContextTransportPreparation
+from perdura.app.im_activation_completion import has_im_activation_delivery
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     PostCommunicationMessage,
@@ -32,6 +33,7 @@ from perdura.kernel.messaging.message_log import (
 from perdura.kernel.operation.handle_terminal_command import (
     handle_completion_ready,
     handle_public_identity,
+    terminal_syscall_payload,
 )
 from perdura.primitive.identities import CommandId, ContextId, MessageId, OperationId
 
@@ -77,17 +79,15 @@ class ContextCommandAdmission:
             receipt = await self._actors.read_command_receipt(
                 context_id, command.command_id
             )
-        if receipt is None:
-            with outside_the_syscall_ceiling():
-                current = await self._actors.snapshot(context_id)
-            if isinstance(
-                command.data,
-                (StartDeliveryAttempt, RecordDeliveryOutcome, FireDeliveryRetry),
-            ):
-                target = current.delivery.require(
-                    command.data.delivery_id
-                ).provider_target
-                await self._transports.prepare_held(current, target)
+        if receipt is None and isinstance(
+            command.data,
+            (StartDeliveryAttempt, RecordDeliveryOutcome, FireDeliveryRetry),
+        ):
+            # Only a delivery's transport is prepared before its Command; the
+            # target is a current partition, so no history is read.
+            await self._transports.prepare_delivery_held(
+                context_id, command.data.delivery_id
+            )
         return await self._actors.submit(context_id, command, deadline=deadline)
 
     async def submit_if_operation_pending(
@@ -99,8 +99,8 @@ class ContextCommandAdmission:
         deadline: LocalDeadline,
     ) -> AppendReceipt | None:
         """Settle a Handle only if cancellation has not already won admission."""
-        ready = handle_completion_ready(command)
-        if ready.operation_id != operation_id or ready.context_id != context_id:
+        terminal = terminal_syscall_payload(command)
+        if terminal.operation_id != operation_id:
             raise ValueError(
                 "Conditional settlement requires this exact Handle completion"
             )
@@ -110,11 +110,19 @@ class ContextCommandAdmission:
             operation = current.operations.require(operation_id)
             if operation.context_id != context_id:
                 raise ValueError("Conditional settlement names another Context")
-            if (
-                operation.run_id != ready.owner_run_id
-                or operation.request.name != ready.operation
-                or handle_public_identity(operation) != ready.identity
-            ):
+            if operation.run_id is None:
+                matches = terminal.visible_name is None and has_im_activation_delivery(
+                    current, operation
+                )
+            else:
+                ready = handle_completion_ready(command)
+                matches = (
+                    ready.context_id == context_id
+                    and operation.run_id == ready.owner_run_id
+                    and operation.request.name == ready.operation
+                    and handle_public_identity(operation) == ready.identity
+                )
+            if not matches:
                 raise ValueError(
                     "Conditional settlement differs from its recorded Handle owner"
                 )

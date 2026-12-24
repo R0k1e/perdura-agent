@@ -7,20 +7,28 @@ upgrade rewrites the stores and then raises, its Host starts but a Context
 cannot open, or its installer fails -- and the update must restore the stores,
 return to the old commit and start the old build on them. A working new build is confirmed and keeps its predecessor
 recorded, which `--rollback` returns to on the current data.
+
+A Context that was already unreadable before the update does not fail it and is
+named with its cause; one that the new build makes unreadable does.
 """
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import shlex
+import shutil
 import socket
 import sqlite3
 import sys
 import time
+from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass
 from enum import Enum
 from functools import partial
+from hashlib import sha256
 from pathlib import Path
 
 import anyio
@@ -44,6 +52,9 @@ from perdura.infra.persistence.instance.store_layout import (
     instance_message_log_path,
     instance_upgrade_snapshot_root,
 )
+from perdura.infra.persistence.message_log.format_identity import (
+    PERSISTENCE_FORMAT_REVISION,
+)
 from perdura.infra.runtime.instance_lock import (
     InstanceLock,
     InstanceLockHolder,
@@ -58,6 +69,11 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = pytest.mark.contract_family("cli.public")
 
 _OBSERVATION_WINDOW_CEILING = 40
+# Stores the released v0.1.4 wrote, which every later build upgrades.
+_RELEASED = (
+    Path(__file__).parents[4]
+    / "packages/perdura/tests/fixtures/persisted/released_step_work_1/two_steps"
+)
 _GIT_IDENTITY = ("-c", "user.name=Test", "-c", "user.email=test@example.invalid")
 
 _INSTALLER = """#!/usr/bin/env bash
@@ -121,6 +137,49 @@ async def refuse_to_open(cls, path, **kwargs):
     return await original_open(path, **kwargs)
 
 SQLiteMessageLog.open_with_state = classmethod(refuse_to_open)
+
+from perdura.__main__ import main
+
+raise SystemExit(main())
+"""
+
+
+def _damage_bytes(store: Path) -> None:
+    store.write_bytes(b"not a store" * 99)
+
+
+def _damage_record(store: Path) -> None:
+    with closing(sqlite3.connect(store)) as connection, connection:
+        changed = connection.execute(
+            "UPDATE actor_state_record SET payload_json = '{}' "
+            # Endpoints are stored under `context.channel` since revision 6
+            # and under their own partition before it.
+            "WHERE partition IN ('context.channel', 'context.communication_endpoint')"
+        )
+        assert changed.rowcount
+
+
+def _remove(store: Path) -> None:
+    store.unlink()
+
+
+_DAMAGES = pytest.mark.parametrize("damage", [_damage_bytes, _damage_record, _remove])
+
+
+def _damaging_launcher(damage: Callable[[Path], None]) -> str:
+    """A new build that damages every Context store before its Host opens them."""
+
+    return f"""#!{sys.executable}
+import sqlite3
+import sys
+from contextlib import closing
+from pathlib import Path
+
+{inspect.getsource(damage)}
+
+instance = Path(sys.argv[sys.argv.index("--instance") + 1])
+for store in instance.glob("contexts/*/domain.db"):
+    {damage.__name__}(store)
 
 from perdura.__main__ import main
 
@@ -340,6 +399,186 @@ def test_a_failed_upgrade_restores_the_stores_and_the_old_build(
     assert rewrote_stores is (build is NewBuild.STORE_UPGRADE_FAILS)
     refused_context = (source_fixture.instance.parent / "context-refused").exists()
     assert refused_context is (build is NewBuild.CONTEXT_CANNOT_OPEN)
+
+
+def _context_store(instance: Path) -> Path:
+    (store,) = instance.glob("contexts/*/domain.db")
+    return store
+
+
+def _stored(store: Path) -> bytes | None:
+    return store.read_bytes() if store.exists() else None
+
+
+@_DAMAGES
+def test_a_context_damaged_before_an_update_does_not_stop_it(
+    source_fixture: SourceFixture,
+    damage: Callable[[Path], None],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    store = _context_store(source_fixture.instance)
+    damage(store)
+    before = _stored(store)
+    new_revision = _commit(
+        source_fixture.publisher,
+        {"launcher": _WORKING_LAUNCHER + "# new build\n"},
+        "New build",
+    )
+
+    assert _update(source_fixture) == 0
+
+    assert _git(source_fixture.checkout, "rev-parse", "HEAD") == new_revision
+    assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
+    (warning,) = (
+        line
+        for line in capsys.readouterr().err.splitlines()
+        if line.startswith("Warning: Context ")
+    )
+    context_id = warning.split()[2]
+    assert sha256(context_id.encode()).hexdigest() == store.parent.name
+    assert warning.partition("Cause: ")[2]
+    assert _stored(store) == before
+
+
+@_DAMAGES
+def test_a_context_the_update_damages_fails_it_and_is_restored(
+    source_fixture: SourceFixture, damage: Callable[[Path], None]
+) -> None:
+    _commit(
+        source_fixture.publisher, {"launcher": _damaging_launcher(damage)}, "New build"
+    )
+
+    assert _update(source_fixture) != 0
+
+    assert (
+        _git(source_fixture.checkout, "rev-parse", "HEAD")
+        == source_fixture.old_revision
+    )
+    assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
+    returncode, stdout, stderr = _run_perdura(
+        source_fixture.instance,
+        "start",
+        "--no-open",
+        "--check-and-stop",
+        "--port",
+        "0",
+        environment=host_subprocess_environment(),
+    )
+    assert returncode == 0, stderr
+    report = json.loads(stdout.splitlines()[-1])
+    assert report["opened"]
+    assert not report["already_unreadable"]
+
+
+def test_damage_from_before_does_not_hide_a_context_the_new_build_cannot_open(
+    source_fixture: SourceFixture,
+) -> None:
+    """The new build refuses the Context for another reason than its damage."""
+
+    _damage_record(_context_store(source_fixture.instance))
+    _commit(
+        source_fixture.publisher,
+        _new_build_files(NewBuild.CONTEXT_CANNOT_OPEN),
+        "New build",
+    )
+
+    assert _update(source_fixture) != 0
+
+    assert (
+        _git(source_fixture.checkout, "rev-parse", "HEAD")
+        == source_fixture.old_revision
+    )
+    # The old build is confirmed on the restored store with its old damage.
+    assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
+
+
+def _previous_format(instance: Path) -> None:
+    """Stores the update upgrades: the ones the released v0.1.4 wrote.
+
+    The Instance store and its one Context store are replaced by a released
+    pair, so the upgrade runs on every store the new build opens.
+    """
+
+    database = instance / "_instance/db/domain.db"
+    for suffix in ("", "-wal", "-shm"):
+        Path(f"{database}{suffix}").unlink(missing_ok=True)
+    shutil.copy2(_RELEASED / "instance/_instance/db/domain.db", database)
+    shutil.rmtree(instance / "contexts")
+    shutil.copytree(_RELEASED / "instance/contexts", instance / "contexts")
+    for context in (instance / "contexts").iterdir():
+        # The fixture's empty owned directories have no tracked files.
+        for name in ("workspace", "shared", "resources"):
+            (context / name).mkdir(exist_ok=True)
+
+
+# The last upgrade step of the new build fails on every Context store.
+_FAILING_CONTEXT_STEP_LAUNCHER = f"""#!{sys.executable}
+from perdura.infra.persistence.context.layout import is_context_store_directory
+from perdura.infra.persistence.message_log import generation_materialization
+
+original_apply = generation_materialization.apply_generation_plan
+
+
+def apply_then_fail(target, plan):
+    if is_context_store_directory(target.parents[2], target.parent):
+        raise ValueError("fixture upgrade step failed on a Context store")
+    original_apply(target, plan)
+
+
+generation_materialization.apply_generation_plan = apply_then_fail
+
+from perdura.__main__ import main
+
+raise SystemExit(main())
+"""
+
+
+def test_a_context_that_cannot_be_upgraded_because_of_earlier_damage_passes(
+    source_fixture: SourceFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The same failing step as below; only the earlier damage differs."""
+
+    _previous_format(source_fixture.instance)
+    store = _context_store(source_fixture.instance)
+    _damage_record(store)
+    before = _stored(store)
+    new_revision = _commit(
+        source_fixture.publisher,
+        {"launcher": _FAILING_CONTEXT_STEP_LAUNCHER},
+        "New build",
+    )
+
+    assert _update(source_fixture) == 0
+
+    assert _git(source_fixture.checkout, "rev-parse", "HEAD") == new_revision
+    assert any(
+        line.startswith("Warning: Context ")
+        for line in capsys.readouterr().err.splitlines()
+    )
+    assert _stored(store) == before
+
+
+def test_an_upgrade_step_that_fails_on_a_healthy_context_fails_the_update(
+    source_fixture: SourceFixture,
+) -> None:
+    _previous_format(source_fixture.instance)
+    _commit(
+        source_fixture.publisher,
+        {"launcher": _FAILING_CONTEXT_STEP_LAUNCHER},
+        "New build",
+    )
+
+    assert _update(source_fixture) != 0
+
+    assert (
+        _git(source_fixture.checkout, "rev-parse", "HEAD")
+        == source_fixture.old_revision
+    )
+    # The old build upgraded the restored store and confirmed it.
+    assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
+    with closing(sqlite3.connect(_context_store(source_fixture.instance))) as store:
+        (revision,) = store.execute("PRAGMA user_version").fetchone()
+    assert revision == PERSISTENCE_FORMAT_REVISION
 
 
 def test_a_confirmed_upgrade_drops_its_snapshot_and_rollback_returns(

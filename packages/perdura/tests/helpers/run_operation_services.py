@@ -11,8 +11,10 @@ from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.run_owned_operations import PluginOperation, SkillOperation
 from perdura.abi.execution.sandbox import SandboxProfile
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject, JsonValue
+from perdura.abi.plugin.channel import ChannelSendIntent
 from perdura.abi.plugin.resource import MediaType
 from perdura.app.config.ports import ConfigStorage
 from perdura.app.context_admission import ContextAdmissionCoordinator
@@ -24,27 +26,33 @@ from perdura.app.context_runtime_queries import (
 )
 from perdura.app.secret_operations import SecretOperationPort
 from perdura.app.settings_use_cases import SettingsUseCases
-from perdura.app.work_result_files import SubmissionFile
+from perdura.app.work_result_files import AgentSubmissionFiles, SubmissionFile
 from perdura.contracts.dashboard.settings import ProviderOptionsCatalogView
 from perdura.infra.persistence.context.layout import ContextDirectories
 from perdura.infra.runtime.context_workspace import CurrentRunFilesystem
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
+from perdura.infra.runtime.execution.operation_executor import (
     RunOperationServices,
 )
 from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
-from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemViews
-from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.communication.queries import ChannelHistoryResolution
+from perdura.kernel.communication.message_commands import DirectDeliveryTarget
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.instance.settings_models import InstanceSettingsState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import ContextId, OccurredAt, ResourceId, RunId
+from perdura.primitive.identities import (
+    ContextId,
+    EndpointId,
+    OccurredAt,
+    ResourceId,
+    RunId,
+)
 
+from helpers.instance_rows import instance_rows
 from helpers.native_run_communication import (
     FamilyContext,
     NoExternalInteraction,
@@ -101,11 +109,6 @@ class IsolatedConfig:
         raise AssertionError("This operation cannot read provider options")
 
 
-class IsolatedNetwork:
-    async def admit_held(self, public_base_url: str, *, reason: str) -> None:
-        raise AssertionError("This operation cannot admit a Network destination")
-
-
 class IsolatedContextMessages:
     def __init__(self, state: ContextState) -> None:
         self.state = state
@@ -115,12 +118,27 @@ class IsolatedContextMessages:
         del caller
 
     async def send_channel(
-        self, caller: ContextCaller, arguments: JsonObject
+        self,
+        caller: ContextCaller,
+        intent: ChannelSendIntent,
+        *,
+        expected_owner: ContextId,
+        delivery_targets: tuple[DirectDeliveryTarget, ...],
+        expected_members: tuple[EndpointId, ...],
+        source_files: AgentSubmissionFiles,
+        native_request_flags: RequestFlags | None,
     ) -> JsonObject | None:
-        del arguments
+        del (
+            intent,
+            expected_owner,
+            delivery_targets,
+            expected_members,
+            source_files,
+            native_request_flags,
+        )
         if any(
             item.source_context_id != caller.context_id
-            for item in self.state.conversation_inputs
+            for item in self.state.inbox.all_entries()
         ):
             raise AssertionError("This operation cannot send to a foreign Context")
         return None
@@ -164,8 +182,7 @@ def file_watch_authority(
     configurations: ContextRuntimeQueries,
     coordinator: ContextAdmissionCoordinator,
     directories: ContextDirectories,
-    instance: Callable[[], InstanceState],
-    views: NativeFilesystemViews,
+    instance: Callable[[], InstanceRows],
 ) -> FileWatchAuthority:
     """Use the fixture's live state and actual source registries without substitutes."""
     return FileWatchAuthority(
@@ -180,9 +197,8 @@ def file_watch_authority(
         ),
         directories=directories,
         instance=instance,
-        views=views,
         profile=watch_storage_profile(directories.instance_root),
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
     )
 
 
@@ -206,7 +222,7 @@ def isolated_run_services(
     )
     profile = SandboxProfile(profile_id="isolated-operation")
     publication = IsolatedPublication()
-    instance = InstanceState(settings=InstanceSettingsState())
+    instance = instance_rows(settings=InstanceSettingsState())
     family = FamilyContext(state)
     snapshots = IsolatedRuntimeState(family)
     admission = (
@@ -227,7 +243,6 @@ def isolated_run_services(
         coordinator=admission,
         directories=directories,
         instance=lambda: instance,
-        views=NativeFilesystemViews(),
     )
     return RunOperationServices(
         requester_targets=UnexpectedRequesterApprovalTargets(),
@@ -242,10 +257,8 @@ def isolated_run_services(
         instance_state=lambda: instance,
         settings=SettingsUseCases(backend, IsolatedConfig()),
         context_messages=IsolatedContextMessages(state),
-        webhook_network=IsolatedNetwork(),
         public_base_url="",
         endpoint_limit=8,
         deliveries_per_minute=60,
-        channel_history=ChannelHistoryResolution.RETRIEVED,
         sandbox_profile=profile,
     )

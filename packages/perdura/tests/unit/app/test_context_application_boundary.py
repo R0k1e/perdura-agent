@@ -63,7 +63,7 @@ async def test_missing_identity_refuses_before_querying_contexts() -> None:
         provisioning=MagicMock(spec=ContextProvisioningService),
         folders=workspace_folder_policy(Path("/nonexistent-perdura-instance")),
     )
-    result = await service.directory(_call(None))
+    result = await service.read(_call(None), service.queries.directory)
     assert result.failure().kind is RemoteProblemKind.UNAUTHENTICATED
 
 
@@ -82,5 +82,5 @@ async def test_query_receives_authenticated_principal_and_retains_access_failure
     principal = PrincipalId("user:reader")
     owner = ContextId("research")
     call = _call(principal)
-    result = await service.detail(call, owner)
+    result = await service.read(call, service.queries.detail, owner)
     assert result.failure().kind is RemoteProblemKind.FORBIDDEN

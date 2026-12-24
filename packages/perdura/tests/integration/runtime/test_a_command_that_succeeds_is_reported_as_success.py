@@ -33,6 +33,7 @@ from helpers.tool_sandbox_lane_support import (
 )
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
 from perdura.abi.json import JsonObject
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.primitive.identities import ContextId
 from perdura.sdk import Client
 
@@ -50,12 +51,14 @@ _LINUX_GATEWAY_ONLY = pytest.mark.skipif(
 _REFUSED_URL = "http://refused.perdura.test/version"
 _PROTECTED = "/protected/instance/file"
 
-_REFUSALS_PROGRAM = execute_python_turn(
-    "Run commands that meet a refusal and read how each ended.",
-    f"""async def read(argv):
-    invocation = await session.spawn(argv)
+
+def _refusals_program():
+    return execute_python_turn(
+        "Run commands that meet a refusal and read how each ended.",
+        f"""async def read(argv):
+    invocation = session.spawn(argv)
     try:
-        result = await invocation.get()
+        result = await invocation
         return {{
             "read": "returned",
             "exit_code": result["exit_code"],
@@ -93,8 +96,8 @@ observation_report = {{
 }}
 await session.close()
 """
-    + written_report_return("observation_report"),
-)
+        + written_report_return("observation_report"),
+    )
 
 
 async def _refusals_observation(
@@ -103,9 +106,10 @@ async def _refusals_observation(
     store_root = module_temp_root / "refusals" / "instance"
     store_root.mkdir(parents=True, exist_ok=True)
     protected = str(store_root / "_instance" / "db" / "domain.db")
+    template = _refusals_program()
     program = replace(
-        _REFUSALS_PROGRAM,
-        code=_REFUSALS_PROGRAM.code.replace(_PROTECTED, protected),
+        template,
+        code=template.code.replace(_PROTECTED, protected),
     )
     with QueuedInferenceServer((program,)) as inference:
         await configure_local_provider(store_root, inference.port, monkeypatch)
@@ -137,6 +141,14 @@ async def _refusals_observation(
                     permissions=owned_context_permissions(),
                     inference=inference,
                 )
+                settlements = [
+                    run.state.code_runs.settlement(record.code_run_id)
+                    for record in run.state.code_runs.records
+                ]
+                assert settlements and all(
+                    item is not None and item.outcome is CodeRunOutcome.SUCCEEDED
+                    for item in settlements
+                ), [item.detail if item else None for item in settlements]
                 return await read_written_json_object(
                     store_root,
                     ContextId(run.context_id),

@@ -21,7 +21,7 @@ export function NativeInteractionNotificationConnections() {
   const { clientFor, runtime } = useAppServices();
   const { openContext } = useWorkspaceNavigation();
   const openConversation = useCallback(({ connectionId, contextId, channelId }: NotificationConversation) => {
-    openContext({ connectionId, contextId, runId: null }, "conversation", { kind: "channel", channelId, preferLatest: true });
+    openContext({ connectionId, contextId, inferenceId: null }, "conversation", { kind: "channel", channelId, preferLatest: true });
   }, [openContext]);
   const { pushFailureNotice } = useNoticeStore();
   useEffect(() => {
@@ -83,7 +83,7 @@ export function NativeInteractionNotifications({ api, connectionId, openConversa
   // needs the person, or a job left running while the page is hidden.
   const popupOn = settings.data?.fields.find((field) => field.key === "notifications.interaction_popup_enabled")?.effective_value === true;
   const needsYou = (attention.data?.pending_requests.length ?? 0) + (attention.data?.alerts.length ?? 0) > 0;
-  const running = (directory.data?.items ?? []).some((item) => item.latest_run != null && RUNNING_PHASES.has(item.latest_run.phase));
+  const running = (directory.data?.items ?? []).some((item) => item.latest_inference != null && RUNNING_PHASES.has(item.latest_inference.phase));
   useEffect(() => {
     if (popupOn && needsYou) requestNotificationFirstAsk();
   }, [popupOn, needsYou]);

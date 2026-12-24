@@ -1,4 +1,4 @@
-"""The one question of whether a failed Run is final or still owed a recovery."""
+"""Whether a Run failed for good."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def awaits_system_recovery(run: RunRecord) -> bool:
 def run_finally_failed(run: RunRecord) -> bool:
     """Whether this Run failed and nothing will replace it by itself.
 
-    The recovery continuation, the goal's recorded failure and every reader
+    The recovery continuation, the attention a failed Run needs and every reader
     that reports a failure as the work's end ask this one question.
     """
 

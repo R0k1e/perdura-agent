@@ -21,6 +21,7 @@ import httpx
 import pytest
 import requests
 from helpers.json_narrowing import as_dict, as_list
+from helpers.result_gist import result_gist
 from helpers.streaming_origin import StreamingOrigin
 from helpers.web_request_execution import web_request_execution
 from perdura.abi.execution.network import NetworkDestinationRequirement
@@ -59,10 +60,10 @@ from perdura.abi.tool.gist import HEAD_CHARS, PREVIEW_KEYS
 from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.app.plugin_host.secret_resolver import SecretResolver
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.execution.public_value_projection import project_runtime_leaf
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.web.driver import WebRequestHandle, WebRequestTool
 from perdura.plugins.builtin.web.http_request import (
     INLINE_BODY_BYTES,
@@ -108,7 +109,7 @@ class _NetworkLineage:
                     parent_context_id=None,
                     layer=AgentRole.PERSONAL,
                     title="Web network",
-                    goal="",
+                    instructions="",
                 ),
             ),
             network=network,
@@ -736,7 +737,7 @@ async def test_a_body_at_the_inline_limit_stays_in_the_value(tmp_path: Path) -> 
 
 def _row(snapshot: dict[str, object]) -> dict[str, object]:
     return as_dict(
-        WebRequestHandle.result_gist(WebRequestHandle.result_value(snapshot)),
+        result_gist(WebRequestHandle, WebRequestHandle.result_value(snapshot)),
         description="web.request row",
     )
 

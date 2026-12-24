@@ -36,7 +36,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 
 const fixtures = vi.hoisted(() => {
-  const inspectedContext: DashboardContextDirectoryItemViewOutput = { waits_only_for_reply: false, layer: "workspace", context_id: "context-under-inspection", title: "Context under inspection", goal: "Inspection", availability: "available", lifecycle: "open", parent_context_id: null, revision: 1, failed_run_count: 0, pending_request_count: 0 };
+  const inspectedContext: DashboardContextDirectoryItemViewOutput = { waits_only_for_reply: false, layer: "workspace", context_id: "context-under-inspection", title: "Context under inspection", instructions: "Inspection", availability: "available", lifecycle: "open", parent_context_id: null, revision: 1, failed_inference_count: 0, pending_request_count: 0 };
 
   return { contexts: [inspectedContext] };
 });
@@ -131,7 +131,7 @@ vi.mock("@/domains/observability/observabilityQueries", () => ({
   useRunObservabilityQuery: () => pendingRead,
   useObservabilityContextsQuery: () => settledContexts,
   useObservabilityContextRunsQuery: () => pendingRead,
-  useStepTranscriptQuery: () => pendingRead,
+  useCodeRunTranscriptQuery: () => pendingRead,
 }));
 
 vi.mock("@/infra/query/useInstanceProjectionChanges", () => ({

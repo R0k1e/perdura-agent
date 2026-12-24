@@ -18,8 +18,12 @@ packaging, force-included into the Runtime wheel and sdist. A validation receipt
 evidence for one exact tree and toolchain, not a release artifact authority.
 The tracked root `uv.lock` is the exact Python dependency-resolution authority.
 Playwright package metadata declares compatibility, while the lock selects the
-installed package version; the repository does not own a separate Chromium
-revision.
+package version; the repository does not own a separate Chromium revision.
+Playwright and the Feishu SDK are not part of the production closure: they are
+extras of `perdura` (`browser`, `feishu`) that development environments sync
+(`--all-extras`), and the Plugins that need them install them on demand (see
+[Plugin system](plugin-system.md#external-prerequisites)). The release verifier
+and the sealed desktop runtime therefore carry neither.
 
 ## Composition and implementation entrypoints
 
@@ -74,7 +78,8 @@ revision.
   where the user-namespace restriction is enforced, its repository-owned
   AppArmor profile. Only preparation elevates, and failure preserves the old launcher.
   After core validation and atomic launcher selection, `--with-browser` asks the
-  installed Playwright CLI to install Chromium and runs its bounded launch
+  `perdura plugin-deps install tool-browser` to install the Playwright
+  package into the Instance and Chromium, and runs its bounded launch
   probe. Browser failure exits 1 with usable core retained. Omitted optional
   capabilities do not fail installation and are reported independently from
   core success. The installer prints `sandbox=available` or
@@ -269,9 +274,9 @@ It also removes the Host sandbox
 and restart records beside the Instance (`<instance>.sandbox.json` and
 `<instance>.restart.json`, kept with `--keep-data` like the lock), the installer's cache directory `~/.cache/perdura-install`
 (the installer points the uv and npm caches of its own commands there, so a
-shared cache is neither filled nor removed), the user-level Plugin declaration
-cache `~/.local/share/perdura/plugin-declarations` that every Host of the user
-shares (with its `perdura` directory once empty) and the install record
+shared cache is neither filled nor removed), the Plugin declaration
+cache `~/.local/share/perdura/plugin-declarations` that releases up to 0.1.4
+wrote (with its `perdura` directory once empty) and the install record
 `~/.perdura.install`. The installer writes into that key=value record what it
 creates outside the checkout and the Instance, each fact before it creates
 what the fact names: the home directories it creates (the launcher directory,
@@ -479,7 +484,21 @@ unfinished snapshot exists. Otherwise the switch uses the existing transaction:
    whole-Instance inspection, every registered store upgrade and the
    validation of every Instance and Context store, it opens every ready
    Context owner, prints the opened and refused Contexts as one JSON object
-   and stops; it exits 1 when a Context cannot open. The switch is confirmed
+   and stops; it exits 1 when a Context cannot open. A Context that was already
+   unreadable before the switch does not fail the check: the report lists it as
+   `already_unreadable`, and the command prints a warning with its identity and
+   cause.
+   [`damage_before_switch`](../../packages/perdura/src/perdura/infra/persistence/instance/damage_before_switch.py)
+   reads this from the snapshot, which leaves out a store the version before
+   could not read and holds a copy of every other one: the bytes that refuse the
+   Context, a record that does not match its digest or a corrupt SQLite page,
+   are damaged there too. A Context store the installed version could not
+   upgrade keeps its older format; it passes when its copy holds such damage
+   anywhere, because the upgrade may read every record. Every other refusal
+   fails the check, also a record the installed version does not understand
+   and an upgrade step that fails on a store without damage. This relief starts
+   with the version that brought it: an earlier version that runs the switch
+   refuses to take the snapshot of an Instance with a damaged Context store. The switch is confirmed
    only when it exits 0. Every later version keeps this option, because the
    version that runs a switch confirms the version it installs through it.
 4. When a step fails or the person interrupts it, the snapshot is restored
@@ -519,13 +538,14 @@ Storage formats carry revisions owned by their code declarations. A release
 ships the format of its exported tree. The first release uses fresh Instances
 for operators who ran pre-release builds. After publication, an incompatible
 change requires an explicit decision with a migration. Storage admission and
-registered adjacent upgrades belong to
+registered upgrades belong to
 [Event log and storage](event-log-and-storage.md#release-format-and-migrations).
 Unsupported revisions are refused unchanged.
 
-For source-install browser-runtime repair, run
-`./scripts/install.sh --with-browser` to synchronize dependencies from `uv.lock`,
-install Chromium and launch the runtime probe in `.venv-production`.
+For browser-runtime repair, run `perdura plugin-deps install tool-browser`, or for
+a source install `./scripts/install.sh --with-browser`: either installs the
+Playwright package into the Instance, installs Chromium and (for the script)
+launches the runtime probe.
 A probe failure reports the resolved
 Playwright package and launch context and leaves runtime readiness unsatisfied.
 

@@ -46,6 +46,7 @@ from perdura.abi.execution.expected_failure import (
     build_syscall_error,
     expected_syscall_error,
 )
+from perdura.abi.execution.file_read_capture import CapturedSourceReads
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.permission_failure import permission_failure
 from perdura.abi.execution.run_owned_operations import (
@@ -58,6 +59,7 @@ from perdura.abi.execution.scope_write import ScopeWriteRefused
 from perdura.abi.execution.syscall import (
     AUTHORIZATION_WAIT_DEFERRED,
     CodeOperationOrigin,
+    CodeRunOperationOrigin,
     OperationAuthorizationState,
     OperationOrigin,
     OperationOutcomeUnknown,
@@ -81,6 +83,11 @@ from perdura.abi.execution.syscall import (
     redact_syscall_error,
 )
 from perdura.abi.execution.syscall_budget import HOOK_TIMEOUT_SECONDS
+from perdura.abi.execution.syscall_wait import (
+    SYSCALL_WAIT_ABANDONED,
+    WAIT_ONLY_SYSCALLS,
+    bound_wait_abandonment,
+)
 from perdura.abi.execution.tool_outcome import (
     TOOL_OUTCOME_ARGUMENT,
     TOOL_OUTCOME_REPORT,
@@ -97,7 +104,6 @@ from perdura.abi.plugin.events import (
     WEBHOOK_ENDPOINT_NOT_REGISTERED,
     FileWatchDirectoryMissing,
     WebhookEndpointNotRegistered,
-    registered_subscription_id,
 )
 from perdura.abi.plugin.hooks import (
     HookInput,
@@ -152,6 +158,7 @@ from perdura.infra.runtime.execution.python_value_syscall import (
 from perdura.infra.runtime.sandbox.held_filesystem_view import (
     UnpublishedHostStorageError,
 )
+from perdura.infra.runtime.source_reconciliation import SourceRefused
 from perdura.kernel.actor.ref import ActorCaller, actor_caller
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
@@ -160,24 +167,27 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.queries import interaction_response_for, message_by_id
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.open_lineage import ContextLifecycleRefused
+from perdura.kernel.context.operation_source import calling_code
 from perdura.kernel.context.permissions import (
-    GoalApprovalGrants,
-    bind_allow_once_goal,
+    HostApprovalGrants,
+    bind_approval_grants,
     note_allow_once,
-    note_task_grants,
+    note_workspace_grants,
     record_answer_grants,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.state import WorkTransitionError, WorkWaitRefusal
-from perdura.kernel.execution.admitted_history import HistoryOutsideWindow
+from perdura.kernel.context.work.state import WorkTransitionError
+from perdura.kernel.execution.captured_file_operations import source_reads_request
 from perdura.kernel.execution.captured_write_messages import captured_write_arguments
-from perdura.kernel.execution.namespace_state import StepRuntimeMailboxHandleBinding
 from perdura.kernel.execution.python_value import PythonValueRepository
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
 from perdura.kernel.instance.context_provisioning import ContextDeletedError
+from perdura.kernel.legacy import steps as legacy_steps
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.syscall.commands import (
+    RECORD_SOURCE_READS,
     RECORD_SYSCALL_CANCELLED,
     RECORD_SYSCALL_EXECUTION_STARTED,
     RECORD_SYSCALL_FAILURE,
@@ -185,6 +195,7 @@ from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_REQUEST,
     RECORD_SYSCALL_SUCCESS,
     RECORD_SYSCALL_TIMED_OUT,
+    RecordSourceReads,
     RecordSyscallCancelled,
     RecordSyscallExecutionStarted,
     RecordSyscallFailure,
@@ -247,13 +258,6 @@ def failing_tool(
     return FailingTool(name=found.doc_name, signature=found.signature)
 
 
-@runtime_checkable
-class MailboxHandleBindingReceiver(Protocol):
-    def bind_mailbox_handles(
-        self, step_id: StepId, bindings: tuple[StepRuntimeMailboxHandleBinding, ...]
-    ) -> None: ...
-
-
 class SandboxSyscallExecutor(Protocol):
     async def execute(
         self,
@@ -266,24 +270,12 @@ class SandboxSyscallExecutor(Protocol):
         step_index: int | None = None,
     ) -> RecordedSyscallOutcome: ...
 
-    async def build_context(
-        self,
-        *,
-        operation_id: OperationId,
-        origin: OperationOrigin,
-        step_id: StepId,
-        deadline: LocalDeadline,
-    ) -> StepKernelCtx: ...
 
-    async def dispatch_unrecorded(
-        self,
-        request: SyscallRequest,
-        *,
-        operation_id: OperationId,
-        origin: OperationOrigin,
-        step_id: StepId,
-        deadline: LocalDeadline,
-    ) -> SyscallResult: ...
+@runtime_checkable
+class EffectBarrierExecutor(Protocol):
+    """An executor that marks provider entry itself for the calls it names."""
+
+    def crosses_effect_barrier(self, name: str) -> bool: ...
 
 
 @runtime_checkable
@@ -304,7 +296,7 @@ class CommittedMessageReporter(Protocol):
 class PostedChannelSendAcceptor(Protocol):
     """A Task-owned port that can reconstitute a SEND already in the Job log."""
 
-    def accepted_channel_send_result(
+    async def accepted_channel_send_result(
         self, arguments: JsonObject
     ) -> JsonObject | None: ...
 
@@ -323,111 +315,39 @@ class StepKernelContextFactory(Protocol):
 
 
 @dataclass(frozen=True)
-class _EffectDispatch:
-    """One live effect, its canonical outcome, and the driver's own answer."""
-
-    outcome: RecordedSyscallOutcome
-    error: Exception | None = None
-    value: SyscallResult | None = None
-
-
-@dataclass(frozen=True)
 class BoundVfsSyscallExecutor:
-    """Bind direct VFS dispatch to one committed live Step context."""
+    """Bind direct VFS dispatch to the context of one live operation.
+
+    A refused argument names the callable as man() documents it: from the
+    recorded dispatcher bound to this executor, or else from
+    ``callable_documentation``, which a caller with no recorded dispatcher of
+    its own gives.
+    """
 
     dispatcher: IVFSDispatcher
     context_factory: StepKernelContextFactory
+    callable_documentation: Callable[[str], CallableDocumentationLike | None] = (
+        no_callable_documentation
+    )
 
-    def bind_host_effect_recorder(
+    def crosses_effect_barrier(self, name: str) -> bool:
+        """VFS checks permissions first, then marks entry, for every call."""
+
+        del name
+        return True
+
+    def bind_recorded_dispatcher(
         self, recorder: RecordedSandboxSyscallDispatcher
     ) -> None:
-        """Attach the one canonical recorder for host-triggered effects.
+        """Use the recorded dispatcher's callable documentation for failures."""
 
-        Eager connect and list run before any sandbox syscall. Admission reads
-        the operation this recorder commits; a second recorder would make that
-        operation's owner ambiguous.
-        """
-
-        bound = getattr(self, "_host_effect_recorder", None)
+        bound = getattr(self, "_recorded_dispatcher", None)
         if bound is not None and bound is not recorder:
             raise RuntimeError(
                 "recorded_syscall_dispatcher.py:BoundVfsSyscallExecutor."
-                "bind_host_effect_recorder: a host effect recorder is already bound"
+                "bind_recorded_dispatcher: a recorded dispatcher is already bound"
             )
-        object.__setattr__(self, "_host_effect_recorder", recorder)
-
-    def bind_mailbox_handles(
-        self, step_id: StepId, bindings: tuple[StepRuntimeMailboxHandleBinding, ...]
-    ) -> None:
-        if not isinstance(self.context_factory, MailboxHandleBindingReceiver):
-            raise TypeError("Live Context factory cannot retain Host mailbox bindings")
-        self.context_factory.bind_mailbox_handles(step_id, bindings)
-
-    async def build_context(
-        self,
-        *,
-        operation_id: OperationId,
-        origin: OperationOrigin,
-        step_id: StepId,
-        deadline: LocalDeadline,
-    ) -> StepKernelCtx:
-        """Build one live StepKernelCtx without dispatching any kernel op.
-
-        Lets a host-triggered caller read task-scoped config (e.g.
-        ``ctx.resolve_runtime_config``) through the exact same context a real
-        kernel op would receive, before deciding whether to dispatch one.
-        """
-        return self.context_factory(
-            # No kernel op is dispatched with this request; it only satisfies
-            # the context factory's own required shape.
-            request=SyscallRequest(
-                name="host.context.build",
-                result_authority=MessageAuthority.RUNTIME,
-                arguments={},
-            ),
-            operation_id=operation_id,
-            operation_origin=origin,
-            step_id=step_id,
-            deadline=deadline,
-        )
-
-    async def dispatch_unrecorded(
-        self,
-        request: SyscallRequest,
-        *,
-        operation_id: OperationId,
-        origin: OperationOrigin,
-        step_id: StepId,
-        deadline: LocalDeadline,
-    ) -> SyscallResult:
-        """Run one host-triggered kernel op and preserve the driver's exception.
-
-        A bound ``RecordedSandboxSyscallDispatcher`` commits the canonical
-        request and execution-started facts first. Admission then sees that
-        owned executing operation. The original exception still propagates, so
-        a config-shape failure stays distinct from a live transport failure.
-        With no recorder bound, the call dispatches without a log. That is the
-        direct kernel fixture, which has no Context operation log.
-        """
-
-        recorder = getattr(self, "_host_effect_recorder", None)
-        if isinstance(recorder, RecordedSandboxSyscallDispatcher):
-            return await recorder.record_host_effect(
-                self,
-                request,
-                operation_id=operation_id,
-                origin=origin,
-                step_id=step_id,
-                deadline=deadline,
-            )
-        context = self.context_factory(
-            request=request,
-            operation_id=operation_id,
-            operation_origin=origin,
-            step_id=step_id,
-            deadline=deadline,
-        )
-        return await self.dispatcher.dispatch(request, context)
+        object.__setattr__(self, "_recorded_dispatcher", recorder)
 
     async def execute(
         self,
@@ -447,15 +367,13 @@ class BoundVfsSyscallExecutor:
             deadline=deadline,
             step_index=step_index,
         )
-        return (
-            await self._call_effect(request, context, operation_id=operation_id)
-        ).outcome
+        return await self._call_effect(request, context, operation_id=operation_id)
 
     def _failing_tool(self, request: SyscallRequest) -> FailingTool:
-        recorder = getattr(self, "_host_effect_recorder", None)
+        recorder = getattr(self, "_recorded_dispatcher", None)
         if isinstance(recorder, RecordedSandboxSyscallDispatcher):
             return recorder.failing_tool(request.tool_name)
-        return FailingTool(name=request.tool_name, signature=None)
+        return failing_tool(request.tool_name, self.callable_documentation)
 
     async def _call_effect(
         self,
@@ -463,7 +381,7 @@ class BoundVfsSyscallExecutor:
         context: StepKernelCtx,
         *,
         operation_id: OperationId,
-    ) -> _EffectDispatch:
+    ) -> RecordedSyscallOutcome:
         replacements: tuple[tuple[str, str], ...] = ()
         operations = require_run_owned_operations(context)
         if not isinstance(operations, CommittedMessageReporter):
@@ -479,22 +397,16 @@ class BoundVfsSyscallExecutor:
                 replacements = operations.secret_replacements(request.arguments)
             result = await self.dispatcher.dispatch(request, context)
         except PermissionCancelledError as cancelled:
-            return _EffectDispatch(
-                outcome=RecordedSyscallCancelled(
-                    error=cancelled_authorization_error(
-                        cancelled,
-                        operation_id=operation_id,
-                        call=_request_call_label(request, replacements),
-                    )
-                ),
-                error=cancelled,
+            return RecordedSyscallCancelled(
+                error=cancelled_authorization_error(
+                    cancelled,
+                    operation_id=operation_id,
+                    call=_request_call_label(request, replacements),
+                )
             )
         except OperationOutcomeUnknown as unknown:
-            return _EffectDispatch(
-                outcome=RecordedSyscallOutcomeUnknown(
-                    error=redact_syscall_error(unknown.error, replacements)
-                ),
-                error=unknown,
+            return RecordedSyscallOutcomeUnknown(
+                error=redact_syscall_error(unknown.error, replacements)
             )
         except KernelOperationTimeoutError as expiry:
             # The guard's two answers are not failures. A refused call was
@@ -510,23 +422,17 @@ class BoundVfsSyscallExecutor:
                 replacements,
             )
             if expiry.refused:
-                return _EffectDispatch(
-                    outcome=RecordedSyscallTimedOut(error=error), error=expiry
-                )
-            posted_send = _accepted_posted_send(operations, request)
+                return RecordedSyscallTimedOut(error=error)
+            posted_send = await _accepted_posted_send(operations, request)
             if posted_send is not None:
-                return _EffectDispatch(
-                    outcome=RecordedSyscallSuccess(
-                        result=SyscallResult(
-                            value=redact_exact_json(posted_send, replacements),
-                            committed_message_ids=operations.committed_message_ids
-                            or _posted_ids_from_send_result(posted_send),
-                        )
+                return RecordedSyscallSuccess(
+                    result=SyscallResult(
+                        value=redact_exact_json(posted_send, replacements),
+                        committed_message_ids=operations.committed_message_ids
+                        or _posted_ids_from_send_result(posted_send),
                     )
                 )
-            return _EffectDispatch(
-                outcome=RecordedSyscallOutcomeUnknown(error=error), error=expiry
-            )
+            return RecordedSyscallOutcomeUnknown(error=error)
         except Exception as error:
             normalized_error = normalize_vfs_error(
                 error,
@@ -534,27 +440,21 @@ class BoundVfsSyscallExecutor:
                 operation_id=operation_id,
                 tool=self._failing_tool(request),
             )
-            return _EffectDispatch(
-                outcome=RecordedSyscallFailure(
-                    error=redact_syscall_error(normalized_error, replacements)
-                ),
-                error=error,
+            return RecordedSyscallFailure(
+                error=redact_syscall_error(normalized_error, replacements)
             )
-        return _EffectDispatch(
-            outcome=RecordedSyscallSuccess(
-                result=SyscallResult(
-                    value=redact_exact_json(result.value, replacements),
-                    # Read from the executor rather than from `value`: the executor
-                    # is the side that posted them, and one executor serves exactly
-                    # this operation.
-                    committed_message_ids=operations.committed_message_ids,
-                )
-            ),
-            value=result,
+        return RecordedSyscallSuccess(
+            result=SyscallResult(
+                value=redact_exact_json(result.value, replacements),
+                # Read from the executor rather than from `value`: the executor
+                # is the side that posted them, and one executor serves exactly
+                # this operation.
+                committed_message_ids=operations.committed_message_ids,
+            )
         )
 
 
-def _accepted_posted_send(
+async def _accepted_posted_send(
     operations: CommittedMessageReporter,
     request: SyscallRequest,
 ) -> JsonObject | None:
@@ -565,7 +465,7 @@ def _accepted_posted_send(
     arguments = request.arguments
     if not isinstance(arguments, dict):
         return None
-    return operations.accepted_channel_send_result(arguments)
+    return await operations.accepted_channel_send_result(arguments)
 
 
 def _posted_ids_from_send_result(result: JsonObject) -> tuple[MessageId, ...]:
@@ -588,7 +488,7 @@ def syscall_guard_error(
         category=SyscallErrorCategory.TIMEOUT,
         code=SyscallErrorCode(
             "syscall_refused_before_start"
-            if expiry.refused
+            if expiry.budget.refused
             else "syscall_ceiling_expired"
         ),
         summary=expiry.summary,
@@ -652,20 +552,8 @@ def _normalized_provider_error(
     operation_id: OperationId,
     tool: FailingTool | None,
 ) -> SyscallError:
-    if isinstance(error, HistoryOutsideWindow):
-        return build_syscall_error(
-            error,
-            category=SyscallErrorCategory.POLICY,
-            code=SyscallErrorCode("history_outside_window"),
-            summary=str(error),
-            agent_sentence=error.agent_sentence,
-            details={
-                "reading_step": error.reading_step,
-                "window_floor": error.floor,
-                "target_context_id": str(error.target_context_id),
-                "requested_step": error.requested_step,
-            },
-        )
+    if isinstance(error, SourceRefused):
+        return error.error
     if isinstance(error, UnpublishedHostStorageError):
         # This refusal is structural, not a request for another File grant.
         # The Python adapter supplies the caller's path; never publish an
@@ -675,7 +563,11 @@ def _normalized_provider_error(
             category=SyscallErrorCategory.POLICY,
             code=SyscallErrorCode("file_source_unpublished"),
             summary="Host storage is not published to Agent file I/O",
-            agent_sentence="This path is Host storage, which Agent file I/O cannot reach.",
+            agent_sentence=(
+                "This path is Host storage, which Agent file I/O cannot reach. No "
+                "other path or grant reaches it, so do not request access or "
+                "retry. Read your own earlier records with me.history."
+            ),
             details={
                 "adapter": adapter,
                 "operation_id": str(operation_id),
@@ -781,25 +673,6 @@ def _normalized_provider_error(
                 subject="This call",
             ),
             details=details,
-        )
-    if isinstance(error, WorkWaitRefusal):
-        # Not an FSM phase/trigger violation: the transition this refusal
-        # names is legal from the WorkItem's phase, and its own precondition
-        # is what did not hold. Checked before the generic WorkTransitionError
-        # branch, which requires a trigger this subclass never carries, and
-        # given its own code for the reason recorded beside
-        # WorkCompletionCheckFailedError: without one it collapses into
-        # kernel_operation_refused and reaches no guide.
-        return build_syscall_error(
-            error,
-            category=SyscallErrorCategory.VALIDATION,
-            code=SyscallErrorCode("work_wait_refused"),
-            summary=str(error),
-            agent_sentence=str(error),
-            details={
-                "adapter": adapter,
-                "phase": error.phase.value if error.phase is not None else None,
-            },
         )
     if isinstance(error, WorkTransitionError) and error.phase is not None:
         if error.trigger is None:
@@ -954,6 +827,8 @@ class OperationOriginResolver(Protocol):
 
 
 def step_operation_origin(request: SandboxSyscallRequest) -> OperationOrigin:
+    if request.code_run_origin is not None:
+        raise ValueError("CodeRun syscalls must use their own effect authority")
     return StepOperationOrigin(step_id=request.step_id)
 
 
@@ -966,15 +841,14 @@ class EffectBarrierRefused(Exception):
 
 @dataclass(frozen=True, eq=False)
 class _EffectStartClaim:
-    """One task's single pass into a provider, or the receipt that pass returned.
+    """One task's single pass into a provider.
 
     The owner is the task that claimed the transition. A child task does not
-    inherit this object, and a receipt is not permission to enter again.
+    inherit this object.
     """
 
     owner: anyio.TaskInfo
     goal_epoch: int
-    receipt: RecordedSyscallSuccess | None = None
 
 
 def _authorization_policy_error(
@@ -1037,20 +911,6 @@ def cancelled_authorization_error(
     )
 
 
-def _host_wall_deadline(
-    clock: Callable[[], OccurredAt], deadline: LocalDeadline
-) -> OccurredAt:
-    """Project one monotonic host deadline onto the operation log's wall clock."""
-
-    remaining = deadline.remaining_seconds(anyio.current_time())
-    if not math.isfinite(remaining):
-        raise ValueError(
-            "recorded_syscall_dispatcher.py:_host_wall_deadline: a host-triggered "
-            "syscall requires a finite deadline"
-        )
-    return OccurredAt(float(clock()) + remaining)
-
-
 @dataclass(frozen=True)
 class _SelectedHooks:
     """The hooks one agent tool call selected, and the facts they receive."""
@@ -1058,9 +918,10 @@ class _SelectedHooks:
     pre_use: tuple[SelectedHook, ...]
     post_use: tuple[SelectedHook, ...]
     context_id: ContextId
-    run_id: RunId
-    step_id: StepId
-    step_seq: int
+    run_id: RunId | None
+    step_id: StepId | None
+    step_seq: int | None
+    code_run_id: str | None
     tool_name: str
     args: JsonObject
 
@@ -1074,12 +935,10 @@ def no_secret_parameters(_syscall_name: str) -> tuple[str, ...]:
     return ()
 
 
-def _registered_subscription(name: str, operation_id: str) -> str | None:
-    """The subscription a call registers, which holds the Allow once it takes."""
+def _registers_subscription(name: str) -> bool:
+    """Whether a call registers a subscription, which records what it takes."""
 
-    if name != EventOperation.REGISTER.value:
-        return None
-    return str(registered_subscription_id(operation_id))
+    return name == EventOperation.REGISTER.value
 
 
 class RecordedSandboxSyscallDispatcher:
@@ -1088,9 +947,9 @@ class RecordedSandboxSyscallDispatcher:
     def __init__(
         self,
         *,
-        goal_grants: GoalApprovalGrants,
+        approval_grants: HostApprovalGrants,
         context_id: ContextId,
-        run_id: RunId,
+        run_id: RunId | None,
         access: ContextActorAccess,
         executor: SandboxSyscallExecutor,
         argument_normalizer: SandboxSyscallArgumentNormalizer,
@@ -1108,7 +967,7 @@ class RecordedSandboxSyscallDispatcher:
     ) -> None:
         if not math.isfinite(hook_timeout_seconds) or hook_timeout_seconds <= 0:
             raise ValueError("Hook timeout must be finite and positive")
-        self._goal_grants = goal_grants
+        self._approval_grants = approval_grants
         self._context_id = context_id
         self._run_id = run_id
         self._access = access
@@ -1126,157 +985,46 @@ class RecordedSandboxSyscallDispatcher:
         self._operation_locks: dict[str, anyio.Lock] = {}
         self._effect_claims: dict[tuple[str, str, str], _EffectStartClaim] = {}
         if isinstance(executor, BoundVfsSyscallExecutor):
-            executor.bind_host_effect_recorder(self)
+            executor.bind_recorded_dispatcher(self)
 
     def failing_tool(self, tool_name: str | None) -> FailingTool:
         """The visible callable `tool_name` names, as man() documents it."""
         return failing_tool(tool_name, self._callable_documentation)
-
-    async def record_host_effect(
-        self,
-        executor: BoundVfsSyscallExecutor,
-        request: SyscallRequest,
-        *,
-        operation_id: OperationId,
-        origin: OperationOrigin,
-        step_id: StepId,
-        deadline: LocalDeadline,
-    ) -> SyscallResult:
-        """Commit one host-triggered effect, then return the driver's answer.
-
-        The request and execution-started facts are the same commands a sandbox
-        syscall commits. The driver then runs against that owned executing
-        operation. Caller, owner, source and role checks stay in admission.
-        A refusal or transport error is recorded and the original exception is
-        raised again, so eager activation can still fail the Step for a
-        config-shape error and omit only a live transport failure.
-        """
-
-        if not isinstance(origin, StepOperationOrigin) or origin.step_id != step_id:
-            raise ValueError(
-                "recorded_syscall_dispatcher.py:RecordedSandboxSyscallDispatcher."
-                "record_host_effect: host-triggered syscall requires its live "
-                f"Step origin; operation_id={operation_id!r} step_id={step_id!r} "
-                f"origin={origin!r}"
-            )
-        state = self._access.resident_state(self._context_id)
-        with bind_allow_once_goal(
-            self._goal_grants,
-            str(self._context_id),
-            state.record.permission_goal_epoch,
-            step=str(step_id),
-        ):
-            return await self._record_host_effect(
-                executor,
-                request,
-                operation_id=operation_id,
-                origin=origin,
-                step_id=step_id,
-                deadline=deadline,
-            )
-
-    async def _record_host_effect(
-        self,
-        executor: BoundVfsSyscallExecutor,
-        request: SyscallRequest,
-        *,
-        operation_id: OperationId,
-        origin: OperationOrigin,
-        step_id: StepId,
-        deadline: LocalDeadline,
-    ) -> SyscallResult:
-        sandbox_request = SandboxSyscallRequest(
-            operation_id=operation_id,
-            step_id=step_id,
-            deadline_at=_host_wall_deadline(self._clock, deadline),
-            name=request.name,
-            tool_name=request.tool_name,
-            invocation_key=request.invocation_key,
-            tool_effect=request.tool_effect,
-            arguments=request.arguments,
-        )
-        await self._record_request(
-            sandbox_request,
-            self._request_to_record(request),
-            origin=origin,
-        )
-        context = executor.context_factory(
-            request=request,
-            operation_id=operation_id,
-            operation_origin=origin,
-            step_id=step_id,
-            deadline=deadline,
-        )
-        remaining = deadline.remaining_seconds(anyio.current_time())
-        try:
-            with (
-                bind_effect_deadline(remaining),
-                bind_effect_barrier(lambda: self._mark_effect_started(sandbox_request)),
-            ):
-                called = await executor._call_effect(
-                    request, context, operation_id=operation_id
-                )
-        except EffectBarrierRefused:
-            operation = self._access.resident_state(self._context_id).operations.get(
-                operation_id
-            )
-            if operation is not None and operation.phase is OperationPhase.SETTLED:
-                recorded = self._recorded_outcome(sandbox_request)
-                if isinstance(recorded, RecordedSyscallSuccess):
-                    return recorded.result
-            raise
-        except Exception as error:
-            await self._record_executed_outcome(
-                sandbox_request,
-                RecordedSyscallFailure(
-                    error=normalize_vfs_error(
-                        error,
-                        type(executor.dispatcher).__name__,
-                        operation_id=operation_id,
-                        tool=self.failing_tool(request.tool_name),
-                    )
-                ),
-            )
-            raise
-        await self._record_executed_outcome(sandbox_request, called.outcome)
-        if called.error is not None:
-            raise called.error
-        if called.value is not None:
-            return called.value
-        if isinstance(called.outcome, RecordedSyscallSuccess):
-            return called.outcome.result
-        raise RuntimeError(
-            "recorded_syscall_dispatcher.py:RecordedSandboxSyscallDispatcher."
-            "record_host_effect: host effect settled without a result or error; "
-            f"operation_id={operation_id!r} name={request.name!r}"
-        )
 
     async def __call__(self, request: SandboxSyscallRequest) -> SandboxSyscallReply:
         # The admitted request already carries its caller Step. Diagnostic
         # identity stays on that field so dispatch does not require a retained Run.
         state = self._access.resident_state(self._context_id)
         with (
-            bind_allow_once_goal(
-                self._goal_grants,
+            bind_approval_grants(
+                self._approval_grants,
                 str(self._context_id),
                 state.record.permission_goal_epoch,
-                step=str(request.step_id),
-                subscription=_registered_subscription(
-                    str(request.name), str(request.operation_id)
-                ),
+                workspace=state.workspace_grants,
+                step=str(request.step_id) if self._run_id is not None else None,
+                registers_subscription=_registers_subscription(str(request.name)),
             ),
             actor_caller(
                 ActorCaller(
                     context_id=self._context_id,
-                    step_id=request.step_id,
+                    step_id=request.step_id if self._run_id is not None else None,
                     operation_id=OperationId(request.operation_id),
                 )
             ),
         ):
             return await self._answer(request)
 
+    def _operation_origin(self, request: SandboxSyscallRequest) -> OperationOrigin:
+        if self._run_id is not None:
+            if request.code_run_origin is not None:
+                raise ValueError("Run dispatch cannot use a CodeRun claim")
+            return self._origin_resolver(request)
+        if request.code_run_origin is None:
+            raise ValueError("CodeRun dispatch requires a Host-owned claim")
+        return request.code_run_origin
+
     async def _answer(self, request: SandboxSyscallRequest) -> SandboxSyscallReply:
-        remaining = max(0.0, float(request.deadline_at) - float(self._clock()))
+        remaining = self._remaining(request.deadline_at)
         # The lock is outside the deadline scope. An already-expired deadline
         # cancels that scope before its body, and the lock's cancellation
         # checkpoint would then discard the request before provider entry.
@@ -1293,12 +1041,16 @@ class RecordedSandboxSyscallDispatcher:
             # The deadline bounds producing an outcome. Reusing one still
             # checks the full recorded request identity in the dispatcher.
             return await self._dispatch(request)
+        if math.isinf(remaining):
+            # A CodeRun call that states no timeout runs until it ends or its
+            # code stops awaiting it.
+            return await self._dispatch(request)
         try:
             with bind_effect_deadline(remaining), anyio.fail_after(remaining) as scope:
                 with (
                     bind_effect_deadline_scope(scope),
                     bind_step_stop_remaining(
-                        lambda: float(request.deadline_at) - float(self._clock())
+                        lambda: self._remaining(request.deadline_at)
                     ),
                 ):
                     return await self._dispatch(request)
@@ -1330,7 +1082,7 @@ class RecordedSandboxSyscallDispatcher:
                             ),
                             details={
                                 "operation_id": str(request.operation_id),
-                                "deadline_at": float(request.deadline_at),
+                                "deadline_at": request.deadline_at,
                             },
                         )
                     ),
@@ -1357,7 +1109,7 @@ class RecordedSandboxSyscallDispatcher:
                         details={
                             "operation_id": str(request.operation_id),
                             "phase": operation.phase.value,
-                            "deadline_at": float(request.deadline_at),
+                            "deadline_at": request.deadline_at,
                         },
                     )
                 ),
@@ -1387,7 +1139,7 @@ class RecordedSandboxSyscallDispatcher:
         self,
         *,
         step_id: StepId,
-        deadline_at: OccurredAt,
+        deadline_at: OccurredAt | None,
         writes: tuple[CapturedFileWrite, ...],
     ) -> None:
         """Land already-resolved writes carried early on this message.
@@ -1405,7 +1157,7 @@ class RecordedSandboxSyscallDispatcher:
         self,
         *,
         step_id: StepId,
-        deadline_at: OccurredAt,
+        deadline_at: OccurredAt | None,
         capture: CapturedFileWrite,
     ) -> None:
         request = SandboxSyscallRequest(
@@ -1424,7 +1176,11 @@ class RecordedSandboxSyscallDispatcher:
             invocation_key=None,
             arguments=request.arguments,
         )
-        origin = StepOperationOrigin(step_id=step_id)
+        origin: OperationOrigin = (
+            CodeRunOperationOrigin(claim_message_id=MessageId(str(step_id)))
+            if self._run_id is None
+            else StepOperationOrigin(step_id=step_id)
+        )
         await self._record_request(
             request,
             self._request_to_record(canonical_request),
@@ -1432,6 +1188,43 @@ class RecordedSandboxSyscallDispatcher:
         )
         await self._record_execution_started(request)
         await self._record_success(request, SyscallResult(value={}))
+
+    async def record_source_reads(
+        self, *, step_id: StepId, captured: CapturedSourceReads
+    ) -> None:
+        """Record the files a CodeRun read before a call that rests on them.
+
+        One commit: the reads already happened, so nothing can end between the
+        request and its result.
+        """
+
+        command_id = derive_syscall_command_id(captured.operation_id, "source-reads")
+        await self._access.submit(
+            self._context_id,
+            Command(
+                command_id=command_id,
+                name=RECORD_SOURCE_READS,
+                data=RecordSourceReads(
+                    request=RecordSyscallRequest(
+                        operation_id=captured.operation_id,
+                        context_id=self._context_id,
+                        run_id=self._run_id,
+                        origin=CodeRunOperationOrigin(
+                            claim_message_id=MessageId(str(step_id))
+                        ),
+                        request=source_reads_request(captured),
+                        message_id=derive_message_id(command_id, 0),
+                        occurred_at=self._clock(),
+                        deadline_at=None,
+                        host_handle_source_operation_id=None,
+                    ),
+                    sources=captured.reads,
+                    started_message_id=derive_message_id(command_id, 1),
+                    settled_message_id=derive_message_id(command_id, 2),
+                ),
+            ),
+            deadline=self._local_deadline(None),
+        )
 
     def _operation_lock(self, operation_id: OperationId) -> anyio.Lock:
         key = str(operation_id)
@@ -1441,44 +1234,27 @@ class RecordedSandboxSyscallDispatcher:
             self._operation_locks[key] = lock
         return lock
 
-    async def continue_pre_effect_authorizations(
-        self, *, current_step_id: StepId | None = None
+    async def continue_pre_effect_authorization(
+        self, operation_id: OperationId
     ) -> None:
-        """Finish granted pre-effect calls of this Run once, without replaying Python.
+        """Finish one granted pre-effect call, of a Step or of code that ended.
 
-        Calls that belong to the Step about to run stay with that Step. A dead
-        source, a newer canonical request, or a recorded denial settles the
-        operation. An unanswered card stays until a later Step sees its answer.
+        The continued call is its own call: an Allow once it takes is not read
+        by the next one, except by the subscription it registers.
         """
 
         state = self._access.resident_state(self._context_id)
-        operation_ids: list[OperationId] = []
-        for operation in state.operations.of_run(self._run_id):
-            if (
-                operation.phase is not OperationPhase.REQUEST_COMMITTED
-                or operation.authorization is None
+        async with self._operation_lock(operation_id):
+            with bind_approval_grants(
+                self._approval_grants,
+                str(self._context_id),
+                state.record.permission_goal_epoch,
+                workspace=state.workspace_grants,
+                registers_subscription=_registers_subscription(
+                    str(state.operations.require(operation_id).request.name)
+                ),
             ):
-                continue
-            if (
-                current_step_id is not None
-                and self._origin_step(state, operation) == current_step_id
-            ):
-                continue
-            operation_ids.append(operation.operation_id)
-        for operation_id in operation_ids:
-            # Each continued call is its own call: an Allow once it takes is
-            # not read by the next one, except by the subscription it registers.
-            async with self._operation_lock(operation_id):
-                with bind_allow_once_goal(
-                    self._goal_grants,
-                    str(self._context_id),
-                    state.record.permission_goal_epoch,
-                    subscription=_registered_subscription(
-                        str(state.operations.require(operation_id).request.name),
-                        str(operation_id),
-                    ),
-                ):
-                    await self._continue_pre_effect_locked(operation_id)
+                await self._continue_pre_effect_locked(operation_id)
 
     async def _continue_pre_effect_locked(self, operation_id: OperationId) -> None:
         state = self._access.resident_state(self._context_id)
@@ -1582,7 +1358,12 @@ class RecordedSandboxSyscallDispatcher:
             if operation.phase is not OperationPhase.REQUEST_COMMITTED:
                 return
         self._restore_granted_sandbox_entries(state, operation)
-        step_id = self._origin_step(state, operation)
+        origin = operation.origin
+        step_id = (
+            StepId(str(origin.claim_message_id))
+            if isinstance(origin, CodeRunOperationOrigin)
+            else self._origin_step(state, operation)
+        )
         if step_id is None:
             await self._settle_pre_effect(
                 operation,
@@ -1612,6 +1393,10 @@ class RecordedSandboxSyscallDispatcher:
             invocation_key=operation.request.invocation_key,
             tool_effect=operation.request.tool_effect,
             arguments=arguments,
+            based_on=operation.request.based_on,
+            code_run_origin=(
+                origin if isinstance(origin, CodeRunOperationOrigin) else None
+            ),
         )
         canonical = operation.request.model_copy(update={"arguments": arguments})
         with bind_effect_deadline(clock_budget):
@@ -1640,7 +1425,7 @@ class RecordedSandboxSyscallDispatcher:
         if step_id is None:
             return True
         try:
-            step = state.step(step_id)
+            step = legacy_steps.step_by_id(state, step_id)
         except (LookupError, ValueError):
             return True
         return step.terminal is not None
@@ -1684,8 +1469,9 @@ class RecordedSandboxSyscallDispatcher:
         Domain grants are already durable rules. An Allow once answer admits
         the resumed call and spends its card; a task answer holds for the
         goal. A resumed call reads them from the card instead of asking
-        again. ``later`` keeps an Allow once for the next call when this one
-        cannot continue. The entries cannot authorize an account.
+        again. ``later`` keeps an Allow once for the Step's next call when
+        this one cannot continue; one a call of code asked for ends with that
+        call. The entries cannot authorize an account.
         """
 
         authorization = operation.authorization
@@ -1720,8 +1506,12 @@ class RecordedSandboxSyscallDispatcher:
                 continue
             entries = body.sandbox_entries_for(answer)
             if later:
+                if answer.decision is ApprovalDecision.APPROVE and isinstance(
+                    operation.origin, CodeRunOperationOrigin
+                ):
+                    continue
                 record_answer_grants(
-                    self._goal_grants,
+                    self._approval_grants,
                     str(self._context_id),
                     body.goal_epoch,
                     message_id=str(message_id),
@@ -1735,7 +1525,7 @@ class RecordedSandboxSyscallDispatcher:
             else:
                 task.extend(entries)
         note_allow_once(tuple(dict.fromkeys(once)), spent=tuple(spent))
-        note_task_grants(tuple(dict.fromkeys(task)))
+        note_workspace_grants(tuple(dict.fromkeys(task)))
 
     async def _settle_pre_effect(
         self,
@@ -1768,6 +1558,7 @@ class RecordedSandboxSyscallDispatcher:
             invocation_key=current.request.invocation_key,
             tool_effect=current.request.tool_effect,
             arguments=current.request.arguments,
+            based_on=current.request.based_on,
         )
         if cancelled:
             await self._record_not_started_terminal(
@@ -1853,8 +1644,9 @@ class RecordedSandboxSyscallDispatcher:
             invocation_key=canonical_boundary_request.invocation_key,
             tool_effect=canonical_boundary_request.tool_effect,
             arguments=canonical_boundary_request.arguments,
+            based_on=canonical_boundary_request.based_on,
         )
-        origin = self._origin_resolver(request)
+        origin = self._operation_origin(request)
         request = canonical_boundary_request
         to_record = self._request_to_record(canonical_request)
         if existing is not None:
@@ -1874,24 +1666,20 @@ class RecordedSandboxSyscallDispatcher:
                     f"actual_origin={origin!r}"
                 )
             if existing.phase is OperationPhase.EXECUTING:
-                # The receipt belongs to the task that entered. Returning it
-                # does not cross the barrier again. Another task or dispatcher
-                # has nothing to reuse and must not call the provider.
-                if request.name in CONTEXT_CREATION_OPERATIONS:
-                    receipt = self._owned_creation_receipt(request.operation_id)
-                    if receipt is not None:
-                        return self._sandbox_reply(request, receipt)
+                # Another task or dispatcher entered this effect; it must not
+                # call the provider again.
                 return self._unknown_effect_reply(request, existing.phase)
             if existing.phase is OperationPhase.REQUEST_COMMITTED:
                 if request.name in CONTEXT_CREATION_OPERATIONS:
                     # A creation that has not started may be waiting for its
                     # permissions. A second delivery prepares it again and
                     # the provider barrier lets only one of them enter.
-                    return await self._start_context_creation_effect(
+                    return await self._run_recorded_effect(
                         request,
                         canonical_request,
                         origin=origin,
                         selected_hooks=None,
+                        step_id=request.step_id,
                     )
                 # A request that already exists was not started by this call.
                 # Duplicate delivery must not run it. Pre-effect continuation
@@ -1906,13 +1694,6 @@ class RecordedSandboxSyscallDispatcher:
             to_record,
             origin=origin,
         )
-        if request.name in CONTEXT_CREATION_OPERATIONS:
-            return await self._start_context_creation_effect(
-                request,
-                canonical_request,
-                origin=origin,
-                selected_hooks=selected_hooks,
-            )
         return await self._run_recorded_effect(
             request,
             canonical_request,
@@ -1920,36 +1701,6 @@ class RecordedSandboxSyscallDispatcher:
             selected_hooks=selected_hooks,
             step_id=request.step_id,
         )
-
-    async def _start_context_creation_effect(
-        self,
-        request: SandboxSyscallRequest,
-        canonical_request: SyscallRequest,
-        *,
-        origin: OperationOrigin,
-        selected_hooks: _SelectedHooks | None,
-    ) -> SandboxSyscallReply:
-        """Run a creation and keep its receipt for this task.
-
-        The creation becomes EXECUTING only at the provider barrier, after its
-        prepared permissions pass, so a wait for an approval stays a pre-effect
-        wait. The barrier admits one EXECUTING transition, so a duplicate
-        delivery cannot enter the provider a second time. The receipt is stored
-        only for the task that entered.
-        """
-
-        reply: SandboxSyscallReply | None = None
-        try:
-            reply = await self._run_recorded_effect(
-                request,
-                canonical_request,
-                origin=origin,
-                selected_hooks=selected_hooks,
-                step_id=request.step_id,
-            )
-            return reply
-        finally:
-            self._remember_creation_receipt(request, reply)
 
     async def _run_recorded_effect(
         self,
@@ -2004,10 +1755,14 @@ class RecordedSandboxSyscallDispatcher:
         )
         try:
             with bind_effect_barrier(lambda: self._mark_effect_started(request)):
-                # VFS marks provider entry after permission checks. An executor
-                # that is itself the provider must cross the barrier first, so
-                # a result, a crash, or a deadline is an executing effect.
-                if not isinstance(self._executor, BoundVfsSyscallExecutor):
+                # An executor that states it marks provider entry after its own
+                # permission checks crosses the barrier there. Any other one
+                # is itself the provider and must cross first, so a result, a
+                # crash, or a deadline is an executing effect.
+                if not (
+                    isinstance(self._executor, EffectBarrierExecutor)
+                    and self._executor.crosses_effect_barrier(str(request.name))
+                ):
                     await self._mark_effect_started(request)
                 outcome = await self._terminal_outcome(
                     canonical_request,
@@ -2030,18 +1785,6 @@ class RecordedSandboxSyscallDispatcher:
         except Exception as error:
             await self._record_escaped_effect(request, error)
         else:
-            if request.name in CONTEXT_CREATION_OPERATIONS and isinstance(
-                outcome, RecordedSyscallSuccess
-            ):
-                # The operation stays pending for goal completion. The caller
-                # keeps this task's receipt after the claim is released.
-                # Rebuilding it must not call the provider.
-                reply = self._sandbox_reply(request, outcome)
-                if selected_hooks is not None:
-                    await self._run_post_use_hooks(
-                        request, selected_hooks, outcome, reply
-                    )
-                return reply
             await self._record_executed_outcome(request, outcome)
         recorded = self._recorded_outcome(request)
         reply = self._sandbox_reply(request, recorded)
@@ -2060,19 +1803,11 @@ class RecordedSandboxSyscallDispatcher:
             return None
         return claim
 
-    def _owned_creation_receipt(
-        self, operation_id: OperationId
-    ) -> RecordedSyscallSuccess | None:
+    def _drop_owned_preclaim(self, operation_id: OperationId) -> None:
+        """Drop this task's unused pass."""
+
         claim = self._owned_claim(operation_id)
         if claim is None:
-            return None
-        return claim.receipt
-
-    def _drop_owned_preclaim(self, operation_id: OperationId) -> None:
-        """Drop this task's unused pass. A stored receipt stays put."""
-
-        claim = self._owned_claim(operation_id)
-        if claim is None or claim.receipt is not None:
             return
         del self._effect_claims[self._effect_claim_key(operation_id)]
 
@@ -2080,36 +1815,10 @@ class RecordedSandboxSyscallDispatcher:
         self, operation_id: OperationId
     ) -> _EffectStartClaim | None:
         claim = self._owned_claim(operation_id)
-        if claim is None or claim.receipt is not None:
+        if claim is None:
             return None
         del self._effect_claims[self._effect_claim_key(operation_id)]
         return claim
-
-    def _remember_creation_receipt(
-        self,
-        request: SandboxSyscallRequest,
-        reply: SandboxSyscallReply | None,
-    ) -> None:
-        if (
-            reply is None
-            or request.name not in CONTEXT_CREATION_OPERATIONS
-            or not isinstance(reply.outcome, RecordedSyscallSuccess)
-        ):
-            return
-        operation = self._access.resident_state(self._context_id).operations.get(
-            request.operation_id
-        )
-        if operation is None or operation.phase is not OperationPhase.EXECUTING:
-            return
-        self._effect_claims[self._effect_claim_key(request.operation_id)] = (
-            _EffectStartClaim(
-                owner=anyio.get_current_task(),
-                goal_epoch=self._access.resident_state(
-                    self._context_id
-                ).record.permission_goal_epoch,
-                receipt=reply.outcome,
-            )
-        )
 
     def _require_effect_source(
         self,
@@ -2118,12 +1827,12 @@ class RecordedSandboxSyscallDispatcher:
         expected_phase: OperationPhase,
         claimed_epoch: int | None,
     ) -> None:
-        """Refuse a provider entry whose operation, goal, or run is not current."""
+        """Refuse a provider entry whose operation or run is not current."""
 
         state = self._access.resident_state(self._context_id)
         record = state.record
         operation = state.operations.get(request.operation_id)
-        origin = self._origin_resolver(request)
+        origin = self._operation_origin(request)
         epoch_changed = (
             claimed_epoch is not None and record.permission_goal_epoch != claimed_epoch
         )
@@ -2135,14 +1844,29 @@ class RecordedSandboxSyscallDispatcher:
             or operation.origin != origin
             or record.lifecycle is not ContextLifecycle.OPEN
             or record.paused
-            or record.goal_outcome is not None
             or epoch_changed
         ):
             raise EffectBarrierRefused(
                 "Effect start requires the current operation source"
             )
+        if isinstance(origin, CodeRunOperationOrigin):
+            claim = state.code_runs.running_claim(
+                origin.claim_message_id
+            ) or calling_code(state, operation)
+            if (
+                claim is None
+                or claim.claim_id != origin.claim_message_id
+                or claim.context_id != self._context_id
+                or claim.goal_revision != state.code_runs.goal_revision.value
+            ):
+                raise EffectBarrierRefused(
+                    "Effect start requires the current CodeRun claim"
+                )
+            return
+        if self._run_id is None:
+            raise EffectBarrierRefused("Effect start requires Run authority")
         try:
-            run = state.run(self._run_id)
+            run = run_by_id(state, self._run_id)
         except ValueError:
             return
         if (
@@ -2290,13 +2014,48 @@ class RecordedSandboxSyscallDispatcher:
 
         if request.name == TOOL_OUTCOME_SYSCALL:
             return _reported_tool_outcome(request)
-        return await self._executor.execute(
-            request,
-            operation_id=operation_id,
-            origin=origin,
-            step_id=step_id,
-            deadline=deadline,
-            step_index=step_index,
+        abandoned = bound_wait_abandonment()
+        if abandoned is None or request.name not in WAIT_ONLY_SYSCALLS:
+            return await self._executor.execute(
+                request,
+                operation_id=operation_id,
+                origin=origin,
+                step_id=step_id,
+                deadline=deadline,
+                step_index=step_index,
+            )
+        outcome: RecordedSyscallOutcome | None = None
+        async with anyio.create_task_group() as group:
+
+            async def end_when_abandoned() -> None:
+                await abandoned.wait()
+                group.cancel_scope.cancel()
+
+            group.start_soon(end_when_abandoned)
+            outcome = await self._executor.execute(
+                request,
+                operation_id=operation_id,
+                origin=origin,
+                step_id=step_id,
+                deadline=deadline,
+                step_index=step_index,
+            )
+            group.cancel_scope.cancel()
+        if outcome is not None:
+            return outcome
+        # Only this read ends: what it was waiting for is not touched.
+        return RecordedSyscallCancelled(
+            error=expected_syscall_error(
+                call_outcome_sentence(
+                    _request_call_label(request, ()),
+                    CallOutcome.CANCELLED,
+                    "the code awaiting it stopped waiting",
+                ),
+                category=SyscallErrorCategory.EXTERNAL,
+                code=SyscallErrorCode(SYSCALL_WAIT_ABANDONED),
+                summary="The awaiting code stopped waiting before a result",
+                details={"operation_id": str(operation_id)},
+            )
         )
 
     def _recorded_outcome(
@@ -2324,16 +2083,29 @@ class RecordedSandboxSyscallDispatcher:
         post_use = self._hook_registry.hooks_for(HookPhase.TOOL_POST_USE, tool_name)
         if not pre_use and not post_use:
             return None
+        code = self._run_id is None
         return _SelectedHooks(
             pre_use=pre_use,
             post_use=post_use,
             context_id=self._context_id,
             run_id=self._run_id,
-            step_id=self._originating_step(request),
-            step_seq=self._step_index(request),
+            step_id=None if code else self._originating_step(request),
+            step_seq=None if code else self._step_index(request),
+            code_run_id=self._calling_code(request) if code else None,
             tool_name=tool_name,
             args=_hook_arguments(request),
         )
+
+    def _calling_code(self, request: SandboxSyscallRequest) -> str:
+        origin = self._operation_origin(request)
+        if not isinstance(origin, CodeRunOperationOrigin):
+            raise ValueError("A call without a Run requires its CodeRun")
+        claim = self._access.resident_state(self._context_id).code_runs.running_claim(
+            origin.claim_message_id
+        )
+        if claim is None:
+            raise ValueError("This call's code has ended")
+        return str(claim.code_run_id)
 
     def _optional_step_index(self, request: SandboxSyscallRequest) -> int | None:
         try:
@@ -2343,7 +2115,7 @@ class RecordedSandboxSyscallDispatcher:
 
     def _originating_step(self, request: SandboxSyscallRequest) -> StepId:
         state = self._access.resident_state(self._context_id)
-        origin = self._origin_resolver(request)
+        origin = self._operation_origin(request)
         if isinstance(origin, StepOperationOrigin):
             step_id = origin.step_id
         elif isinstance(origin, CodeOperationOrigin):
@@ -2355,14 +2127,14 @@ class RecordedSandboxSyscallDispatcher:
                 raise ValueError("Run syscall Code operation has no originating Step")
         else:
             raise ValueError("Run syscall requires a Step or its actual Code operation")
-        step = state.step(step_id)
+        step = legacy_steps.step_by_id(state, step_id)
         if (step.context_id, step.run_id) != (self._context_id, self._run_id):
             raise ValueError("Syscall Step belongs to another Context/Run")
         return step_id
 
     def _step_index(self, request: SandboxSyscallRequest) -> int:
         state = self._access.resident_state(self._context_id)
-        return int(state.step(self._originating_step(request)).seq)
+        return int(legacy_steps.step_by_id(state, self._originating_step(request)).seq)
 
     async def _run_hook(
         self,
@@ -2402,6 +2174,7 @@ class RecordedSandboxSyscallDispatcher:
             run_id=selected.run_id,
             step_id=selected.step_id,
             step_seq=selected.step_seq,
+            code_run_id=selected.code_run_id,
             tool_name=selected.tool_name,
             args=selected.args,
         )
@@ -2427,6 +2200,7 @@ class RecordedSandboxSyscallDispatcher:
             run_id=selected.run_id,
             step_id=selected.step_id,
             step_seq=selected.step_seq,
+            code_run_id=selected.code_run_id,
             tool_name=selected.tool_name,
             ok=succeeded,
             result=(
@@ -2559,7 +2333,10 @@ class RecordedSandboxSyscallDispatcher:
         outcome: RecordedSyscallOutcome,
     ) -> None:
         """Commit exactly the terminal fact the executor reported."""
-        if isinstance(outcome, RecordedSyscallCancelled):
+        if (
+            isinstance(outcome, RecordedSyscallCancelled)
+            and outcome.error.code != SYSCALL_WAIT_ABANDONED
+        ):
             operation = self._access.resident_state(self._context_id).operations.get(
                 request.operation_id
             )
@@ -2682,7 +2459,14 @@ class RecordedSandboxSyscallDispatcher:
             deadline=self._local_deadline(request.deadline_at),
         )
 
-    def _local_deadline(self, deadline_at: OccurredAt) -> LocalDeadline:
+    def _remaining(self, deadline_at: OccurredAt | None) -> float:
+        if deadline_at is None:
+            return math.inf
+        return max(0.0, float(deadline_at) - float(self._clock()))
+
+    def _local_deadline(self, deadline_at: OccurredAt | None) -> LocalDeadline:
+        if deadline_at is None:
+            return LocalDeadline.idle_only()
         remaining = max(0.0, float(deadline_at) - float(self._clock()))
         remaining += effect_deadline_extension()
         return LocalDeadline(anyio.current_time() + remaining)
@@ -2771,8 +2555,9 @@ def _record_hook_error(
         phase=hook_input.phase.value,
         tool_name=hook_input.tool_name,
         context_id=str(hook_input.context_id),
-        run_id=str(hook_input.run_id),
-        step_id=str(hook_input.step_id),
+        run_id=hook_input.run_id and str(hook_input.run_id),
+        step_id=hook_input.step_id and str(hook_input.step_id),
+        code_run_id=hook_input.code_run_id,
         operation_id=str(request.operation_id),
         reason=reason,
         exception_type=exception_type,
@@ -2834,7 +2619,7 @@ def _reported_tool_outcome(request: SyscallRequest) -> RecordedSyscallOutcome:
         "exception_type": report.exception_type,
     }
     if report.expected:
-        # An expected failure the sandbox itself raised (a CheckFailed) states
+        # An expected failure the sandbox itself raised states
         # its own sentence; the code and the developer summary are unchanged.
         return RecordedSyscallFailure(
             error=expected_syscall_error(
@@ -2923,7 +2708,7 @@ def _redaction_replacements(
     The tool-outcome boundary is the one syscall whose arguments are not a
     call's arguments but the value a call produced. The sandbox has already
     redacted that report against the real call's arguments
-    (``_record_visible_tool_call``), so a second derivation here would have no
+    (``_published_outcome``), so a second derivation here would have no
     argument to protect and would read the reported value as its own secret:
     a returned field merely *named* like a credential would be replaced in the
     Agent's own record of what it just called.
@@ -2991,7 +2776,6 @@ def _redact_syscall_error(
 __all__ = [
     "BoundVfsSyscallExecutor",
     "CallableResultAuthorityResolver",
-    "MailboxHandleBindingReceiver",
     "OperationOriginResolver",
     "RecordedSandboxSyscallDispatcher",
     "SandboxSyscallExecutor",

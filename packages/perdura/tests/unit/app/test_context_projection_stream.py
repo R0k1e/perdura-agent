@@ -335,7 +335,7 @@ async def test_a_global_change_names_the_families_its_messages_can_change() -> N
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             event = await anext(stream)
         assert event.context_id == ContextId("context-a")
-        assert DashboardQueryFamily.STEPS in event.families
+        assert DashboardQueryFamily.CODE_RUNS in event.families
         assert DashboardQueryFamily.PROGRESS in event.families
         assert DashboardQueryFamily.FILES not in event.families
         assert DashboardQueryFamily.CONVERSATION not in event.families

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from pathlib import Path
 
 from perdura.infra.diagnostics.diagnostic_bundle_observability import (
@@ -15,113 +16,99 @@ from perdura.infra.persistence.context.layout import (
     BOOT_PROFILE_FILENAME,
     context_runtime_artifacts_root,
     runtime_boot_root,
-    sandbox_boot_path,
 )
-from perdura.infra.runtime.sandbox.process import SandboxBootState
-from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
-from perdura.kernel.execution.termination import CoreDump, core_dump_path
-from perdura.primitive.identities import ContextId, RunId
+from perdura.kernel.execution.termination import (
+    CoreDump,
+    core_dump_path,
+    core_dumps_root,
+)
+from perdura.primitive.identities import ContextId
 
 _SANDBOX_COLLECTOR_PRODUCER = "sb5_sandbox_collector"
 _MAX_PROFILE_BYTES = 256 * 1024
 
 
 def collect_diagnostic_bundle_sandbox(
-    *,
-    store_root: Path,
-    context_id: str,
-    run_id: str,
-    attempt: int | None,
+    *, store_root: Path, context_id: str
 ) -> ObservabilityCollectionResult:
     """Collect the sandbox-boot section of a diagnostic bundle."""
     runtime_artifacts_root = context_runtime_artifacts_root(
         store_root.resolve(strict=False), ContextId(context_id)
     )
     profile = _collect_sandbox_profile(runtime_artifacts_root=runtime_artifacts_root)
-    if attempt is None:
-        boot_state = _boot_state_placeholder(
-            code="sandbox_boot_not_started",
-            reason="The Run has no started execution attempt.",
-        )
-        core_dump = ObservabilityCollectionResult(files=(), warnings=())
-    else:
-        runtime_identity = derive_run_runtime_identity(
-            ContextId(context_id), RunId(run_id), attempt
-        )
-        boot_state = _collect_sandbox_boot_state(
-            runtime_artifacts_root=runtime_artifacts_root,
-            runtime_identity=runtime_identity,
-        )
-        core_dump = _collect_agent_core_dump(
-            runtime_artifacts_root=runtime_artifacts_root,
-            runtime_identity=runtime_identity,
-            run_id=RunId(run_id),
-        )
+    # An Inference records no execution attempt of its own.
+    boot_state = _boot_state_placeholder(
+        code="sandbox_boot_not_started",
+        reason="An Inference records no sandbox boot state.",
+    )
     return ObservabilityCollectionResult(
-        files=(
-            *profile.files,
-            *boot_state.files,
-            *core_dump.files,
-        ),
-        warnings=(*profile.warnings, *boot_state.warnings, *core_dump.warnings),
+        files=(*profile.files, *boot_state.files),
+        warnings=(*profile.warnings, *boot_state.warnings),
     )
 
 
-def _collect_agent_core_dump(
+def collect_context_core_dumps(
     *,
-    runtime_artifacts_root: Path,
-    runtime_identity: str,
-    run_id: RunId,
-) -> ObservabilityCollectionResult:
-    """Read the dump a dying sandbox left, if it left one.
+    store_root: Path,
+    context_id: str,
+    code_run_ids: Collection[str],
+) -> tuple[tuple[CoreDump, ...], tuple[ObservabilityWarning, ...]]:
+    """The dumps dying sandboxes of one Context left for the named CodeRuns.
 
-    Absence is the normal case and is not an anomaly: a Run whose agent never
-    exited abnormally writes no dump, and neither does one killed by a signal no
-    handler can observe.
+    Each resident process writes at most one dump, under its own runtime
+    identity, naming the CodeRun whose code was on the stack when it died; the
+    CodeRun, not the process, selects it. Absence is the normal case and is
+    not an anomaly: code that never died writes no dump, and neither does a
+    process killed by a signal no handler can observe.
     """
-    dump_path = core_dump_path(runtime_artifacts_root, runtime_identity)
-    try:
-        content = dump_path.read_bytes()
-    except FileNotFoundError:
-        return ObservabilityCollectionResult(files=(), warnings=())
-    except OSError as exc:
-        return _core_dump_anomaly(
-            code="agent_core_dump_unreadable",
-            reason=(
-                "An agent core dump could not be read at "
-                f"{dump_path.resolve(strict=False).as_posix()}: {exc}"
-            ),
-        )
-    try:
-        dump = CoreDump.model_validate_json(content)
-        if dump.run_id != run_id:
-            raise ValueError("Core dump does not belong to the selected Run")
-    except ValueError as exc:
-        return _core_dump_anomaly(
-            code="agent_core_dump_invalid",
-            reason=(
-                "An agent core dump failed schema validation at "
-                f"{dump_path.resolve(strict=False).as_posix()}: {exc}"
-            ),
-        )
-    return ObservabilityCollectionResult(
-        files=(
-            ObservabilityFilePayload(
-                relative_path="core_dump",
-                content_type=ObservabilityFileContentType.JSON,
-                producer_collector_name=_SANDBOX_COLLECTOR_PRODUCER,
-                content=dump.model_dump_json(indent=2).encode("utf-8") + b"\n",
-            ),
-        ),
-        warnings=(),
-    )
 
-
-def _core_dump_anomaly(*, code: str, reason: str) -> ObservabilityCollectionResult:
-    return ObservabilityCollectionResult(
-        files=(),
-        warnings=(ObservabilityWarning(code=code, message=reason),),
+    runtime_artifacts_root = context_runtime_artifacts_root(
+        store_root.resolve(strict=False), ContextId(context_id)
     )
+    dumps_root = core_dumps_root(runtime_artifacts_root)
+    if not dumps_root.is_dir():
+        return (), ()
+    dumps: list[CoreDump] = []
+    warnings: list[ObservabilityWarning] = []
+    for residency in sorted(dumps_root.iterdir()):
+        try:
+            dump_path = core_dump_path(runtime_artifacts_root, residency.name)
+        except ValueError:
+            continue
+        try:
+            content = dump_path.read_bytes()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            warnings.append(
+                ObservabilityWarning(
+                    code="agent_core_dump_unreadable",
+                    message=(
+                        "An agent core dump could not be read at "
+                        f"{dump_path.resolve(strict=False).as_posix()}: {exc}"
+                    ),
+                )
+            )
+            continue
+        try:
+            dump = CoreDump.model_validate_json(content)
+            if dump.context_id != context_id:
+                raise ValueError("Core dump does not belong to the selected Context")
+        except ValueError as exc:
+            warnings.append(
+                ObservabilityWarning(
+                    code="agent_core_dump_invalid",
+                    message=(
+                        "An agent core dump failed schema validation at "
+                        f"{dump_path.resolve(strict=False).as_posix()}: {exc}"
+                    ),
+                )
+            )
+            continue
+        if dump.code_run_id in code_run_ids:
+            dumps.append(dump)
+    dumps.sort(key=lambda item: item.timestamp)
+    return tuple(dumps), tuple(warnings)
 
 
 def _collect_sandbox_profile(
@@ -187,58 +174,6 @@ def _profile_placeholder(*, code: str, reason: str) -> ObservabilityCollectionRe
     )
 
 
-def _collect_sandbox_boot_state(
-    *,
-    runtime_artifacts_root: Path,
-    runtime_identity: str,
-) -> ObservabilityCollectionResult:
-    # The Run's own boot only -- a nested check-script sandbox's boot state
-    # lives under its own distinct runtime identity and is not this Run's.
-    boot_state_path = sandbox_boot_path(runtime_artifacts_root, runtime_identity)
-    try:
-        content = boot_state_path.read_bytes()
-    except FileNotFoundError:
-        return _boot_state_placeholder(
-            code="sandbox_boot_state_missing",
-            reason=(
-                "No structured sandbox boot state was found at "
-                f"{boot_state_path.resolve(strict=False).as_posix()}."
-            ),
-        )
-    except OSError as exc:
-        return _boot_state_placeholder(
-            code="sandbox_boot_state_unreadable",
-            reason=(
-                "Structured sandbox boot state could not be read at "
-                f"{boot_state_path.resolve(strict=False).as_posix()}: {exc}"
-            ),
-        )
-    try:
-        boot_state = SandboxBootState.model_validate_json(content)
-        if boot_state.task_id != runtime_identity:
-            raise ValueError("Sandbox boot does not belong to the selected Run attempt")
-    except ValueError as exc:
-        return _boot_state_placeholder(
-            code="sandbox_boot_state_invalid",
-            reason=(
-                "Structured sandbox boot state failed schema validation at "
-                f"{boot_state_path.resolve(strict=False).as_posix()}: {exc}"
-            ),
-        )
-    validated_content = boot_state.model_dump_json(indent=2).encode("utf-8") + b"\n"
-    return ObservabilityCollectionResult(
-        files=(
-            ObservabilityFilePayload(
-                relative_path="boot_state",
-                content_type=ObservabilityFileContentType.JSON,
-                producer_collector_name=_SANDBOX_COLLECTOR_PRODUCER,
-                content=validated_content,
-            ),
-        ),
-        warnings=(),
-    )
-
-
 def _boot_state_placeholder(
     *,
     code: str,
@@ -269,4 +204,4 @@ def _boot_state_placeholder(
     )
 
 
-__all__ = ["collect_diagnostic_bundle_sandbox"]
+__all__ = ["collect_context_core_dumps", "collect_diagnostic_bundle_sandbox"]

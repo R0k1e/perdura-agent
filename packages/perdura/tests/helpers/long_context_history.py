@@ -97,26 +97,26 @@ from perdura.kernel.execution.models import (
     StepTerminalKind,
 )
 from perdura.kernel.execution.prompt_definition_state import PromptDefinitionState
-from perdura.kernel.execution.step_decision import PARSER_VERSION
 from perdura.kernel.execution.step_prompt_record import (
     definition_segment_digest,
     derive_step_prompt_record,
     recorded_definition_segment,
 )
 from perdura.kernel.execution.step_prompt_state import StepPromptState
+from perdura.kernel.inbox.frame import RunInboxFrame
+from perdura.kernel.inbox.models import InboxEntry, InboxState
 from perdura.kernel.operation.records import (
     NativeOperationRecord as OperationRecord,
 )
 from perdura.kernel.operation.records import (
     NativeOperationState as OperationState,
 )
-from perdura.kernel.run.inbox_models import RunInboxFrame, RunInboxState
 from perdura.kernel.run.models import (
     RunInvocation,
     RunNameEntry,
-    RunNameRecord,
     RunRecord,
 )
+from perdura.kernel.run.name_record import RunNameRecord
 from perdura.kernel.run.projections import StepProjection
 from perdura.kernel.syscall.messages import SYSCALL_REQUESTED, SyscallRequested
 from perdura.primitive.identities import (
@@ -140,6 +140,7 @@ from perdura.primitive.operation_identity import (
 from helpers.communication_state import (
     merge_communication_states,
     operator_channel_state,
+    with_messages,
 )
 from helpers.runtime_context import runtime_context
 
@@ -163,7 +164,7 @@ def _context_record() -> ContextRecord:
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Long Context",
-        goal="Write the long report",
+        instructions="Write the long report",
         responsible_endpoint_id=context_endpoint_id(LONG_CONTEXT_ID),
     )
 
@@ -333,7 +334,7 @@ def _decision(
                     "model_id": MODEL_ID,
                     "description": "Work",
                 },
-                "parser_version": PARSER_VERSION,
+                "parser_version": "execute-python-tool-v1",
             },
         ),
         request_message_id=MessageId(f"{step_id}:decision:requested"),
@@ -753,8 +754,9 @@ def long_context(
                     )
                 )
     merged = merge_communication_states(*communication_slices)
-    communication = merged.model_copy(
-        update={"messages": tuple(posted), "channel_read_cursors": tuple(cursors)}
+    communication = with_messages(
+        merged.model_copy(update={"channel_read_cursors": tuple(cursors)}),
+        tuple(posted),
     )
     indexed_runs = tuple(
         run.model_copy(
@@ -794,7 +796,7 @@ def personal_run_naming_history(*, runs: int) -> LongContext:
     """Conversation and action wakes interleaved with long stretches of resumes."""
     fixture = long_context(runs=runs, steps_per_run=1, messages_per_run=4)
     state = fixture.state
-    messages = state.communication.messages
+    messages = state.communication.all_messages()
     frames = tuple(
         RunInboxFrame(
             message_id=message.message_id,
@@ -803,6 +805,17 @@ def personal_run_naming_history(*, runs: int) -> LongContext:
             payload={"action": {"text": f"Action {index}"}} if index % 8 == 4 else {},
         )
         for index, message in enumerate(messages)
+    )
+    # Each Run has ended, so every input it answered has settled.
+    settled = tuple(
+        InboxEntry(
+            message_id=frame.message_id,
+            position=LogPosition(index + 1),
+            source_context_id=LONG_CONTEXT_ID,
+            source_message_id=frame.message_id,
+            frame=frame,
+        )
+        for index, frame in enumerate(frames)
     )
     invocations: list[RunRecord] = []
     names: list[RunNameEntry] = []
@@ -841,7 +854,7 @@ def personal_run_naming_history(*, runs: int) -> LongContext:
             update={
                 "runs": tuple(invocations),
                 "run_names": tuple(names),
-                "inbox": RunInboxState(frames=frames),
+                "inbox": InboxState(settled=settled),
             }
         ),
         log=fixture.log,

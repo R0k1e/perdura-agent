@@ -10,10 +10,10 @@ from typing import TypeGuard
 from perdura.abi.execution.scope_write import scope_write_table
 from perdura.abi.notice.agent_context import AgentCapabilityMemberKind
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.notice.message_transform import MAILBOX_META_SHAPE
 from perdura.abi.tool.catalog import (
     ABSENT_MODULE_STATE,
     absent_module_statement,
+    absent_name_statement,
     first_paragraph,
     handle_state_definition_lines,
     included_module_names,
@@ -29,7 +29,6 @@ from perdura.abi.tool.info_doc import InfoDoc, InfoHandle, InfoMember
 from perdura.abi.tool.module_documentation import ModuleDocs
 from perdura.abi.tool.shape_documentation import (
     ShapeDoc,
-    inline_shape_text,
     shape_definition_lines,
     signature_with_inline_shapes,
 )
@@ -52,9 +51,6 @@ from perdura.primitive.text import clip_cell
 MAN_SUMMARY_LINE_CHARS = 100
 MAN_MEMBER_SUMMARY_CHARS = 70
 MAN_MODULE_TOOL_SUMMARY_CHARS = 140
-
-# The keys of a mailbox item's meta, written once for every concept text that names it.
-_MAILBOX_META_TEXT = inline_shape_text(MAILBOX_META_SHAPE)
 
 UNDOCUMENTED_INFO_KIND = "unknown"
 """The ``InfoDoc.kind`` of a name this documentation snapshot does not document.
@@ -482,7 +478,7 @@ class ToolDocProvider:
             "Use await man() with a module, tool, handle, Python object, or concept name."
         )
         lines.append(
-            "Concepts: mailbox, fact, me, context_args. Handle protocols: AsyncResult, Cancellable, Observable, Historical, MessageEndpoint, InteractionEndpoint, ReplyAnchor, Session."
+            "Concepts: fact, me, NeedsDecision, StaleSource. Handle protocols: AsyncResult, Cancellable, Observable, Historical, MessageEndpoint, InteractionEndpoint, ReplyAnchor, Session."
         )
         lines.append("")
         tools: list[InfoMember] = []
@@ -544,12 +540,7 @@ class ToolDocProvider:
 
     def _render_named(self, name: str) -> InfoDoc:
         normalized = self._normalize_named_lookup(name)
-        if normalized in {
-            "mailbox",
-            "fact",
-            "me",
-            "context_args",
-        }:
+        if normalized in {"fact", "me", "NeedsDecision", "StaleSource"}:
             return _info_text(
                 kind="concept",
                 text=self._render_concept(normalized),
@@ -646,6 +637,11 @@ class ToolDocProvider:
                 text=f"module {normalized} ({ABSENT_MODULE_STATE}): "
                 + absent_module_statement(absent),
             )
+        missing = self._absent_name_statement(normalized)
+        if missing is not None:
+            return _info_text(
+                kind="tool", target=normalized, summary=missing, text=missing
+            )
         return _info_text(
             kind=UNDOCUMENTED_INFO_KIND,
             target=normalized,
@@ -686,47 +682,31 @@ class ToolDocProvider:
         fact_schema = self._render_fact_schema_by_name(name)
         if fact_schema is not None:
             return fact_schema
-        if name == "mailbox":
-            persistence = (
-                "Bind an item in the Step it arrived to use it in later Steps."
-                if "runtime.namespace" not in self._withdrawn_modules()
-                else "Names do not survive the Step; use the item now, or save needed values in files."
-            )
-            work_refs = (
-                "\n  work.create(refs=[item]) may cite a message or record."
-                if "work" not in self._withdrawn_modules()
-                else ""
-            )
-            return (
-                "mailbox\n"
-                "  me.mailbox[step] is a tuple; iterate or take len() of that tuple, not me.mailbox.\n"
-                "  [Mailbox] Step=N shows me.mailbox[N][i], with zero-based indices. An absolute coordinate such as me.mailbox[7][2] always names the same item; me.mailbox[me.step][i] changes because me.step advances.\n"
-                f"  {persistence}\n"
-                "  Read item.gist for content and item.meta for routing and time; do not parse the rendered display or read item.data.\n"
-                f"  item.meta -> {_MAILBOX_META_TEXT}\n"
-                "  item.meta['at'] is an ISO-8601 string; item.meta['authority'] has the meanings in [Model]. item.guide explains this item; item.memory holds recall hits. Tool rows also expose tool and error.\n"
-                "  A communication item has reply(...), messages(...) and thread. Use item.reply(...) for that conversation and a destination Handle for a new conversation; records have no reply."
-                f"{work_refs}"
-            )
         if name == "fact":
             return (
                 "fact\n"
-                "  A fact is what one Mailbox item states: item.meta['name'] gives its type, item.gist its content. For meta fields see await man('mailbox')."
+                "  A fact is one committed record your context shows by its id; its kind names its type. await me.history(refs=[id]) returns the original record."
             )
         if name == "me":
             return (
                 "me\n"
-                "  me is the read-only current-Step binding. [Me] describes the fields available here.\n"
-                "  me.context is your own AgentHandle; its goal is also me.goal, and args and returns are your fixed creation signature.\n"
-                "  me.mailbox: see await man('mailbox'). me.packages: see await man('packages').\n"
-                "  me.detached_handles maps the original path of a Handle whose container was lost to the recovered Handle.\n"
-                "  A ChannelHandle represents one conversation. Use the selected message's reply Handle to answer it; use a destination Handle for a new conversation.\n"
-                "  Human requests belong to a selected UserChannelReplyHandle when supported, or me.dashboard or an available IM session."
+                "  me.get(id) returns the Handle of any id you are shown; await me.get(message_id).reply(text) answers that message.\n"
+                "  me.dashboard is the person's channel; me.parent the channel to the Agent above, when there is one.\n"
+                "  await me.history(refs=[ids]) reads those records whole; await me.history(limit=20, before=None) pages older ones.\n"
+                "  me.context.standing, .history, .tail and .state are the lists of your context; me.instructions are your instructions.\n"
+                "  await me.maintain(reason) asks for Maintenance; await me.capabilities() lists the Plugins you can use; me.started_at is when this CodeRun started.\n"
+                "  me.workspace, me.agentdir and me.userdir are directories; me.settings holds settings such as user_timezone; me.packages: see await man('packages')."
             )
-        if name == "context_args":
+        if name == "NeedsDecision":
             return (
-                "Context input\n"
-                "  me.context.goal (also me.goal) is your goal text. me.context.args and optional me.context.returns are fixed at creation."
+                "NeedsDecision\n"
+                "  raise NeedsDecision(reason, evidence=[message ids]) ends this CodeRun and wakes you once with the reason and evidence; the namespace is kept."
+            )
+        if name == "StaleSource":
+            return (
+                "StaleSource\n"
+                "  An effect call given based_on=[file path, URL, entry or r_ id] raises StaleSource and does nothing when one changed since you read it.\n"
+                "  .reference names the source, .read the version you read and .current the version now: read it again and decide anew."
             )
         raise ValueError(f"Unknown concept: {name}")
 
@@ -754,9 +734,11 @@ class ToolDocProvider:
         if protocol is None:
             return None
         lines = [f"Handle Protocol '{name}'"]
-        if name == "ReplyAnchor" and "work" not in self._withdrawn_modules():
+        if name == "AsyncResult":
             lines.append(
-                "  A sent message Handle or a communication Mailbox item can anchor a reply wait: pass it to item.wait(target) on an active WorkItem before suspend()."
+                "  await handle waits for the terminal result and returns it or raises "
+                "the typed operation failure. Cancelling the wait, or an "
+                "asyncio.timeout around it, leaves the operation running."
             )
         for method in protocol.methods():
             lines.append(
@@ -769,7 +751,7 @@ class ToolDocProvider:
         schemas = {
             "fact.step.failed": (
                 "step.failed",
-                "Sandbox step execution failed.",
+                "Sandbox code execution failed.",
                 (
                     "executed_through",
                     "failure_site",
@@ -782,7 +764,7 @@ class ToolDocProvider:
             ),
             "fact.tool.result": (
                 "tool.result",
-                "Mailbox receipt for one visible tool invocation. It is not the current step's Python return value and does not replace canonical domain Messages.",
+                "Receipt for one visible tool invocation. It is not your code's Python value and does not replace canonical domain Messages.",
                 (
                     "tool_name",
                     "tool_call_id",
@@ -811,7 +793,7 @@ class ToolDocProvider:
             f"{fact_name}\n"
             f"  {purpose}\n"
             f"  Payload fields: {', '.join(fields)}.\n"
-            "  Read the item gist directly; see await man('mailbox') for its public fields."
+            "  await me.history(refs=[id]) returns the record with these fields."
         )
 
     def _render_module_by_name(self, module_name: str) -> InfoDoc | None:
@@ -1020,7 +1002,7 @@ class ToolDocProvider:
             for item in docs.items:
                 if item.name == name:
                     return (
-                        f"{item.name}: a Mailbox item from module {module_name}\n"
+                        f"{item.name}: a message item from module {module_name}\n"
                         + "\n".join(f"  {line}" for line in item.text.splitlines())
                     )
         return None
@@ -1095,10 +1077,17 @@ class ToolDocProvider:
         handle_name, method_name = remainder
         return self._render_handle_method_by_name(handle_name, method_name)
 
-    def _withdrawn_modules(self) -> frozenset[str]:
+    def _absent_name_statement(self, target: str) -> str | None:
         if self._tool_docs_snapshot is None:
-            return frozenset()
-        return frozenset(self._tool_docs_snapshot.withdrawn_modules)
+            return None
+        return next(
+            (
+                absent_name_statement(name, instead)
+                for name, instead in self._tool_docs_snapshot.absent_names.items()
+                if target == name or target.startswith(f"{name}.")
+            ),
+            None,
+        )
 
     def _scope_write_table(self, module_name: str) -> str:
         """Who writes each scoped call of this module and the modules beneath it."""

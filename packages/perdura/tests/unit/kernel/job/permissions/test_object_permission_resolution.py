@@ -104,7 +104,7 @@ def _lineage(*rules: ObjectPermissionRule) -> ContextLineage:
                 parent_context_id=parent,
                 layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
                 title=name,
-                goal="",
+                instructions="",
                 permission_goal_epoch=3,
                 declarations=ContextDeclarations(
                     permissions=PermissionConfiguration(
@@ -449,7 +449,7 @@ def _proof_lineage(
                 parent_context_id=parent,
                 layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
                 title=name,
-                goal="",
+                instructions="",
                 permission_goal_epoch=3,
                 declarations=ContextDeclarations(
                     permissions=PermissionConfiguration(

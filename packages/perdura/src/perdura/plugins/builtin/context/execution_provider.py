@@ -9,9 +9,9 @@ from collections.abc import Sequence
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.context_operations import (
     DELEGATED_CONTEXT_OPERATIONS,
-    ContextCaller,
     ContextFetchRequest,
     ContextHostOperation,
+    context_caller,
     parse_context_request,
     require_context_operations,
 )
@@ -40,7 +40,6 @@ _LOCAL_OPERATIONS = frozenset(
     {
         ContextHostOperation.LIST,
         ContextHostOperation.SEARCH,
-        ContextHostOperation.REFERENCE,
         ContextHostOperation.SETTINGS_SCHEMA,
         ContextHostOperation.SETTINGS,
         ContextHostOperation.CONFIGURE,
@@ -54,7 +53,6 @@ _LOCAL_OPERATIONS = frozenset(
         ContextHostOperation.REOPEN,
         ContextHostOperation.RENAME,
         ContextHostOperation.REVISE,
-        ContextHostOperation.CANCEL_SUBSCRIPTION,
     }
 )
 
@@ -93,20 +91,13 @@ class ContextExecutionProvider:
         request = parse_context_request(
             operation, _JSON_OBJECT.validate_python(arguments)
         )
-        caller = ContextCaller(
-            context_id=native.context_id,
-            run_id=native.run_id,
-            operation_id=native.operation_id,
-        )
         prepared = await native.context_operations.prepare(
-            operation, request, caller=caller, ctx=context
+            operation, request, ctx=context
         )
         if not isinstance(request, ContextFetchRequest):
             return prepared
         try:
-            return await self._prepare_fetch(
-                prepared, request, caller=caller, context=context
-            )
+            return await self._prepare_fetch(prepared, request, context=context)
         except BaseException:
             prepared.close()
             raise
@@ -116,14 +107,13 @@ class ContextExecutionProvider:
         prepared: PreparedEffectPort,
         request: ContextFetchRequest,
         *,
-        caller: ContextCaller,
         context: StepKernelCtx,
     ) -> PreparedEffectPort:
         """Copy one delivery into the caller's own Files root as a Host download."""
 
         native = require_context_operations(context)
         delivered = await native.context_operations.delivered_file(
-            caller, request, preparation=True
+            context_caller(context), request, preparation=True
         )
         if request.to is None:
             directory = str(context.private_root / PRIVATE_DOWNLOADS_ROOT_RELATIVE)
@@ -165,11 +155,7 @@ class ContextExecutionProvider:
     ) -> str:
         native = require_context_operations(context)
         delivered = await native.context_operations.delivered_file(
-            ContextCaller(
-                context_id=native.context_id,
-                run_id=native.run_id,
-                operation_id=native.operation_id,
-            ),
+            context_caller(context),
             request,
             preparation=False,
         )

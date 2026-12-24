@@ -38,7 +38,7 @@ class InertObserver {
 }
 
 function messageEvent(ordinal: number): ChannelChatEventViewModel {
-  return { interactionOwner: { context_id: "job-1", run_id: "run-1" },
+  return { interactionOwner: { context_id: "job-1", inference_id: "run-1" },
     attachments: [],
     body: `Message ${ordinal}`,
     channel: "channel-1",
@@ -56,7 +56,7 @@ function messageEvent(ordinal: number): ChannelChatEventViewModel {
     senderName: "Agent",
     sentAt: 1_000 + ordinal,
     sentAtLabel: "Now",
-    originatingStep: null,
+    originatingCodeRun: null,
     runInboxDeliveries: [],
     tagLabel: null,
     workItemIds: [],

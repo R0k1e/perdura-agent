@@ -17,6 +17,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from helpers.context_completion import wait_for_context_completion
 from helpers.host_context_observation import wait_for_context_state, wait_for_run_phase
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -29,6 +30,7 @@ from helpers.tool_sandbox_lane_support import (
     network_endpoint_rule,
     read_written_json_object,
 )
+from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
@@ -44,14 +46,15 @@ from perdura.abi.plugin.security import (
     secret_placeholder,
 )
 from perdura.api.http.deps import HostServerState
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.context.code_run_state import inference_public_id
+from perdura.kernel.context.scheduling.status import context_execution_status
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.web.http_request import INLINE_BODY_BYTES
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import (
     ChannelId,
     Client,
-    ContextExecutionStatus,
     IdempotencyKey,
     MessageRequest,
 )
@@ -185,26 +188,26 @@ def _start_turn(base_url: str):
         "Starting requests that carry the stored secret by reference.",
         f"""token = {secret_placeholder(_SECRET_NAME)!r}
 base = {base_url!r}
-report_handle = await web.request(
+report_handle = web.request(
     "GET",
     f"{{base}}/v1/{{token}}/report",
     params={{"key": token}},
     headers={{"Authorization": f"Bearer {{token}}"}},
     timeout=(5, 30),
 )
-echo_handle = await web.request(
+echo_handle = web.request(
     "POST",
     f"{{base}}/echo",
     json={{"nested": [{{"token": token}}]}},
     auth=("ada", token),
 )
-redirect_handle = await web.request(
+redirect_handle = web.request(
     "GET",
     f"{{base}}/redirect",
     headers={{"Authorization": f"Bearer {{token}}", "X-Api-Key": token}},
     cookies={{"session": token}},
 )
-bounce_handle = await web.request(
+bounce_handle = web.request(
     "GET",
     f"{{base}}/bounce",
     headers={{"Authorization": f"Bearer {{token}}", "X-Api-Key": token}},
@@ -215,10 +218,10 @@ bounce_handle = await web.request(
 
 _COLLECT_TURN = execute_python_turn(
     "Reading the responses and the saved file.",
-    """response = await report_handle.get()
-echo = await echo_handle.get()
-redirected = await redirect_handle.get()
-bounced = await bounce_handle.get()
+    """response = await report_handle
+echo = await echo_handle
+redirected = await redirect_handle
+bounced = await bounce_handle
 with open(response["content_path"], "rb") as stream:
     saved = stream.read()
 report = {
@@ -390,34 +393,31 @@ async def test_a_stored_secret_is_sent_by_the_host_and_never_read_back(
                     admitted = await wait_for_context_state(
                         state,
                         context_id=context_id,
-                        predicate=lambda snapshot: any(
-                            run.invocation.communication_origin is not None
-                            and str(run.invocation.communication_origin.message_id)
-                            == query_message_id
-                            for run in snapshot.runs
+                        predicate=lambda snapshot: bool(
+                            snapshot.code_runs.admissions_reading(
+                                MessageId(query_message_id)
+                            )
                         ),
-                        what="the stored-secret Conversation Run to be admitted",
+                        what="the stored-secret inference to be admitted",
                     )
-                    (admitted_run,) = (
-                        run
-                        for run in admitted.runs
-                        if run.invocation.communication_origin is not None
-                        and str(run.invocation.communication_origin.message_id)
-                        == query_message_id
+                    (admitted_inference,) = admitted.code_runs.admissions_reading(
+                        MessageId(query_message_id)
                     )
-                    run_id = admitted_run.invocation.run_id
                     await wait_for_run_phase(
                         state,
                         context_id=context_id,
-                        run_id=run_id,
+                        run_id=str(inference_public_id(admitted_inference.origin)),
                         phase=RunPhase.SUCCEEDED,
                     )
-                    result = await client.contexts.completion(SdkContextId(context_id))
+                    result = await wait_for_context_completion(
+                        client, SdkContextId(context_id)
+                    )
                     assert isinstance(result, Success), result
                     run = result.unwrap()
-                    assert run.execution_status is ContextExecutionStatus.IDLE, (
-                        run.execution_error
-                    )
+                    assert (
+                        context_execution_status(run.state)
+                        is ContextExecutionStatus.IDLE
+                    ), run.error
                     report = await read_written_json_object(
                         store_root,
                         context_id,

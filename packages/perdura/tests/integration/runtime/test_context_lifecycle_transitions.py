@@ -38,7 +38,6 @@ from perdura.app.application_boundary import (
     BoundaryTraceContext,
     MutationCallContext,
 )
-from perdura.app.context_completion import ContextCompletionApplicationService
 from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_lifecycle_use_cases import ContextLifecycleUseCases
 from perdura.app.context_plugin_use_cases import ContextPluginUseCases
@@ -113,7 +112,6 @@ class DeclarationServices(LifecycleServices):
 @dataclass(frozen=True)
 class SdkLifecycleServices(LifecycleServices):
     contexts: ContextUseCases
-    context_completion: ContextCompletionApplicationService
 
 
 async def finalize_empty_owner(
@@ -241,7 +239,7 @@ async def test_sdk_context_capability_traverses_actual_http_actors_and_sqlite(
                 layer=AgentRole.PERSONAL if personal is None else AgentRole.WORKSPACE,
                 operation_id=OperationId("sdk-owner"),
                 title="SDK owner",
-                goal="Keep goal",
+                instructions="Keep the instructions",
                 initial_declarations=ContextDeclarations(),
                 initial_responsible=responsible_descriptor(owner),
                 parent_endpoint=read_responsible(
@@ -266,7 +264,6 @@ async def test_sdk_context_capability_traverses_actual_http_actors_and_sqlite(
                 provisioning=opened.provisioning,
                 folders=workspace_folder_policy(Path("/nonexistent-perdura-instance")),
             ),
-            opened.services.context_completion,
         )
         app = lifecycle_app(opened, public_router, services=services)
         async with Client.connect(
@@ -293,27 +290,30 @@ async def test_sdk_context_capability_traverses_actual_http_actors_and_sqlite(
             changed = await opened.contexts.snapshot(owner)
             assert first.context_id == owner
             assert first.title == changed.record.title == "SDK title"
-            assert first.goal == changed.record.goal == initial.record.goal
-            assert first.revision == changed.record.revision == reading.revision + 1
             assert (
-                await client.contexts.result(sdk_owner)
-            ).unwrap().status.value == "pending"
+                first.instructions
+                == changed.record.instructions
+                == initial.record.instructions
+            )
+            assert first.revision == changed.record.revision == reading.revision + 1
             async with AsyncClient(
                 base_url="http://backend", transport=ASGITransport(app=app)
             ) as raw:
                 replacement = await raw.patch(
                     f"/api/v1/contexts/{owner}",
                     headers={
-                        "X-Request-ID": "replace-pending-goal",
-                        "Idempotency-Key": "replace-pending-goal",
+                        "X-Request-ID": "replace-instructions",
+                        "Idempotency-Key": "replace-instructions",
                     },
-                    json={"expected_revision": first.revision, "goal": "SDK goal"},
+                    json={
+                        "expected_revision": first.revision,
+                        "instructions": "SDK instructions",
+                    },
                 )
             assert replacement.status_code == 200, replacement.text
-            assert replacement.json()["goal"] == "SDK goal"
+            assert replacement.json()["instructions"] == "SDK instructions"
             revised = await opened.contexts.snapshot(owner)
-            assert revised.record.goal == "SDK goal"
-            assert revised.record.goal_outcome is None
+            assert revised.record.instructions == "SDK instructions"
             assert revised.record.title == changed.record.title
             assert revised.record.revision == changed.record.revision + 1
             assert (
@@ -435,7 +435,6 @@ async def test_operator_resource_grant_patch_commits_to_its_source_context(
         state = await opened.contexts.snapshot(context_id)
         configuration = await opened.configurations.configuration_for(state)
         secret_backend = SecretOperationBackend(
-            tmp_path / "secret-operations.json",
             LocalSecretBackend(tmp_path / "secrets.json"),
         )
         config = build_test_config_service(
@@ -508,7 +507,7 @@ async def test_close_and_reopen_preserve_context_resources_and_history(
                 layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
                 operation_id=OperationId("lifecycle-child-provision"),
                 title="Retained child",
-                goal="Keep history",
+                instructions="Keep history",
                 initial_declarations=ContextDeclarations(),
                 initial_responsible=responsible_descriptor(child),
                 parent_endpoint=responsible_descriptor(parent),
@@ -629,7 +628,7 @@ async def test_declaration_reads_project_actual_lineage_mutability_without_admit
                 layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
                 operation_id=OperationId("declaration-child"),
                 title="Declarations",
-                goal="",
+                instructions="",
                 initial_declarations=ContextDeclarations(),
                 initial_responsible=responsible_descriptor(child),
                 parent_endpoint=read_responsible(
@@ -642,7 +641,6 @@ async def test_declaration_reads_project_actual_lineage_mutability_without_admit
             await opened.contexts.snapshot(child)
         )
         backend = SecretOperationBackend(
-            tmp_path / "secret-operations.json",
             LocalSecretBackend(tmp_path / "secrets.json"),
         )
         config = build_test_config_service(

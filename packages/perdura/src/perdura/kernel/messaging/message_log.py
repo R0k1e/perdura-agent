@@ -223,6 +223,18 @@ class ActorCurrentStateInvalid(MessageLogError):
         )
 
 
+class StoredRowInvalid(MessageLogError):
+    """One stored object is not what a Command wrote, or not what this build reads."""
+
+    def __init__(self, *, kind: str, key: str, reason: str) -> None:
+        self.kind = kind
+        self.key = key
+        self.reason = reason
+        super().__init__(
+            f"A stored row does not read; kind={kind!r} key={key!r} reason={reason}"
+        )
+
+
 class MessageLogDecodeFailed(LegacyRuntimeStateDetected):
     """One stored row cannot be decoded under the exact scoped definition set."""
 
@@ -334,7 +346,6 @@ class MessageLog(Protocol):
         before: MessageTimeKey | None,
         limit: int,
         not_before: OccurredAt | None = None,
-        only_admission_wait_anchors: bool = False,
     ) -> MessageLogPage: ...
 
     async def read_history(
@@ -349,6 +360,8 @@ class MessageLog(Protocol):
     async def read_current_state(self) -> ActorCurrentStateMaterialization: ...
 
     async def read_complete_state(self) -> ActorCurrentStateMaterialization: ...
+
+    async def read_decision_state(self) -> ActorCurrentStateMaterialization: ...
 
     async def close(self) -> None: ...
 
@@ -371,4 +384,5 @@ __all__ = [
     "MessageLogValidationFailed",
     "MessageTimeKey",
     "PositionedMessage",
+    "StoredRowInvalid",
 ]

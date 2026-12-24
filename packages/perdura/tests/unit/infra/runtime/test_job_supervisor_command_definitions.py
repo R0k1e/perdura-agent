@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
+from helpers.context_directory import acknowledge_context_ready, admit_context_intent
 from helpers.context_execution import responsible_descriptor
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import ContextNotFoundError
@@ -13,7 +14,6 @@ from perdura.infra.runtime.context_supervisor import (
 )
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.definitions import (
     context_command_definitions,
     context_message_definitions,
@@ -22,29 +22,13 @@ from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningIntent,
-    acknowledge_context_ready,
-    admit_context_intent,
 )
 from perdura.kernel.messaging.command import CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
-)
-from perdura.kernel.messaging.definition_publication import (
-    CurrentMessageDefinitionArtifacts,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt, OperationId
-
-
-class _Publications:
-    async def load(self, message, state):
-        raise ValueError("The fixture admits no package publications")
-
-    async def load_current(self, state):
-        return CurrentMessageDefinitionArtifacts(definitions=(), presentations=())
 
 
 class _Artifacts:
@@ -56,10 +40,9 @@ class _Artifacts:
         for definition in context_message_definitions():
             messages.register(definition)
         messages.close()
-        effective, installer = compose_effective_message_definition_registry(messages)
+        effective = EffectiveMessageDefinitionRegistry(messages)
         commands = CommandDefinitionRegistry()
         for definition in context_command_definitions(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5),
             message_definitions=effective,
             skill_is_effective=no_effective_skills,
             delivery_policies=fixture_delivery_policy,
@@ -69,10 +52,8 @@ class _Artifacts:
         self.registries.append(commands)
         return ContextActorArtifacts(
             commands=commands,
-            guides=MessageGuideContributionRegistry(),
             message_definitions=effective,
-            publication_loader=_Publications(),
-            publication_installer=installer,
+            require_packages=lambda state: None,
         )
 
 
@@ -92,7 +73,7 @@ def _intent(
         layer=AgentRole.PERSONAL if parent_context_id is None else AgentRole.WORKSPACE,
         operation_id=OperationId(f"create-{context_id}"),
         title=str(context_id),
-        goal="Use this Context",
+        instructions="Use this Context",
     )
 
 

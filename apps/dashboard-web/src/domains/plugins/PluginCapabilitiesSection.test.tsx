@@ -652,7 +652,7 @@ describe("PluginCapabilitiesSection", () => {
     expect(dataPlane).toContain("Run working directory");
     expect(dataPlane).toContain("Read from files");
     // A provider source has no file to name; it is computed when the host asks.
-    expect(dataPlane).toContain("Computed each Step");
+    expect(dataPlane).toContain("Computed for each model call");
 
     await act(async () => root.unmount());
   });
@@ -985,7 +985,7 @@ describe("PluginCapabilitiesSection", () => {
     mocks.detail.mockReturnValue(FULL_DETAIL);
     mocks.directory.mockReturnValue({ data: { items: [{ context_id: "selected-context", title: "Selected work" }] }, isPending: false, isError: false });
     const application = DashboardContextApplicationView.parse({
-      context_id: "descriptor-context", run_id: "exact-run", id: "application", title: "Report application",
+      context_id: "descriptor-context", inference_id: "exact-run", id: "application", title: "Report application",
       plugin_name: "acme", plugin_version: "1.0.0", content_revision: 3, src: "/bridge/report.html", icon: null, bridge: null, unavailable_reason: null,
     });
     mocks.applications.mockReturnValue({ data: { items: [application] }, isPending: false, isError: false });
@@ -996,11 +996,11 @@ describe("PluginCapabilitiesSection", () => {
     const selected = document.querySelector<HTMLButtonElement>('[role="option"][data-value="selected-context"]');
     expect(selected).not.toBeNull();
     await act(async () => selected?.click());
-    expect(mocks.applications).toHaveBeenLastCalledWith(expect.any(Object), { connectionId: "backend-a", contextId: "selected-context", runId: null });
+    expect(mocks.applications).toHaveBeenLastCalledWith(expect.any(Object), { connectionId: "backend-a", contextId: "selected-context", inferenceId: null });
     const open = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent === application.title);
     expect(open).toBeDefined();
     await act(async () => open?.click());
-    expect(mocks.openContext).toHaveBeenCalledWith({ connectionId: "backend-a", contextId: "descriptor-context", runId: "exact-run" }, "applications", { kind: "application", applicationId: "application" });
+    expect(mocks.openContext).toHaveBeenCalledWith({ connectionId: "backend-a", contextId: "descriptor-context", inferenceId: "exact-run" }, "applications", { kind: "application", applicationId: "application" });
     expect(container.querySelector("iframe")).toBeNull();
     await act(async () => root.unmount());
   });

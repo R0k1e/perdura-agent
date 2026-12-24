@@ -1,8 +1,8 @@
 """Drive one Context's wakes through a real ContextActor on SQLite.
 
 The commands are the ones the Host submits: a timer event fires, the wake it
-causes is admitted and started, and the execution either reads its input in
-one Step and returns or fails before reading anything.
+causes is admitted as a native Inference, and the Inference either reads its
+input and replies or fails before reading anything.
 """
 
 from collections.abc import AsyncIterator
@@ -11,9 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
 
+from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.python_value import PythonValueId, PythonValueRef
-from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -26,84 +25,70 @@ from perdura.abi.plugin.events import (
     EventSubscription,
     EventSubscriptionOrigin,
     FireEventTimer,
-    MsgActionSpec,
     RegisterEventSubscription,
     SubscriptionId,
     TimerAtSource,
 )
+from perdura.abi.plugin.provider import ModelCompletion
+from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.abi.tool.availability import AgentRole
-from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.infra.plugin.message_definition_package import (
-    PinnedPluginMessageDefinitionPublicationLoader,
-    ResourcePluginPackageReader,
+from perdura.infra.persistence.message_log.held_messages import read_held_message
+from perdura.infra.persistence.message_log.run_configuration import (
+    read_stored_run_configuration,
 )
-from perdura.infra.resource.store import ContentAddressedResourceStore
+from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.actor.domain_command import ObserverPublishFailure
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.context.actor import ContextActor
-from perdura.kernel.context.commands import AdmitRun
+from perdura.kernel.context.code_run_definitions import (
+    END_INFERENCE,
+    EndInference,
+    InferenceEnded,
+)
+from perdura.kernel.context.code_run_state import InferencePhase
+from perdura.kernel.context.commands import AdmitInference
+from perdura.kernel.context.conversation import InferenceInvocation
 from perdura.kernel.context.current_state import (
     assemble_context_state,
+    assemble_current_context_state,
     plan_initial_context_state,
 )
 from perdura.kernel.context.definitions import (
-    ADMIT_RUN,
+    ADMIT_INFERENCE,
     context_command_definitions,
     context_message_definitions,
-    select_context_resources,
+)
+from perdura.kernel.context.inference_admission import (
+    TERMINATE_INFERENCE,
+    TerminateInference,
+)
+from perdura.kernel.context.inference_prompt_record import (
+    RECORD_INFERENCE_PROMPT,
+    InferencePromptPurpose,
+    InferencePromptRecorded,
+    RecordInferencePrompt,
+    prompt_revision,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.presentation_catalog import (
-    install_context_message_presentations,
+from perdura.kernel.context.resolution import (
+    ContextLineage,
+    ResolvedContext,
+    resolve_context,
 )
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.scheduling.models import SchedulePhase
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import (
-    ErrorCategory,
-    StepExecutionRecord,
-    StepOutput,
-    StepTerminal,
-    StepTerminalKind,
-    StepTextOutput,
+from perdura.kernel.context.visibility_catalog import (
+    install_context_message_visibility,
 )
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
-from perdura.kernel.execution.step_interruption import (
-    derive_step_execution_evidence,
-)
+from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.resource.models import ResourceScope
-from perdura.kernel.run.commands import (
-    FailRun,
-    RecordStepExit,
-    RunReturn,
-    StartRun,
-    StartStep,
-)
-from perdura.kernel.run.definitions import (
-    FAIL_RUN,
-    RECORD_STEP_EXIT,
-    START_RUN,
-    START_STEP,
-)
-from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
-from perdura.kernel.run.inbox_lane import (
-    next_step_wake_message_ids,
-    pending_inbox_ids_for_mode,
-    pending_lane_from,
-)
-from perdura.kernel.run.models import RunInvocation
+from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
@@ -112,18 +97,16 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
-    RunId,
     RuntimeComponentId,
-    StepId,
-    StepSeq,
 )
 from returns.result import Result, Success
 
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
 from helpers.context_execution import bind_responsible, read_responsible
-from helpers.runtime_context import runtime_context
 
 CONTEXT_ID = ContextId("aging-personal")
+# Every admitted Inference names a model, which its model requests must match.
+_SETTINGS = ExecutionSettings(default_model_id="aging-model")
 SOURCE = RuntimeMessageSource(
     kind=MessageSourceKind.RUNTIME,
     content_authority=MessageAuthority.RUNTIME,
@@ -184,7 +167,6 @@ class AgingContext:
                     subscription_id=SubscriptionId(f"{label}-timer"),
                     owner_context_id=CONTEXT_ID,
                     source=TimerAtSource(fire_at=at + 1),
-                    action=MsgActionSpec(text=f"Timer {label}"),
                 ),
                 event_message_id=MessageId(f"{label}-registered"),
                 schedule_message_id=MessageId(f"{label}-scheduled"),
@@ -211,119 +193,99 @@ class AgingContext:
         )
         return fired, elapsed
 
-    async def admit(self, label: str, wake: MessageId) -> tuple[RunId, float]:
-        run_id = RunId(f"{label}-run")
+    async def admit(
+        self, label: str, wake: MessageId, *, settings: ExecutionSettings | None = None
+    ) -> tuple[OperationId, float]:
+        inference_id = OperationId(f"{label}-wake")
         lineage = ContextLineage(nodes=(self.state.record,))
         elapsed = await self.ask(
             f"{label}-admit",
-            ADMIT_RUN,
-            AdmitRun(
-                invocation=RunInvocation(
+            ADMIT_INFERENCE,
+            AdmitInference(
+                invocation=InferenceInvocation(
                     context_id=CONTEXT_ID,
-                    run_id=run_id,
-                    operation_id=OperationId(f"{label}-wake"),
+                    operation_id=inference_id,
                     wake_message_id=wake,
                 ),
                 lineage=lineage,
-                configuration=resolve_context(lineage),
+                configuration=resolve_context(lineage, defaults=settings or _SETTINGS),
                 responsible=read_responsible(self.state),
                 message_id=MessageId(f"{label}-admitted"),
                 occurred_at=self.tick(),
                 source=SOURCE,
-                system_recovery_ceiling=3,
             ),
         )
-        return run_id, elapsed
+        return inference_id, elapsed
 
-    async def start(self, label: str, run_id: RunId) -> None:
-        await self.ask(
-            f"{label}-start",
-            START_RUN,
-            StartRun(
-                context_id=CONTEXT_ID,
-                run_id=run_id,
-                message_id=MessageId(f"{label}-started"),
-                occurred_at=self.tick(),
-                source=SOURCE,
-                opening_facts=RunOpeningFacts(),
-                opening_brief_message_ids=opening_brief_message_ids(
-                    CommandId(f"{label}-start")
-                ),
-            ),
-        )
+    async def record_prompt(self, label: str, inference_id: OperationId) -> None:
+        """Commit what the Inference's first model request is about to send."""
 
-    async def read_and_return(self, label: str, run_id: RunId) -> None:
-        lane = pending_lane_from(self.definitions)
-        run = self.state.run(run_id)
-        step_id = StepId(f"{label}-step")
+        admission = self.state.code_runs.inference_admission(inference_id)
+        assert admission is not None
+        messages = [
+            {"role": "system", "content": "system"},
+            {"role": "user", "content": f"user {label} " + "text " * 40},
+        ]
         await self.ask(
-            f"{label}-step",
-            START_STEP,
-            StartStep(
-                context_id=CONTEXT_ID,
-                run_id=run_id,
-                step_id=step_id,
-                seq=StepSeq(len(self.state.steps)),
-                attempt=1,
-                inbox_message_ids=pending_inbox_ids_for_mode(
-                    self.state, run, StepMode.NORMAL, lane
-                ),
-                wake_message_ids=next_step_wake_message_ids(
-                    self.state, run, lane, self.definitions
-                ),
-                message_id=MessageId(f"{label}-step-started"),
+            f"{label}-prompt",
+            RECORD_INFERENCE_PROMPT,
+            RecordInferencePrompt(
+                message_id=MessageId(f"{label}-prompt-recorded"),
                 occurred_at=self.tick(),
                 source=SOURCE,
-            ),
-        )
-        value = PythonValueRef(python_value_id=PythonValueId("a" * 64))
-        output = StepOutput(value=value)
-        await self.ask(
-            f"{label}-exit",
-            RECORD_STEP_EXIT,
-            RecordStepExit(
-                context_id=CONTEXT_ID,
-                run_id=run_id,
-                step_id=step_id,
-                attempt=1,
-                terminal=StepTerminal(
-                    kind=StepTerminalKind.COMPLETED, output=output, error=None
+                request=InferencePromptRecorded(
+                    context_id=CONTEXT_ID,
+                    run_id=admission.origin.run_id,
+                    purpose=InferencePromptPurpose.REPLY,
+                    inference_id=inference_id,
+                    model_id=admission.model_id,
+                    requested_at=OccurredAt(self.clock),
+                    revision=prompt_revision(messages, []),
+                    messages=messages,
+                    tools=[],
                 ),
-                execution=StepExecutionRecord(
-                    execution_ms=0.0,
-                    canonical_code="return 'x'",
-                    runtime_context=runtime_context(
-                        step_index=len(self.state.steps) - 1,
-                        context_id=CONTEXT_ID,
-                        run_id=run_id,
-                        step_id=step_id,
-                    ),
-                    execution_result=output,
-                    text_output=StepTextOutput(),
-                ),
-                transition=RunReturn(value=value),
-                message_id=MessageId(f"{label}-step-ended"),
-                occurred_at=self.tick(),
-                source=SOURCE,
             ),
         )
 
-    async def fail(self, label: str, run_id: RunId) -> float:
+    async def reply(self, label: str, inference_id: OperationId) -> None:
+        """End the Inference with a turn that calls no tool."""
+
+        admission = self.state.code_runs.inference_admission(inference_id)
+        assert admission is not None
+        await self.ask(
+            f"{label}-reply",
+            END_INFERENCE,
+            EndInference(
+                message_id=MessageId(f"{label}-replied"),
+                occurred_at=self.tick(),
+                source=SOURCE,
+                ended=InferenceEnded(
+                    context_id=CONTEXT_ID,
+                    inference_id=inference_id,
+                    goal_revision=self.state.code_runs.goal_revision.value,
+                    inference_origin=admission.origin,
+                    provider_completion=ModelCompletion(
+                        content="Read.",
+                        finish_reason="stop",
+                        usage=UsageMetrics(),
+                    ).model_dump(mode="json"),
+                ),
+            ),
+        )
+
+    async def fail(self, label: str, inference_id: OperationId) -> float:
         return await self.ask(
             f"{label}-fail",
-            FAIL_RUN,
-            FailRun(
+            TERMINATE_INFERENCE,
+            TerminateInference(
                 context_id=CONTEXT_ID,
-                run_id=run_id,
-                error=RunFailure(
+                inference_id=inference_id,
+                phase=InferencePhase.FAILED,
+                failure=RunFailure(
                     category=ErrorCategory.SANDBOX_FAILED,
                     developer=DeveloperDiagnostic(summary="wake failed"),
                     agent_sentence="This Agent did not complete.",
                     exit_code=1,
-                ),
-                origin=RunFailureClaimOrigin.SYSTEM_TERMINAL,
-                execution_evidence=derive_step_execution_evidence(
-                    (), decision=None, outcome_unknown_operation_ids=()
                 ),
                 message_id=MessageId(f"{label}-failed"),
                 occurred_at=self.tick(),
@@ -331,87 +293,135 @@ class AgingContext:
             ),
         )
 
-    async def read_wake(self, label: str) -> RunId:
-        """An event wakes an execution, whose one Step reads and returns."""
+    async def read_wake(self, label: str, *, decided: bool = False) -> OperationId:
+        """An event wakes an Inference, which reads it and replies."""
 
         fired, _ = await self.fire(label)
-        run_id, _ = await self.admit(label, fired)
-        await self.start(label, run_id)
-        await self.read_and_return(label, run_id)
-        return run_id
+        inference_id, _ = await self.admit(label, fired)
+        if decided:
+            await self.record_prompt(label, inference_id)
+        await self.reply(label, inference_id)
+        return inference_id
 
-    async def failing_wake(self, label: str) -> RunId:
-        """An event wakes an execution, which fails before it reads anything."""
+    async def failing_wake(
+        self, label: str, *, settings: ExecutionSettings | None = None
+    ) -> OperationId:
+        """An event wakes an Inference, which fails before it reads anything."""
 
         fired, _ = await self.fire(label)
-        run_id, _ = await self.admit(label, fired)
-        await self.start(label, run_id)
-        await self.fail(label, run_id)
-        return run_id
+        inference_id, _ = await self.admit(label, fired, settings=settings)
+        await self.fail(label, inference_id)
+        return inference_id
 
 
-@asynccontextmanager
-async def open_aging_context(root: Path) -> AsyncIterator[AgingContext]:
-    initial = bind_responsible(
-        ContextState(
-            record=ContextRecord(
-                context_id=CONTEXT_ID,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title="Personal",
-                goal="Personal",
-                opened_message_id=MessageId("opened"),
-            ),
-        )
-    )
+def aging_definitions() -> EffectiveMessageDefinitionRegistry:
+    """The Message definitions an aging Context's store is read with."""
+
     registry = MessageDefinitionRegistry()
     for definition in context_message_definitions():
         registry.register(definition)
-    install_context_message_presentations(
+    install_context_message_visibility(
         registry=registry,
-        guide_registry=MessageGuideContributionRegistry(),
-        additional_presentations=(),
+        additional_registrations=(),
     )
     registry.close()
-    definitions, installer = compose_effective_message_definition_registry(registry)
+    return EffectiveMessageDefinitionRegistry(registry)
+
+
+def aging_record() -> ContextRecord:
+    """The record of the aging Context, before its responsible Endpoint."""
+
+    return ContextRecord(
+        context_id=CONTEXT_ID,
+        parent_context_id=None,
+        layer=AgentRole.PERSONAL,
+        title="Personal",
+        instructions="Personal",
+        opened_message_id=MessageId("opened"),
+    )
+
+
+@asynccontextmanager
+async def open_aging_context(
+    root: Path,
+    *,
+    reopen: bool = False,
+    initial_state: ContextState | None = None,
+    message_reads: list[MessageId] | None = None,
+    history_idle_seconds: float | None = None,
+) -> AsyncIterator[AgingContext]:
+    """A running Context owner on a new store, or on the one `root` holds.
+
+    A new store starts at `initial_state` when one is given. Each Message the
+    owner reads from the store by identity is appended to `message_reads`.
+    """
+
+    initial = (
+        bind_responsible(ContextState(record=aging_record()))
+        if initial_state is None
+        else initial_state
+    )
+    definitions = aging_definitions()
     commands = CommandDefinitionRegistry()
     for definition in context_command_definitions(
-        StepExecutionConfig(runtime_operation_timeout_seconds=5),
         message_definitions=definitions,
         skill_is_effective=no_effective_skills,
         delivery_policies=fixture_delivery_policy,
     ):
         commands.register(definition)
     commands.close()
-    log = await SQLiteMessageLog.create_exclusive(
-        root / "domain.db",
-        definitions=definitions,
-        scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(str(CONTEXT_ID)),
-        initial_plan=plan_initial_context_state(initial),
-    )
+    path = root / "domain.db"
+    owner_id = ActorStateOwnerId(str(CONTEXT_ID))
+    if reopen:
+        log, materialization = await SQLiteMessageLog.open_with_state(
+            path,
+            definitions=definitions,
+            scope=MessageScope.CONTEXT,
+            owner_id=owner_id,
+            validate_history=True,
+        )
+        initial = assemble_current_context_state(
+            materialization or await log.read_current_state()
+        )
+    else:
+        log = await SQLiteMessageLog.create_exclusive(
+            path,
+            definitions=definitions,
+            scope=MessageScope.CONTEXT,
+            owner_id=owner_id,
+            initial_plan=plan_initial_context_state(initial),
+        )
+
+    async def read_configuration(digest: str) -> ResolvedContext:
+        return read_stored_run_configuration(path, digest)
+
+    async def read_message(
+        message_id: MessageId,
+    ) -> dict[int, PostedCommunicationMessage]:
+        if message_reads is not None:
+            message_reads.append(message_id)
+        return read_held_message(path, owner_id=str(CONTEXT_ID), message_id=message_id)
+
     faults: list[BaseException] = []
     actor = ContextActor(
         message_log=log,
         initial_state=initial,
         commands=commands,
         message_definitions=definitions,
-        publication_loader=PinnedPluginMessageDefinitionPublicationLoader(
-            ResourcePluginPackageReader(
-                state_selector=select_context_resources,
-                store=ContentAddressedResourceStore(root / "resources"),
-                scope=ResourceScope.CONTEXT,
-            ),
-            frozenset(),
-        ),
-        publication_installer=installer,
         observer=_Observer(),
         on_fault=faults.append,
         mailbox_capacity=4,
         shutdown_timeout_seconds=30,
+        read_run_configuration=read_configuration,
+        read_message=read_message,
+        history_idle_seconds=history_idle_seconds,
     )
     async with actor.running():
-        yield AgingContext(actor=actor, definitions=definitions)
+        yield AgingContext(
+            actor=actor,
+            definitions=definitions,
+            clock=1 + len(initial.code_runs.admissions) * 10,
+        )
     if faults:
         raise faults[0]
 

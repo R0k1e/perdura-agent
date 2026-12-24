@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.notice.message import (
     EndpointMessageSource,
     Message,
@@ -41,7 +42,7 @@ from perdura.primitive.identities import (
     ResourceId,
     RunId,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 POST_MESSAGE = CommandName("communication.post_message")
 
@@ -66,6 +67,14 @@ class PostCommunicationMessage(BaseModel):
     caused_by: MessageId | None = None
     addressing: MessageAddressing = MessageAddressing.DIRECTED
     alert: bool = False
+    # The CodeRun that posted it; absent for every other author.
+    code_run_id: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # What a parent's narrower work lets the child do for it.
+    request_flags: RequestFlags | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     receiving_run_id: RunId | None = None
     expected_members: tuple[EndpointId, ...] | None = None
 
@@ -82,6 +91,14 @@ class PostCommunicationMessageFingerprint(BaseModel):
     caused_by: MessageId | None = None
     addressing: MessageAddressing = MessageAddressing.DIRECTED
     alert: bool = False
+    # The CodeRun that posted it; absent for every other author.
+    code_run_id: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # What a parent's narrower work lets the child do for it.
+    request_flags: RequestFlags | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     receiving_run_id: RunId | None = None
     expected_members: tuple[EndpointId, ...] | None = None
 
@@ -130,6 +147,8 @@ def project_post_message_fingerprint(data: BaseModel) -> BaseModel:
         caused_by=command.caused_by,
         addressing=command.addressing,
         alert=command.alert,
+        code_run_id=command.code_run_id,
+        request_flags=command.request_flags,
         receiving_run_id=command.receiving_run_id,
         expected_members=command.expected_members,
     )
@@ -177,6 +196,8 @@ def decide_post_message(
             origin=validated_command.origin,
             addressing=validated_command.addressing,
             alert=validated_command.alert,
+            code_run_id=validated_command.code_run_id,
+            request_flags=validated_command.request_flags,
         ),
     )
     reduced = reduce_communication(validated_communication, posted)

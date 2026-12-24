@@ -5,7 +5,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type ApiProblemCode } from "@/infra/platform/apiError";
-import { FailureNote, failureDiagnosticText, stepFailureReason } from "@/infra/platform/failurePresentation";
+import { FailureNote, failureDiagnosticText, codeRunFailureReason } from "@/infra/platform/failurePresentation";
 import { Locale, setLocale } from "@/infra/i18n/locale";
 import { t } from "@/infra/i18n/t";
 import { ConnectionError } from "@/infra/platform/apiClient";
@@ -352,18 +352,32 @@ it("scopes an aggregate read refusal to its source while retaining the backend e
   unmount();
 });
 
-it.each([Locale.EN, Locale.ZH_CN])("states a browser crash as the cause of a Step failed by its typed code in %s", (locale) => {
+it.each([Locale.EN, Locale.ZH_CN])("states a browser crash as the cause of a CodeRun failed by its typed code in %s", (locale) => {
   setLocale(locale);
   try {
-    const crashed = stepFailureReason({ category: "execution_failed", summary: "developer text", location: "agent_code:2", failure_code: "browser_session_crashed" });
-    const generic = stepFailureReason({ category: "execution_failed", summary: "browser_session_crashed", location: "agent_code:2" });
-    const otherCode = stepFailureReason({ category: "execution_failed", summary: "x", location: "agent_code:2", failure_code: "some_other_code" });
+    const crashed = codeRunFailureReason({ category: "execution_failed", summary: "developer text", location: "agent_code:2", failure_code: "browser_session_crashed" });
+    const generic = codeRunFailureReason({ category: "execution_failed", summary: "browser_session_crashed", location: "agent_code:2" });
+    const otherCode = codeRunFailureReason({ category: "execution_failed", summary: "x", location: "agent_code:2", failure_code: "some_other_code" });
 
-    expect(crashed).toBe(t("failure.step.browserCrashed"));
-    expect(generic).toBe(t("failure.step.executionFailed"));
+    expect(crashed).toBe(t("failure.codeRun.browserCrashed"));
+    expect(generic).toBe(t("failure.codeRun.executionFailed"));
     expect(otherCode).toBe(generic);
     expect(crashed).not.toBe(generic);
   } finally {
     setLocale(Locale.EN);
   }
+});
+
+describe("a request that a closed Agent refused", () => {
+  it.each([
+    { reason: "context_not_open", lifecycle: "closed", statement: "failure.agentClosed" },
+    { reason: "context_not_open", lifecycle: "closing", statement: "failure.agentClosing" },
+    { reason: "ancestor_not_open", lifecycle: "closed", statement: "failure.parentAgentClosed" },
+    { reason: "ancestor_not_open", lifecycle: "closing", statement: "failure.parentAgentClosing" },
+  ] as const)("states $reason while $lifecycle instead of a missing permission", ({ reason, lifecycle, statement }) => {
+    const failure = new ApiError(403, { kind: "problem", problem: { code: "forbidden", detail: { reason, context_id: "owner", lifecycle }, message: "refused", request_id: "req-1" } });
+    const { container, unmount } = renderNote(<FailureNote failure={failure} />);
+    expect(container.querySelector(".failure-note__statement")?.textContent).toBe(t(statement));
+    unmount();
+  });
 });

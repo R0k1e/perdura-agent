@@ -18,12 +18,12 @@ from perdura.abi.plugin.permission import (
     PermissionRuleProvenance,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import ContextId, OperationId, RunId
 
@@ -53,7 +53,7 @@ def _context(
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Research",
-                goal="Retain useful work",
+                instructions="Retain useful work",
                 permission_goal_epoch=epoch,
                 declarations=declarations,
             ),

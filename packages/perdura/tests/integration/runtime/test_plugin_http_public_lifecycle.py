@@ -10,9 +10,9 @@ import pytest
 from helpers.host_context_observation import wait_for_personal_context
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, open_test_http_sync_client
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.bootstrap import application_host
 from perdura.infra.plugin.package_archive import (
-    CanonicalPluginPackage,
     read_plugin_package_contents,
 )
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
@@ -20,6 +20,7 @@ from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
     open_builtin_plugin_package_snapshot,
 )
+from perdura.primitive.object_identity import ObjectKind, is_short_object_id
 
 
 def test_plugin_http_catalog_binding_and_mutation_contracts(tmp_path: Path) -> None:
@@ -145,7 +146,9 @@ def test_plugin_http_catalog_binding_and_mutation_contracts(tmp_path: Path) -> N
             "status": "active",
             "activation_message_id": activated["activation_message_id"],
         }
-        assert len(activated["activation_message_id"]) == 64
+        assert is_short_object_id(
+            activated["activation_message_id"], ObjectKind.MESSAGE
+        )
         active_catalog = client.get("/ui-api/v1/plugins/catalog").json()
         assert "tool-web" in {
             binding["name"] for binding in active_catalog["bindings"]["instance"]
@@ -199,34 +202,8 @@ def test_plugin_detail_covers_every_surface_category_and_confines_asset_reads(
 
         # Static, manifest-derived categories: always populated once the package
         # is loaded, independent of any Context or Instance binding.
-        assert {item["name"] for item in detail["message_definitions"]} == {
-            "plugin.tool-web.tool_result"
-        }
-
-        # A definition states what the Message carries, not just that it exists.
-        definition = detail["message_definitions"][0]
-        assert definition["scope"] == "context"
-        assert definition["schema_version"] == 1
-        fields = {field["name"]: field for field in definition["top_level_fields"]}
-        assert set(fields) == {
-            "operation_id",
-            "tool_name",
-            "result",
-            "error",
-        }
-        assert fields["operation_id"]["type"] == "string"
-        assert fields["operation_id"]["required"] is True
-        assert fields["error"]["required"] is False
-        # A nested model reaches the row as its name and its fields exactly once.
-        assert fields["error"]["type"] == "SyscallError | null"
-        nested = {model["name"] for model in definition["nested_models"]}
-        assert {"SyscallError", "SyscallResult"} <= nested
-        syscall_error = next(
-            model
-            for model in definition["nested_models"]
-            if model["name"] == "SyscallError"
-        )
-        assert "code" in {field["name"] for field in syscall_error["fields"]}
+        assert detail["message_definitions"] == []
+        assert detail["message_guides"] == []
 
         # Runtime categories declared by the package's own register(ctx): loaded
         # into the live registry at Host startup, not gated by activation.
@@ -235,7 +212,7 @@ def test_plugin_detail_covers_every_surface_category_and_confines_asset_reads(
         download_tool = next(
             tool for tool in detail["tools"] if tool["name"] == "download"
         )
-        assert download_tool["signature"].startswith("await web.download(")
+        assert download_tool["signature"].startswith("web.download(")
         assert download_tool["return_kind"] == "async_handle"
         assert download_tool["handle_type"] == "WebDownloadHandle"
 
@@ -259,10 +236,17 @@ def test_plugin_detail_covers_every_surface_category_and_confines_asset_reads(
                 if protocol.get("method") is not None
             ],
         ]
-        assert any(
-            method["signature"] == "async def get() -> str"
-            for method in serialized_methods
-        )
+        # The download is read by awaiting the Handle itself, so its result
+        # protocol names no reader method; cancel() is the one it serializes.
+        (async_result,) = [
+            protocol
+            for protocol in download_handle["protocols"]
+            if protocol["kind"] == "async_result"
+        ]
+        assert async_result.get("method") is None
+        assert [method["signature"] for method in serialized_methods] == [
+            "async def cancel() -> ControlStatusDict"
+        ]
 
         # A plugin declaring no Hook/Provider/Memory surface reports it as an
         # empty tuple/null, not an error — the category still round-trips.
@@ -529,10 +513,10 @@ def test_plugin_detail_declares_no_filesystem_plane_for_a_shipped_package(
         assert detail_response.json()["filesystem"] == []
 
 
-def test_plugin_detail_lists_memory_provider_and_message_guide(
+def test_plugin_detail_lists_memory_provider(
     tmp_path: Path,
 ) -> None:
-    """The native package retains its provider and registered guide identity."""
+    """The native package retains its provider identity."""
 
     app = create_test_http_app(tmp_path / "instance")
 
@@ -544,11 +528,6 @@ def test_plugin_detail_lists_memory_provider_and_message_guide(
         memory = detail["memory"]
         assert memory is not None
         assert memory["provider_name"]
-        # Guide registration identity remains stable across wording changes.
-        guides = detail["message_guides"]
-        assert [(guide["target"], guide["contributor_id"]) for guide in guides] == [
-            ("plugin.llm-wiki.tool_result", "memory-search-zero-hits")
-        ]
 
 
 pytestmark = pytest.mark.contract_family("runtime.plugins")

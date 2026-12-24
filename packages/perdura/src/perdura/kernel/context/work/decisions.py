@@ -16,10 +16,8 @@ from perdura.kernel.context.work.models import (
     WorkState,
     WorkUpdated,
 )
-from perdura.kernel.context.work.refusal_sentences import (
-    complete_while_waiting_sentence,
-    phase_refusal_sentence,
-)
+from perdura.kernel.context.work.refusal_sentences import phase_refusal_sentence
+from perdura.kernel.context.work.returns import WorkReturnRefused, check_work_return
 from perdura.kernel.context.work.state import (
     WorkRefusal,
     WorkTransitionError,
@@ -52,6 +50,7 @@ def decide_create_work_item(
             goal=command.goal,
             done_when=command.done_when,
             origin=command.origin,
+            delegation=command.delegation,
         ),
         initial_refs=command.initial_refs,
     )
@@ -80,7 +79,7 @@ def _require_phase(item: WorkItemRecord, trigger: str, *, call: str) -> None:
 
 def decide_start_work_item(command: StartWorkItem, state: WorkState) -> WorkStarted:
     item = state.require(command.work_item_id)
-    _require_phase(item, "start", call="start")
+    _require_phase(item, "start", call="reopen")
     return WorkStarted(
         run_id=command.run_id,
         step_id=command.step_id,
@@ -103,6 +102,8 @@ def decide_update_work_item(command: UpdateWorkItem, state: WorkState) -> WorkUp
         work_item_id=item.work_item_id,
         goal=command.goal,
         done_when=command.done_when,
+        waiting_for=command.waiting_for,
+        progress=command.progress,
     )
 
 
@@ -114,9 +115,8 @@ def decide_complete_work_item(
 
     Completing a WorkItem runs no model judgement, so this decision
     resolves nothing, reads no configuration and does no I/O. It admits the
-    transition unless the FSM refuses the phase, or the item still holds a
-    registered wait -- a wait is a live subscription the Agent must withdraw
-    or settle before it ends the item.
+    transition unless the FSM refuses the phase or the returned value is a
+    placeholder or misses the shape the delegator declared in ``returns``.
 
     The persisted ``done_when`` clauses are untouched here as everywhere: they
     are the results the Agent wrote, not a condition the runtime evaluates.
@@ -124,24 +124,33 @@ def decide_complete_work_item(
 
     item = state.require(command.work_item_id)
     _require_phase(item, "complete", call="complete")
-    if item.active_wait is not None:
+    returns = None if item.delegation is None else item.delegation.returns
+    if returns is not None and command.returned is None:
         raise WorkRefusal(
-            "decide_complete_work_item: an active WorkItem wait must be "
-            "withdrawn or settled before completion; "
-            f"work_item_id={item.work_item_id!r} "
-            f"registration_id={item.active_wait.registration_id!r}",
-            agent_sentence=complete_while_waiting_sentence(item.goal),
+            "completion lacks the declared result",
+            agent_sentence=(
+                "This WorkItem was delegated with returns=; pass result= to "
+                "complete it. It stays active."
+            ),
             phase=item.phase,
             trigger="complete",
-            # MBX-009/MBX-015 (G2): a held wait admits withdraw (release the
-            # wait without ending the item) or cancel; complete is exactly
-            # what this refusal just rejected, so it is never re-offered here.
-            allowed_triggers=("withdraw", "cancel"),
         )
+    if command.returned is not None:
+        try:
+            check_work_return(command.returned.value, returns)
+        except WorkReturnRefused as refusal:
+            raise WorkRefusal(
+                str(refusal),
+                agent_sentence=f"{refusal} The WorkItem stays active.",
+                phase=item.phase,
+                trigger="complete",
+            ) from None
     return WorkCompleted(
         run_id=command.run_id,
         step_id=command.step_id,
         work_item_id=command.work_item_id,
+        returned=command.returned,
+        sources=command.sources,
         result=WorkResultVersion(
             **command.result.model_dump(),
             version=len(item.results) + 1,

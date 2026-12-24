@@ -5,9 +5,7 @@ from __future__ import annotations
 from typing import Annotated, Self
 
 from perdura.abi.context import ContextRevision
-from perdura.abi.execution.python_value import PythonValueRef
 from perdura.abi.execution.reference_input import StepReferenceInput
-from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import ExternalProtocolData
 from perdura.abi.notice.message_transform import AgentVisibleMessage
 from perdura.primitive.identities import (
@@ -25,24 +23,39 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
-    TypeAdapter,
     field_validator,
     model_validator,
 )
 
-_JSON_OBJECT_ADAPTER = TypeAdapter(JsonObject)
+_RETIRED_GOAL_KEYS = frozenset(
+    {"goal", "arguments_ref", "return_contract_ref", "return_contract_excerpt"}
+)
 
 
 class StepContextBinding(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     revision: ContextRevision
-    goal: str
-    arguments_ref: PythonValueRef | None = None
-    return_contract_ref: PythonValueRef | None = None
-    return_contract_excerpt: str | None = None
+    instructions: str
     opened_message_id: MessageId | None = None
     reference_inputs: tuple[StepReferenceInput, ...] = ()
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read_retired_goal(cls, data: object) -> object:
+        # A Step recorded while a Context had a goal names it, its arguments
+        # and its return contract. The goal text is the instructions.
+        if not isinstance(data, dict) or not _RETIRED_GOAL_KEYS & data.keys():
+            return data
+        recorded = {str(key): value for key, value in data.items()}
+        current = {
+            key: value
+            for key, value in recorded.items()
+            if key not in _RETIRED_GOAL_KEYS
+        }
+        if "goal" in recorded:
+            current.setdefault("instructions", recorded["goal"])
+        return current
 
 
 class StepSettingsBinding(BaseModel):
@@ -97,9 +110,6 @@ class StepRuntimeWorkItemBinding(BaseModel):
         if not isinstance(value, dict):
             raise ValueError("StepRuntimeWorkItemBinding.data must be a JSON object")
         return value
-
-    def object_data(self) -> JsonObject:
-        return _JSON_OBJECT_ADAPTER.validate_python(self.data)
 
 
 class StepRuntimeContext(BaseModel):

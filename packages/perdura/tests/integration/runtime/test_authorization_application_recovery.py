@@ -9,6 +9,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
+    code_tool_turn,
     execute_python_turn,
     scripted_inference,
 )
@@ -31,7 +32,6 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
 )
 from perdura.bootstrap.application_host import ShutdownClock
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.interaction_commands import (
     RESOLVE_INTERACTION,
@@ -46,6 +46,7 @@ from perdura.kernel.communication.queries import (
     interaction_response_for,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -74,15 +75,15 @@ _MARKER = "one authorized channel effect after writer recovery"
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="The fixed Agent sends one synthetic dashboard message and returns, without launching commands.",
+    reason="The fixed Agent sends one synthetic dashboard message and answers, without launching commands.",
 )
 def turns():
     return (
         execute_python_turn(
             "Send the authorized message.",
-            f"await me.dashboard.send({_MARKER!r})\nreturn",
+            f"await me.dashboard.send({_MARKER!r})",
         ),
-        execute_python_turn("Finish after the recorded operation.", "return"),
+        "Finished after the recorded operation.",
     )
 
 
@@ -97,7 +98,7 @@ def sends(state: ContextState):
 def delivered(state: ContextState):
     return tuple(
         item
-        for item in state.communication.messages
+        for item in state.communication.all_messages()
         if isinstance(item.content, TextMessageContent) and item.content.text == _MARKER
     )
 
@@ -162,7 +163,7 @@ async def test_a_committed_decision_resumes_without_a_second_operator_request(
                 f"/ui-api/v1/contexts/{owner}",
                 json={
                     "expected_revision": detail.json()["revision"],
-                    "goal": "Send one message after authorization application recovers",
+                    "instructions": "Send one message after authorization application recovers",
                 },
                 headers=headers("recovery-goal", "recovery-goal"),
             )
@@ -190,7 +191,7 @@ async def test_a_committed_decision_resumes_without_a_second_operator_request(
             assert operation.authorization.state is OperationAuthorizationState.AWAITING
             [card] = [
                 item
-                for item in waiting.communication.messages
+                for item in waiting.communication.all_messages()
                 if isinstance(item.content, InteractionRequestContent)
                 and isinstance(item.content.request, ApprovalRequest)
             ]
@@ -275,7 +276,7 @@ async def test_a_committed_decision_resumes_without_a_second_operator_request(
                     or sum(
                         isinstance(item.content, InteractionRequestContent)
                         and isinstance(item.content.request, ApprovalRequest)
-                        for item in state.communication.messages
+                        for item in state.communication.all_messages()
                     )
                     > 1
                 ),
@@ -308,14 +309,15 @@ async def test_a_committed_decision_resumes_without_a_second_operator_request(
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="The fixed program only attempts directory creation inside the temporary test parent and then suspends.",
+    reason="The fixed program only attempts directory creation inside the temporary test parent and concludes after refusal.",
 )
 def never_turns(destination: Path):
     return (
-        execute_python_turn(
-            "Try the unapproved directory and suspend after refusal.",
-            f"from pathlib import Path\ntry:\n    Path({str(destination)!r}).mkdir()\nexcept PermissionError:\n    pass\nawait suspend()",
+        code_tool_turn(
+            "Try the unapproved directory.",
+            f"from pathlib import Path\ntry:\n    Path({str(destination)!r}).mkdir()\nexcept PermissionError:\n    pass\n",
         ),
+        "The refused attempt ended.",
     )
 
 
@@ -331,7 +333,7 @@ async def test_never_explains_without_waiting_and_explicit_review_does_not_resta
             async with open_lane_host(instance) as host:
                 created = await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="Attempt the directory under never approval.",
+                        instructions="Attempt the directory under never approval.",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -349,12 +351,16 @@ async def test_never_explains_without_waiting_and_explicit_review_does_not_resta
                         op.request.name == "file.python_io"
                         and op.phase is OperationPhase.SETTLED
                         for op in state.operations.operations
+                    )
+                    and any(
+                        note.text == "The refused attempt ended."
+                        for note in state.code_runs.notes
                     ),
                     what="the refused operation and explanatory card",
                 )
                 cards = [
                     item
-                    for item in snapshot.communication.messages
+                    for item in snapshot.communication.all_messages()
                     if isinstance(item.content, InteractionRequestContent)
                     and isinstance(item.content.request, ApprovalRequest)
                 ]
@@ -413,6 +419,8 @@ async def test_never_explains_without_waiting_and_explicit_review_does_not_resta
                 assert stopped.outcome is OperationOutcome.FAILED
                 assert stopped.request == operation.request
                 assert stopped.terminal_message_id == operation.terminal_message_id
+                assert after.code_runs.settled == snapshot.code_runs.settled
+                assert not after.code_runs.pending
                 assert (
                     interaction_response_for(after.communication, card.message_id)
                     is None
@@ -422,7 +430,7 @@ async def test_never_explains_without_waiting_and_explicit_review_does_not_resta
                     sum(
                         isinstance(item.content, InteractionRequestContent)
                         and isinstance(item.content.request, ApprovalRequest)
-                        for item in after.communication.messages
+                        for item in after.communication.all_messages()
                     )
                     == 1
                 )

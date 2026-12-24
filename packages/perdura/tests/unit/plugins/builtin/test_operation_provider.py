@@ -34,7 +34,8 @@ from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.status import PluginLoadStatus
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import (
     LogPosition,
@@ -132,7 +133,7 @@ async def _read_case(
     arguments: JsonObject | None = None,
 ) -> tuple[NativeProviderContext, JsonValue]:
     if operation is RunOperation.CANONICAL_CODE:
-        step_id = boundary.state.run(boundary.template.run_id).step_ids[0]
+        step_id = run_by_id(boundary.state, boundary.template.run_id).step_ids[0]
         payload: JsonObject = {"step_id": str(step_id)}
         expected: JsonValue = {"step_id": str(step_id), "canonical_code": "pass"}
     else:
@@ -142,11 +143,23 @@ async def _read_case(
             operation_id=OperationId("target"),
             result=None if pending else {"answer": 42},
         )
-        payload = {"operation_id": "target", "settle_seconds": None if pending else 0}
-        expected = {
-            "kind": "succeeded",
-            "result": {"value": {"answer": 42}, "committed_message_ids": []},
-        }
+        if operation is OperationOperation.STATE_READ:
+            payload = {"operation_id": "target"}
+            expected = {
+                "outcome": None if pending else "succeeded",
+                "elapsed_seconds": 0,
+                "deadline_seconds": None,
+                "read": False,
+            }
+        else:
+            payload = {
+                "operation_id": "target",
+                "settle_seconds": None if pending else 0,
+            }
+            expected = {
+                "kind": "succeeded",
+                "result": {"value": {"answer": 42}, "committed_message_ids": []},
+            }
     executor = boundary.executor(
         operation.value,
         payload if arguments is None else arguments,
@@ -196,7 +209,7 @@ def _deny_read(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "operation", [RunOperation.CANONICAL_CODE, OperationOperation.RESULT_READ]
+    "operation", [RunOperation.CANONICAL_CODE, *OperationOperation]
 )
 async def test_loaded_primitives_read_the_exact_recorded_value(
     tmp_path: Path, operation: RunOperation | OperationOperation
@@ -210,7 +223,7 @@ async def test_loaded_primitives_read_the_exact_recorded_value(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "operation", [RunOperation.CANONICAL_CODE, OperationOperation.RESULT_READ]
+    "operation", [RunOperation.CANONICAL_CODE, *OperationOperation]
 )
 async def test_a_stored_none_does_not_stop_an_in_sandbox_read(
     tmp_path: Path, operation: RunOperation | OperationOperation
@@ -225,7 +238,7 @@ async def test_a_stored_none_does_not_stop_an_in_sandbox_read(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "operation", [RunOperation.CANONICAL_CODE, OperationOperation.RESULT_READ]
+    "operation", [RunOperation.CANONICAL_CODE, *OperationOperation]
 )
 async def test_a_prepared_read_rechecks_current_none_before_returning_the_value(
     tmp_path: Path, operation: RunOperation | OperationOperation
@@ -292,8 +305,9 @@ async def test_a_waiting_result_rechecks_none_and_closes_its_subscription(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("provenance", ["partial", "forged"])
+@pytest.mark.parametrize("operation", list(OperationOperation))
 async def test_foreign_result_arguments_do_not_establish_returned_handle_ownership(
-    tmp_path: Path, provenance: str
+    tmp_path: Path, provenance: str, operation: OperationOperation
 ) -> None:
     boundary = NativeRunOperationBoundary(tmp_path)
     dispatcher, _ = _loaded_operations(boundary)
@@ -310,7 +324,7 @@ async def test_foreign_result_arguments_do_not_establish_returned_handle_ownersh
         )
     context, _ = await _read_case(
         boundary,
-        OperationOperation.RESULT_READ,
+        operation,
         arguments=arguments,
     )
     with pytest.raises(ContextAccessDenied):

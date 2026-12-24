@@ -5,7 +5,7 @@ from typing import Protocol
 
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.syscall import OperationRecord
-from perdura.abi.plugin.endpoint import EndpointKind
+from perdura.abi.plugin.endpoint import EndpointKind, context_endpoint_id
 from perdura.app.im_session_attachment import attach_im_session
 from perdura.kernel.communication.messages import (
     ImDeliveryTarget,
@@ -64,8 +64,6 @@ async def bind_setup_conversation(
         target.binding, PreparedAccountDeliveryBinding
     ):
         raise ValueError("Setup binding requires its exact prepared account and person")
-    if operation.run_id is None:
-        raise ValueError("Setup binding requires the activation's owning Run")
     return await attach_im_session(
         SetupConversationAttachment(
             runtime, state.record.context_id, operation, conversation_id
@@ -82,5 +80,5 @@ async def bind_setup_conversation(
             setup_person=target.setup_person,
             setup_account=target.binding.account,
         ),
-        member_endpoint_id=state.run(operation.run_id).responsible_endpoint_id,
+        member_endpoint_id=context_endpoint_id(state.record.context_id),
     )

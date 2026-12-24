@@ -87,7 +87,7 @@ async def test_setup_scope_admission_checks_actual_context_target(scope, target)
                         parent_context_id=None,
                         layer=AgentRole.PERSONAL,
                         title="Setup",
-                        goal="",
+                        instructions="",
                     ),
                 )
             ),

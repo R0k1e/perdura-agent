@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.http_app import (
     open_test_http_client,
     read_test_context_step_context,
@@ -20,12 +20,10 @@ from helpers.queued_inference import (
 )
 from helpers.tool_sandbox_lane_support import read_written_json_object
 from perdura.abi.execution.process_boundary import SandboxMode
-from perdura.abi.notice.agent_context import AgentDataPlaneSectionKind
 from perdura.infra.runtime.builtin_plugin_packages import builtin_plugins_root
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     ContextId,
     IdempotencyKey,
 )
@@ -70,7 +68,7 @@ async def test_plugin_authoring_is_the_one_app_skill_and_its_ui_reference_is_rea
         async with open_test_http_client(store_root) as client:
             created = await client.contexts.create(
                 ContextCreateRequest(
-                    goal="Build a small app",
+                    instructions="Build a small app",
                     spec=ContextCreateSpec(
                         model_id=SCRIPTED_MODEL_ID,
                         mcp_servers=[],
@@ -83,7 +81,7 @@ async def test_plugin_authoring_is_the_one_app_skill_and_its_ui_reference_is_rea
             context_id = ContextId(created.unwrap().context_id)
             completed = await wait_for_context_completion(client, context_id)
             assert isinstance(completed, Success), completed
-            assert completed.unwrap().status is ContextGoalStatus.RETURNED, completed
+            assert completed.unwrap().status is RunOutcomeStatus.RETURNED, completed
             report = await read_written_json_object(
                 store_root, context_id, context="one app skill report"
             )
@@ -107,11 +105,11 @@ async def test_plugin_authoring_is_the_one_app_skill_and_its_ui_reference_is_rea
         _SKILL_ROOT / "references" / "ui-design.md"
     ).read_text(encoding="utf-8")
     assert report["dev_manual_kind"] == "module"
-    assert step.data_plane_sections is not None
-    assert any(
-        section.kind is AgentDataPlaneSectionKind.INSTRUCTIONS
-        for section in step.data_plane_sections
+    # The active Skill reaches the request that follows its activation.
+    prompt = "\n".join(
+        row.content for row in step.full_context if isinstance(row.content, str)
     )
+    assert "Read the [App UI reference](references/ui-design.md)" in prompt
 
 
 pytestmark = pytest.mark.contract_family("runtime.plugins")

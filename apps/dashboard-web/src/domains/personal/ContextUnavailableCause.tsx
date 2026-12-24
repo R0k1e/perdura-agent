@@ -8,7 +8,7 @@ import { useContextTitle } from "./contextQueries";
 
 const cause = z.enum(["definition_pin_unavailable", "parent_unavailable", "owner_failed"]);
 export type ContextUnavailableCauseKind = z.infer<typeof cause>;
-const ownerFailure = z.enum(["records_invalid", "plugin_failed", "store_failed", "other"]);
+const ownerFailure = z.enum(["records_invalid", "store_failed", "other"]);
 export type ContextOwnerFailureKind = z.infer<typeof ownerFailure>;
 
 /** Which owner cannot open, why, what failed for an owner failure, and the Plugin packages a missing-package cause names. */
@@ -28,16 +28,17 @@ export function unavailableOwner(failure: unknown): UnavailableOwner | null {
  * a missing package is repaired in Plugins, a parent failure is read on the
  * parent, and an owner failure, which stays down for the Host's lifetime
  * whatever is retried, opens again when Perdura restarts.
+ * `observedTitle` is the title the caller already read for `contextId`.
  */
-export function ContextUnavailableCause({ connectionId, contextId, owner }: { connectionId: string; contextId: string; owner: UnavailableOwner }) {
+export function ContextUnavailableCause({ connectionId, contextId, owner, observedTitle }: { connectionId: string; contextId: string; owner: UnavailableOwner; observedTitle?: string | null }) {
   const title = useContextTitle();
   const { openPlugin, openContext } = useWorkspaceNavigation();
-  const workspace = title(connectionId, contextId);
+  const workspace = title(connectionId, contextId, observedTitle);
   const plugins = owner.plugins.join(", ");
   if (owner.cause === "parent_unavailable" || owner.contextId !== contextId) {
     const parent = title(connectionId, owner.contextId);
     return <Cluster as="p" align="baseline" gap="normal" className="context-unavailable-cause">{t("personal.unavailableCause.parent", { workspace, parent })}
-      <Button variant="link" size="sm" onClick={() => openContext({ connectionId, contextId: owner.contextId, runId: null })}>{t("personal.unavailableCause.openParent", { parent })}</Button></Cluster>;
+      <Button variant="link" size="sm" onClick={() => openContext({ connectionId, contextId: owner.contextId, inferenceId: null })}>{t("personal.unavailableCause.openParent", { parent })}</Button></Cluster>;
   }
   if (owner.cause === "definition_pin_unavailable") {
     return <Cluster as="p" align="baseline" gap="normal" className="context-unavailable-cause">{t("personal.unavailableCause.packageMissing", { workspace, plugins })}

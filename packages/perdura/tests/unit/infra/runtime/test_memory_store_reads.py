@@ -7,11 +7,9 @@ source-grant authorization and llm-wiki providers. They do not start a Host.
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import anyio
 import pytest
-from helpers.agent_context import memory_index_body
 from helpers.memory_authority import (
     MemorySnapshots as _Snapshots,
 )
@@ -21,35 +19,13 @@ from helpers.memory_authority import (
 from helpers.memory_authority import (
     memory_runtimes as _runtime,
 )
-from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
-from perdura.abi.execution.context import ExecutionSettings
-from perdura.abi.execution.filesystem_identity import FilesystemNamespace
-from perdura.abi.notice.message import (
-    MessageAuthority,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
-from perdura.abi.notice.message_name import parse_message_name
-from perdura.abi.notice.message_transform import (
-    AgentVisibleMessage,
-    AgentVisibleMessageMeta,
-)
 from perdura.abi.plugin.memory_records import MemoryConceptType, MemoryRecord
 from perdura.infra.persistence.context.layout import (
-    context_filesystem_roots,
     context_memory_root,
-)
-from perdura.infra.plugin.run_bound_capabilities import RunBoundCapabilities
-from perdura.infra.runtime.execution.agent_projection_binding import (
-    AgentProjectionResolverFactory,
 )
 from perdura.infra.runtime.execution.memory_runtimes import (
     AuthorizedMemoryRuntime,
     SerializedMemoryRuntime,
-)
-from perdura.kernel.context.filesystem import build_context_filesystem_projection
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
 )
 from perdura.plugins.builtin.llm_wiki.format import (
     first_list_item_destination,
@@ -58,16 +34,12 @@ from perdura.plugins.builtin.llm_wiki.format import (
 from perdura.plugins.builtin.llm_wiki.store import INDEX_FILE_NAME
 from perdura.primitive.identities import (
     ContextId,
-    MessageId,
-    RunId,
-    RuntimeComponentId,
     StepId,
 )
 
 _OWNER = ContextId("research")
 _OTHER = ContextId("planning")
 _SHARED = ContextId("preferences")
-_RUN = RunId("read-write")
 _STEP = StepId("memory-step")
 _ROOT_CONCEPT_PATH = "deploy-checklist.md"
 _NESTED_CONCEPT_PATH = "ops/rollback-checklist.md"
@@ -110,89 +82,6 @@ def _seed_store(root: Path) -> None:
         )
 
 
-def _message(index: int) -> AgentVisibleMessage:
-    return AgentVisibleMessage(
-        meta=AgentVisibleMessageMeta(
-            message_id=MessageId(f"inbox-{index}"),
-            name=parse_message_name("communication.message_posted"),
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("test:corpus-reads"),
-            ),
-            authority=MessageAuthority.RUNTIME,
-            at="1970-01-01T00:00:01+00:00",
-        ),
-        data={"text": "deploy checklist"},
-    )
-
-
-@pytest.mark.anyio
-async def test_one_step_assembly_projects_the_seeded_store_to_both_readers(
-    tmp_path: Path,
-) -> None:
-    _seed_store(tmp_path)
-    registry = _registry()
-    snapshots = _Snapshots(registry)
-    memory, queries = _runtime(tmp_path, registry, snapshots)
-    state = snapshots.states[_OWNER]
-    run = state.run(_RUN)
-    step = state.step(_STEP)
-    capabilities = MagicMock(spec=RunBoundCapabilities)
-    capabilities.active_skills.return_value = ()
-    factory = AgentProjectionResolverFactory(
-        process_boundary=SHARED_LOOPBACK_BOUNDARY,
-        core_guides=lambda context_id: MessageGuideContributionRegistry(),
-        configurations=queries,
-        capabilities=capabilities,
-        memory=memory,
-        guide_owner_exclusion_factory=lambda selected,
-        guides: selected.excluded_message_guide_owners,
-        step_compute_seconds=60,
-    )
-    async with memory:
-        admitted = await memory.binding(run)
-        assert admitted is not None
-        provider = admitted.runtimes[_OWNER]
-        assert isinstance(provider, AuthorizedMemoryRuntime)
-        physical_owner = provider.runtime
-        resolver = factory(run=run)
-        filesystem = build_context_filesystem_projection(
-            user_namespace=FilesystemNamespace.TASK,
-            user_owner_context_id=_OWNER,
-            context_id=_OWNER,
-            run_id=_RUN,
-            roots=context_filesystem_roots(tmp_path, _OWNER),
-            user_root=(context_filesystem_roots(tmp_path, _OWNER)).workspace,
-        )
-        plane, _assembly = await resolver.data_plane(
-            state=state, step=step, filesystem=filesystem, settings=ExecutionSettings()
-        )
-        after_plane = memory.bound(context_id=_OWNER, run_id=_RUN)
-        assert after_plane is not None
-        plane_provider = after_plane.runtimes[_OWNER]
-        assert isinstance(plane_provider, AuthorizedMemoryRuntime)
-        assert plane_provider.runtime is physical_owner
-        recalled = await resolver.recall_message_memory(
-            state=state,
-            step=step,
-            messages=tuple(_message(index) for index in range(_MAILBOX_MESSAGE_COUNT)),
-        )
-        after_recall = memory.bound(context_id=_OWNER, run_id=_RUN)
-        assert after_recall is not None
-        recall_provider = after_recall.runtimes[_OWNER]
-        assert isinstance(recall_provider, AuthorizedMemoryRuntime)
-        assert recall_provider.runtime is physical_owner
-    memory_index = memory_index_body(plane)
-    assert memory_index is not None
-    assert _ROOT_CONCEPT_PATH not in memory_index
-    assert _NESTED_CONCEPT_TITLE not in memory_index
-    assert len(recalled) == _MAILBOX_MESSAGE_COUNT
-    assert [tuple(hit.path for hit in message.memory) for message in recalled] == [
-        (_ROOT_CONCEPT_PATH, _NESTED_CONCEPT_PATH)
-    ] * _MAILBOX_MESSAGE_COUNT
-
-
 @pytest.mark.anyio
 async def test_two_running_contexts_share_the_granted_store_without_lost_writes(
     tmp_path: Path,
@@ -206,7 +95,7 @@ async def test_two_running_contexts_share_the_granted_store_without_lost_writes(
     async with memory:
         reached = []
         for owner in (_OWNER, _OTHER):
-            bound = await memory.binding(snapshots.states[owner].run(_RUN))
+            bound = await memory.native_binding(snapshots.caller(owner))
             assert bound is not None
             reached.append(bound.runtimes[_SHARED])
         first, second = reached

@@ -5,7 +5,8 @@ function mergeSection<T extends object>(previous: T | null | undefined, next: T 
   return next === undefined ? previous : next === null ? null : { ...previous, ...next };
 }
 
-function mergePatches(previous: ScopedSettingsPatch, next: ScopedSettingsPatch): ScopedSettingsPatch {
+/** Both changes; where they set the same field, the next one. */
+export function mergePatches(previous: ScopedSettingsPatch, next: ScopedSettingsPatch): ScopedSettingsPatch {
   return {
     diagnostics: mergeSection(previous.diagnostics, next.diagnostics),
     execution: mergeSection(previous.execution, next.execution),

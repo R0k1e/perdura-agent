@@ -16,6 +16,7 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import MessageAuthority
+from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.plugin.permission import (
     PUBLIC_PERMISSION_DISCLOSURE,
@@ -28,11 +29,10 @@ from perdura.app.context_actor_access import ContextLogAdvanceSubscription
 from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.plugin_host.registry import PluginRegistry
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
+from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.resolution import (
     ContextLineage,
     ResolvedContext,
@@ -40,6 +40,8 @@ from perdura.kernel.context.resolution import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.handle_authorities import ResourceAuthorityIndex
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import LocalDeadline
@@ -101,7 +103,9 @@ class NativeProviderContext:
 
     @property
     def configuration(self):
-        return self.run_owned_operations.snapshot().run(self.run_id).configuration
+        return run_by_id(
+            self.run_owned_operations.snapshot(), self.run_id
+        ).configuration
 
     @property
     def context_lineage(self):
@@ -198,7 +202,7 @@ class NativeRunOperationBoundary:
         )
         record = self.family.state.record
         self.family.state = self.family.state.with_execution(
-            self.family.state.run(template.run_id).model_copy(
+            run_by_id(self.family.state, template.run_id).model_copy(
                 update={
                     "configuration": resolve_context(ContextLineage(nodes=(record,)))
                 }
@@ -222,7 +226,7 @@ class NativeRunOperationBoundary:
         dispatcher: VFSDispatcher,
     ) -> None:
         boundary = self
-        run = self.state.run(self.template.run_id)
+        run = run_by_id(self.state, self.template.run_id)
         admitted = run.configuration
 
         @dataclass(frozen=True)
@@ -235,19 +239,19 @@ class NativeRunOperationBoundary:
             def resource_authority_index(self) -> ResourceAuthorityIndex:
                 raise AssertionError("Operation reads do not resolve Resources")
 
-            def package_root(self, binding: PluginBinding) -> Path:
+            def package(self, binding: PluginBinding) -> PluginModulePackage:
                 package = self.registry.plugin_package(binding.name, binding.version)
                 if package is None or package.content_digest != binding.content_digest:
                     raise PermissionError(
                         "Runtime package differs from its admitted binding"
                     )
-                return package.root
+                return package.module
 
         view = InstalledView(registry, drivers, dispatcher)
 
         class SelectedRuntime:
             def runtime_for(self, configuration: ResolvedContext) -> InstalledView:
-                current = boundary.state.run(run.invocation.run_id)
+                current = run_by_id(boundary.state, run.invocation.run_id)
                 if (
                     configuration != admitted
                     or current.configuration != admitted

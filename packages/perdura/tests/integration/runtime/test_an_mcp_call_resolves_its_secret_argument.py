@@ -14,10 +14,14 @@ import pytest
 from helpers.conversation_runs import converse, permitted_workspace_context, run_steps
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.mcp_fixture import running_mcp_fixture
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from mcp.server.fastmcp import FastMCP
 from perdura.abi.plugin.mcp_endpoint import prepare_mcp_http_endpoint
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.mcp")]
 
@@ -29,12 +33,12 @@ _CONNECT_AND_CALL = execute_python_turn(
     f"""
 ref = await workspace.secrets.store("collected_token", {_TOKEN!r})
 server = await mcp.connect({_SERVER_NAME!r})
-handle = await server.call("echo", text=ref)
-blocks = await handle.get()
+handle = server.call("echo", text=ref)
+blocks = await handle
 """,
 )
 
-_FINISH = execute_python_turn("Finish.", "return")
+_FINISH = execute_python_turn("Finish.", return_expression())
 
 
 def _server(received: list[str]) -> FastMCP:
@@ -119,5 +123,5 @@ async def test_a_secret_reference_in_a_call_argument_reaches_the_server_as_its_v
                 run_id = await converse(host, workspace, "Call the echo server.")
                 steps = await run_steps(host, workspace, run_id)
 
-    assert steps[0]["error"] is None, steps[0]
+    assert steps[0].error is None, steps[0]
     assert received == [_TOKEN]

@@ -102,7 +102,7 @@ def _state(*rules: ObjectPermissionRule, revision: int = 0) -> ContextState:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Writer",
-            goal="",
+            instructions="",
             revision=revision,
             declarations=ContextDeclarations(
                 permissions=PermissionConfiguration(rules=rules)

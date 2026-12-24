@@ -16,13 +16,14 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 from helpers.builtin_plugins import builtin_plugin_module
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcomeStatus, wait_for_store_completion
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.network_egress import configured_transport_egress
 from helpers.queued_inference import (
     ExecutePythonTurn,
     execute_python_turn,
+    return_expression,
     scripted_inference,
     written_report_return,
 )
@@ -42,7 +43,6 @@ from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKi
 from perdura.bootstrap import application_host
 from perdura.infra.config.paths import (
     instance_secrets_dir,
-    instance_secrets_operations_path,
 )
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
 from perdura.infra.persistence.security.secrets.operation_backend import (
@@ -61,7 +61,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     ContextId,
     IdempotencyKey,
 )
@@ -78,16 +77,36 @@ from .email_test_support import (
     microsoft_token_scope_error,
 )
 
-# KEEP: named_wake — setup.begin parks on the Handle; the next Provider turn is a new Step.
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Joins this module's fixed setup programs into one native turn; no process or installer is generated.",
+)
+def _joined(*turns: ExecutePythonTurn) -> ExecutePythonTurn:
+    """One turn that runs these programs in order, awaiting what each started.
+
+    A Handle's end does not wake the Agent, so the code that starts a setup
+    or a connection awaits it itself instead of ending its inference.
+    """
+
+    return execute_python_turn(
+        turns[-1].summary,
+        "".join(turn.code.removesuffix(return_expression()) for turn in turns[:-1])
+        + turns[-1].code,
+    )
+
+
+# The code ends after setup.begin; the Handle end wakes the next inference.
 _NO_PROFILE_WEIXIN_PROGRAM = execute_python_turn(
     "Starting the requested Weixin setup.",
-    """setup_handle = await comms.weixin.setup.begin(name="main", scope="context")
-await suspend()""",
+    """setup_handle = comms.weixin.setup.begin(name="main", scope="context")
+"""
+    + return_expression(),
 )
 
 _OBSERVE_WEIXIN_SETUP_PROGRAM = execute_python_turn(
     "Reading the state the Weixin setup Handle reached.",
-    """setup = await setup_handle.get()
+    """setup = await setup_handle
 weixin_setup_report = {
     "setup": setup,
 }
@@ -99,7 +118,7 @@ weixin_setup_report = {
 _OWNED_SETUP_PERMISSIONS = PermissionRulesDraft()
 
 
-# KEEP: named_wake — setup.begin parks on the Handle; the next Provider turn is a new Step.
+# The code ends after setup.begin; the Handle end wakes the next inference.
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
     reason="Interpolate only a dictionary literal of test mailbox fields into a fixed email setup program.",
@@ -107,10 +126,11 @@ _OWNED_SETUP_PERMISSIONS = PermissionRulesDraft()
 def _email_setup_program(fields: dict[str, object]) -> ExecutePythonTurn:
     return execute_python_turn(
         "Starting the requested Email setup.",
-        f"""setup_handle = await comms.email.setup.begin(
+        f"""setup_handle = comms.email.setup.begin(
     name="default", scope="context", **{fields!r},
     **{{"pass" + "word": "agent-passphrase"}})
-await suspend()""",
+"""
+        + return_expression(),
     )
 
 
@@ -149,7 +169,7 @@ _EMAIL_GMAIL_SERVERS = {
 
 _OBSERVE_EMAIL_SETUP_PROGRAM = execute_python_turn(
     "Reading the completed Email setup.",
-    """setup = await setup_handle.get()
+    """setup = await setup_handle
 email_setup_report = {
     "platform": setup["platform"],
     "name": setup["name"],
@@ -159,16 +179,17 @@ email_setup_report = {
     + written_report_return("email_setup_report"),
 )
 
-# KEEP: named_wake — setup.begin parks on the Handle; the next Provider turn is a new Step.
+# The code ends after setup.begin; the Handle end wakes the next inference.
 _WEIXIN_WIRE_PROGRAM = execute_python_turn(
     "Starting the requested Weixin setup.",
-    """setup_handle = await comms.weixin.setup.begin(name="main", scope="context")
-await suspend()""",
+    """setup_handle = comms.weixin.setup.begin(name="main", scope="context")
+"""
+    + return_expression(),
 )
 
 _OBSERVE_WIRE_PROGRAM = execute_python_turn(
     "Reading the state the Weixin setup Handle reached.",
-    """setup = await setup_handle.get()
+    """setup = await setup_handle
 wire_report = {"setup": setup}
 """
     + written_report_return("wire_report"),
@@ -303,7 +324,7 @@ async def test_empty_profile_request_reaches_weixin_qr_stage(
     async with scripted_inference(
         store_root,
         monkeypatch,
-        (_NO_PROFILE_WEIXIN_PROGRAM, _OBSERVE_WEIXIN_SETUP_PROGRAM),
+        (_joined(_NO_PROFILE_WEIXIN_PROGRAM, _OBSERVE_WEIXIN_SETUP_PROGRAM),),
     ):
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
@@ -313,7 +334,7 @@ async def test_empty_profile_request_reaches_weixin_qr_stage(
             ) as client:
                 started_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="Connect my Weixin account",
+                        instructions="Connect my Weixin account",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -325,13 +346,13 @@ async def test_empty_profile_request_reaches_weixin_qr_stage(
                 assert isinstance(started_result, Success), started_result
                 started = started_result.unwrap()
 
-                result_page = await wait_for_context_completion(
-                    client, ContextId(started.context_id)
+                result_page = await wait_for_store_completion(
+                    store_root, ContextId(started.context_id)
                 )
                 assert isinstance(result_page, Success), result_page
-                assert (
-                    result_page.unwrap().execution_status is ContextExecutionStatus.IDLE
-                ), result_page
+                assert result_page.unwrap().status is RunOutcomeStatus.RETURNED, (
+                    result_page
+                )
 
             output = await read_written_json_object(
                 store_root,
@@ -418,7 +439,9 @@ async def test_weixin_qr_setup_uses_the_real_canonical_http_request(
             ),
         )
         async with scripted_inference(
-            store_root, monkeypatch, (_WEIXIN_WIRE_PROGRAM, _OBSERVE_WIRE_PROGRAM)
+            store_root,
+            monkeypatch,
+            (_joined(_WEIXIN_WIRE_PROGRAM, _OBSERVE_WIRE_PROGRAM),),
         ):
             app = create_test_http_app(store_root)
             async with app.router.lifespan_context(app):
@@ -431,7 +454,7 @@ async def test_weixin_qr_setup_uses_the_real_canonical_http_request(
                     started_result = await asyncio.wait_for(
                         client.contexts.create(
                             ContextCreateRequest(
-                                goal="Connect my Weixin account",
+                                instructions="Connect my Weixin account",
                                 spec=ContextCreateSpec(
                                     model_id="fake-model",
                                     mcp_servers=(),
@@ -458,18 +481,18 @@ async def test_weixin_qr_setup_uses_the_real_canonical_http_request(
                         origin.requests.get, timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS
                     )
 
-                    result_page = await wait_for_context_completion(
-                        client, ContextId(started.context_id)
+                    result_page = await wait_for_store_completion(
+                        store_root, ContextId(started.context_id)
                     )
 
                 assert isinstance(result_page, Success), result_page
-                assert (
-                    result_page.unwrap().execution_status is ContextExecutionStatus.IDLE
-                ), result_page
+                assert result_page.unwrap().status is RunOutcomeStatus.RETURNED, (
+                    result_page
+                )
 
                 run_result = result_page.unwrap()
 
-                assert run_result.execution_error is None, run_result
+                assert run_result.error is None, run_result
 
                 output = await read_written_json_object(
                     store_root,
@@ -588,8 +611,10 @@ async def test_empty_profile_email_setup_accepts_direct_descriptor_fields(
         store_root,
         monkeypatch,
         (
-            _email_setup_program({"email_address": address, **fields}),
-            _OBSERVE_EMAIL_SETUP_PROGRAM,
+            _joined(
+                _email_setup_program({"email_address": address, **fields}),
+                _OBSERVE_EMAIL_SETUP_PROGRAM,
+            ),
         ),
     ):
         app = create_test_http_app(store_root)
@@ -600,7 +625,7 @@ async def test_empty_profile_email_setup_accepts_direct_descriptor_fields(
             ) as client:
                 started_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="Configure my mailbox",
+                        instructions="Configure my mailbox",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -612,16 +637,14 @@ async def test_empty_profile_email_setup_accepts_direct_descriptor_fields(
                 assert isinstance(started_result, Success), started_result
                 started = started_result.unwrap()
 
-                result_page = await wait_for_context_completion(
-                    client, ContextId(started.context_id)
+                result_page = await wait_for_store_completion(
+                    store_root, ContextId(started.context_id)
                 )
                 assert isinstance(result_page, Success), result_page
-                assert (
-                    result_page.unwrap().execution_status is ContextExecutionStatus.IDLE
-                ), result_page
-                assert result_page.unwrap().execution_error is None, (
-                    result_page.unwrap()
+                assert result_page.unwrap().status is RunOutcomeStatus.RETURNED, (
+                    result_page
                 )
+                assert result_page.unwrap().error is None, result_page.unwrap()
                 output = await read_written_json_object(
                     store_root,
                     ContextId(started.context_id),
@@ -656,7 +679,6 @@ async def test_empty_profile_email_setup_accepts_direct_descriptor_fields(
                 } == expected_servers
                 assert "agent-passphrase" not in json.dumps(profile)
                 secrets = SecretOperationBackend(
-                    instance_secrets_operations_path(store_root),
                     LocalSecretBackend(
                         instance_secrets_dir(store_root) / "secrets.json"
                     ),
@@ -1035,18 +1057,20 @@ async def test_microsoft_mailbox_setup_uses_a_browser_challenge(
 
     begin = execute_python_turn(
         "Starting mailbox setup.",
-        f"""setup_handle = await comms.email.setup.begin(
+        f"""setup_handle = comms.email.setup.begin(
     name="default", scope="context", **{fields!r})
-await suspend()""",
+"""
+        + return_expression(),
     )
     settle = execute_python_turn(
         "Reading the browser challenge and waiting for sign-in.",
-        """challenge = await setup_handle.get()
-settling = await setup_handle.settle()
-await suspend()""",
+        """challenge = await setup_handle
+settling = setup_handle.settle()
+"""
+        + return_expression(),
     )
     read_connection_failure = """try:
-    await connecting.get()
+    await connecting
 except Exception as error:
     outcome = {
         "code": str(error.error.code), "expected": error.error.expected,
@@ -1060,13 +1084,13 @@ else:
         read_connection_failure
         + 'report = {"challenge": challenge, "setup": setup, "connection": outcome}\n'
         if terminal == "invalid_grant" or refused or graph_denied
-        else """account = await connecting.get()
+        else """account = await connecting
 report = {"challenge": challenge, "setup": setup, "folders": await account.list_folders()}
 """
     )
     if terminal == "invalid_grant":
         connected_program += """try:
-    await (await comms.email.connect(name="default")).get()
+    await (comms.email.connect(name="default"))
 except OperationFailed as failure:
     report["unavailable_sign_in"] = {
         "code": str(failure.error.code),
@@ -1078,9 +1102,10 @@ except OperationFailed as failure:
         (
             execute_python_turn(
                 "Connecting the configured mailbox.",
-                """setup = await settling.get()
-connecting = await comms.email.connect(name="default")
-await suspend()""",
+                """setup = await settling
+connecting = comms.email.connect(name="default")
+"""
+                + return_expression(),
             ),
             execute_python_turn(
                 "Reading the connected mailbox.",
@@ -1091,7 +1116,7 @@ await suspend()""",
         else (
             execute_python_turn(
                 "Reading the sign-in outcome.",
-                'report = {"challenge": challenge, "setup": await settling.get()}\n'
+                'report = {"challenge": challenge, "setup": await settling}\n'
                 + written_report_return("report"),
             ),
         )
@@ -1099,22 +1124,28 @@ await suspend()""",
     if legacy:
         result_program = (
             result_program[0],
-            execute_python_turn(
-                "Starting a new sign-in for the same mailbox.",
-                read_connection_failure
-                + f"""legacy_connection = outcome
-setup_handle = await comms.email.setup.begin(
+            _joined(
+                execute_python_turn(
+                    "Starting a new sign-in for the same mailbox.",
+                    read_connection_failure
+                    + f"""legacy_connection = outcome
+setup_handle = comms.email.setup.begin(
     name="default", scope="context", force_new_login=True, **{fields!r})
-await suspend()""",
+"""
+                    + return_expression(),
+                ),
+                settle,
             ),
-            settle,
-            execute_python_turn(
-                "Refreshing the expired sign-in for the same mailbox.",
-                """expired_setup = await settling.get()
-setup_handle = await comms.email.setup.refresh(setup_handle.session_id)
-await suspend()""",
+            _joined(
+                execute_python_turn(
+                    "Refreshing the expired sign-in for the same mailbox.",
+                    """expired_setup = await settling
+setup_handle = comms.email.setup.refresh(setup_handle.session_id)
+"""
+                    + return_expression(),
+                ),
+                settle,
             ),
-            settle,
             result_program[0],
             execute_python_turn(
                 "Reading the mailbox after signing in again.",
@@ -1145,7 +1176,7 @@ await suspend()""",
             application_host, "bind_host_configured_egress", lambda _proxy: egress
         )
         async with scripted_inference(
-            store_root, monkeypatch, (begin, settle, *result_program)
+            store_root, monkeypatch, (_joined(begin, settle, *result_program),)
         ):
             app = create_test_http_app(store_root, dashboard_port=33119)
             async with app.router.lifespan_context(app):
@@ -1156,7 +1187,7 @@ await suspend()""",
                 ) as client:
                     started = await client.contexts.create(
                         ContextCreateRequest(
-                            goal="Configure my mailbox",
+                            instructions="Configure my mailbox",
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=(),
@@ -1167,11 +1198,11 @@ await suspend()""",
                     )
                     assert isinstance(started, Success), started
                     context_id = started.unwrap().context_id
-                    result = await wait_for_context_completion(
-                        client, ContextId(context_id)
+                    result = await wait_for_store_completion(
+                        store_root, ContextId(context_id)
                     )
                     assert isinstance(result, Success), result
-                    assert result.unwrap().execution_error is None, result
+                    assert result.unwrap().error is None, result
                 output = await read_written_json_object(
                     store_root, ContextId(context_id), context="Microsoft email sign-in"
                 )
@@ -1307,7 +1338,6 @@ await suspend()""",
         MICROSOFT_REFRESH_FIELD,
     }
     secrets = SecretOperationBackend(
-        instance_secrets_operations_path(store_root),
         LocalSecretBackend(instance_secrets_dir(store_root) / "secrets.json"),
     )
 

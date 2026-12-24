@@ -2,26 +2,16 @@
 
 from __future__ import annotations
 
-import functools
 import json
 from pathlib import Path
 from zipfile import ZipFile
 
 import anyio
 import pytest
-from helpers.builtin_plugins import (
-    builtin_plugin_package_snapshot,
-)
 from helpers.context_execution import responsible_descriptor
-from helpers.conversation_state import conversation_of
-from helpers.instance_cache import plugin_package_root_store_for_tests
-from helpers.instance_state import build_empty_instance_state
-from helpers.runtime_context import runtime_context
 from loguru import logger
 from perdura import __main__ as cli_entrypoint
 from perdura.abi.execution.context import ExecutionSettings
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.run_wait_reason import RunWaitReason, RunWaitReasonKind
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -38,15 +28,12 @@ from perdura.cli.composition.trajectory import run_trajectory_export
 from perdura.infra.config.paths import build_instance_paths
 from perdura.infra.persistence.context.layout import (
     context_resources_root,
-    context_shared_root,
     context_store_path,
-    context_store_root,
     context_workspace_root,
 )
 from perdura.infra.persistence.instance.store_layout import (
     instance_cache_root,
     instance_message_log_path,
-    instance_resources_root,
 )
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.plugin.declaration_store import PLUGIN_DECLARATIONS_AREA
@@ -54,67 +41,30 @@ from perdura.infra.plugin.external_catalog.manifest_cache import (
     EXTERNAL_CATALOG_AREA,
     MANIFEST_CACHE_KEY,
 )
-from perdura.infra.plugin.message_definition_package import (
-    ResourcePluginPackageReader,
-    StoredPluginMessageDeclarationReader,
-)
-from perdura.infra.plugin.runtime_artifacts import instance_resource_state
 from perdura.infra.resource.store import ContentAddressedResourceStore
-from perdura.infra.runtime.builtin_plugin_packages import (
-    builtin_plugin_package_identities,
-    load_builtin_plugin_message_artifacts,
-)
-from perdura.infra.runtime.context_artifacts import build_context_message_artifacts
-from perdura.infra.runtime.execution.step_text_output import build_step_text_output
-from perdura.infra.runtime.python_value_repository import (
-    FilesystemPythonValueRepository,
-)
-from perdura.kernel.actor.instance_current_state import plan_initial_instance_state
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.infra.runtime.context_artifacts import build_context_message_definitions
 from perdura.kernel.communication.context_opening import opening_communication_facts
 from perdura.kernel.communication.reducer import (
     CommunicationState,
     reduce_communication,
 )
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.current_state import (
     plan_context_state_commit,
     plan_initial_context_state,
 )
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import (
-    StepExecutionRecord,
-    StepOutput,
-    StepTerminal,
-    StepTerminalKind,
-)
-from perdura.kernel.execution.python_value import (
-    PythonValueProducer,
-    PythonValueProducerId,
-    PythonValueProducerKind,
-    PythonValueSlot,
-)
 from perdura.kernel.instance.definitions import build_instance_message_definitions
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.idempotency import derive_resource_id
 from perdura.kernel.resource.commands import RegisterResource, decide_register_resource
 from perdura.kernel.resource.messages import reduce_resource_message
-from perdura.kernel.resource.models import ResourceRecord, ResourceScope
-from perdura.kernel.run.commands import RunReturn, RunWait
-from perdura.kernel.run.messages import (
-    RUN_STARTED,
-    STEP_EXIT_RECORDED,
-    RunStarted,
-    StepExitRecorded,
-)
-from perdura.kernel.run.models import RunInvocation
-from perdura.kernel.run.projections import StepProjection
+from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     CommandId,
@@ -123,16 +73,12 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
-    OperationId,
-    RunId,
     RuntimeComponentId,
-    StepId,
-    StepSeq,
 )
 from perdura.primitive.text import page_text
 
 pytestmark = pytest.mark.contract_family("cli.public")
-CTX, RUN, STEP = ContextId("opaque-context"), RunId("opaque-run"), StepId("opaque-step")
+CTX = ContextId("opaque-context")
 
 
 def _message(name, payload, identity, at):
@@ -152,20 +98,16 @@ def _message(name, payload, identity, at):
 
 
 async def _persist_context_with_file_shown(
-    instance_dir: Path, *, phase: RunPhase = RunPhase.SUCCEEDED, text: str | None = None
+    instance_dir: Path,
 ) -> None:
-    instance = build_empty_instance_state()
-    instance_definitions, _ = compose_effective_message_definition_registry(
+    instance_definitions = EffectiveMessageDefinitionRegistry(
         build_instance_message_definitions()
     )
-    instance_log = await SQLiteMessageLog.create_exclusive(
+    instance_log = await SQLiteMessageLog.open(
         instance_message_log_path(instance_dir),
         definitions=instance_definitions,
         scope=MessageScope.INSTANCE,
         owner_id=ActorStateOwnerId(str(LOCAL_INSTANCE_ID)),
-        initial_plan=plan_initial_instance_state(
-            ActorStateOwnerId(str(LOCAL_INSTANCE_ID))
-        ),
     )
     await instance_log.close()
     descriptor = responsible_descriptor(CTX)
@@ -183,7 +125,7 @@ async def _persist_context_with_file_shown(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Evidence",
-        goal="Export evidence",
+        instructions="Export evidence",
         opened_message_id=MessageId("opened"),
         responsible_endpoint_id=context_endpoint_id(CTX),
         declarations=ContextDeclarations(
@@ -191,27 +133,6 @@ async def _persist_context_with_file_shown(
         ),
     )
     initial = ContextState(record=record, communication=communication)
-    admitted = admit_run(
-        initial,
-        RunInvocation(
-            context_id=CTX,
-            run_id=RUN,
-            operation_id=OperationId("external-invocation"),
-        ),
-        ContextLineage(nodes=(record,)),
-        configuration=resolve_context(ContextLineage(nodes=(record,))),
-        responsible=descriptor,
-        system_recovery_ceiling=3,
-    )
-    run = admitted.run(RUN).model_copy(
-        update={
-            "phase": phase,
-            "attempt": 1,
-            "admitted_at": OccurredAt(1),
-            "started_at": OccurredAt(2),
-            "settled_at": OccurredAt(3) if phase is RunPhase.SUCCEEDED else None,
-        }
-    )
     shown = page_text("evidence")
     content = b"evidence"
     source_path = context_workspace_root(instance_dir, CTX) / "evidence.txt"
@@ -234,10 +155,10 @@ async def _persist_context_with_file_shown(
             message_id=MessageId("file-resource-registered"),
             occurred_at=OccurredAt(2.25),
         ),
-        admitted.resources,
+        initial.resources,
         integrity_verified=content_store.verify(resource),
     )
-    resources = reduce_resource_message(admitted.resources, registered)
+    resources = reduce_resource_message(initial.resources, registered)
     detection = FileShowDetection(
         path=str(source_path),
         filename=source_path.name,
@@ -253,9 +174,6 @@ async def _persist_context_with_file_shown(
         next_offset=shown.next_offset,
     )
     facts = [
-        _message(
-            RUN_STARTED, RunStarted(run_id=run.invocation.run_id), "run-started", 2
-        ),
         registered,
         _message(
             FILE_SHOWN,
@@ -269,116 +187,11 @@ async def _persist_context_with_file_shown(
             2.5,
         ),
     ]
-    steps = ()
-    if text is not None:
-        repository = FilesystemPythonValueRepository(
-            context_store_root(instance_dir, CTX)
-        )
-        printed = build_step_text_output(
-            text,
-            producer=PythonValueProducer(
-                kind=PythonValueProducerKind.STEP,
-                producer_id=PythonValueProducerId(str(STEP)),
-            ),
-            repository=repository,
-            created_at=OccurredAt(3),
-            private_root=context_shared_root(instance_dir, CTX),
-            step_index=0,
-        )
-        returned = repository.write(
-            None,
-            producer=PythonValueProducer(
-                kind=PythonValueProducerKind.CONTEXT,
-                producer_id=PythonValueProducerId(str(CTX)),
-            ),
-            slot=PythonValueSlot.CONTEXT_RETURN_VALUE,
-            created_at=OccurredAt(3),
-        )
-        output = StepOutput(value=returned)
-        execution = StepExecutionRecord(
-            execution_ms=0.0,
-            canonical_code="print('historical')",
-            runtime_context=runtime_context(context_id=CTX, run_id=RUN, step_id=STEP),
-            execution_result=output,
-            text_output=printed,
-        )
-        terminal = StepTerminal(
-            kind=StepTerminalKind.COMPLETED, output=output, error=None
-        )
-        steps = (
-            StepProjection(
-                context_id=CTX,
-                run_id=RUN,
-                step_id=STEP,
-                seq=StepSeq(0),
-                attempt=1,
-                started_message_id=MessageId("step-started"),
-                started_at=OccurredAt(2),
-                inbox_message_ids=(),
-                execution=execution,
-                terminal=terminal,
-                terminal_message_id=MessageId("step-exit"),
-                terminal_at=OccurredAt(3),
-            ),
-        )
-        run = run.model_copy(
-            update={
-                "step_ids": (STEP,),
-            }
-        )
-        facts.append(
-            _message(
-                STEP_EXIT_RECORDED,
-                StepExitRecorded(
-                    context_id=CTX,
-                    run_id=RUN,
-                    step_id=STEP,
-                    attempt=1,
-                    terminal=terminal,
-                    execution=execution,
-                    transition=RunReturn(value=returned)
-                    if phase is RunPhase.SUCCEEDED
-                    else RunWait(
-                        reason=RunWaitReason(kind=RunWaitReasonKind.REQUESTED),
-                        message_ids=(),
-                    ),
-                    phase=phase,
-                ),
-                "step-exit",
-                3,
-            )
-        )
-    resulting = admitted.model_copy(
-        update={
-            "runs": (run,),
-            "steps": steps,
-            "conversation": conversation_of(steps),
-            "resources": resources,
-        }
-    )
-    reader = ResourcePluginPackageReader(
-        state_selector=instance_resource_state,
-        store=ContentAddressedResourceStore(instance_resources_root(instance_dir)),
-        scope=ResourceScope.INSTANCE,
-    )
-    packages = builtin_plugin_package_snapshot()
-    builtin = load_builtin_plugin_message_artifacts(
-        packages, scope=MessageScope.CONTEXT
-    )
-    artifacts = build_context_message_artifacts(
-        instance_state=lambda: instance,
-        instance_package_reader=reader,
-        message_declarations=StoredPluginMessageDeclarationReader(
-            plugin_package_root_store_for_tests()
-        ),
-        builtin_package_identities=builtin_plugin_package_identities(packages),
-        builtin_definitions=builtin.definitions,
-        builtin_presentations=builtin.presentations,
-    )
+    resulting = initial.model_copy(update={"resources": resources})
     owner = ActorStateOwnerId(str(CTX))
     log = await SQLiteMessageLog.create_exclusive(
         context_store_path(instance_dir, CTX),
-        definitions=artifacts.message_definitions,
+        definitions=build_context_message_definitions(),
         scope=MessageScope.CONTEXT,
         owner_id=owner,
         initial_plan=plan_initial_context_state(initial),
@@ -419,55 +232,9 @@ def test_trajectory_export_decodes_runtime_readable_plugin_messages(
     assert _export(instance, output) == 0
     with ZipFile(output) as archive:
         manifest = json.loads(archive.read("manifest.json"))
-    # The persisted fixture's goal never settled, so its trajectory is not complete.
-    assert manifest["complete"] is False
+    assert manifest["complete"] is True
+    assert manifest["schema_version"] == 3
     assert manifest["context_id"] == CTX
-
-
-@pytest.mark.parametrize("line_count", [700, 1700])
-def test_trajectory_export_reads_current_step_text_without_rewriting_the_source(
-    tmp_path: Path, line_count: int
-) -> None:
-    instance = tmp_path / "instance"
-    body = "historical-step-output\n" + ("retained evidence\n" * line_count)
-    anyio.run(functools.partial(_persist_context_with_file_shown, text=body), instance)
-    source = context_store_path(instance, CTX)
-    before = source.read_bytes()
-    output = tmp_path / "trajectory.zip"
-    assert _export(instance, output) == 0
-    with ZipFile(output) as archive:
-        step = json.loads(archive.read("canonical/steps.jsonl"))
-        bodies = [
-            json.loads(line)
-            for line in archive.read("canonical/python_value_bodies.jsonl").splitlines()
-        ]
-    printed = step["text_output"]
-    assert printed["total_characters"] == len(body)
-    if printed["body_ref"] is None:
-        assert printed["display"] == body
-    else:
-        assert any(
-            row["text"] == body
-            and row["python_value_id"] == printed["body_ref"]["python_value_id"]
-            for row in bodies
-        )
-    assert source.read_bytes() == before
-
-
-def test_trajectory_export_succeeds_for_a_pending_context(tmp_path: Path) -> None:
-    instance = tmp_path / "instance"
-    anyio.run(
-        functools.partial(_persist_context_with_file_shown, phase=RunPhase.WAITING),
-        instance,
-    )
-    output = tmp_path / "trajectory.zip"
-    assert _export(instance, output) == 0
-    with ZipFile(output) as archive:
-        manifest = json.loads(archive.read("manifest.json"))
-    assert manifest["lifecycle"] == "open"
-    with ZipFile(output) as archive:
-        result = json.loads(archive.read("canonical/result.json"))
-    assert result["status"] == "pending"
 
 
 def test_export_refuses_existing_output_without_changing_archive_or_store(
@@ -527,7 +294,7 @@ def test_public_cli_exports_context_and_refuses_execution_selector(
     try:
         assert cli_entrypoint.main(command) == 0
         assert json.loads(capsys.readouterr().out) == {"output": str(output)}
-        assert cli_entrypoint.main([*command, "--run-id", str(RUN)]) == 2
+        assert cli_entrypoint.main([*command, "--run-id", "opaque-run"]) == 2
     finally:
         logger.remove()
     with ZipFile(output) as archive:
@@ -560,8 +327,7 @@ def test_exports_without_a_host_keep_the_declaration_documents(
     after_first = _declaration_entries(instance)
     assert _export(instance, tmp_path / "second.zip") == 0
     after_second = _declaration_entries(instance)
-    assert after_first[earlier.name] == earlier.stat().st_ino
-    assert len(after_first) > 1
+    assert after_first == {earlier.name: earlier.stat().st_ino}
     assert after_second == after_first
     assert manifest_body.read_bytes() == b'{"plugins": []}'
     assert manifest_body.stat().st_ino == manifest_inode

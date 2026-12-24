@@ -3,31 +3,44 @@
 from typing import Self
 
 from perdura.abi.execution.native_admission import NativeOperationAdmission
+from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationOrigin,
     OperationRecord,
     OperationState,
+    RecordedSyscallSuccess,
     StepOperationOrigin,
     SyscallName,
+    recorded_failure_outcome,
 )
 from perdura.abi.execution.web_transfer_admission import (
     WebTransferAdmission,
     WebTransferKind,
 )
+from perdura.abi.json import JsonValue
 from perdura.abi.tool.results import ShellExecutionInterval
-from perdura.primitive.identities import ContextId, OperationId, RunId
+from perdura.primitive.identities import ContextId, LogPosition, OperationId, RunId
 from pydantic import Field, model_validator
 
 from .result_storage import ResultValueRef
 
 
 class NativeOperationRecord(OperationRecord):
+    # Only native WorkItem waits need the exact owner-local request position.
+    request_position: LogPosition | None = Field(
+        default=None, exclude_if=lambda position: position is None
+    )
     host_handle_source_operation_id: OperationId | None
     host_admission: NativeOperationAdmission | None = None
     host_source_operation_id: OperationId | None = None
     shell_execution: ShellExecutionInterval | None = None
     value_ref: ResultValueRef | None = Field(
         default=None, exclude_if=lambda ref: ref is None
+    )
+    # The external sources this operation read, each with the version it read.
+    sources: tuple[SourceRead, ...] = Field(
+        default=(), exclude_if=lambda value: not value
     )
 
     @model_validator(mode="after")
@@ -54,6 +67,8 @@ class NativeOperationRecord(OperationRecord):
                     "host_handle_source_operation_id",
                     "shell_execution",
                     "value_ref",
+                    "sources",
+                    "request_position",
                 }
             )
         )
@@ -74,10 +89,13 @@ def validate_native_source(
     origin: OperationOrigin,
 ) -> None:
     """Keep native source linkage inseparable from its closed admission facts."""
-    if handle_source_operation_id is not None and (
-        handle_source_operation_id == operation_id or run_id is None
-    ):
-        raise ValueError("Host Handle requires a distinct invoking Run operation")
+    if handle_source_operation_id is not None:
+        if handle_source_operation_id == operation_id or (
+            run_id is None and not isinstance(origin, CodeRunOperationOrigin)
+        ):
+            raise ValueError(
+                "Host Handle requires a distinct invoking execution operation"
+            )
     if (admission is None) != (source_operation_id is None):
         raise ValueError("Native admission requires its exact invoking operation")
     if admission is not None:
@@ -99,12 +117,33 @@ def validate_native_source(
             raise ValueError(
                 "Web transfer admission source linkage must match its native record"
             )
-        if isinstance(admission, WebTransferAdmission) and (
-            admission.context_id != context_id
-            or admission.run_id != run_id
-            or not isinstance(origin, StepOperationOrigin)
-            or admission.step_id != origin.step_id
-        ):
-            raise ValueError(
-                "Web transfer admission differs from its native Context, Run or Step"
-            )
+        if isinstance(admission, WebTransferAdmission):
+            if admission.code_run_claim_id is not None:
+                matches = (
+                    run_id is None
+                    and handle_source_operation_id == source_operation_id
+                    and isinstance(origin, CodeRunOperationOrigin)
+                    and admission.code_run_claim_id == origin.claim_message_id
+                )
+            else:
+                matches = (
+                    admission.run_id == run_id
+                    and isinstance(origin, StepOperationOrigin)
+                    and admission.step_id == origin.step_id
+                )
+            if not matches or admission.context_id != context_id:
+                raise ValueError(
+                    "Web transfer admission differs from its native Context or execution"
+                )
+
+
+def project_operation_result(record: OperationRecord) -> JsonValue:
+    if record.outcome is None:
+        return None
+    if record.result is not None:
+        return RecordedSyscallSuccess(result=record.result).model_dump(mode="json")
+    if record.error is None:
+        raise RuntimeError("Settled operation has no terminal payload")
+    return recorded_failure_outcome(record.outcome, record.error).model_dump(
+        mode="json"
+    )

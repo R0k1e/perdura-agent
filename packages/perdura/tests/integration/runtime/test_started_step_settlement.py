@@ -1,35 +1,9 @@
-"""Native Run evidence for Step admission, settlement, and recovery.
+"""A CodeRun is committed before its runtime exists, and survives its boot.
 
-Adjacent native tests preserve these retired assertions from the former
-Job/Task suite:
-
-* ``test_a_dead_sandbox_states_how_it_died.py`` --
-  ``test_a_dead_sandbox_states_its_signal_and_a_deadline_kill_its_bound``
-  preserves sandbox-death and deadline classification, printed output, and
-  continuation; and ``test_deaths_by_different_signals_are_one_signature``
-  preserves the no-progress limit;
-* ``test_a_step_that_ran_no_code_did_not_happen.py`` --
-  ``test_a_step_interrupted_after_its_code_began_settles_failed_with_a_known_position``
-  preserves durable unknown-operation evidence;
-* ``test_codex_retry_cancelling_step_settlement.py`` --
-  ``test_exhausted_codex_failure_settles_cancelling_step_once_after_response_loss``
-  preserves one native cancelling-Run settlement after a lost reply;
-* ``test_held_mailbox_reply_handle.py`` --
-  ``test_a_held_mailbox_reply_handle_still_replies_one_step_later`` preserves
-  a reply Handle across a Step boundary.
-
-This module keeps public Run checks without those exact replacements: a Step
-is committed before sandbox provisioning, a running Step that hits its compute
-deadline retains terminal output and runtime evidence, and a pre-decision
-sandbox boot failure lets the same Run continue without quarantining its
-Context.
-
-The former suite's assertions for graceful-cancellation escalation during an
-unresponsive live Step, cancellation suppressing recovery after sandbox death,
-a custom consecutive-failure ceiling, agent-code failure suppressing system
-recovery, and a reply Handle surviving a sandbox death are not represented by
-the cited tests. The native Run migration does not claim those narrower
-behaviors are covered.
+A Context's code process is created on first need, when a committed CodeRun
+asks for it. A failure to provision the Python environment, or a sandbox that
+exits while it boots, settles that CodeRun without quarantining its Context:
+the model reads the outcome and the next CodeRun starts a new process.
 """
 
 from __future__ import annotations
@@ -38,60 +12,39 @@ import socket
 import time
 from pathlib import Path
 
-import anyio
 import httpx
 import pytest
-import yaml
-from helpers.context_completion import wait_for_context_completion
-from helpers.host_context_observation import wait_for_context_state
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    run_outcome,
+    wait_for_context_completion,
+)
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import execute_python_turn, scripted_inference
-from helpers.recorded_run import run_and_record
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.infra.config.paths import instance_config_path
+from perdura.abi.context import ContextLifecycle
 from perdura.infra.process.process_liveness import process_identity_still_alive
 from perdura.infra.runtime.execution.task_environment import TaskEnvironmentManager
 from perdura.infra.runtime.sandbox import process as sandbox_process
 from perdura.infra.runtime.sandbox.bootstrap_view import BootstrapViewObservation
-from perdura.kernel.execution.models import ErrorCategory, StepTerminalKind
-from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
-from perdura.primitive.identities import ContextId, RunId
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     IdempotencyKey,
 )
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
-# The compute deadline and the grace before the kill, set through the Instance
-# Step-execution settings production reads. Every Step's code makes a call at
-# its start, so the deadline stays above the reserve plus the minimum a call
-# needs to run at all inside a Step (`syscall_budget`, 6 s together).
-_OPERATION_TIMEOUT_SECONDS = 8.5
-_STOP_GRACE_SECONDS = 1.0
-_PRINTED_BEFORE_DEADLINE = "native-run-step-printed-before-deadline"
-
-_OUTLASTS_THE_DEADLINE = execute_python_turn(
-    "Print and compute beyond the admitted code deadline.",
-    f"""import sys
-print({_PRINTED_BEFORE_DEADLINE!r})
-sys.stdout.flush()
-while True:
-    try:
-        while True:
-            pass
-    except BaseException:
-        pass""",
+_RETURN = execute_python_turn(
+    "Return from the Run.", '"reachable"  # perdura-test: report returned'
 )
-_RETURN_AFTER_DEADLINE = execute_python_turn(
-    "Return after the timed-out Step settles.", 'return "recovered"'
-)
-_RETURN = execute_python_turn("Return from the Run.", 'return "reachable"')
+# The first try names no report: its process does not start, and the model is
+# asked again with that outcome.
+_FIRST_TRY = execute_python_turn("Return from the Run.", '"reachable"')
 
 _ISOLATED_BOOTSTRAP_ENTRY = "isolated_bootstrap.py"
 # After the spawn owner exports its kernel view. Exit 78 is the sealed-runtime
@@ -169,149 +122,60 @@ class _FirstSandboxBootFailure:
         monkeypatch.setattr(sandbox_process, "build_subprocess_cmd", patched)
 
 
-def _write_runtime_overlay(
-    store_root: Path,
-    *,
-    operation_timeout_seconds: float,
-) -> None:
-    store_root.mkdir(parents=True, exist_ok=True)
-    instance_config_path(store_root).write_text(
-        yaml.safe_dump(
-            {
-                "runtime": {
-                    "step_execution": {
-                        "runtime_operation_timeout_seconds": operation_timeout_seconds,
-                        "compute_stop_grace_seconds": _STOP_GRACE_SECONDS,
-                        "decision_phase_timeout_seconds": 60.0,
-                    }
-                }
-            },
-            sort_keys=True,
-        ),
-        encoding="utf-8",
-    )
-
-
 @pytest.mark.anyio
-async def test_public_run_commits_its_step_before_runtime_provisioning(
+async def test_a_code_run_is_committed_before_its_runtime_is_provisioned(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    store_root = tmp_path / "run-step-before-provisioning"
+    store_root = tmp_path / "code-run-before-provisioning"
     runtime_holder = []
-    context_holder: list[ContextId] = []
-    run_holder: list[RunId] = []
-    active_step_seen_at_provisioning: list[bool] = []
-    run_bound = anyio.Event()
+    claimed_at_provisioning: list[bool] = []
 
-    async def blocked_environment(
+    async def failing_environment(
         self: TaskEnvironmentManager,
         *,
         context_id: ContextId,
         shared_dir: Path,
     ) -> None:
         del self, shared_dir
-        await run_bound.wait()
-        if (
-            len(runtime_holder) != 1
-            or context_holder != [context_id]
-            or len(run_holder) != 1
-        ):
-            raise AssertionError(
-                "The native runtime observation owner was not bound before provisioning"
-            )
-        snapshot = runtime_holder[0].resident_state(context_holder[0])
-        active_step_seen_at_provisioning.append(
-            snapshot.active_step(run_holder[0]) is not None
-        )
+        snapshot = runtime_holder[0].resident_state(context_id)
+        claimed_at_provisioning.append(bool(snapshot.code_runs.running))
         raise RuntimeError("controlled Python-environment provisioning failure")
 
-    monkeypatch.setattr(TaskEnvironmentManager, "ensure", blocked_environment)
-    app = create_test_http_app(store_root)
-    async with app.router.lifespan_context(app):
-        host = host_server_state(app)
-        runtime_holder.append(host.services.runtime)
-        async with Client.connect(
-            "http://perdura.test",
-            transport=httpx.ASGITransport(app=app),
-            token=http_app_token(app),
-        ) as client:
-            started_result = await client.contexts.create(
-                ContextCreateRequest(
-                    goal="verify Step admission precedes Python provisioning",
-                    spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
-                ),
-                idempotency_key=IdempotencyKey("run:step-before-provisioning"),
-            )
-            assert isinstance(started_result, Success), started_result
-            started = started_result.unwrap()
-            context_id = ContextId(started.context_id)
-            started_snapshot = await wait_for_context_state(
-                host,
-                context_id=str(context_id),
-                predicate=lambda current: bool(current.steps),
-                what="the Context's first committed Step",
-            )
-            run_id = started_snapshot.steps[0].run_id
-            context_holder.append(context_id)
-            run_holder.append(run_id)
-            run_bound.set()
-            snapshot = await wait_for_context_state(
-                host,
-                context_id=str(context_id),
-                predicate=lambda current: current.run(run_id).phase
-                in {RunPhase.FAILED, RunPhase.SUCCEEDED, RunPhase.CANCELLED},
-                what="the Run to settle after controlled provisioning failure",
-                run_id=run_id,
-            )
+    monkeypatch.setattr(TaskEnvironmentManager, "ensure", failing_environment)
+    async with scripted_inference(
+        store_root, monkeypatch, (_RETURN, "The environment is not ready.")
+    ):
+        app = create_test_http_app(store_root)
+        async with app.router.lifespan_context(app):
+            host = host_server_state(app)
+            runtime_holder.append(host.services.runtime)
+            async with Client.connect(
+                "http://perdura.test",
+                transport=httpx.ASGITransport(app=app),
+                token=http_app_token(app),
+            ) as client:
+                started_result = await client.contexts.create(
+                    ContextCreateRequest(
+                        instructions="verify a CodeRun precedes Python provisioning",
+                        spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
+                    ),
+                    idempotency_key=IdempotencyKey("run:code-run-before-provisioning"),
+                )
+                assert isinstance(started_result, Success), started_result
+                started = started_result.unwrap()
+                completed = await wait_for_context_completion(
+                    client, SdkContextId(started.context_id)
+                )
+                assert isinstance(completed, Success), completed
+                snapshot = host.services.runtime.resident_state(
+                    ContextId(started.context_id)
+                )
 
-    assert active_step_seen_at_provisioning == [True]
-    assert len(snapshot.steps_of(run_id)) == 1
-    step = snapshot.steps_of(run_id)[0]
-    assert step.terminal is not None
-    assert step.terminal_message_id is not None
-    assert step.started_message_id is not None
-
-
-@pytest.mark.anyio
-async def test_a_started_step_settles_after_its_compute_deadline_with_recorded_evidence(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    store_root = tmp_path / "started-step-deadline-settlement"
-    _write_runtime_overlay(
-        store_root,
-        operation_timeout_seconds=_OPERATION_TIMEOUT_SECONDS,
-    )
-    run = await run_and_record(
-        store_root,
-        monkeypatch,
-        (_OUTLASTS_THE_DEADLINE, _RETURN_AFTER_DEADLINE),
-        task="settle one started Step after its code deadline",
-    )
-
-    assert run.result.execution_status is ContextExecutionStatus.IDLE, (
-        run.result.execution_error
-    )
-    steps = run.steps()
-    assert len(steps) == 2, steps
-    timed_out, returned = steps
-    assert (timed_out.context_id, timed_out.run_id) == (run.context_id, run.run_id)
-    assert timed_out.terminal is not None
-    assert timed_out.terminal.kind is StepTerminalKind.FAILED
-    assert timed_out.terminal.error is not None
-    assert timed_out.terminal.error.category is ErrorCategory.RESOURCE_EXHAUSTED
-    assert timed_out.terminal_message_id is not None
-    assert timed_out.execution is not None
-    assert _PRINTED_BEFORE_DEADLINE in timed_out.execution.text_output.display
-    recorded_runtime = timed_out.execution.runtime_context.decode()
-    assert (
-        recorded_runtime.context_id,
-        recorded_runtime.run_id,
-        recorded_runtime.step_id,
-    ) == (run.context_id, run.run_id, timed_out.step_id)
-    assert returned.terminal is not None
-    assert returned.terminal.kind is StepTerminalKind.COMPLETED
+    settled = [(item.outcome, item.detail) for item in snapshot.code_runs.settled]
+    assert claimed_at_provisioning[:1] == [True], (claimed_at_provisioning, settled)
+    assert settled and settled[0][0] is not CodeRunOutcome.SUCCEEDED, settled
+    assert snapshot.record.lifecycle is ContextLifecycle.OPEN, settled
 
 
 @pytest.mark.anyio
@@ -357,13 +221,9 @@ async def _assert_predecision_boot_failure_continues(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_root = tmp_path / "predecision-sandbox-boot-failure"
-    _write_runtime_overlay(
-        store_root,
-        operation_timeout_seconds=600.0,
-    )
     injector = _FirstSandboxBootFailure()
     injector.install(monkeypatch)
-    async with scripted_inference(store_root, monkeypatch, (_RETURN,)):
+    async with scripted_inference(store_root, monkeypatch, (_FIRST_TRY, _RETURN)):
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
             host = host_server_state(app)
@@ -374,7 +234,7 @@ async def _assert_predecision_boot_failure_continues(
             ) as client:
                 started_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="recover from a sandbox that failed before inference",
+                        instructions="recover from a sandbox that failed as it booted",
                         spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                     ),
                     idempotency_key=IdempotencyKey(
@@ -391,22 +251,16 @@ async def _assert_predecision_boot_failure_continues(
                 snapshot = host.services.runtime.resident_state(context_id)
 
     assert injector.failed_spawns == [1]
-    steps = snapshot.steps
-    assert len(steps) == 2, steps
-    failed, recovered = steps
-    assert failed.terminal is not None
-    assert failed.terminal.kind is StepTerminalKind.FAILED
-    assert failed.terminal.error is not None
-    assert failed.terminal.error.category is ErrorCategory.SANDBOX_FAILED
-    decision_operations = tuple(
-        operation
-        for operation in snapshot.operations.submitted_by_step(failed.step_id)
-        if operation.request.name == MODEL_INFER_SYSCALL
-    )
-    assert decision_operations == ()
-    assert recovered.terminal is not None
-    assert recovered.terminal.kind is StepTerminalKind.COMPLETED
-    assert snapshot.runs[-1].phase is RunPhase.SUCCEEDED
+    settled = [(item.outcome, item.detail) for item in snapshot.code_runs.settled]
+    # The CodeRun whose process exited as it booted is interrupted; the next
+    # one runs on a new process.
+    assert [outcome for outcome, _detail in settled] == [
+        CodeRunOutcome.INTERRUPTED,
+        CodeRunOutcome.SUCCEEDED,
+    ], settled
+    outcome = run_outcome(snapshot)
+    assert outcome.status is RunOutcomeStatus.RETURNED, (outcome.error, settled)
+    assert outcome.output == "reachable"
 
 
 pytestmark = pytest.mark.contract_family("runtime.execution")

@@ -9,7 +9,6 @@ composed behind that port, so the function names no Handle type.
 from __future__ import annotations
 
 import json
-import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol
@@ -21,25 +20,28 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneHandleOperation,
     AgentDataPlaneNamespaceObservation,
 )
-from perdura.abi.plugin.ownership import ContributionOwnerChain
 from perdura.abi.tool.async_result import result_state_for_operation_outcome
 from perdura.abi.tool.handle import project_handle_details
 from perdura.abi.tool.handle_status import (
     HandleStates,
     ReferenceState,
-    SessionState,
     handle_state_summary,
 )
+from perdura.kernel.context.observation import ContextObservationMessages
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.handle_authorities import (
+    CONTEXT_HANDLE_TYPE,
     DurableControlAuthority,
-    ResourceAuthorityIndex,
+)
+from perdura.kernel.execution.handle_recovery import (
+    context_state_durable_control_authorities,
 )
 from perdura.kernel.execution.handle_registry import (
     HandleClassRegistry,
     handle_spec_for_class,
 )
 from perdura.kernel.execution.namespace_generation import HandleStateAssignment
-from perdura.kernel.operation.result_read import operation_result_was_read
+from perdura.kernel.operation.handle_state import operation_handle_state
 from perdura.primitive.identities import ContextId, OccurredAt, OperationId, RunId
 from pydantic import BaseModel, ConfigDict
 
@@ -53,7 +55,7 @@ class HandleStateQuestion(BaseModel):
     identity: JsonObject
     reported: HandleStates
     step_started_at: OccurredAt
-    holding_run_id: RunId
+    holding_run_id: RunId | None
 
 
 class HandleStateAnswer(BaseModel):
@@ -101,34 +103,14 @@ class OperationRecordStateSource:
                     update={"reference": ReferenceState.GONE}
                 )
             )
-        measured_to = (
-            question.step_started_at
-            if record.outcome is None
-            else record.terminal_clock
-        )
         return HandleStateAnswer(
             states=HandleStates(
                 reference=ReferenceState.PRESENT,
                 session=question.reported.session,
                 result=result_state_for_operation_outcome(record.outcome),
             ),
-            operation=AgentDataPlaneHandleOperation(
-                outcome=record.outcome,
-                elapsed_seconds=max(
-                    0, math.floor(float(measured_to) - float(record.requested_at))
-                ),
-                deadline_seconds=(
-                    None
-                    if record.deadline_at is None
-                    else max(
-                        1,
-                        round(float(record.deadline_at) - float(record.requested_at)),
-                    )
-                ),
-                read=operation_result_was_read(
-                    self.operations,
-                    operation_id=raw_id,
-                ),
+            operation=operation_handle_state(
+                self.operations, record, observed_at=question.step_started_at
             ),
         )
 
@@ -158,56 +140,6 @@ class DurableControlStateSource:
             states=observed.states,
             details=project_handle_details(spec, question.identity, observed.data),
             data=observed.data,
-        )
-
-
-@dataclass(frozen=True)
-class DriverTableStateSource:
-    """The driver that holds a Handle's object says whether it still holds it.
-
-    The answer is a read of the driver's own table. A session the driver still
-    holds is open, unless the sandbox already reported it closed. A session
-    the driver no longer holds is what that table recorded: closed when its
-    owner ended it, crashed when it died without a close record. A driver that
-    is not bound on the Task's chain gives no answer, so nothing is turned
-    into gone because nobody was asked.
-    """
-
-    index: ResourceAuthorityIndex
-    chain: ContributionOwnerChain
-    context_id: ContextId
-
-    async def resolve(self, question: HandleStateQuestion) -> HandleStateAnswer | None:
-        driver = self.index.resolve_held_object_authority(
-            question.handle_type, chain=self.chain
-        )
-        if driver is None:
-            return None
-        held = driver.holds(question.identity, context_id=self.context_id)
-        reported = question.reported
-        if reported.session is None:
-            return HandleStateAnswer(
-                states=reported.model_copy(
-                    update={
-                        "reference": (
-                            ReferenceState.PRESENT if held else ReferenceState.GONE
-                        )
-                    }
-                )
-            )
-        if reported.session is SessionState.CLOSED:
-            session = SessionState.CLOSED
-        elif held:
-            session = SessionState.OPEN
-        else:
-            recorded = driver.recorded_end(
-                question.identity, context_id=self.context_id
-            )
-            session = recorded if recorded is not None else SessionState.CRASHED
-        return HandleStateAnswer(
-            states=reported.model_copy(
-                update={"reference": ReferenceState.PRESENT, "session": session}
-            )
         )
 
 
@@ -262,7 +194,7 @@ async def refresh_handle_observations(
     source: HandleStateSource,
     *,
     step_started_at: OccurredAt,
-    holding_run_id: RunId,
+    holding_run_id: RunId | None,
 ) -> HandleStateRefresh:
     """Replace every observed Handle's states with its authority's answer.
 
@@ -325,3 +257,56 @@ async def refresh_handle_observations(
         observation=observation.model_copy(update={"handles": tuple(refreshed)}),
         assignments=tuple(assignments.values()),
     )
+
+
+@dataclass(frozen=True)
+class _OneSnapshot:
+    """One Context's committed state, as an inference reads it."""
+
+    state: ContextState
+
+    def resident_state(self, context_id: ContextId) -> ContextState:
+        if context_id != self.state.record.context_id:
+            raise ValueError("A snapshot answers only for its own Context")
+        return self.state
+
+    async def snapshot(self, context_id: ContextId) -> ContextState:
+        return self.resident_state(context_id)
+
+
+async def handles_as_now(
+    observation: AgentDataPlaneNamespaceObservation,
+    state: ContextState,
+    *,
+    handle_classes: HandleClassRegistry,
+    messages: ContextObservationMessages,
+    observed_at: OccurredAt,
+    holding_run_id: RunId | None,
+) -> AgentDataPlaneNamespaceObservation:
+    """The namespace a settlement observed, its Handles as this snapshot has them.
+
+    Code observes its Handles when it settles, and what they hold goes on
+    changing in the Context: a timer fires, a WorkItem ends, an Operation
+    settles. Each Handle whose object this Context's state holds reads it
+    from the snapshot; an Agent Handle reads another Context and keeps what
+    code observed.
+    """
+
+    authorities = context_state_durable_control_authorities(
+        _OneSnapshot(state), state.record.context_id, messages=messages
+    )
+    del authorities[CONTEXT_HANDLE_TYPE]
+    refreshed = await refresh_handle_observations(
+        observation,
+        FirstAnswerHandleStateSource(
+            sources=(
+                OperationRecordStateSource(operations=state.operations),
+                DurableControlStateSource(
+                    authorities=authorities, handle_classes=handle_classes
+                ),
+            )
+        ),
+        step_started_at=observed_at,
+        holding_run_id=holding_run_id,
+    )
+    return refreshed.observation

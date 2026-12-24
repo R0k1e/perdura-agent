@@ -1,15 +1,14 @@
 """Native Plugin catalog authoring and Run-local Skill activation boundaries."""
 
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_execution import bind_responsible, read_responsible
+from helpers.instance_rows import with_views
 from helpers.instance_state import build_empty_instance_state
 from helpers.process_scratch import process_scratch_for_tests
 from perdura.abi.execution.context_operations import ContextCaller
-from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.run_owned_operations import PluginOperation, SkillOperation
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.tool.availability import AgentRole
@@ -19,12 +18,8 @@ from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.plugin.asset_grants import SignedPluginAssetGrantAuthority
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.plugin.validation_rules import EnvironmentPluginDependencyValidator
-from perdura.infra.plugin.validator import validate_plugin_declaration_shape
+from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.kernel.context.admission import admit_run
-from perdura.kernel.context.filesystem import (
-    ContextFilesystemRoots,
-    build_context_filesystem_projection,
-)
 from perdura.kernel.context.models import (
     ContextDeclarations,
     ContextRecord,
@@ -45,8 +40,6 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
-    PluginName,
-    PluginVersion,
     ResourceId,
     RunId,
 )
@@ -61,7 +54,7 @@ def _use_cases() -> PluginUseCases:
         MagicMock(),
         CanonicalPluginArchiveAdapter(
             process_scratch_for_tests(),
-            validate_declarations=validate_plugin_declaration_shape,
+            validate_declarations=run_sandbox_checks,
         ),
         SignedPluginAssetGrantAuthority.create(),
         EnvironmentPluginDependencyValidator(),
@@ -92,7 +85,7 @@ def _fixture(tmp_path):
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Research",
-                goal="Read",
+                instructions="Read",
                 opened_message_id=MessageId("opened"),
                 declarations=ContextDeclarations(plugin_bindings=(pin,)),
             ),
@@ -122,10 +115,9 @@ def _fixture(tmp_path):
         admitted_for=context_id,
     )
     runtime = MagicMock()
-    runtime.state = build_empty_instance_state().model_copy(
-        update={
-            "plugins": InstancePluginState(packages=(catalog_package,)),
-        }
+    runtime.state = with_views(
+        build_empty_instance_state(),
+        plugins=InstancePluginState(packages=(catalog_package,)),
     )
     runtime.command_time.return_value = OccurredAt(3)
     runtime.instance_resource_service.return_value.read.return_value = package.content
@@ -137,10 +129,10 @@ def _fixture(tmp_path):
     async def submit(context_id, command, *, deadline):
         assert context_id == current[0].record.context_id
         definitions = skill_command_definitions(
-            skill_is_effective=lambda run, plugin, name: any(
+            skill_is_effective=lambda configuration, plugin, name: any(
                 item.plugin_name == plugin and item.declaration.name == name
                 for item in use_cases.effective_skills(
-                    runtime, configuration=run.configuration
+                    runtime, configuration=configuration
                 )
             )
         )
@@ -282,42 +274,4 @@ async def test_live_context_access_is_checked_before_skill_inventory(tmp_path):
     with pytest.raises(PermissionError, match="closed"):
         await service.execute_skill(
             operation=SkillOperation.LIST, arguments={}, caller=_caller()
-        )
-
-
-def test_authoring_new_returns_one_absolute_draft_and_refuses_existing_path(tmp_path):
-    private = tmp_path / "private"
-    private.mkdir()
-    projection = build_context_filesystem_projection(
-        user_namespace=FilesystemNamespace.HOST,
-        context_id=ContextId("research"),
-        run_id=RunId("first"),
-        roots=ContextFilesystemRoots(
-            workspace_namespace=FilesystemNamespace.HOST,
-            workspace=tmp_path / "workspace",
-            shared=tmp_path / "shared",
-        ),
-        user_root=(
-            ContextFilesystemRoots(
-                workspace_namespace=FilesystemNamespace.HOST,
-                workspace=tmp_path / "workspace",
-                shared=tmp_path / "shared",
-            )
-        ).workspace,
-    )
-    use_cases = _use_cases()
-    result = use_cases.agent_new(
-        MagicMock(),
-        filesystem_projection=projection,
-        name=PluginName("reader"),
-        version=PluginVersion("1.0.0"),
-    )
-    assert Path(result["path"]).is_absolute()
-    assert Path(result["path"]).is_dir()
-    with pytest.raises(ValueError):
-        use_cases.agent_new(
-            MagicMock(),
-            filesystem_projection=projection,
-            name=PluginName("reader"),
-            version=PluginVersion("1.0.0"),
         )

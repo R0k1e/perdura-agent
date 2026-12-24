@@ -59,7 +59,7 @@ export function fieldEditableAtTarget(
   field: LocalizedSettingsField | null,
   target: ScopedSettingsTarget,
 ): boolean {
-  if (field === null || (target.scope === "context" && target.runId !== null)) {
+  if (field === null || (target.scope === "context" && target.inferenceId !== null)) {
     return false;
   }
   if (!field.editable) {

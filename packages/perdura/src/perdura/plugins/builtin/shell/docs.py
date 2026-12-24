@@ -15,13 +15,15 @@ from perdura.plugins.builtin.shell.driver import (
     ShellSessionInvocationSummary,
 )
 
-SHELL_SESSION_SUMMARY = "shell starts commands with session = await shell.new_session(), then handle = await session.spawn(['program', 'arg'])."
+SHELL_SESSION_SUMMARY = (
+    "shell runs commands: result = await shell.spawn(['ls', '-la'])."
+)
 
 
 def get_module_docs() -> ModuleDocs:
     """Return module-owned shell documentation."""
     prompt_summary = SHELL_SESSION_SUMMARY
-    info_doc = "Run ordinary commands with spawn in a session. Related commands can share its shell state. Use sudo for elevated credentials inside the sandbox, and external only for a command that must run outside it; both are one-shot calls requiring justification and approval."
+    info_doc = "Use sudo for elevated credentials inside the sandbox, and external only for a command that must run outside it; both are one-shot calls requiring justification and approval. A builtin or shell function (cd, export, source) runs in the session's own bash: its timeout or cancel() cannot stop it, only closing the session does."
     return ModuleDocs(prompt_summary=prompt_summary, info_doc=info_doc)
 
 
@@ -32,7 +34,7 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
             ShellCommandResult,
             name="ShellCommandResultDict",
             summary=(
-                "Terminal command result returned by await shell_invocation.get(); read it "
+                "Terminal command result returned by await shell_invocation; read it "
                 'with result["exit_code"], '
                 'result["stdout"], and result["stderr"].'
             ),

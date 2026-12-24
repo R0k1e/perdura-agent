@@ -71,7 +71,6 @@ from perdura.abi.tool.communication_message import (
     send_to_channel,
 )
 from perdura.app.context_live_permissions import ContextLivePermissions
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.channel_commands import (
     ADD_MEMBER,
     CREATE_CHANNEL,
@@ -100,8 +99,10 @@ from perdura.kernel.communication.queries import (
     interaction_response_for,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.permissions import GoalApprovalGrants, bind_allow_once_goal
+from perdura.kernel.context.permissions import HostApprovalGrants, bind_approval_grants
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
@@ -205,7 +206,7 @@ def configure(
     )
     context.state = context.state.model_copy(update={"record": record})
     context.state = context.state.with_execution(
-        context.state.run(context.run_id).model_copy(
+        run_by_id(context.state, context.run_id).model_copy(
             update={"configuration": resolved.model_copy(update={"settings": settings})}
         )
     )
@@ -242,7 +243,7 @@ async def prepared_owned_interaction(executor, operation, arguments):
 def requests(context):
     return {
         item.message_id: item.content.request
-        for item in context.state.communication.messages
+        for item in context.state.communication.all_messages()
         if isinstance(item.content, InteractionRequestContent)
         and isinstance(item.content.request, ApprovalRequest)
     }
@@ -251,7 +252,7 @@ def requests(context):
 def answers(context):
     return [
         item.content.response.decision
-        for item in context.state.communication.messages
+        for item in context.state.communication.all_messages()
         if isinstance(item.content, InteractionResponseContent)
         and isinstance(item.content.response, ApprovalResponse)
     ]
@@ -295,7 +296,9 @@ async def test_concrete_channel_helpers_cross_the_composed_provider_boundary(tmp
         page = await read_channel_messages(channel, limit=10)
     finally:
         set_sandbox_ctx(None)
-    assert message.message_id == boundary.state.communication.messages[-1].message_id
+    assert (
+        message.message_id == boundary.state.communication.all_messages()[-1].message_id
+    )
     assert page["messages"][0]["data"]["text"] == "Native public crossing"
     assert len(boundary.commands) == 1
 
@@ -821,8 +824,8 @@ async def test_unrelated_advance_reuses_the_card_and_a_task_answer_authorizes_a_
     executor = boundary.executor(
         "deployment.start", {}, operation_id=OperationId("waiting-operation")
     )
-    grants = GoalApprovalGrants()
-    with bind_allow_once_goal(
+    grants = HostApprovalGrants()
+    with bind_approval_grants(
         grants, str(executor.context_id), boundary.state.record.permission_goal_epoch
     ):
         waiter = asyncio.create_task(
@@ -886,7 +889,7 @@ async def test_unrelated_advance_reuses_the_card_and_a_task_answer_authorizes_a_
     )
     await waiter
     assert boundary.state.record.declarations.permissions.rules == ()
-    with bind_allow_once_goal(
+    with bind_approval_grants(
         grants, str(executor.context_id), boundary.state.record.permission_goal_epoch
     ):
         await executor.require_permissions((OUT_A,), reason="Release")
@@ -901,7 +904,7 @@ async def test_one_recorded_approval_operation_names_one_atomic_card_in_commit_o
         "channel_id": operator_channel_id(boundary.family.context_id),
         "permissions": [permission(FIRST), permission(OUT_A), permission(OUT_B)],
     }
-    before = {item.message_id for item in boundary.state.communication.messages}
+    before = {item.message_id for item in boundary.state.communication.all_messages()}
     executor = boundary.executor(
         InteractionOperation.REQUEST_APPROVAL.value,
         arguments,
@@ -912,7 +915,7 @@ async def test_one_recorded_approval_operation_names_one_atomic_card_in_commit_o
     )
     cards = tuple(
         item.message_id
-        for item in boundary.state.communication.messages
+        for item in boundary.state.communication.all_messages()
         if item.message_id not in before
         and isinstance(item.content, InteractionRequestContent)
     )
@@ -1124,7 +1127,7 @@ async def test_recursive_continuing_authority_and_local_none_use_the_same_live_r
     nodes.append(current)
     context.state = context.state.model_copy(update={"record": current})
     context.state = context.state.with_execution(
-        context.state.run(context.run_id).model_copy(
+        run_by_id(context.state, context.run_id).model_copy(
             update={
                 "configuration": resolve_context(ContextLineage(nodes=tuple(nodes)))
             }
@@ -1173,7 +1176,9 @@ async def test_approval_uses_named_channel_and_requires_both_run_and_user_member
     )
     endpoints = []
     if run_is_member:
-        endpoints.append(context.state.run(context.run_id).responsible_endpoint_id)
+        endpoints.append(
+            run_by_id(context.state, context.run_id).responsible_endpoint_id
+        )
     if user_is_member:
         endpoints.append(dashboard_endpoint_id(context.context_id))
     for index, endpoint_id in enumerate(endpoints):
@@ -1255,7 +1260,7 @@ async def test_named_channel_approval_keeps_the_next_default_operator_interactio
         )
     )
     for index, endpoint in enumerate(
-        (context.state.run(context.run_id).responsible_endpoint_id, user)
+        (run_by_id(context.state, context.run_id).responsible_endpoint_id, user)
     ):
         member = CommandId(f"external-discussion-member-{index}")
         await context.submit(
@@ -1316,7 +1321,7 @@ async def test_operator_identity_requires_its_actual_channel_and_both_members(
         )
     else:
         endpoint = (
-            context.state.run(context.run_id).responsible_endpoint_id
+            run_by_id(context.state, context.run_id).responsible_endpoint_id
             if missing == "context"
             else dashboard_endpoint_id(context.context_id)
         )

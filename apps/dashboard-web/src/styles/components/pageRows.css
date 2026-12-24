@@ -37,17 +37,11 @@
 .personal-submission-title.btn::before { content: ""; position: absolute; inset: 0; border-radius: var(--radius-md); }
 .personal-submission-title.btn::after { content: none; }
 .personal-submission-title.btn:hover, .personal-submission-title.btn:active, .personal-submission-title.btn:focus-visible { background: transparent; outline: none; }
-.personal-submission-resources a, .personal-submission-resources button { position: relative; z-index: 1; }
 .personal-submission-content > .personal-submission-title.btn { display: flex; width: 100%; min-width: 0; flex-wrap: wrap; align-items: baseline; justify-content: flex-start; }
 .personal-submission-title.btn { display: inline-flex; align-items: baseline; justify-content: flex-start; gap: var(--spacing-tight); padding: 0; font-size: var(--role-section-title-size); text-align: start; white-space: normal; }
 .personal-submission-title > strong { min-width: 0; font-weight: var(--weight-medium); }
 .personal-submission-title > span { flex: none; }
 .personal-submission-title > span::before { content: "· "; }
-.personal-submission-resources { display: flex; flex-wrap: wrap; gap: var(--spacing-tight) var(--spacing-loose); padding: 0; min-width: 0; max-width: 100%; }
-.personal-submission-resources > li { display: inline-flex; align-items: center; gap: var(--spacing-tight); min-width: 0; max-width: 100%; }
-.personal-submission-resources > li > svg { flex: none; }
-.personal-submission-resources .btn { height: auto; min-width: 0; max-width: 100%; justify-content: flex-start; text-align: start; white-space: normal; }
-.personal-submission-when { min-width: 0; max-width: 100%; white-space: normal; }
 .records-feed { padding: var(--spacing-page); background: var(--paper); border-radius: var(--radius-lg); }
 .records-row.btn { position: relative; inset-inline-start: calc(-1 * var(--spacing-normal)); grid-template-columns: 64px minmax(0, 1fr) auto; width: calc(100% + 2 * var(--spacing-normal)); padding: var(--spacing-normal); border-radius: var(--radius-sm); text-align: start; white-space: nowrap; }
 .records-feed[data-owners] .records-row.btn { grid-template-columns: 64px 96px minmax(0, 1fr) auto; }
@@ -62,8 +56,6 @@
 .records-row-text strong { font-weight: var(--weight-medium); }
 .records-row-note { color: var(--text-secondary); }
 .records-row-note::before { content: " \00B7  "; }
-.records-row[data-scheduled-shell] .records-row-text,
-.records-row[data-scheduled-shell] .activity-line-meta { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
 .records-row-caret { position: absolute; inset-inline-start: -2px; inset-block-start: 0.2em; width: 12px; color: var(--text-tertiary); transition: transform var(--dur-base) var(--ease); }
 .records-row--group[aria-expanded="true"] .records-row-caret { transform: rotate(90deg); }
 

@@ -90,6 +90,7 @@ from perdura.contracts.dashboard.context_plugins import (
     ContextPluginBindingRequest,
     ContextPluginConfigPatchRequest,
 )
+from perdura.infra.runtime.context_delivery_targets import ContextDeliveryTargets
 from perdura.infra.runtime.gateway.email_operation_port import (
     StandardEmailAdapterFactory,
     StandardEmailOperationPort,
@@ -120,7 +121,6 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import context_operator_channel
-from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.authorization import STALE_SETUP_REFUSAL
 from perdura.kernel.context.definitions import context_command_definitions
@@ -134,6 +134,7 @@ from perdura.kernel.delivery.messages import DELIVERY_ABANDONED
 from perdura.kernel.delivery.models import DeliveryAbandonReason, DeliveryPhase
 from perdura.kernel.delivery.transform import project_delivery_failure
 from perdura.kernel.execution.models import AttemptOrdinal
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.resource.models import (
     ByteCount,
@@ -385,7 +386,6 @@ class HostDeliveryRuntime:
 
 async def queue_email(host, route, selection, message, policy, *, attachments=()):
     definitions = context_command_definitions(
-        StepExecutionConfig(runtime_operation_timeout_seconds=5),
         message_definitions=context_message_registry(),
         skill_is_effective=no_effective_skills,
         delivery_policies=lambda provider, *, state, target: policy,
@@ -448,9 +448,9 @@ async def queue_email(host, route, selection, message, policy, *, attachments=()
                 name=POST_MESSAGE,
                 data=PostCommunicationMessage(
                     channel_id=channel.definition.channel_id,
-                    sender_endpoint_id=host.states[owner]
-                    .run(route.execution.run_id)
-                    .responsible_endpoint_id,
+                    sender_endpoint_id=run_by_id(
+                        host.states[owner], route.execution.run_id
+                    ).responsible_endpoint_id,
                     content=TextMessageContent(
                         kind=MessageContentKind.TEXT, text=message.text
                     ),
@@ -743,7 +743,7 @@ async def test_committed_smtp_delivery_sends_attachment_and_records_receipt(
         transport = ContextTransportPreparation(
             instance_state=lambda: host.state,
             instance_policies=lambda provider: policy,
-            contexts=runtime,
+            targets=ContextDeliveryTargets(runtime),
             configurations=host.queries,
             coordinator=host.coordinator,
         )
@@ -853,7 +853,7 @@ async def test_smtp_refusal_controls_delivery_retry_and_agent_notice(
         transport = ContextTransportPreparation(
             instance_state=lambda: host.state,
             instance_policies=lambda provider: policy,
-            contexts=runtime,
+            targets=ContextDeliveryTargets(runtime),
             configurations=host.queries,
             coordinator=host.coordinator,
         )
@@ -1048,7 +1048,7 @@ async def test_committed_smtp_owned_credentials_do_not_authorize_another_recipie
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("blocker", [None, "secret", "recipient"])
-async def test_the_same_queued_smtp_effect_survives_goal_expiry_but_obeys_current_none(
+async def test_the_same_queued_smtp_effect_survives_revised_instructions_but_obeys_current_none(
     tmp_path, monkeypatch, blocker
 ):
     with ScriptedSMTPServer() as smtp:
@@ -1088,25 +1088,27 @@ async def test_the_same_queued_smtp_effect_survives_goal_expiry_but_obeys_curren
                     data=ChangeContextMetadata(
                         context_id=owner,
                         expected_revision=before.record.revision,
-                        goal="The next independent goal",
+                        instructions="The next independent goal",
                         message_id=MessageId("smtp-next-goal"),
                         occurred_at=OccurredAt(8),
                         source=EndpointMessageSource(
                             kind=MessageSourceKind.ENDPOINT,
-                            endpoint_id=before.run(
-                                route.execution.run_id
+                            endpoint_id=run_by_id(
+                                before, route.execution.run_id
                             ).responsible_endpoint_id,
                         ),
                     ),
                 ),
             )
-        expired = host.states[owner]
+        revised = host.states[owner]
         assert (
-            expired.record.permission_goal_epoch
-            == before.record.permission_goal_epoch + 1
+            revised.record.permission_goal_epoch == before.record.permission_goal_epoch
         )
-        assert expired.record.declarations.permissions.rules == ()
-        assert expired.delivery.require(queued.delivery_id) == queued
+        assert (
+            revised.record.declarations.permissions
+            == before.record.declarations.permissions
+        )
+        assert revised.delivery.require(queued.delivery_id) == queued
         if blocker is not None:
             target = (
                 secret_binding_object(
@@ -1122,10 +1124,10 @@ async def test_the_same_queued_smtp_effect_survives_goal_expiry_but_obeys_curren
                 )
             )
             result = await operator.patch_permissions(
-                _call("smtp-expired-none"),
+                _call("smtp-revised-none"),
                 owner,
                 ContextPermissionsPatchRequest(
-                    expected_revision=expired.record.revision,
+                    expected_revision=revised.record.revision,
                     permissions=PermissionRulesDraft(
                         rules=(
                             ObjectPermissionRuleDraft(
@@ -1151,7 +1153,7 @@ async def test_the_same_queued_smtp_effect_survives_goal_expiry_but_obeys_curren
         transport = ContextTransportPreparation(
             instance_state=lambda: host.state,
             instance_policies=lambda provider: policy,
-            contexts=runtime,
+            targets=ContextDeliveryTargets(runtime),
             configurations=host.queries,
             coordinator=host.coordinator,
         )

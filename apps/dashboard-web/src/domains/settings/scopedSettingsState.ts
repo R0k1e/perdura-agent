@@ -28,7 +28,7 @@ export function setByPath(source: DraftRecord, path: string, value: unknown): Dr
 
 export function scopedSettingsDocumentMatchesTarget(document: DashboardScopedSettingsDocumentView, target: ScopedSettingsTarget): boolean {
   if (document.scope !== target.scope) return false;
-  return target.scope === "instance" ? document.context_id == null && document.run_id == null : document.context_id === target.contextId && (document.run_id ?? null) === target.runId;
+  return target.scope === "instance" ? document.context_id == null && document.inference_id == null : document.context_id === target.contextId && (document.inference_id ?? null) === target.inferenceId;
 }
 
 export function buildScopedSettingsDraft(
@@ -61,10 +61,10 @@ export function buildScopedSettingsPatch(
       diagnosticsPatch[fieldName] = draftValue;
     }
   }
-  const retention = getByPath(draft, "diagnostics.retention_max_traces");
-  if (retention !== getByPath(baseline, "diagnostics.retention_max_traces")) {
+  const retention = getByPath(draft, "diagnostics.retention_max_diagnostics");
+  if (retention !== getByPath(baseline, "diagnostics.retention_max_diagnostics")) {
     if (typeof retention !== "number") throw new Error("Diagnostic retention requires a number");
-    diagnosticsPatch.retention_max_traces = retention;
+    diagnosticsPatch.retention_max_diagnostics = retention;
   }
   if (Object.keys(diagnosticsPatch).length > 0) patch.diagnostics = diagnosticsPatch;
 

@@ -11,10 +11,12 @@
         "en": "Lets Agents open web pages, read them and act on them in a browser.",
         "zh-CN": "让 Agent 在浏览器中打开网页、阅读内容并进行操作。"
       },
-      "definitions": [
+      "python_dependencies": [
         {
-          "name": "plugin.tool-browser.tool_result",
-          "schema_version": 1
+          "package": "playwright",
+          "import": "playwright",
+          "version": "==1.63.0",
+          "optional": true
         }
       ],
       "config": {}

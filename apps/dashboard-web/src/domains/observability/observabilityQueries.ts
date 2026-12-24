@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useAppServices } from "@/app/providers";
 import { useClientConnectionState } from "@/app/clientConnectionState";
-import { dashboardContextObservability, dashboardRunObservability, dashboardDiagnosticsSystem, dashboardDiagnosticsUsage, dashboardDiagnosticsAttention, dashboardDiagnosticsTraces, dashboardDiagnosticsTrace, latestHealthUiApiV1HealthGet } from "@/generated/ui/client";
+import { dashboardContextObservability, dashboardInferenceObservability, dashboardDiagnosticsSystem, dashboardDiagnosticsUsage, dashboardDiagnosticsAttention, dashboardDiagnosticsTraces, dashboardDiagnosticsTrace, latestHealthUiApiV1HealthGet } from "@/generated/ui/client";
 import { contextDirectoryQueryOptions, contextRunsQueryOptions } from "@/domains/personal/contextQueries";
 import { queryKeys } from "@/infra/query/keys";
 
@@ -21,22 +21,22 @@ export function useSystemSummaryQuery() {
   return useQuery({ queryKey: queryKeys.observabilitySystemSummary(connectionId), queryFn: ({ signal }) => dashboardDiagnosticsSystem({ signal }, api.fetch) });
 }
 
-export function useAttentionQuery(scope: { contextId: string | null; runId: string | null }) {
+export function useAttentionQuery(scope: { contextId: string | null; inferenceId: string | null }) {
   const { api } = useAppServices();
   const connectionId = useObservabilityConnectionId();
-  return useQuery({ queryKey: queryKeys.observabilityAttention(connectionId, scope.contextId, scope.runId), queryFn: ({ signal }) => dashboardDiagnosticsAttention({ context_id: scope.contextId, run_id: scope.runId, limit: 200 }, { signal }, api.fetch) });
+  return useQuery({ queryKey: queryKeys.observabilityAttention(connectionId, scope.contextId, scope.inferenceId), queryFn: ({ signal }) => dashboardDiagnosticsAttention({ context_id: scope.contextId, inference_id: scope.inferenceId, limit: 200 }, { signal }, api.fetch) });
 }
 
-export function useUsageQuery(scope: { contextId: string | null; runId: string | null }) {
+export function useUsageQuery(scope: { contextId: string | null; inferenceId: string | null }) {
   const { api } = useAppServices();
   const connectionId = useObservabilityConnectionId();
-  return useQuery({ queryKey: queryKeys.observabilityUsage(connectionId, scope.contextId, scope.runId), queryFn: ({ signal }) => dashboardDiagnosticsUsage({ context_id: scope.contextId, run_id: scope.runId }, { signal }, api.fetch) });
+  return useQuery({ queryKey: queryKeys.observabilityUsage(connectionId, scope.contextId, scope.inferenceId), queryFn: ({ signal }) => dashboardDiagnosticsUsage({ context_id: scope.contextId, inference_id: scope.inferenceId }, { signal }, api.fetch) });
 }
 
-export function useTracesQuery(scope: { contextId: string | null; runId: string | null }) {
+export function useTracesQuery(scope: { contextId: string | null; inferenceId: string | null }) {
   const { api } = useAppServices();
   const connectionId = useObservabilityConnectionId();
-  return useQuery({ queryKey: queryKeys.observabilityTraces(connectionId, scope.contextId, scope.runId), queryFn: ({ signal }) => dashboardDiagnosticsTraces({ limit: 20, context_id: scope.contextId, run_id: scope.runId }, { signal }, api.fetch) });
+  return useQuery({ queryKey: queryKeys.observabilityTraces(connectionId, scope.contextId, scope.inferenceId), queryFn: ({ signal }) => dashboardDiagnosticsTraces({ limit: 20, context_id: scope.contextId, inference_id: scope.inferenceId }, { signal }, api.fetch) });
 }
 
 export function useTraceDetailQuery(traceId: string | null) {
@@ -51,10 +51,10 @@ export function useContextObservabilityQuery(contextId: string, options?: { enab
   return useQuery({ queryKey: queryKeys.observabilityContext(connectionId, contextId), queryFn: ({ signal }) => dashboardContextObservability(contextId, { signal }, api.fetch), enabled: options?.enabled ?? true });
 }
 
-export function useRunObservabilityQuery(contextId: string, runId: string) {
+export function useRunObservabilityQuery(contextId: string, inferenceId: string) {
   const { api } = useAppServices();
   const connectionId = useObservabilityConnectionId();
-  return useQuery({ queryKey: queryKeys.observabilityRun(connectionId, contextId, runId), queryFn: ({ signal }) => dashboardRunObservability(contextId, runId, { signal }, api.fetch) });
+  return useQuery({ queryKey: queryKeys.observabilityRun(connectionId, contextId, inferenceId), queryFn: ({ signal }) => dashboardInferenceObservability(contextId, inferenceId, { signal }, api.fetch) });
 }
 
 export function useObservabilityContextsQuery() {
@@ -66,5 +66,5 @@ export function useObservabilityContextsQuery() {
 export function useObservabilityContextRunsQuery(contextId: string | null) {
   const { api } = useAppServices();
   const connectionId = useObservabilityConnectionId();
-  return useQuery({ ...contextRunsQueryOptions(api, contextId === null ? null : { connectionId, contextId, runId: null }), select: (document) => document.items });
+  return useQuery({ ...contextRunsQueryOptions(api, contextId === null ? null : { connectionId, contextId, inferenceId: null }), select: (document) => document.items });
 }

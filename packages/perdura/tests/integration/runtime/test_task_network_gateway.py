@@ -74,7 +74,7 @@ from perdura.abi.plugin.permission_refusal import (
     PermissionRefusal,
     UnavailablePermissionRefusal,
 )
-from perdura.abi.plugin.shell_runtime import StepShellLaunchOwner
+from perdura.abi.plugin.shell_runtime import AgentShellLaunchOwner
 from perdura.infra.persistence.context.layout import (
     CONTEXT_RUNTIME_CACHE_AREA,
     context_runtime_cache_key,
@@ -293,7 +293,7 @@ def _boundary() -> ResolvedProcessBoundary:
             ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,
             ProcessBoundaryGuarantee.PYTHON_CONFINEMENT,
             ProcessBoundaryGuarantee.RESOURCE_LIMITS,
-            ProcessBoundaryGuarantee.ZMQ_HANDSHAKE_TIMEOUT,
+            ProcessBoundaryGuarantee.HANDSHAKE_TIMEOUT,
             ProcessBoundaryGuarantee.FILESYSTEM_ISOLATION,
             ProcessBoundaryGuarantee.PRIVATE_TMP,
             ProcessBoundaryGuarantee.USER_NAMESPACE,
@@ -365,7 +365,7 @@ async def _shell_session(
                 workdir=workdir,
                 shared_dir=None,
                 context_id=_CONTEXT_ID,
-                owner=StepShellLaunchOwner(_RUN_ID),
+                owner=AgentShellLaunchOwner(_RUN_ID),
                 process_boundary=_boundary(),
                 sandbox_profile=plan.profile,
                 filesystem_plan=plan,

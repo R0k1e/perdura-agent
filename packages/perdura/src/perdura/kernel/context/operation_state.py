@@ -6,39 +6,48 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
     AppPortOperationOrigin,
     CodeOperationOrigin,
-    EventOperationOrigin,
+    CodeRunOperationOrigin,
+    OperationOrigin,
     OperationPhase,
+    OperationRecord,
     OperationState,
     StepOperationOrigin,
 )
-from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
-from perdura.abi.plugin.events import CodeActionSpec
+from perdura.abi.execution.web_transfer_admission import (
+    WebTransferAdmission,
+    WebTransferKind,
+)
+from perdura.abi.notice.message import (
+    Message,
+    MessageMeta,
+    require_closed_frozen_model_instance,
+)
 from perdura.kernel.context.app_shell import (
     app_shell_request_matches,
     binding_for_app_origin,
 )
-from perdura.kernel.context.events.spawn import (
-    SHELL_INVOCATION,
-    reduce_spawn_operation,
-    spawn_ends_subscription,
-    spawn_is_claimable,
-    spawn_request_matches,
-    spawn_terminal_policy,
-)
+from perdura.kernel.context.code_run_state import CodeRunState
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.value_index import ResultBodyValue
+from perdura.kernel.context.work.operations import WORK_CHANGES, operation_work_item_id
+from perdura.kernel.execution.captured_file_operations import CapturedFileOperations
+from perdura.kernel.execution.grounded_write_gate import (
+    merge_grounded_write_versions,
+    operation_grounded_write_versions,
+)
 from perdura.kernel.execution.step_prompt_record import definition_segment_digest
+from perdura.kernel.legacy import steps as legacy_steps
+from perdura.kernel.legacy.runs import run_by_id
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import RecordSyscallRequest
 from perdura.kernel.syscall.messages import (
-    SpawnTerminalNotice,
     SyscallRequested,
-    SyscallSettledInError,
     SyscallSucceeded,
     reduce_syscall_message,
     requested_prompt_definition,
     requested_step_prompt,
 )
-from perdura.kernel.syscall.step_decision_command import RecordStepDecisionRequest
-from perdura.primitive.identities import PluginName, RunId
+from perdura.primitive.identities import ContextId, OperationId, PluginName, RunId
 from pydantic import BaseModel
 
 
@@ -48,48 +57,65 @@ def select_context_operations(state: BaseModel) -> OperationState:
     ).operations
 
 
-def _spawn_notice(
-    context: ContextState, operations: OperationState, message: Message
-) -> SpawnTerminalNotice | None:
-    data = message.data
-    if not isinstance(data, (SyscallSucceeded, SyscallSettledInError)):
-        return None
-    operation = operations.require(data.operation_id)
-    origin = operation.origin
+def _record_live_work(
+    context: ContextState, operation: OperationRecord
+) -> CodeRunState:
+    """Keep a successful Work call on its running CodeRun's current record."""
+
+    code_runs = context.code_runs
     if (
-        not isinstance(origin, EventOperationOrigin)
-        or operation.request.name != SHELL_INVOCATION
+        not isinstance(operation.origin, CodeRunOperationOrigin)
+        or operation.request.name not in WORK_CHANGES
     ):
-        return None
-    subscription = context.events.require(origin.subscription_id)
-    _, hold, notify = spawn_terminal_policy(subscription, operation)
-    if not notify:
-        return None
-    fired_at = subscription.active_spawn_fired_at
-    if fired_at is None:
-        raise ValueError("Spawn terminal has no admitted firing time")
-    return SpawnTerminalNotice(
-        context_id=operation.context_id,
+        return code_runs
+    claim = code_runs.running_claim(operation.origin.claim_message_id)
+    record = None if claim is None else code_runs.record(claim.code_run_id)
+    if record is None:
+        return code_runs
+    owner = operation_work_item_id(operation)
+    if (
+        owner is None
+        or owner in record.work_item_ids
+        or owner not in context.work.items_by_id()
+    ):
+        return code_runs
+    return code_runs.with_record(
+        record.model_copy(update={"work_item_ids": (*record.work_item_ids, owner)})
+    )
+
+
+def settle_captured_files(
+    context: ContextState,
+    captures: CapturedFileOperations,
+    *,
+    context_id: ContextId,
+    run_id: RunId | None,
+    origin: OperationOrigin,
+    anchor: MessageMeta,
+) -> ContextState:
+    """Commit the already completed captures and their observed byte versions."""
+    operations = captures.settle(
+        context.operations,
+        context_id=context_id,
+        run_id=run_id,
         origin=origin,
-        fired_at=fired_at,
-        paused=hold,
-        subscription_ended=spawn_ends_subscription(subscription),
+        anchor=anchor,
     )
-
-
-def enrich_spawn_terminals(
-    state: BaseModel, operations: OperationState, batch: tuple[Message, ...]
-) -> tuple[Message, ...]:
-    context = require_closed_frozen_model_instance(
-        state, model_type=ContextState, location="context.operations.spawn_terminal"
+    versions = merge_grounded_write_versions(
+        context.grounded_write_versions,
+        (
+            version
+            for capture in (*captures.writes, *captures.reads)
+            for version in operation_grounded_write_versions(
+                operations.require(capture.operation_id)
+            )
+        ),
     )
-    return tuple(
-        message
-        if (notice := _spawn_notice(context, operations, message)) is None
-        else message.model_copy(
-            update={"data": message.data.model_copy(update={"spawn_notice": notice})}
-        )
-        for message in batch
+    return context.model_copy(
+        update={
+            "operations": operations,
+            "grounded_write_versions": versions,
+        }
     )
 
 
@@ -97,35 +123,49 @@ def reduce_context_operations(state: BaseModel, message: Message) -> BaseModel:
     context = require_closed_frozen_model_instance(
         state, model_type=ContextState, location="context.operations.reduce"
     )
+    data = message.data
+    if isinstance(data, SyscallRequested) and isinstance(
+        data.origin, CodeRunOperationOrigin
+    ):
+        if not _code_run_handle_source_is_live(
+            context,
+            data.context_id,
+            data.origin,
+            data.host_admission,
+            data.host_handle_source_operation_id,
+        ):
+            raise ValueError("CodeRun Handle does not match its live source operation")
     operations = reduce_syscall_message(context.operations, message)
-    events, schedules = context.events, context.schedules
-    if isinstance(message.data, (SyscallSucceeded, SyscallSettledInError)):
-        if message.data.spawn_notice != _spawn_notice(context, operations, message):
-            raise ValueError(
-                "Spawn terminal input differs from its invocation and firing"
-            )
-    if isinstance(
-        message.data, (SyscallRequested, SyscallSucceeded, SyscallSettledInError)
-    ):
-        events, schedules = reduce_spawn_operation(
-            events, schedules, operations.require(message.data.operation_id)
+    code_runs = (
+        _record_live_work(context, operations.require(data.operation_id))
+        if isinstance(data, SyscallSucceeded)
+        else context.code_runs
+    )
+    grounded_versions = context.grounded_write_versions
+    if isinstance(data, SyscallSucceeded):
+        observed = operation_grounded_write_versions(
+            operations.require(data.operation_id)
         )
-    history_blobs = context.history_blobs
-    if (
-        isinstance(message.data, SyscallSucceeded)
+        if observed:
+            grounded_versions = merge_grounded_write_versions(
+                grounded_versions, observed
+            )
+    value_index = (
+        context.value_index.with_entries(
+            (ResultBodyValue.of(message.data.value_ref.blob),)
+        )
+        if isinstance(message.data, SyscallSucceeded)
         and message.data.value_ref is not None
-    ):
-        blob = message.data.value_ref.blob
-        if blob not in history_blobs:
-            history_blobs = (*history_blobs, blob)
+        else context.value_index
+    )
     prompt = requested_step_prompt(message)
     step_prompts = (
-        context.step_prompts
+        legacy_steps.step_prompts(context)
         if prompt is None
-        else context.step_prompts.recorded(prompt)
+        else legacy_steps.step_prompts(context).recorded(prompt)
     )
     definition = requested_prompt_definition(message)
-    prompt_definitions = context.prompt_definitions
+    prompt_definitions = legacy_steps.prompt_definitions(context)
     if definition is not None:
         digest = definition_segment_digest(definition)
         if digest is not None:
@@ -135,18 +175,51 @@ def reduce_context_operations(state: BaseModel, message: Message) -> BaseModel:
     return context.model_copy(
         update={
             "operations": operations,
-            "events": events,
-            "schedules": schedules,
-            "history_blobs": history_blobs,
+            "code_runs": code_runs,
+            "grounded_write_versions": grounded_versions,
+            "value_index": value_index,
             "step_prompts": step_prompts,
             "prompt_definitions": prompt_definitions,
         }
     )
 
 
-def syscall_origin_is_active(
-    command: RecordSyscallRequest | RecordStepDecisionRequest, state: BaseModel
+def _code_run_handle_source_is_live(
+    state: ContextState,
+    context_id: ContextId,
+    origin: CodeRunOperationOrigin,
+    admission: object,
+    handle_source_operation_id: OperationId | None,
 ) -> bool:
+    """The call that starts a Handle is this CodeRun's own and is executing."""
+
+    if handle_source_operation_id is None:
+        return not isinstance(admission, WebTransferAdmission)
+    source = state.operations.get(handle_source_operation_id)
+    if not (
+        isinstance(source, NativeOperationRecord)
+        and source.context_id == context_id
+        and source.origin == origin
+        and source.phase is OperationPhase.EXECUTING
+        and source.host_handle_source_operation_id is None
+    ):
+        return False
+    if not isinstance(admission, WebTransferAdmission):
+        return True
+    return (
+        admission.source_operation_id == handle_source_operation_id
+        and source.request.name
+        == (
+            "web.download"
+            if admission.transfer_kind is WebTransferKind.DOWNLOAD
+            else "web.request_start"
+        )
+        and source.host_admission is None
+        and admission.goal_epoch == state.record.permission_goal_epoch
+    )
+
+
+def syscall_origin_is_active(command: RecordSyscallRequest, state: BaseModel) -> bool:
     context = require_closed_frozen_model_instance(
         state, model_type=ContextState, location="context.operations.origin"
     )
@@ -155,8 +228,7 @@ def syscall_origin_is_active(
     origin = command.origin
     if isinstance(origin, AppPortOperationOrigin):
         return (
-            isinstance(command, RecordSyscallRequest)
-            and command.run_id is None
+            command.run_id is None
             and command.host_handle_source_operation_id is None
             and command.app_lineage is not None
             and command.app_lineage.nodes[-1] == context.record
@@ -169,23 +241,29 @@ def syscall_origin_is_active(
                 for record in context.operations.operations
             )
         )
-    if isinstance(origin, EventOperationOrigin):
-        subscription = context.events.get(origin.subscription_id)
-        if subscription is None:
-            return False
-        if isinstance(subscription.subscription.action, CodeActionSpec):
-            return subscription.subscription.owner_context_id == command.context_id
+    if isinstance(origin, CodeRunOperationOrigin):
+        claim = context.code_runs.running_claim(origin.claim_message_id)
+        is_running = (
+            claim is not None
+            and claim.context_id == command.context_id
+            and claim.claim_id == origin.claim_message_id
+            and claim.goal_revision == context.code_runs.goal_revision.value
+        )
+        # A call approved after its code ended still executes. Its transfer
+        # rests on that executing call, which the check below requires.
+        starts_a_transfer = (
+            command.host_handle_source_operation_id is not None
+            and isinstance(command.host_admission, WebTransferAdmission)
+        )
         return (
-            isinstance(command, RecordSyscallRequest)
-            and command.run_id is None
-            and command.host_handle_source_operation_id is None
-            and spawn_is_claimable(subscription, origin)
-            and spawn_request_matches(
-                subscription,
+            command.run_id is None
+            and (is_running or starts_a_transfer)
+            and _code_run_handle_source_is_live(
+                context,
                 command.context_id,
                 origin,
-                command.operation_id,
-                command.request,
+                command.host_admission,
+                command.host_handle_source_operation_id,
             )
         )
     if isinstance(origin, CodeOperationOrigin):
@@ -200,15 +278,15 @@ def syscall_origin_is_active(
         raise TypeError("Unregistered operation origin")
     if command.run_id is None:
         return False
-    run = context.run(command.run_id)
-    step = context.find_step(origin.step_id)
+    run = run_by_id(context, command.run_id)
+    step = legacy_steps.find_step(context, origin.step_id)
     return (
         step is not None
         and step.run_id == command.run_id
         and step.attempt == run.attempt
         and run.phase in {RunPhase.RUNNING, RunPhase.PAUSING, RunPhase.CANCELLING}
         and step.terminal is None
-        and context.active_step(command.run_id) == step
+        and legacy_steps.active_step(context, command.run_id) == step
     )
 
 
@@ -216,7 +294,7 @@ def plugin_is_visible(name: PluginName, run_id: RunId, state: BaseModel) -> bool
     context = require_closed_frozen_model_instance(
         state, model_type=ContextState, location="context.operations.plugin"
     )
-    run = context.run(run_id)
+    run = run_by_id(context, run_id)
     return any(
         item.name == name and item.binding is not None
         for item in run.configuration.plugins

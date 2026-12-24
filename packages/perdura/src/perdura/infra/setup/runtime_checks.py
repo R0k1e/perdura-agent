@@ -14,6 +14,7 @@ from perdura.abi.execution.process_boundary import (
     ProcessBoundaryKind,
     ResolvedProcessBoundary,
 )
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.contracts.config.models import RuntimeCheckResult, RuntimeCheckStatus
 from perdura.infra.config.paths import (
     PerduraPaths,
@@ -33,7 +34,7 @@ from perdura.infra.plugin.external_catalog.manifest_cache import (
     EXTERNAL_CATALOG_AREA,
     MANIFEST_CACHE_KEY,
 )
-from perdura.infra.plugin.package_archive import CanonicalPluginPackage
+from perdura.infra.plugin.python_dependencies import activate_plugin_python_site
 from perdura.infra.process.managed_process import ProcessRegistry
 from perdura.infra.process.process_broker import ProcessBroker
 from perdura.infra.runtime.builtin_plugin_packages import (
@@ -47,6 +48,7 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     ProcessBoundaryResolver,
 )
 from perdura.infra.setup.playwright_runtime_probe import (
+    CHROMIUM_INSTALL_ACTION,
     PlaywrightProbeStatus,
     PlaywrightRuntimeProbe,
     SubprocessPlaywrightRuntimeProbe,
@@ -133,11 +135,12 @@ def instance_store_check(instance_dir: Path) -> RuntimeCheckResult:
 
     It runs the generation gate Host start runs, without opening a store or
     taking the Instance lock, so a store the next start refuses is reported
-    before anyone starts the Host.
+    before anyone starts the Host. The store of one damaged Context does not
+    refuse the start, so it is named as the reason of a passing check.
     """
 
     try:
-        inspect_instance_store_generation_sync(instance_dir)
+        inspection = inspect_instance_store_generation_sync(instance_dir)
     except InstanceStoreGenerationRejected as error:
         return RuntimeCheckResult(
             name=INSTANCE_STORE_CHECK,
@@ -153,6 +156,11 @@ def instance_store_check(instance_dir: Path) -> RuntimeCheckResult:
         name=INSTANCE_STORE_CHECK,
         status=RuntimeCheckStatus.OK,
         detail=str(instance_dir),
+        reason="; ".join(
+            f"{item.relative_path.as_posix()}: {item.reason}"
+            for item in inspection.diagnostics
+        )
+        or None,
     )
 
 
@@ -228,7 +236,7 @@ def _playwright_check(probe: PlaywrightRuntimeProbe) -> RuntimeCheckResult:
             name="playwright",
             status=RuntimeCheckStatus.OPTIONAL_UNAVAILABLE,
             reason="Python package 'playwright' is not importable.",
-            fix="./scripts/install.sh --with-browser",
+            fix=CHROMIUM_INSTALL_ACTION,
         )
     result = probe.probe()
     if result.status is PlaywrightProbeStatus.FAILED:
@@ -237,7 +245,7 @@ def _playwright_check(probe: PlaywrightRuntimeProbe) -> RuntimeCheckResult:
             status=RuntimeCheckStatus.OPTIONAL_UNAVAILABLE,
             detail=f"package_version={result.package_version}",
             reason=result.reason,
-            fix="./scripts/install.sh --with-browser",
+            fix=CHROMIUM_INSTALL_ACTION,
         )
     return RuntimeCheckResult(
         name="playwright",
@@ -446,6 +454,7 @@ def run_runtime_checks(
 def main(*, dashboard_assets_dir: Path) -> int:
     paths = resolve_perdura_paths()
     ensure_instance_dir(paths)
+    activate_plugin_python_site(paths.instance_dir)
     boundary = asyncio.run(_resolve_process_boundary(paths.instance_dir))
     checks = run_runtime_checks(
         paths,

@@ -27,7 +27,7 @@ from perdura.plugins.builtin.browser.locator_members import (
     LocatorMember,
     LocatorMemberKind,
 )
-from perdura.plugins.builtin.browser.locator_surface_generated import (
+from perdura.plugins.builtin.browser.locator_surface import (
     KEYBOARD_MEMBERS,
     MOUSE_MEMBERS,
     TOUCHSCREEN_MEMBERS,

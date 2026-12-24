@@ -3,21 +3,22 @@
 from __future__ import annotations
 
 import weakref
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
-from perdura.abi.execution.context_operations import CONTEXT_CREATION_OPERATIONS
 from perdura.abi.execution.syscall import OperationOutcome, OperationState
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import MessageName
-from perdura.abi.tool.handle_ready import ContextGoalIdentity, HandleReady
+from perdura.abi.tool.handle_ready import HandleReady
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.message_migrations import (
+    CONTEXT_MESSAGE_MIGRATIONS,
+    context_message_version,
+)
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
-    FingerprintProjector,
     default_fingerprint_projector,
 )
 from perdura.kernel.messaging.definition_installation import (
@@ -25,6 +26,7 @@ from perdura.kernel.messaging.definition_installation import (
 )
 from perdura.kernel.operation.handle_ready import HANDLE_READY
 from perdura.kernel.syscall.commands import (
+    RECORD_SOURCE_READS,
     RECORD_SYSCALL_AUTHORIZATION,
     RECORD_SYSCALL_CANCELLED,
     RECORD_SYSCALL_EXECUTION_STARTED,
@@ -33,7 +35,7 @@ from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_REQUEST,
     RECORD_SYSCALL_SUCCESS,
     RECORD_SYSCALL_TIMED_OUT,
-    RESTATE_HANDLE_READY,
+    RecordSourceReads,
     RecordSyscallAuthorization,
     RecordSyscallCancelled,
     RecordSyscallExecutionStarted,
@@ -42,16 +44,15 @@ from perdura.kernel.syscall.commands import (
     RecordSyscallRequest,
     RecordSyscallSuccess,
     RecordSyscallTimedOut,
-    RestateHandleReady,
     decide_record_authorization,
     decide_record_cancelled,
     decide_record_execution_started,
     decide_record_failure,
     decide_record_outcome_unknown,
     decide_record_request,
+    decide_record_source_reads,
     decide_record_success,
     decide_record_timed_out,
-    decide_restate_handle_ready,
 )
 from perdura.kernel.syscall.messages import (
     SYSCALL_AUTHORIZATION_NOTED,
@@ -66,15 +67,8 @@ from perdura.kernel.syscall.messages import (
     reduce_syscall_message,
 )
 from perdura.kernel.syscall.readiness import attach_terminal_readiness
-from perdura.kernel.syscall.step_decision_command import (
-    RECORD_STEP_DECISION_REQUEST,
-    RecordStepDecisionRequest,
-    StepDecisionRequestFingerprint,
-    decide_record_step_decision_request,
-    project_step_decision_request_fingerprint,
-)
 from perdura.primitive.derived_index import DerivedIndex
-from perdura.primitive.identities import PluginName, RunId, SchemaVersion
+from perdura.primitive.identities import PluginName, RunId
 from pydantic import BaseModel
 
 
@@ -85,29 +79,13 @@ class SyscallStateSelector(Protocol):
 class ActiveOperationOriginValidator(Protocol):
     def __call__(
         self,
-        command: RecordSyscallRequest | RecordStepDecisionRequest,
+        command: RecordSyscallRequest,
         state: BaseModel,
     ) -> bool: ...
 
 
 class SyscallMessageReducer(Protocol):
     def __call__(self, state: BaseModel, message: Message) -> BaseModel: ...
-
-
-class OperationTerminalSettlementPlanner(Protocol):
-    """What else the batch that records Operation terminals must commit.
-
-    Given the state a terminal command is decided against and the Messages it
-    decided, returns the Messages that settle every held wait those terminals
-    complete, so the batch that ends the last awaited Operation also ends the
-    wait on it.
-    """
-
-    def __call__(
-        self,
-        state: BaseModel,
-        batch: tuple[Message, ...],
-    ) -> tuple[Message, ...]: ...
 
 
 class SyscallVisiblePluginValidator(Protocol):
@@ -125,12 +103,6 @@ class SyscallCommandDependencies:
     active_origin_validator: ActiveOperationOriginValidator
     visible_plugin_validator: SyscallVisiblePluginValidator
     message_definitions: EffectiveMessageDefinitionRegistry
-    terminal_settlement_planner: OperationTerminalSettlementPlanner
-    terminal_settlement_message_names: frozenset[MessageName]
-    enrich_terminal_records: (
-        Callable[[BaseModel, OperationState, tuple[Message, ...]], tuple[Message, ...]]
-        | None
-    ) = None
 
 
 @dataclass(frozen=True)
@@ -159,16 +131,7 @@ class _Decision:
             for message in decided:
                 if message.meta.name in _SYSCALL_MESSAGE_NAMES:
                     operations = reduce_syscall_message(operations, message)
-            if not isinstance(data, _TERMINAL_COMMAND_MODELS):
-                return decided
-            if self.dependencies.enrich_terminal_records is not None:
-                decided = self.dependencies.enrich_terminal_records(
-                    state, operations, decided
-                )
-            return (
-                *decided,
-                *self.dependencies.terminal_settlement_planner(state, decided),
-            )
+            return decided
         except (ValueError, LookupError) as error:
             raise ContextCommandRefused(str(error)) from error
 
@@ -181,19 +144,19 @@ class _Decision:
             ),
         )
         selected = self.dependencies.state_selector(state)
-        if isinstance(command, RecordStepDecisionRequest):
-            return decide_record_step_decision_request(
-                command,
-                selected,
-                origin_is_active=self.dependencies.active_origin_validator(
-                    command, state
-                ),
-            )
         if isinstance(command, RecordSyscallRequest):
             return decide_record_request(
                 command,
                 origin_is_active=self.dependencies.active_origin_validator(
                     command, state
+                ),
+            )
+        if isinstance(command, RecordSourceReads):
+            return decide_record_source_reads(
+                command,
+                selected,
+                origin_is_active=self.dependencies.active_origin_validator(
+                    command.request, state
                 ),
             )
         if isinstance(command, RecordSyscallSuccess):
@@ -240,9 +203,6 @@ class _Decision:
                     dependencies=self.dependencies,
                 ),
             )
-        if isinstance(command, RestateHandleReady):
-            _require_restatable_readiness(command.ready, selected)
-            return decide_restate_handle_ready(command, selected)
         if isinstance(command, RecordSyscallFailure):
             return decide_record_failure(
                 command,
@@ -256,29 +216,6 @@ class _Decision:
         raise ValueError(
             "syscall.definitions.decision: unregistered command model; "
             f"model={type(command).__qualname__}"
-        )
-
-
-def _require_restatable_readiness(ready: HandleReady, state: OperationState) -> None:
-    """Only a creator's settled result Operation is restated, to its owner.
-
-    It settles once, at its child's first goal outcome; a later outcome of the
-    reopened child is the one readiness an Operation owes after its terminal.
-    """
-
-    operation = state.require(ready.operation_id)
-    if (
-        operation.request.name not in CONTEXT_CREATION_OPERATIONS
-        or not isinstance(ready.identity, ContextGoalIdentity)
-        or ready.context_id != operation.context_id
-        or ready.owner_run_id != operation.run_id
-        or ready.operation != operation.request.name
-    ):
-        raise ValueError(
-            "syscall.restate_handle_ready restates only a creator's result "
-            "Operation to its owner; "
-            f"operation_id={operation.operation_id!r} "
-            f"operation={operation.request.name!r}"
         )
 
 
@@ -316,12 +253,6 @@ class _TerminalEmissionPolicy:
             model_type=self.input_model,
             location="syscall.definitions.dynamic_emission.command",
         )
-        if message.meta.name in self.dependencies.terminal_settlement_message_names:
-            # A settlement is admitted only as the exact Message this command's
-            # own decision derives, so the policy cannot drift from the planner.
-            return message in _Decision(self.input_model, self.dependencies)(
-                data, state
-            )
         selected = self.dependencies.state_selector(state)
         operation = selected.require(command.operation_id)
         if message.meta.name == self.internal_name:
@@ -427,14 +358,6 @@ def _decoded_visible_payload(
             else None
         )
         identity_matches = ready.identity.model_dump(mode="json") == expected_identity
-        if (
-            expected_identity is None
-            and operation.request.name in CONTEXT_CREATION_OPERATIONS
-        ):
-            # Context creation learns its target identity after provisioning.
-            # Context goal completion verifies the exact creator Operation
-            # before submitting this fact; other Handles match their request.
-            identity_matches = isinstance(ready.identity, ContextGoalIdentity)
         if not identity_matches:
             raise ValueError(
                 "handle.ready public identity mismatch; "
@@ -505,14 +428,15 @@ def _decoded_visible_payload(
 def syscall_message_definitions(
     reducer: SyscallMessageReducer,
 ) -> tuple[MessageDefinition, ...]:
-    """Every canonical Syscall fact at schema version 1."""
+    """Every canonical Syscall fact at its current schema version."""
 
     return tuple(
         MessageDefinition(
             name=name,
             scope=MessageScope.CONTEXT,
             payload=payload,
-            schema_version=SchemaVersion(1),
+            schema_version=context_message_version(name),
+            migration_chain=CONTEXT_MESSAGE_MIGRATIONS.get(name),
             reducer=reducer,
         )
         for name, payload in SYSCALL_PAYLOADS
@@ -525,9 +449,9 @@ def syscall_command_definitions(
     specifications = (
         (RECORD_SYSCALL_REQUEST, RecordSyscallRequest, (SYSCALL_REQUESTED,), None),
         (
-            RECORD_STEP_DECISION_REQUEST,
-            RecordStepDecisionRequest,
-            (SYSCALL_REQUESTED,),
+            RECORD_SOURCE_READS,
+            RecordSourceReads,
+            (SYSCALL_REQUESTED, SYSCALL_EXECUTION_STARTED, SYSCALL_SUCCEEDED),
             None,
         ),
         (
@@ -572,7 +496,6 @@ def syscall_command_definitions(
                 dependencies,
             ),
         ),
-        (RESTATE_HANDLE_READY, RestateHandleReady, (HANDLE_READY,), None),
         (
             RECORD_SYSCALL_SUCCESS,
             RecordSyscallSuccess,
@@ -599,26 +522,13 @@ def syscall_command_definitions(
             name=name,
             actor_scope=ActorScope.CONTEXT,
             input_model=input_model,
-            fingerprint_projector=_fingerprint_projector(input_model),
+            fingerprint_projector=default_fingerprint_projector(input_model),
             authorizer=_Authorizer(dependencies.state_selector),
             decision=_Decision(input_model, dependencies),
             emitted_message_names=emitted,
             dynamic_emitted_message_policy=dynamic_policy,
         )
         for name, input_model, emitted, dynamic_policy in specifications
-    )
-
-
-def _fingerprint_projector(input_model: type[BaseModel]) -> FingerprintProjector:
-    """The decision request names its retained body's digest; every other
-    command projects its whole input."""
-
-    if input_model is not RecordStepDecisionRequest:
-        return default_fingerprint_projector(input_model)
-    return FingerprintProjector(
-        projection_model=StepDecisionRequestFingerprint,
-        covered_input_fields=tuple(RecordStepDecisionRequest.model_fields),
-        project=project_step_decision_request_fingerprint,
     )
 
 

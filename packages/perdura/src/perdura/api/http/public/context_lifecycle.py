@@ -6,7 +6,6 @@ from perdura.api.http.boundary import invoke_application, request_call_context
 from perdura.api.http.deps import ApplicationServicesDep, PublicMutationContextDep
 from perdura.api.http.response_docs import APPLICATION_PROBLEM_RESPONSES
 from perdura.app.application_boundary import BoundarySourcePlane
-from perdura.contracts.public.context_completion import ContextCompletionReport
 from perdura.contracts.public.context_control import (
     PublicContextControlRequest,
     PublicContextSchedulingView,
@@ -15,7 +14,6 @@ from perdura.contracts.public.context_creation import (
     ContextCreated,
     ContextCreateRequest,
 )
-from perdura.contracts.public.context_goal import ContextGoalResult
 from perdura.contracts.public.context_list import (
     PublicContextListItem,
     PublicContextListView,
@@ -61,50 +59,6 @@ async def list_contexts(
             for item in reading.items
         )
     )
-
-
-@router.get(
-    "/contexts/{context_id}/completion",
-    response_model=ContextCompletionReport,
-    operation_id="contexts.completion",
-)
-async def context_completion(
-    request: Request,
-    context_id: str,
-    services: ApplicationServicesDep,
-    wait_for_result: bool = False,
-) -> ContextCompletionReport:
-    return await invoke_application(
-        request,
-        services.context_completion.observe(
-            request_call_context(request, source_plane=BoundarySourcePlane.PUBLIC),
-            ContextId(context_id),
-            wait_for_result=wait_for_result,
-        ),
-    )
-
-
-@router.get(
-    "/contexts/{context_id}/result",
-    response_model=ContextGoalResult,
-    operation_id="contexts.result",
-)
-async def goal_result(
-    request: Request,
-    context_id: str,
-    services: ApplicationServicesDep,
-    wait_for_result: bool = False,
-) -> ContextGoalResult:
-    reading = await invoke_application(
-        request,
-        services.context_completion.goal_result(
-            request_call_context(request, source_plane=BoundarySourcePlane.PUBLIC),
-            ContextId(context_id),
-            wait_for_result=wait_for_result,
-        ),
-    )
-
-    return ContextGoalResult.model_validate(reading, from_attributes=True)
 
 
 @router.patch(

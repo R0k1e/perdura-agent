@@ -1,5 +1,6 @@
 """Plugin removal eligibility follows exact Instance and Context references."""
 
+from helpers.context_execution import bind_responsible
 from helpers.plugin_removal import (
     TARGET,
     TARGET_VERSION,
@@ -12,23 +13,39 @@ from helpers.plugin_removal import (
 )
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.driver_spec import LlmDriverSpec
+from perdura.abi.notice.message import (
+    MessageAuthority,
+    MessageSourceKind,
+    RuntimeMessageSource,
+)
 from perdura.abi.plugin.manifest import PluginDependency
 from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.contracts.dashboard.plugins import (
     PluginCatalogVersionView,
     PluginRemovalRefusalKind,
 )
+from perdura.kernel.context.code_run_state import InferenceLifecycle, InferencePhase
+from perdura.kernel.context.conversation import InferenceInvocation
+from perdura.kernel.context.inference_admission import (
+    inference_admission_message_definition,
+    native_admission_fact,
+)
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.plugin_commands import REMOVE_INSTANCE_PLUGIN
 from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.primitive.identities import (
     ContextId,
     EndpointId,
+    InferenceAddress,
+    MessageId,
+    OccurredAt,
     OperationId,
     PluginName,
     PluginVersion,
     RunId,
+    RuntimeComponentId,
 )
 from returns.result import Success
 
@@ -154,7 +171,7 @@ async def test_removal_refuses_a_package_naming_instance_and_context_owners() ->
         (OwnerScopeKind.CONTEXT, ContextId("root")),
         (OwnerScopeKind.CONTEXT, ContextId("child")),
     )
-    assert refusal.model_dump(mode="json")["runs"] == []
+    assert refusal.model_dump(mode="json")["inferences"] == []
     assert runtime.submitted == []
 
 
@@ -274,9 +291,9 @@ async def test_closed_context_nonterminal_run_snapshot_still_blocks_removal() ->
     assert refusal is not None
     assert refusal.kind is PluginRemovalRefusalKind.BOUND
     assert refusal.references == ()
-    assert tuple((item.context_id, item.run_id) for item in refusal.runs) == (
-        (ContextId("root"), RunId("unfinished")),
-    )
+    assert tuple(
+        (item.context_id, item.inference_id) for item in refusal.inferences
+    ) == ((ContextId("root"), InferenceAddress("unfinished")),)
     assert runtime.context_snapshot_calls == [ContextId("root")]
     assert runtime.submitted == []
 
@@ -354,10 +371,11 @@ async def test_agent_removal_reports_current_context_owners_readably() -> None:
     )
 
     try:
-        await use_cases().agent_remove(
+        await use_cases().agent_remove_prepared(
             runtime,
-            name=TARGET,
-            version=TARGET_VERSION,
+            target=use_cases().prepare_plugin_removal(
+                runtime, name=TARGET, version=TARGET_VERSION
+            ),
             idempotency_key=dashboard_call("agent-remove").idempotency_key,
         )
     except ValueError as error:
@@ -399,10 +417,11 @@ async def test_agent_refusal_names_the_context_retaining_current_execution() -> 
     )
 
     try:
-        await use_cases().agent_remove(
+        await use_cases().agent_remove_prepared(
             runtime,
-            name=TARGET,
-            version=TARGET_VERSION,
+            target=use_cases().prepare_plugin_removal(
+                runtime, name=TARGET, version=TARGET_VERSION
+            ),
             idempotency_key=dashboard_call("agent-remove-run").idempotency_key,
         )
     except ValueError as error:
@@ -428,3 +447,98 @@ async def test_unopened_directory_entry_is_not_a_live_removal_reference() -> Non
 
     assert result.unwrap().refusal is None
     assert runtime.context_snapshot_calls == []
+
+
+async def test_active_native_inference_retains_its_unbound_exact_package() -> None:
+    owner = ContextId("root")
+    initial = bind_responsible(
+        context_state(owner, pins=(binding(),), bindings=(binding(),))
+    )
+    endpoint = initial.record.responsible_endpoint_id
+    assert endpoint is not None
+    invocation = InferenceInvocation(
+        context_id=owner,
+        operation_id=OperationId("active-native"),
+        wake_message_id=initial.record.opened_message_id,
+    )
+    message = native_admission_fact(
+        initial,
+        invocation=invocation,
+        configuration=resolve_context(ContextLineage(nodes=(initial.record,))),
+        model_id="fake-model",
+        endpoint_id=endpoint,
+        skills=(),
+        message_id=MessageId("admitted-native"),
+        occurred_at=OccurredAt(3),
+        source=RuntimeMessageSource(
+            kind=MessageSourceKind.RUNTIME,
+            content_authority=MessageAuthority.RUNTIME,
+            component_id=RuntimeComponentId("plugin-removal-test"),
+        ),
+    )
+    admitted = inference_admission_message_definition().reducer(initial, message)
+    assert isinstance(admitted, ContextState)
+    active = admitted.code_runs.active_inference()
+    assert active is not None
+    assert not admitted.runs
+    detached = admitted.model_copy(
+        update={
+            "record": admitted.record.model_copy(
+                update={
+                    "declarations": ContextDeclarations(),
+                    "revision": admitted.record.revision + 1,
+                }
+            )
+        }
+    )
+    runtime = PluginRemovalRuntime(
+        packages=(package("target", "1.0.0"),),
+        contexts=((owner, detached),),
+    )
+    blocked = (
+        (
+            await use_cases().dashboard_remove(
+                dashboard_call("remove-active-inference"),
+                runtime,
+                name="target",
+                version="1.0.0",
+            )
+        )
+        .unwrap()
+        .refusal
+    )
+    assert blocked is not None
+    assert blocked.kind is PluginRemovalRefusalKind.BOUND
+    assert blocked.references == ()
+    assert tuple(
+        (item.context_id, item.inference_id) for item in blocked.inferences
+    ) == ((owner, InferenceAddress(str(active.origin.operation_id))),)
+    assert runtime.submitted == []
+
+    terminal = detached.model_copy(
+        update={
+            "code_runs": detached.code_runs.with_inference_lifecycle(
+                active.origin.operation_id,
+                InferenceLifecycle(
+                    phase=InferencePhase.SUCCEEDED,
+                    terminal_message_id=MessageId("completed-native"),
+                    settled_at=OccurredAt(4),
+                ),
+            )
+        }
+    )
+    completed = PluginRemovalRuntime(
+        packages=(package("target", "1.0.0"),),
+        contexts=((owner, terminal),),
+    )
+    allowed = (
+        await use_cases().dashboard_remove(
+            dashboard_call("remove-settled-inference"),
+            completed,
+            name="target",
+            version="1.0.0",
+        )
+    ).unwrap()
+    assert allowed.refusal is None
+    assert len(completed.submitted) == 1
+    assert completed.submitted[0].name == REMOVE_INSTANCE_PLUGIN

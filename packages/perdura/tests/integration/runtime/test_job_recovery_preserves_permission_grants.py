@@ -28,9 +28,9 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.app.settings_use_cases import remember_always_allow
 from perdura.infra.runtime.sandbox.held_filesystem_view import HostFilesystemResources
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import MessageId
 
 pytestmark = [
@@ -119,14 +119,13 @@ def _domain_rule_facts(state, request_ids):
 @pytest.mark.parametrize("kind", ("file", "network"))
 async def test_an_in_sandbox_approval_stores_no_rule(tmp_path: Path, kind: str) -> None:
     async with native_external_runs(tmp_path / "instance") as first:
-        context_id, run_id, step_id = await admit_active_run(first)
+        context_id, _, claim = await admit_active_run(first)
         permissions = (_permission(kind, first, tmp_path),)
         key = f"granted-{kind}"
         approved, _ = await resolve_native_approval(
             first,
             context_id,
-            run_id,
-            step_id,
+            claim,
             permissions=permissions,
             decision=ApprovalDecision.APPROVE,
             request_key=key,
@@ -177,25 +176,21 @@ async def test_an_in_sandbox_approval_stores_no_rule(tmp_path: Path, kind: str) 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "decision", (ApprovalDecision.APPROVE, ApprovalDecision.ALWAYS)
+    ("decision", "stores_rule"),
+    ((ApprovalDecision.APPROVE, False), (ApprovalDecision.ALWAYS, True)),
 )
 async def test_a_domain_object_approval_stores_one_rule_on_the_requesting_context(
-    tmp_path: Path, decision: ApprovalDecision
+    tmp_path: Path, decision: ApprovalDecision, stores_rule: bool
 ) -> None:
-    lifetime = (
-        PermissionRuleLifetime.TASK
-        if decision is ApprovalDecision.APPROVE
-        else PermissionRuleLifetime.CONTINUING
-    )
+    """Always allow stores one rule; Allow once on code's card admits one call."""
     async with native_external_runs(tmp_path / "instance") as first:
-        context_id, run_id, step_id = await admit_active_run(first)
+        context_id, _, claim = await admit_active_run(first)
         permissions = (_permission("context", first, tmp_path),)
         key = f"granted-domain-{decision.value}"
         approved, _ = await resolve_native_approval(
             first,
             context_id,
-            run_id,
-            step_id,
+            claim,
             permissions=permissions,
             decision=decision,
             request_key=key,
@@ -204,12 +199,16 @@ async def test_a_domain_object_approval_stores_one_rule_on_the_requesting_contex
         (requirement,) = _requirements(permissions)
         expected = (
             (
-                requirement.object,
-                requirement.level,
-                lifetime,
-                PermissionRuleProvenance.APPROVED_REQUEST,
-                context_id,
-            ),
+                (
+                    requirement.object,
+                    requirement.level,
+                    PermissionRuleLifetime.CONTINUING,
+                    PermissionRuleProvenance.APPROVED_REQUEST,
+                    context_id,
+                ),
+            )
+            if stores_rule
+            else ()
         )
         assert _domain_rule_facts(approved, request_ids) == expected
     async with native_external_runs(tmp_path / "instance", recover=True) as restarted:
@@ -222,7 +221,7 @@ async def test_always_allow_survives_instance_recovery_and_covers_a_leaving(
     tmp_path: Path,
 ) -> None:
     async with native_external_runs(tmp_path / "instance") as first:
-        context_id, run_id, step_id = await admit_active_run(first)
+        context_id, _, claim = await admit_active_run(first)
         permissions = tuple(
             _permission(kind, first, tmp_path)
             for kind in ("file", "network", "context")
@@ -233,8 +232,7 @@ async def test_always_allow_survives_instance_recovery_and_covers_a_leaving(
         approved, _ = await resolve_native_approval(
             first,
             context_id,
-            run_id,
-            step_id,
+            claim,
             permissions=permissions,
             decision=ApprovalDecision.ALWAYS,
             request_key="continuing-selected-objects",

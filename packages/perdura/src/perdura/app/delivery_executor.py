@@ -58,6 +58,7 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
+from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.context.events.source_failure import (
     SourceHandling,
     SourceIdentity,
@@ -93,7 +94,7 @@ from perdura.kernel.execution.models import (
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.operation.handle_terminal_command import handle_completion_ready
+from perdura.kernel.operation.handle_terminal_command import terminal_syscall_payload
 from perdura.kernel.resource.errors import ResourceNotRegistered
 from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF
@@ -106,7 +107,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     ResourceId,
-    RunId,
     ScheduleId,
 )
 from perdura.primitive.text_redaction import sanitize_diagnostic_text
@@ -462,9 +462,7 @@ class DurableDeliveryExecutor:
         resources: DeliveryResourceReader,
         delivery_policies: DeliveryPolicyResolver,
         prepare_delivery: Callable[[ContextState, ProviderTarget], Awaitable[None]],
-        secret_resolvers: Callable[
-            [ContextState, RunId | None], Awaitable[SecretResolverPort]
-        ],
+        secret_resolvers: Callable[[ContextState], Awaitable[SecretResolverPort]],
     ) -> None:
         self._runtime = runtime
         self._providers = providers
@@ -487,9 +485,7 @@ class DurableDeliveryExecutor:
         # greeting's delivery has nothing to catch up and loads no history.
         current = await self._runtime.current(context_id)
         if not current.delivery.unsettled() and not any(
-            operation.outcome is None
-            and operation.run_id is not None
-            and has_im_activation_delivery(current, operation)
+            operation.outcome is None and has_im_activation_delivery(current, operation)
             for operation in current.current_operations.operations
         ):
             return False
@@ -499,7 +495,7 @@ class DurableDeliveryExecutor:
         if completion is not None:
             await self._runtime.submit_if_operation_pending(
                 context_id,
-                handle_completion_ready(completion).operation_id,
+                terminal_syscall_payload(completion).operation_id,
                 completion,
                 deadline=self._runtime.new_deadline(),
             )
@@ -791,9 +787,7 @@ async def _filled_delivery_content(
     *,
     state: ContextState,
     context_id: ContextId,
-    secret_resolvers: Callable[
-        [ContextState, RunId | None], Awaitable[SecretResolverPort]
-    ],
+    secret_resolvers: Callable[[ContextState], Awaitable[SecretResolverPort]],
 ) -> MessageContent:
     content = posted.content
     if not isinstance(content, TextMessageContent):
@@ -812,18 +806,17 @@ async def _filled_delivery_content(
             raise RuntimeError(
                 "Secret delivery requires its actual owning Context source"
             )
-        run_id = None
     else:
         if origin.context_id != context_id:
             raise RuntimeError("Secret delivery cannot substitute its source Context")
-        run = state.run(origin.run_id)
-        step = state.step(origin.step_id)
-        if step.run_id != run.invocation.run_id or step.context_id != context_id:
+        # The upgrade made the released Step a CodeRun of its Context; the
+        # Context's own secrets fill what it sent.
+        code = state.code_runs.record(CodeRunId(str(origin.step_id)))
+        if code is None or code.run_id != origin.run_id:
             raise RuntimeError(
                 "Secret delivery provenance does not belong to its canonical Run"
             )
-        run_id = origin.run_id
-    resolver = await secret_resolvers(state, run_id)
+    resolver = await secret_resolvers(state)
     sent: JsonObject = {"text": content.text}
     filled = fill_secret_leaves(
         sent, declared_secret_leaves(sent, CHANNEL_SEND_SECRET_INPUTS), resolver

@@ -87,9 +87,9 @@ def test_sync_binding_and_owned_delivery_read_without_admission_lock(tmp_path):
 def test_sync_read_refuses_foreign_source_owner(tmp_path, identity):
     executor, _ = canonical_source_executor(tmp_path, ("pass",))
     foreign = (
-        replace(executor, run_id=RunId("foreign"))
+        replace(executor, origin_run_id=RunId("foreign"))
         if identity == "run"
-        else replace(executor, step_id=StepId("stale"))
+        else replace(executor, origin_step_id=StepId("stale"))
     )
     with pytest.raises(ContextAccessDenied):
         foreign.im_session_binding(platform="provider", name="session", chat_id="room")

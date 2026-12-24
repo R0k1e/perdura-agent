@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
-from hashlib import sha256
-
 import pytest
 from helpers.compound_context_facts import observations
 from helpers.context_definitions import context_commands
 from helpers.context_execution import bind_responsible, read_responsible
+from helpers.historical_step_commands import (
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
+)
 from helpers.python_values import python_value_ref
 from helpers.runtime_context import runtime_context
 from hypothesis import given
@@ -25,25 +29,20 @@ from perdura.abi.execution.syscall import (
     StepOperationOrigin,
     SyscallName,
     SyscallRequest,
-    SyscallResult,
 )
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.results import ToolCallRecord
-from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.definitions import (
     context_message_definitions,
 )
-from perdura.kernel.context.execution_input import carry_pending_input
-from perdura.kernel.context.lifecycle_commands import RequestContextClose
 from perdura.kernel.context.models import (
     ContextDeclarations,
     ContextRecord,
@@ -56,17 +55,6 @@ from perdura.kernel.context.skill.commands import (
     skill_message_definitions,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.models import (
-    CreateWorkItem,
-    StartWorkItem,
-    WorkItemOrigin,
-    WorkPhase,
-)
-from perdura.kernel.execution.code_history_compaction import (
-    CodeHistoryCompactionPlan,
-    CodeHistorySourceRange,
-    CompactablePrefixMode,
-)
 from perdura.kernel.execution.execution_identity import derive_step_terminal_message_id
 from perdura.kernel.execution.models import (
     CancellationMode,
@@ -80,16 +68,6 @@ from perdura.kernel.execution.models import (
     StepTerminalKind,
     StepTextOutput,
 )
-from perdura.kernel.execution.namespace_generation import NamespaceManifestChecksum
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
-from perdura.kernel.execution.sandbox_errors import (
-    SandboxComputeCeilingExceeded,
-    SandboxCrashError,
-    SandboxExecDeadlineExceeded,
-    TaskEnvironmentUnavailable,
-    runtime_failure_origin,
-)
 from perdura.kernel.execution.skill import ExecutionSkillPin
 from perdura.kernel.execution.step_interruption import (
     InterruptedInboxDisposition,
@@ -98,13 +76,9 @@ from perdura.kernel.execution.step_interruption import (
     StepInterruptionEvidence,
 )
 from perdura.kernel.execution.step_report import STEP_REPORT
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
-from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
-)
-from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
-from perdura.kernel.run.boundary_refusal import RunBoundaryKind
 from perdura.kernel.run.budget_crossing import ContextBudgetCrossing
 from perdura.kernel.run.commands import (
     CancelRun,
@@ -114,24 +88,15 @@ from perdura.kernel.run.commands import (
     RunContinue,
     RunFail,
     RunReturn,
-    RunWait,
-    StartRun,
-    StartStep,
 )
 from perdura.kernel.run.context_budget_unrelievable import (
     RUN_CONTEXT_BUDGET_UNRELIEVABLE,
     RecordContextBudgetUnrelievable,
     RunContextBudgetUnrelievable,
 )
-from perdura.kernel.run.continuation import RunContinuation
-from perdura.kernel.run.continuation_planner import (
-    CurrentStateRunContinuationPlanner,
-    RunStepAdmission,
-)
 from perdura.kernel.run.definitions import FAIL_RUN
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
 from perdura.kernel.run.final_failure import awaits_system_recovery
-from perdura.kernel.run.interrupted_step_recovery import plan_interrupted_step_recovery
 from perdura.kernel.run.messages import RunChanged, StepExitRecorded
 from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.kernel.run.special_requests import (
@@ -142,7 +107,6 @@ from perdura.kernel.run.special_requests import (
 from perdura.kernel.syscall.commands import (
     RecordSyscallExecutionStarted,
     RecordSyscallRequest,
-    RecordSyscallSuccess,
 )
 from perdura.primitive.identities import (
     CommandId,
@@ -157,11 +121,6 @@ from perdura.primitive.identities import (
     RuntimeComponentId,
     StepId,
     StepSeq,
-    WorkItemId,
-)
-from perdura.primitive.operation_identity import (
-    DECISION_OPERATION_ORDINAL,
-    derive_operation_id,
 )
 from pydantic import ValidationError
 
@@ -188,7 +147,7 @@ def _state(
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Research",
-            goal="Durable goal",
+            instructions="Durable goal",
             declarations=ContextDeclarations(
                 settings=settings, plugin_bindings=plugin_bindings
             ),
@@ -213,15 +172,7 @@ def _state(
 def _apply(state: ContextState, name: str, data) -> ContextState:
     # Steps applied here are identical filler; the no-progress limit is not
     # what these cases are about.
-    definition = next(
-        item
-        for item in context_commands(
-            StepExecutionConfig(
-                runtime_operation_timeout_seconds=5, max_steps_without_progress=1_000
-            )
-        )
-        if str(item.name) == name
-    )
+    definition = next(item for item in context_commands() if str(item.name) == name)
     for message in definition.decision(data, state):
         reducer = next(
             item.reducer
@@ -319,8 +270,8 @@ def _step(state: ContextState, mode: StepMode = StepMode.NORMAL) -> ContextState
 def test_step_is_owned_once_and_requires_the_exact_attempt() -> None:
     running = _running()
     opened = _step(running)
-    assert opened.run(RunId("first")).phase is RunPhase.RUNNING
-    assert opened.run(RunId("first")).step_ids == (StepId("step"),)
+    assert run_by_id(opened, RunId("first")).phase is RunPhase.RUNNING
+    assert run_by_id(opened, RunId("first")).step_ids == (StepId("step"),)
     assert opened.step(StepId("step")).context_id == ContextId("research")
     assert opened.step(StepId("step")).run_id == RunId("first")
     with pytest.raises(ValueError, match="active Step"):
@@ -357,37 +308,11 @@ def test_settled_step_continues_without_closing_context_or_creating_results() ->
         ),
     )
     assert settled.step(StepId("step")).terminal.kind is StepTerminalKind.COMPLETED
-    assert settled.run(RunId("first")).phase is RunPhase.RUNNING
+    assert run_by_id(settled, RunId("first")).phase is RunPhase.RUNNING
     assert tuple(head for item in settled.work.items for head in item.results) == tuple(
         item.results for item in opened.work.items
     )
     assert settled.record == opened.record
-
-
-@pytest.mark.parametrize("mode", [StepMode.MAINTENANCE, StepMode.COMPRESSION])
-def test_special_wait_records_policy_denial_without_settling_run(
-    mode: StepMode,
-) -> None:
-    opened = _step(_running(), mode)
-    command = RecordStepExit(
-        context_id=ContextId("research"),
-        run_id=RunId("first"),
-        step_id=StepId("step"),
-        attempt=1,
-        terminal=StepTerminal(
-            kind=StepTerminalKind.COMPLETED, output=StepOutput(value=None), error=None
-        ),
-        transition=RunWait(message_ids=(MessageId("input"),)),
-        message_id=MessageId("ended"),
-        occurred_at=OccurredAt(3),
-        source=SOURCE,
-    )
-    settled = _apply(opened, "run.record_step_exit", command)
-    terminal = settled.step(StepId("step")).terminal
-    assert terminal is not None
-    assert terminal.kind is StepTerminalKind.FAILED
-    assert terminal.error.category is ErrorCategory.POLICY_DENIED
-    assert settled.run(RunId("first")).phase is RunPhase.RUNNING
 
 
 def test_system_failure_names_and_closes_the_exact_open_step() -> None:
@@ -423,10 +348,10 @@ def test_system_failure_names_and_closes_the_exact_open_step() -> None:
     assert batch[0].data.terminal.error.developer == command.error.developer
     assert batch[1].data.run.error == command.error
     settled = _apply(opened, "run.fail", actual)
-    assert settled.run(RunId("first")).phase is RunPhase.FAILED
+    assert run_by_id(settled, RunId("first")).phase is RunPhase.FAILED
     assert settled.step(StepId("step")).terminal.kind is StepTerminalKind.ERROR
     assert (
-        settled.run(RunId("first")).failure_claim_origin
+        run_by_id(settled, RunId("first")).failure_claim_origin
         is RunFailureClaimOrigin.SYSTEM_TERMINAL
     )
 
@@ -469,121 +394,8 @@ def test_step_read_capture_commits_to_the_same_context_operation_authority() -> 
     assert operation.phase is OperationPhase.SETTLED
     assert operation.outcome is OperationOutcome.SUCCEEDED
     assert settled.step(StepId("step")).terminal is not None
-
-
-def test_return_is_refused_while_context_work_remains_open() -> None:
-    opened = _step(_running())
-    planned = _apply(
-        opened,
-        "work.create",
-        CreateWorkItem(
-            context_id=ContextId("research"),
-            work_item_id=WorkItemId("ongoing-plan"),
-            goal="Long-lived responsibility",
-            done_when=("Its result is accepted",),
-            initial_refs=(),
-            origin=WorkItemOrigin.AGENT,
-            message_id=MessageId("plan-created"),
-            occurred_at=OccurredAt(2),
-        ),
-    )
-    value = python_value_ref("answer")
-    settled = _apply(
-        planned,
-        "run.record_step_exit",
-        RecordStepExit(
-            context_id=ContextId("research"),
-            run_id=RunId("first"),
-            step_id=StepId("step"),
-            attempt=1,
-            terminal=StepTerminal(
-                kind=StepTerminalKind.COMPLETED,
-                output=StepOutput(value=value),
-                error=None,
-            ),
-            transition=RunReturn(value=value),
-            message_id=MessageId("returned"),
-            occurred_at=OccurredAt(3),
-            source=SOURCE,
-        ),
-    )
-    assert settled.run(RunId("first")).phase is RunPhase.RUNNING
-    terminal = settled.step(StepId("step")).terminal
-    assert terminal is not None
-    assert terminal.kind is StepTerminalKind.FAILED
-    assert terminal.error is not None
-    refusal = terminal.error.boundary_refusal
-    assert refusal is not None
-    assert refusal.boundary is RunBoundaryKind.SUCCEED
-    assert [held.work_item_id for held in refusal.held_by] == [
-        WorkItemId("ongoing-plan")
-    ]
-    assert settled.record.goal_outcome is None
-    assert settled.work.require(WorkItemId("ongoing-plan")).phase is WorkPhase.READY
-    assert settled.record.goal == opened.record.goal
-    assert settled.record.goal_signature == opened.record.goal_signature
-    assert settled.record.control_revision == opened.record.control_revision
-    assert tuple(head for item in settled.work.items for head in item.results) == tuple(
-        item.results for item in opened.work.items
-    )
-
-
-def test_carrying_pending_input_does_not_advance_control_revision() -> None:
-    opened = _running()
-    carried = carry_pending_input(opened, RunId("first"))
-    assert carried.record.control_revision == opened.record.control_revision
-
-
-def test_wait_with_active_context_work_requires_a_real_waker() -> None:
-    opened = _step(_running())
-    created = _apply(
-        opened,
-        "work.create",
-        CreateWorkItem(
-            context_id=ContextId("research"),
-            work_item_id=WorkItemId("active-plan"),
-            goal="Collect evidence",
-            done_when=("Evidence is recorded",),
-            initial_refs=(),
-            origin=WorkItemOrigin.AGENT,
-            message_id=MessageId("plan-created"),
-            occurred_at=OccurredAt(2),
-        ),
-    )
-    active = _apply(
-        created,
-        "work.start",
-        StartWorkItem(
-            work_item_id=WorkItemId("active-plan"),
-            message_id=MessageId("plan-started"),
-            occurred_at=OccurredAt(2),
-        ),
-    )
-    settled = _apply(
-        active,
-        "run.record_step_exit",
-        RecordStepExit(
-            context_id=ContextId("research"),
-            run_id=RunId("first"),
-            step_id=StepId("step"),
-            attempt=1,
-            terminal=StepTerminal(
-                kind=StepTerminalKind.COMPLETED,
-                output=StepOutput(value=None),
-                error=None,
-            ),
-            transition=RunWait(message_ids=()),
-            message_id=MessageId("park-refused"),
-            occurred_at=OccurredAt(3),
-            source=SOURCE,
-        ),
-    )
-    assert settled.run(RunId("first")).phase is RunPhase.RUNNING
-    terminal = settled.step(StepId("step")).terminal
-    assert terminal is not None and terminal.error is not None
-    assert terminal.error.boundary_refusal.held_by[0].work_item_id == WorkItemId(
-        "active-plan"
-    )
+    assert operation.request.arguments["content_hash"] == "recorded-content-hash"
+    assert settled.grounded_write_versions == ()
 
 
 def test_runtime_replacement_requires_closed_step_and_commits_a_new_attempt() -> None:
@@ -620,93 +432,15 @@ def test_runtime_replacement_requires_closed_step_and_commits_a_new_attempt() ->
     )
     replaced = _fresh_execution(recovered)
     previous, current = (
-        recovered.run(RunId("first")),
-        replaced.run(RunId("replacement")),
+        run_by_id(recovered, RunId("first")),
+        run_by_id(replaced, RunId("replacement")),
     )
     assert previous.phase is RunPhase.FAILED
-    assert replaced.run(RunId("first")) == previous
+    assert run_by_id(replaced, RunId("first")) == previous
     assert current.attempt == 1
     assert current.system_recovery_restarts == 1
     assert current.invocation.run_id != previous.invocation.run_id
     assert current.started_at != previous.started_at
-
-
-def test_a_step_interrupted_before_its_code_began_continues_its_run() -> None:
-    opened = _step(_running())
-    (command,) = plan_interrupted_step_recovery(
-        opened, recovered_by=SOURCE.component_id, occurred_at=OccurredAt(3)
-    )
-    recovered = _apply(opened, str(command.name), command.data)
-    run = recovered.run(RunId("first"))
-    assert run.phase is RunPhase.RUNNING
-    assert run.error is None
-    assert recovered.active_step(RunId("first")) is None
-    terminal = recovered.step(StepId("step")).terminal
-    assert terminal is not None
-    assert terminal.interrupted_before_code
-
-
-@pytest.mark.parametrize("stop_kind", ("close", "cancel"))
-def test_a_recovery_planned_before_a_stop_preserves_the_later_request(
-    stop_kind: str,
-) -> None:
-    initial = _state()
-    opened = _step(
-        _running(
-            initial.model_copy(
-                update={
-                    "record": initial.record.model_copy(
-                        update={"opened_message_id": MessageId("opened")}
-                    )
-                }
-            )
-        )
-    )
-    planned = plan_interrupted_step_recovery(
-        opened, recovered_by=SOURCE.component_id, occurred_at=OccurredAt(4)
-    )
-    if stop_kind == "close":
-        stopped = _apply(
-            opened,
-            "context.request_close",
-            RequestContextClose(
-                context_id=opened.record.context_id,
-                expected_revision=opened.record.revision,
-                message_id=MessageId("close"),
-                occurred_at=OccurredAt(3),
-                source=SOURCE,
-            ),
-        )
-        expected_reason = CancellationReason.USER_REQUESTED
-    else:
-        expected_reason = CancellationReason.PARENT_CANCELLED
-        stopped = _apply(
-            opened,
-            "run.cancel",
-            CancelRun(
-                context_id=opened.record.context_id,
-                run_id=RunId("first"),
-                reason=expected_reason,
-                mode=CancellationMode.GRACEFUL,
-                mode_origin=CancellationModeOrigin.REQUESTED,
-                message_id=MessageId("cancel"),
-                occurred_at=OccurredAt(3),
-                source=SOURCE,
-            ),
-        )
-    for command in planned:
-        stopped = _apply(stopped, str(command.name), command.data)
-    terminal = stopped.step(StepId("step")).terminal
-    assert terminal is not None
-    assert terminal.kind is StepTerminalKind.CANCELLED
-    assert terminal.cancellation_reason is expected_reason
-    assert terminal.cancellation_mode is CancellationMode.GRACEFUL
-    assert terminal.cancellation_mode_origin is CancellationModeOrigin.REQUESTED
-    assert terminal.execution == StepExecutionEvidence(
-        code_began=False, outcome_unknown_operation_ids=()
-    )
-    assert terminal.progress is None
-    assert stopped.run(RunId("first")).phase is RunPhase.CANCELLED
 
 
 def test_hard_cancel_settles_exact_open_step_with_execution_evidence() -> None:
@@ -724,7 +458,7 @@ def test_hard_cancel_settles_exact_open_step_with_execution_evidence() -> None:
             source=SOURCE,
         ),
     )
-    run = cancelled.run(RunId("first"))
+    run = run_by_id(cancelled, RunId("first"))
     terminal = cancelled.step(StepId("step")).terminal
     assert run.phase is RunPhase.CANCELLED
     assert terminal is not None and terminal.kind is StepTerminalKind.CANCELLED
@@ -825,286 +559,6 @@ def test_budget_crossings_append_across_successive_run_step_admissions() -> None
     )
 
 
-def test_native_continuation_plans_a_window_before_host_mints_a_step() -> None:
-    registry = MessageDefinitionRegistry()
-    for definition in context_message_definitions():
-        registry.register(definition)
-    registry.close()
-    definitions, _ = compose_effective_message_definition_registry(registry)
-    planner = CurrentStateRunContinuationPlanner(
-        message_definitions=definitions,
-        retained_turn_window=RetainedTurnWindow.jumping(bound=2, ceiling=4, floor=0),
-        compactable_prefix_mode=CompactablePrefixMode.CODE_HISTORY_INDEX,
-        context_budget_measured_factor=0.8,
-        context_budget_estimated_factor=0.8,
-        model_context_windows={"test": 10000},
-        code_context_keep_steps=1,
-        replay_retained_calls=False,
-    )
-    state = _running()
-    admission = planner.plan(
-        state,
-        state.run(RunId("first")),
-        enabling_message_id=MessageId("started"),
-        occurred_at=OccurredAt(2),
-    )
-    assert isinstance(admission, RunStepAdmission)
-    assert admission.mode is StepMode.NORMAL
-    assert admission.retained_turn_window.floor == 0
-    assert state.steps == ()
-    with pytest.raises(ValueError, match="between Steps"):
-        opened = _step(state)
-        planner.plan(
-            opened,
-            opened.run(RunId("first")),
-            enabling_message_id=MessageId("step-start"),
-            occurred_at=OccurredAt(3),
-        )
-
-
-def test_ceiling_crossing_requests_maintenance_with_exact_committed_steps() -> None:
-    registry = MessageDefinitionRegistry()
-    for definition in context_message_definitions():
-        registry.register(definition)
-    registry.close()
-    definitions, _ = compose_effective_message_definition_registry(registry)
-    planner = CurrentStateRunContinuationPlanner(
-        message_definitions=definitions,
-        retained_turn_window=RetainedTurnWindow.jumping(bound=2, ceiling=4, floor=0),
-        compactable_prefix_mode=CompactablePrefixMode.CODE_HISTORY_INDEX,
-        context_budget_measured_factor=0.8,
-        context_budget_estimated_factor=0.8,
-        model_context_windows={"test": 10000},
-        code_context_keep_steps=1,
-        replay_retained_calls=False,
-    )
-    state = _running()
-    for index in range(5):
-        state = _apply(
-            state,
-            "run.start_step",
-            StartStep(
-                context_id=ContextId("research"),
-                run_id=RunId("first"),
-                step_id=StepId(f"ordinary-{index}"),
-                seq=StepSeq(index),
-                attempt=1,
-                inbox_message_ids=(),
-                retained_turn_window=RetainedTurnWindow.jumping(
-                    bound=2, ceiling=4, floor=0
-                ),
-                message_id=MessageId(f"start-{index}"),
-                occurred_at=OccurredAt(2 * index + 2),
-                source=SOURCE,
-            ),
-        )
-        state = _apply(
-            state,
-            "run.record_step_exit",
-            RecordStepExit(
-                context_id=ContextId("research"),
-                run_id=RunId("first"),
-                step_id=StepId(f"ordinary-{index}"),
-                attempt=1,
-                terminal=StepTerminal(
-                    kind=StepTerminalKind.COMPLETED,
-                    output=StepOutput(value=None),
-                    error=None,
-                ),
-                transition=RunContinue(),
-                message_id=MessageId(f"exit-{index}"),
-                occurred_at=OccurredAt(2 * index + 3),
-                source=SOURCE,
-            ),
-        )
-    continuation = planner.plan(
-        state,
-        state.run(RunId("first")),
-        enabling_message_id=MessageId("exit-4"),
-        occurred_at=OccurredAt(12),
-    )
-    assert isinstance(continuation, RunContinuation)
-    assert isinstance(continuation.command.data, RequestRunMaintenance)
-    assert tuple(
-        reference.step_id for reference in continuation.command.data.evidence_steps
-    ) == tuple(StepId(f"ordinary-{index}") for index in range(5))
-    assert continuation.command.data.effective_interval_steps == 5
-    assert state.conversation.latest_window.floor == 0
-
-
-@pytest.mark.parametrize("frozen_window,current_window", ((1, 10000), (10000, 1)))
-def test_continuation_uses_the_admitted_context_model_instead_of_the_current_default(
-    frozen_window: int,
-    current_window: int,
-) -> None:
-    registry = MessageDefinitionRegistry()
-    for definition in context_message_definitions():
-        registry.register(definition)
-    registry.close()
-    definitions, _installer = compose_effective_message_definition_registry(registry)
-    state = _apply(
-        _state(ExecutionSettings(default_model_id="frozen-model")),
-        "run.start",
-        StartRun(
-            context_id=ContextId("research"),
-            run_id=RunId("first"),
-            message_id=MessageId("started"),
-            occurred_at=OccurredAt(1),
-            source=SOURCE,
-            opening_facts=RunOpeningFacts(),
-            opening_brief_message_ids=opening_brief_message_ids(
-                CommandId("model-start")
-            ),
-        ),
-    )
-    state = _step(state)
-    state = _apply(
-        state,
-        "syscall.record_request",
-        RecordSyscallRequest(
-            host_handle_source_operation_id=None,
-            operation_id=OperationId(
-                derive_operation_id(
-                    step_id="step", operation_ordinal=DECISION_OPERATION_ORDINAL
-                )
-            ),
-            context_id=ContextId("research"),
-            run_id=RunId("first"),
-            origin=StepOperationOrigin(step_id=StepId("step")),
-            request=SyscallRequest(
-                name=SyscallName("model.infer"),
-                result_authority=MessageAuthority.RUNTIME,
-                tool_name=None,
-                invocation_key=None,
-                arguments={
-                    "driver": {
-                        "kind": "llm",
-                        "model_id": "frozen-model",
-                        "description": "",
-                    }
-                },
-            ),
-            message_id=MessageId("inference-requested"),
-            occurred_at=OccurredAt(2),
-            deadline_at=None,
-        ),
-    )
-    state = _apply(
-        state,
-        "syscall.record_execution_started",
-        RecordSyscallExecutionStarted(
-            operation_id=OperationId(
-                derive_operation_id(
-                    step_id="step", operation_ordinal=DECISION_OPERATION_ORDINAL
-                )
-            ),
-            message_id=MessageId("inference-executing"),
-            occurred_at=OccurredAt(2),
-        ),
-    )
-    state = _apply(
-        state,
-        "syscall.record_success",
-        RecordSyscallSuccess(
-            operation_id=OperationId(
-                derive_operation_id(
-                    step_id="step", operation_ordinal=DECISION_OPERATION_ORDINAL
-                )
-            ),
-            message_id=MessageId("inference-succeeded"),
-            occurred_at=OccurredAt(3),
-            result=SyscallResult(
-                value={
-                    "content": "Continue.",
-                    "finish_reason": "stop",
-                    "usage": {"input_tokens": 500},
-                }
-            ),
-        ),
-    )
-    state = _apply(
-        state,
-        "run.record_step_exit",
-        RecordStepExit(
-            context_id=ContextId("research"),
-            run_id=RunId("first"),
-            step_id=StepId("step"),
-            attempt=1,
-            terminal=StepTerminal(
-                kind=StepTerminalKind.COMPLETED,
-                output=StepOutput(value=None),
-                error=None,
-            ),
-            transition=RunContinue(),
-            message_id=MessageId("model-step-ended"),
-            occurred_at=OccurredAt(4),
-            source=SOURCE,
-        ),
-    )
-    state = _apply(
-        state,
-        "run.start_step",
-        StartStep(
-            context_id=ContextId("research"),
-            run_id=RunId("first"),
-            step_id=StepId("second"),
-            seq=StepSeq(1),
-            attempt=1,
-            inbox_message_ids=(),
-            retained_turn_window=RetainedTurnWindow.jumping(
-                bound=1, ceiling=4, floor=0
-            ),
-            message_id=MessageId("second-started"),
-            occurred_at=OccurredAt(5),
-            source=SOURCE,
-        ),
-    )
-    state = _apply(
-        state,
-        "run.record_step_exit",
-        RecordStepExit(
-            context_id=ContextId("research"),
-            run_id=RunId("first"),
-            step_id=StepId("second"),
-            attempt=1,
-            terminal=StepTerminal(
-                kind=StepTerminalKind.COMPLETED,
-                output=StepOutput(value=None),
-                error=None,
-            ),
-            transition=RunContinue(),
-            message_id=MessageId("second-ended"),
-            occurred_at=OccurredAt(6),
-            source=SOURCE,
-        ),
-    )
-    planner = CurrentStateRunContinuationPlanner(
-        message_definitions=definitions,
-        retained_turn_window=RetainedTurnWindow.jumping(bound=1, ceiling=4, floor=0),
-        compactable_prefix_mode=CompactablePrefixMode.CODE_HISTORY_INDEX,
-        context_budget_measured_factor=0.8,
-        context_budget_estimated_factor=0.8,
-        model_context_windows={
-            "frozen-model": frozen_window,
-            "current-model": current_window,
-        },
-        code_context_keep_steps=1,
-        replay_retained_calls=False,
-    )
-    decision = planner.plan(
-        state,
-        state.run(RunId("first")),
-        enabling_message_id=MessageId("second-ended"),
-        occurred_at=OccurredAt(7),
-    )
-    if frozen_window == 1:
-        assert isinstance(decision, RunContinuation)
-        assert isinstance(decision.command.data, RecordContextBudgetUnrelievable)
-        assert decision.command.data.crossing.context_window == frozen_window
-    else:
-        assert isinstance(decision, RunStepAdmission)
-
-
 def _system_failure(
     *,
     origin: RunFailureClaimOrigin = RunFailureClaimOrigin.SYSTEM_TERMINAL,
@@ -1137,9 +591,7 @@ def test_system_failure_command_refuses_an_agent_claim() -> None:
 
 def test_context_command_registry_refuses_an_unvalidated_agent_failure_claim() -> None:
     registry = CommandDefinitionRegistry()
-    for definition in context_commands(
-        StepExecutionConfig(runtime_operation_timeout_seconds=5)
-    ):
+    for definition in context_commands():
         registry.register(definition)
     registry.close()
     unvalidated = _system_failure().model_copy(
@@ -1157,13 +609,7 @@ def test_context_command_registry_refuses_an_unvalidated_agent_failure_claim() -
 
 
 def _execution_decision(name: str, data, state: ContextState):
-    definition = next(
-        item
-        for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-        if str(item.name) == name
-    )
+    definition = next(item for item in context_commands() if str(item.name) == name)
     return definition.decision(data, state)
 
 
@@ -1209,12 +655,12 @@ def test_system_failure_refuses_a_settled_step_without_failing_its_running_run()
     None
 ):
     settled = _apply(_step(_running()), "run.record_step_exit", _ordinary_exit())
-    assert settled.run(RunId("first")).phase is RunPhase.RUNNING
+    assert run_by_id(settled, RunId("first")).phase is RunPhase.RUNNING
     with pytest.raises(ValueError, match="no longer open"):
         _execution_decision(
             "run.fail", _system_failure(open_step_id=StepId("step")), settled
         )
-    assert settled.run(RunId("first")).phase is RunPhase.RUNNING
+    assert run_by_id(settled, RunId("first")).phase is RunPhase.RUNNING
 
 
 @pytest.mark.parametrize(
@@ -1242,7 +688,7 @@ def test_system_failure_refuses_a_settled_run_before_looking_up_the_named_step(
                 }
             ),
         )
-    assert ended.run(RunId("first")).phase is phase
+    assert run_by_id(ended, RunId("first")).phase is phase
     before = ended.model_dump()
     with pytest.raises(ValueError, match="already settled"):
         _execution_decision(
@@ -1255,9 +701,7 @@ def test_native_failure_fingerprint_distinguishes_only_an_explicit_step_requirem
     None
 ):
     registry = CommandDefinitionRegistry()
-    for definition in context_commands(
-        StepExecutionConfig(runtime_operation_timeout_seconds=5)
-    ):
+    for definition in context_commands():
         registry.register(definition)
     registry.close()
     absent = _system_failure()
@@ -1287,7 +731,7 @@ def test_runtime_failure_records_its_exact_origin_in_the_fact_and_run(
     assert isinstance(fact.data, RunChanged)
     assert fact.data.run.failure_claim_origin is origin
     assert fact.data.run.error == command.error
-    failed = _apply(state, "run.fail", command).run(RunId("first"))
+    failed = run_by_id(_apply(state, "run.fail", command), RunId("first"))
     assert failed.phase is RunPhase.FAILED
     assert failed.failure_claim_origin is origin
     assert failed.error == command.error
@@ -1295,12 +739,12 @@ def test_runtime_failure_records_its_exact_origin_in_the_fact_and_run(
 
 def test_replacement_clears_the_failed_attempts_error_and_origin() -> None:
     failed = _apply(_running(), "run.fail", _system_failure())
-    restarted = _fresh_execution(failed).run(RunId("replacement"))
+    restarted = run_by_id(_fresh_execution(failed), RunId("replacement"))
     assert restarted.phase is RunPhase.RUNNING
     assert restarted.error is None
     assert restarted.failure_claim_origin is None
     assert restarted.attempt == 1
-    assert failed.run(RunId("first")).phase is RunPhase.FAILED
+    assert run_by_id(failed, RunId("first")).phase is RunPhase.FAILED
 
 
 def test_recovery_preserves_historical_skill_pins_without_reusing_unavailable_skills() -> (
@@ -1341,7 +785,7 @@ def test_recovery_preserves_historical_skill_pins_without_reusing_unavailable_sk
     assert activation_command.authorizer(activation, state)
     (fact,) = activation_command.decision(activation, state)
     state = skill_messages[fact.meta.name].reducer(state, fact)
-    previous = state.run(RunId("first")).execution_skills
+    previous = run_by_id(state, RunId("first")).execution_skills
 
     opened = _step(_running(state))
     interrupted = _apply(
@@ -1378,8 +822,8 @@ def test_recovery_preserves_historical_skill_pins_without_reusing_unavailable_sk
             activation_message_id=MessageId("skill-activated"),
         ),
     )
-    assert recovered.run(RunId("first")).execution_skills == previous
-    assert recovered.run(RunId("replacement")).execution_skills == ()
+    assert run_by_id(recovered, RunId("first")).execution_skills == previous
+    assert run_by_id(recovered, RunId("replacement")).execution_skills == ()
 
 
 def _authorization_operation(
@@ -1462,7 +906,7 @@ def test_an_interrupted_pre_effect_authorization_keeps_its_run() -> None:
         )
     )
 
-    run = recovered.run(RunId("first"))
+    run = run_by_id(recovered, RunId("first"))
     assert run.phase is RunPhase.RUNNING
     assert run.error is None
     assert len(recovered.runs) == 1
@@ -1521,7 +965,7 @@ def test_an_empty_later_step_preserves_only_a_safe_earlier_authorization(started
     recovered = _recover(
         later, step_id=later_id, code_began=started_later, unknown=unknown
     )
-    assert recovered.run(RunId("first")).phase is (
+    assert run_by_id(recovered, RunId("first")).phase is (
         RunPhase.FAILED if started_later else RunPhase.RUNNING
     )
     assert len(recovered.runs) == 1
@@ -1538,11 +982,13 @@ def test_an_interrupted_started_effect_still_fails_its_run() -> None:
         unknown=(OperationId("authorization-wait"),),
     )
 
-    assert recovered.run(RunId("first")).phase is RunPhase.FAILED
+    assert run_by_id(recovered, RunId("first")).phase is RunPhase.FAILED
 
 
 def test_recorded_failure_without_an_origin_does_not_invent_one() -> None:
-    failed = _apply(_running(), "run.fail", _system_failure()).run(RunId("first"))
+    failed = run_by_id(
+        _apply(_running(), "run.fail", _system_failure()), RunId("first")
+    )
     historical = failed.model_dump(mode="json")
     historical.pop("failure_claim_origin")
     decoded = RunRecord.model_validate(historical)
@@ -1551,34 +997,6 @@ def test_recorded_failure_without_an_origin_does_not_invent_one() -> None:
     assert decoded.error == failed.error
     assert decoded.failure_claim_origin is None
     assert fact.run.failure_claim_origin is None
-
-
-@pytest.mark.parametrize(
-    "error,origin",
-    [
-        (
-            SandboxComputeCeilingExceeded("compute ceiling reached", returncode=-24),
-            RunFailureClaimOrigin.SYSTEM_LIMIT,
-        ),
-        (
-            SandboxCrashError("sandbox exited", returncode=-9),
-            RunFailureClaimOrigin.SYSTEM_TERMINAL,
-        ),
-        (
-            SandboxExecDeadlineExceeded("deadline expired"),
-            RunFailureClaimOrigin.SYSTEM_LIMIT,
-        ),
-        (
-            TaskEnvironmentUnavailable("environment build failed"),
-            RunFailureClaimOrigin.SYSTEM_TERMINAL,
-        ),
-        (RuntimeError("an internal exception"), RunFailureClaimOrigin.SYSTEM_TERMINAL),
-    ],
-)
-def test_runtime_failure_origin_uses_declared_bounds_not_exception_wording(
-    error: BaseException, origin: RunFailureClaimOrigin
-) -> None:
-    assert runtime_failure_origin(error) is origin
 
 
 @pytest.mark.parametrize("cancelling", [False, True])
@@ -1623,7 +1041,7 @@ def test_errored_step_terminalizes_its_run_in_the_same_command_batch(
         assert exit_fact.data.transition.origin is RunFailureClaimOrigin.SYSTEM_TERMINAL
     settled = _apply(opened, "run.record_step_exit", command)
     assert settled.active_step(RunId("first")) is None
-    assert settled.run(RunId("first")).phase is (
+    assert run_by_id(settled, RunId("first")).phase is (
         RunPhase.CANCELLED if cancelling else RunPhase.FAILED
     )
 
@@ -1637,7 +1055,7 @@ def test_pre_step_system_failure_preserves_an_existing_cancellation() -> None:
     assert batch[0].data.terminal.kind is StepTerminalKind.CANCELLED
     settled = _apply(cancelling, "run.fail", _system_failure())
     assert settled.active_step(RunId("first")) is None
-    run = settled.run(RunId("first"))
+    run = run_by_id(settled, RunId("first"))
     assert run.phase is RunPhase.CANCELLED
     assert run.error is None and run.failure_claim_origin is None
 
@@ -1659,7 +1077,7 @@ def test_an_agent_failure_claim_is_recorded_only_through_its_step_exit() -> None
     )
     settled = _apply(opened, "run.record_step_exit", command)
     assert (
-        settled.run(RunId("first")).failure_claim_origin
+        run_by_id(settled, RunId("first")).failure_claim_origin
         is RunFailureClaimOrigin.AGENT_CLAIMED
     )
 
@@ -1673,7 +1091,7 @@ def test_cancellation_without_an_open_step_commits_its_requested_mode(
     assert isinstance(fact.data, RunChanged)
     assert fact.data.run.cancellation_mode is mode
     assert fact.data.run.cancellation_reason is CancellationReason.USER_REQUESTED
-    settled = _apply(_running(), "run.cancel", command).run(RunId("first"))
+    settled = run_by_id(_apply(_running(), "run.cancel", command), RunId("first"))
     assert settled.phase is RunPhase.CANCELLED
     assert settled.cancellation_mode is mode
 
@@ -1684,14 +1102,14 @@ def test_graceful_cancellation_keeps_the_active_step_open_until_settlement() -> 
     (fact,) = _execution_decision("run.cancel", command, opened)
     assert isinstance(fact.data, RunChanged)
     cancelled = _apply(opened, "run.cancel", command)
-    run = cancelled.run(RunId("first"))
+    run = run_by_id(cancelled, RunId("first"))
     assert run.phase is RunPhase.CANCELLING
     assert run.settled_at is None
     assert run.cancellation_mode is CancellationMode.GRACEFUL
     assert cancelled.active_step(RunId("first")) == opened.active_step(RunId("first"))
     settled = _apply(cancelled, "run.record_step_exit", _ordinary_exit())
     assert settled.step(StepId("step")).terminal.kind is StepTerminalKind.COMPLETED
-    assert settled.run(RunId("first")).phase is RunPhase.CANCELLED
+    assert run_by_id(settled, RunId("first")).phase is RunPhase.CANCELLED
 
 
 def test_failed_step_preserves_execution_for_the_running_runs_correction() -> None:
@@ -1746,7 +1164,7 @@ def test_failed_step_preserves_execution_for_the_running_runs_correction() -> No
     assert sum(fact.meta.name == STEP_REPORT for fact in observations(batch)) == 1
     settled = _apply(opened, "run.record_step_exit", command)
     assert settled.step(StepId("step")).terminal.kind is StepTerminalKind.FAILED
-    assert settled.run(RunId("first")).phase is RunPhase.RUNNING
+    assert run_by_id(settled, RunId("first")).phase is RunPhase.RUNNING
 
 
 def test_maintenance_request_commits_only_actual_step_evidence_without_work() -> None:
@@ -1814,7 +1232,7 @@ def test_hard_cancel_records_unsettled_operation_evidence_before_the_run_termina
     assert terminal.cancellation_mode_origin is CancellationModeOrigin.REQUESTED
     settled = _apply(executing, "run.cancel", command)
     assert settled.step(StepId("step")).terminal == terminal
-    assert settled.run(RunId("first")).phase is RunPhase.CANCELLED
+    assert run_by_id(settled, RunId("first")).phase is RunPhase.CANCELLED
 
 
 def test_a_late_weaker_cancellation_cannot_downgrade_hard_settlement() -> None:
@@ -1824,7 +1242,7 @@ def test_a_late_weaker_cancellation_cannot_downgrade_hard_settlement() -> None:
     for mode in CancellationMode:
         with pytest.raises(ValueError, match="already settled"):
             _execution_decision("run.cancel", _cancel_command(mode), hard)
-    assert hard.run(RunId("first")).cancellation_mode is CancellationMode.HARD
+    assert run_by_id(hard, RunId("first")).cancellation_mode is CancellationMode.HARD
 
 
 def _recovery_run(
@@ -1832,7 +1250,7 @@ def _recovery_run(
 ) -> RunRecord:
     return RunRecord.model_validate(
         {
-            **_state().run(RunId("first")).model_dump(mode="python"),
+            **run_by_id(_state(), RunId("first")).model_dump(mode="python"),
             "phase": phase,
             "error": (
                 None
@@ -1932,135 +1350,7 @@ def test_special_step_preserves_a_system_failure_instead_of_hiding_it(
     settled = _apply(opened, "run.record_step_exit", command)
     terminal = settled.step(StepId("step")).terminal
     assert terminal is not None and terminal.kind is terminal_kind
-    run = settled.run(RunId("first"))
+    run = run_by_id(settled, RunId("first"))
     assert run.phase is RunPhase.FAILED
     assert run.error == failure
     assert run.failure_claim_origin is origin
-
-
-@pytest.mark.parametrize("mode", [StepMode.MAINTENANCE, StepMode.COMPRESSION])
-@pytest.mark.parametrize("agent_claim", [False, True])
-def test_special_return_or_agent_claim_continues_with_its_namespace_generation(
-    mode: StepMode, agent_claim: bool
-) -> None:
-    if mode is StepMode.MAINTENANCE:
-        opened = _step(_running(), mode)
-    else:
-        prior_code = "values = " + repr(tuple(range(100)))
-        prior = _ordinary_exit().model_copy(
-            update={
-                "execution": StepExecutionRecord(
-                    execution_ms=0.0,
-                    canonical_code=prior_code,
-                    runtime_context=runtime_context(
-                        context_id=ContextId("research"),
-                        run_id=RunId("first"),
-                        step_id=StepId("step"),
-                    ),
-                    execution_result=StepOutput(value=None),
-                    text_output=StepTextOutput(),
-                )
-            }
-        )
-        previous = _apply(_step(_running()), "run.record_step_exit", prior)
-        opened = _apply(
-            previous,
-            "run.start_step",
-            StartStep(
-                context_id=ContextId("research"),
-                run_id=RunId("first"),
-                step_id=StepId("compression-step"),
-                seq=StepSeq(1),
-                attempt=1,
-                inbox_message_ids=(),
-                mode=mode,
-                code_history_compaction=CodeHistoryCompactionPlan(
-                    source_step_range=CodeHistorySourceRange(
-                        start_step_index=StepSeq(0), end_step_index=StepSeq(0)
-                    ),
-                    keep_steps=0,
-                    mode=CompactablePrefixMode.RETAINED_TURNS_SUMMARY,
-                    source_characters=len(prior_code),
-                ),
-                message_id=MessageId("compression-started"),
-                occurred_at=OccurredAt(5),
-                source=SOURCE,
-            ),
-        )
-    active = opened.active_step(RunId("first"))
-    assert active is not None
-    result = python_value_ref("special-return")
-    output = StepOutput(value=result)
-    generation = NamespaceManifestChecksum(
-        sha256(b"special-step-namespace").hexdigest()
-    )
-    terminal = StepTerminal(
-        kind=StepTerminalKind.ERROR if agent_claim else StepTerminalKind.COMPLETED,
-        output=None if agent_claim else output,
-        error=StepError(
-            category=ErrorCategory.EXECUTION_FAILED,
-            developer=DeveloperDiagnostic(summary="Agent claim"),
-            agent_sentence="Agent claim",
-            location="sandbox",
-        )
-        if agent_claim
-        else None,
-        namespace_manifest_sha256=generation,
-    )
-    execution = StepExecutionRecord(
-        execution_ms=0.0,
-        canonical_code="del old_name",
-        runtime_context=runtime_context(
-            context_id=ContextId("research"),
-            run_id=RunId("first"),
-            step_id=active.step_id,
-            step_index=int(active.seq),
-        ),
-        execution_result=None if agent_claim else output,
-        code_history_compaction_result="Step 0: prepared values."
-        if mode is StepMode.COMPRESSION
-        else None,
-        text_output=StepTextOutput(),
-    )
-    transition = (
-        RunFail(
-            error=RunFailure(
-                category=ErrorCategory.EXECUTION_FAILED,
-                developer=DeveloperDiagnostic(summary="Agent claim"),
-                agent_sentence="Agent claim",
-                exit_code=1,
-            ),
-            origin=RunFailureClaimOrigin.AGENT_CLAIMED,
-        )
-        if agent_claim
-        else RunReturn(value=result)
-    )
-    command = _ordinary_exit().model_copy(
-        update={
-            "step_id": active.step_id,
-            "message_id": MessageId("special-step-ended"),
-            "occurred_at": OccurredAt(6),
-            "terminal": terminal,
-            "execution": execution,
-            "transition": transition,
-        }
-    )
-    batch = _execution_decision("run.record_step_exit", command, opened)
-    exited = next(fact for fact in batch if isinstance(fact.data, StepExitRecorded))
-    assert isinstance(exited.data.transition, RunContinue)
-    assert exited.data.terminal.kind is StepTerminalKind.COMPLETED
-    assert exited.data.terminal.namespace_manifest_sha256 == generation
-    settled = _apply(opened, "run.record_step_exit", command)
-    run = settled.run(RunId("first"))
-    assert run.phase is RunPhase.RUNNING
-    assert settled.record.goal_outcome is None and run.error is None
-    head = settled.namespace_head
-    assert head is not None
-    assert (head.run_id, head.step_id) == (RunId("first"), active.step_id)
-    assert head.generation.manifest_sha256 == generation
-    assert head.generation.step_terminal_message_id == command.message_id
-    recorded = settled.step(active.step_id).execution
-    assert recorded is not None
-    assert recorded.execution_result == (
-        StepOutput(value=None) if agent_claim else output
-    )

@@ -113,16 +113,15 @@ class ToolCallOutcome[ReturnT]:
 
     ``return_value`` is what the Agent's code receives. ``gist`` is what the
     call's ``tool_result`` Message carries: what the tool wrote to help the
-    Agent use that result. ``receipt_payload`` is what the Step's
-    ``ToolCallRecord`` audit records. A callable that declares
-    ``ToolGist.DIGEST`` returns one; a callable that declares
-    ``ToolGist.VALUE`` and returns a plain value has declared that value to be
-    all three.
+    Agent use that result. A callable that declares ``ToolGist.DIGEST``
+    returns one; a callable that declares ``ToolGist.VALUE`` and returns a
+    plain value has declared that value to be both.
     """
 
     return_value: ReturnT
     gist: object
-    receipt_payload: object
+    # Nothing reads it. Plugins built for 0.1.4 or earlier still pass it.
+    receipt_payload: object = None
 
 
 class ToolGistContractError(RuntimeError):

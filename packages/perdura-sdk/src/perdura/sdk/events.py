@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Protocol
-
 from perdura.sdk._generated.client_types import (
+    ClientCallOptions,
     IdempotencyKey,
 )
 from perdura.sdk._generated.models import (
@@ -14,14 +13,26 @@ from perdura.sdk._generated.models import (
     EventCancellation,
     EventScheduleListResponse,
 )
+from perdura.sdk._generated.transport import GeneratedPublicTransport
+from perdura.sdk._options import keyed_options, stamped_options
 from perdura.sdk.errors import RemoteFailure
 from returns.result import Result
 
 
-class EventAPI(Protocol):
+class EventAPI:
+    def __init__(
+        self, backend: GeneratedPublicTransport, call_options: ClientCallOptions | None
+    ) -> None:
+        self._backend = backend
+        self._options = call_options
+
     async def list_events(
         self, context_id: ContextId
-    ) -> Result[ContextEventListResponse, RemoteFailure]: ...
+    ) -> Result[ContextEventListResponse, RemoteFailure]:
+        return await self._backend.list_events(
+            context_id, call_options=stamped_options(self._options)
+        )
+
     async def list_event_activity(
         self,
         context_id: ContextId,
@@ -29,10 +40,27 @@ class EventAPI(Protocol):
         event_id: str | None = None,
         since: float | None = None,
         until: float | None = None,
-    ) -> Result[EventActivityListResponse, RemoteFailure]: ...
+    ) -> Result[EventActivityListResponse, RemoteFailure]:
+        return await self._backend.event_activity(
+            context_id,
+            event_id,
+            since,
+            until,
+            call_options=stamped_options(self._options),
+        )
+
     async def list_event_schedule(
         self, context_id: ContextId, *, since: float, until: float
-    ) -> Result[EventScheduleListResponse, RemoteFailure]: ...
+    ) -> Result[EventScheduleListResponse, RemoteFailure]:
+        return await self._backend.event_schedule(
+            context_id, since, until, call_options=stamped_options(self._options)
+        )
+
     async def cancel_event(
         self, context_id: ContextId, event_id: str, *, idempotency_key: IdempotencyKey
-    ) -> Result[EventCancellation, RemoteFailure]: ...
+    ) -> Result[EventCancellation, RemoteFailure]:
+        return await self._backend.cancel_event(
+            context_id,
+            event_id,
+            call_options=keyed_options(self._options, idempotency_key),
+        )

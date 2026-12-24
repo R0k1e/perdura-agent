@@ -36,15 +36,13 @@ from perdura.abi.plugin.security import (
     SecretResolverPort,
 )
 from perdura.app.secret_operations import (
-    SecretBindingKey,
-    SecretBindingOwnerKind,
     SecretOperationPort,
     effective_secret_bindings,
     resolve_context_secrets,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.context.models import ContextPluginConfiguration
 from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.plugin_configuration import (
     PluginConfigurationLayer,
     PluginConfigurationValueSource,
@@ -57,9 +55,7 @@ from perdura.primitive.identities import ContextId, PluginName, SecretRevision
 from pydantic import JsonValue, TypeAdapter
 
 if TYPE_CHECKING:
-    from perdura.app.context_runtime_queries import ContextRuntimeQueries
     from perdura.app.plugin_host.registry import PluginRegistry
-    from perdura.kernel.execution.directives import RunActivation
 
 _JSON_VALUE: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
 
@@ -72,7 +68,7 @@ class RuntimeConfigPayloadSource(Protocol):
 
 class InstanceRuntimeConfigState(Protocol):
     @property
-    def state(self) -> InstanceState: ...
+    def state(self) -> InstanceRows: ...
 
 
 def im_credential_fingerprint(
@@ -443,68 +439,6 @@ def project_context_im_profiles(
     return tuple(profiles)
 
 
-def build_instance_runtime_config(
-    *,
-    runtime: InstanceRuntimeConfigState,
-    backend: SecretOperationPort,
-    plugin_name: str,
-    required_secret_names: frozenset[str],
-) -> ProjectedRuntimeConfigService:
-    """Bind committed Instance Plugin config to exact secret revisions."""
-
-    committed = runtime.state.plugins.config_for(PluginName(plugin_name))
-    if committed is None:
-        raise RuntimeError(
-            "build_instance_runtime_config: committed gateway connection requires "
-            f"Instance Plugin configuration; plugin_name={plugin_name!r}"
-        )
-    payload = validate_plugin_config_payload(
-        committed.values,
-        plugin_name=plugin_name,
-        scope="instance",
-    )
-    bindings = {
-        str(binding.name): binding.revision
-        for binding in runtime.state.settings.secret_bindings
-    }
-    secret_values: dict[str, str] = {}
-    for name in sorted(required_secret_names):
-        revision = bindings.get(name)
-        if revision is None:
-            raise RuntimeError(
-                "build_instance_runtime_config: committed gateway connection "
-                "requires an exact Instance secret binding; "
-                f"plugin_name={plugin_name!r} secret_name={name!r}"
-            )
-        key = SecretBindingKey(
-            owner_kind=SecretBindingOwnerKind.INSTANCE,
-            owner_id=str(LOCAL_INSTANCE_ID),
-            name=name,
-        )
-        value = backend.resolve(key, revision)
-        if value is None:
-            raise RuntimeError(
-                "build_instance_runtime_config: committed gateway connection secret "
-                "does not resolve to its exact backend revision; "
-                f"plugin_name={plugin_name!r} secret_name={name!r} "
-                f"revision={revision!r}"
-            )
-        secret_values[name] = value
-    return ProjectedRuntimeConfigService(
-        payload=payload,
-        secret_value_reader=lambda: dict(secret_values),
-        secret_bindings={
-            str(binding.name): SecretBindingMetadata(
-                name=binding.name,
-                owner=IMProfileOwner.instance(),
-                binding_identity=binding.binding_identity,
-            )
-            for binding in runtime.state.settings.secret_bindings
-            if str(binding.name) in required_secret_names
-        },
-    )
-
-
 @dataclass(frozen=True)
 class DisclosedConfigValue:
     """One configuration value as a read gives it.
@@ -731,58 +665,14 @@ def _admission_is_current_setup(
     )
 
 
-@dataclass(frozen=True)
-class RunRuntimeConfigResolverFactory:
-    queries: ContextRuntimeQueries
-    secret_backend: SecretOperationPort
-    registry: Callable[[ResolvedContext], PluginRegistry]
-
-    def __call__(self, *, activation: RunActivation) -> RuntimeConfigResolver:
-        async def resolve(plugin_name: str) -> ProjectedRuntimeConfigService:
-            invocation = activation.run.invocation
-            await self.queries.require_context_access(invocation.context_id)
-            admitted = await self.queries.plugin_configuration(
-                invocation.context_id, invocation.run_id
-            )
-            name = PluginName(plugin_name)
-            configuration = (
-                await self._current_email_configuration(
-                    invocation.context_id, name, admitted
-                )
-                if name == "email"
-                else admitted
-            )
-            return project_context_runtime_config(
-                name,
-                configuration=configuration,
-                registry=self.registry(admitted),
-                secret_backend=self.secret_backend,
-            )
-
-        return resolve
-
-    async def _current_email_configuration(
-        self, context_id: ContextId, name: PluginName, admitted: ResolvedContext
-    ) -> ResolvedContext:
-        # Email effects use current account declarations and credential bindings.
-        # Setup can commit those during the Run that admitted this exact Plugin.
-        async with self.queries.current_lineage(context_id) as lineage:
-            current = self.queries.resolve_lineage(lineage)
-        binding = _runtime_plugin_binding(name, admitted)
-        if binding is None or _runtime_plugin_binding(name, current) != binding:
-            raise PermissionError("Email Plugin binding changed after Run admission")
-        return current
-
-
 __all__ = [
     "ContextIMAdapterConfig",
     "DisclosedConfigValue",
     "InstanceIMAdapterConfig",
     "PluginRuntimeConfigBinding",
     "ProjectedRuntimeConfigService",
-    "RunRuntimeConfigResolverFactory",
     "RuntimeConfigPayloadSource",
-    "build_instance_runtime_config",
+    "RuntimeConfigResolver",
     "disclose_config_value",
     "effective_context_plugin_configuration",
     "opaque_secret_names",

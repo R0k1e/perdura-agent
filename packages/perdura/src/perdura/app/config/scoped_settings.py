@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-from perdura.abi.json import JsonValue
 from perdura.app.config.sections.execution import ExecutionSettingsPatch
 from perdura.contracts.config.models import ModelEntryPatch
-from perdura.contracts.dashboard.scopes import ConfigValueSource
 from perdura.kernel.instance.settings_models import InstanceSettingsPatch
 from perdura.primitive.identities import normalized_model_id
 from pydantic import BaseModel, ConfigDict, field_validator
@@ -38,7 +36,7 @@ class ScopedDiagnosticsSettingsPatch(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     trace_enabled: bool | None = None
-    retention_max_traces: int | None = None
+    retention_max_diagnostics: int | None = None
     evaluation_preset: bool | None = None
 
 
@@ -50,47 +48,6 @@ class ScopedSettingsPatch(BaseModel):
     execution: ExecutionSettingsPatch | None = None
     notifications: ScopedNotificationSettingsPatch | None = None
     diagnostics: ScopedDiagnosticsSettingsPatch | None = None
-
-
-class ScopedSettingsFieldState(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    local_value: JsonValue | None = None
-    effective_value: JsonValue | None = None
-    inherited_from: ConfigValueSource
-
-
-def merge_scoped_settings_patch(
-    current: ScopedSettingsPatch | None,
-    incoming: ScopedSettingsPatch,
-) -> ScopedSettingsPatch:
-    return ScopedSettingsPatch(
-        profile=_merge_section(
-            current.profile if current is not None else None,
-            incoming.profile,
-            ScopedProfileSettingsPatch,
-        ),
-        models=_merge_section(
-            current.models if current is not None else None,
-            incoming.models,
-            ScopedModelsSettingsPatch,
-        ),
-        execution=_merge_section(
-            current.execution if current is not None else None,
-            incoming.execution,
-            ExecutionSettingsPatch,
-        ),
-        diagnostics=_merge_section(
-            current.diagnostics if current is not None else None,
-            incoming.diagnostics,
-            ScopedDiagnosticsSettingsPatch,
-        ),
-        notifications=_merge_section(
-            current.notifications if current is not None else None,
-            incoming.notifications,
-            ScopedNotificationSettingsPatch,
-        ),
-    )
 
 
 def _settings_plane_sections() -> dict[str, str]:
@@ -134,7 +91,7 @@ def instance_settings_scoped_patch_from_fields(
     `perdura.kernel.instance.settings_models` directly reuses that
     validator through this `perdura.app`-layer function instead. Each field is
     placed in the section of the scoped patch that carries it, so the patch is
-    submitted through `SettingsApplicationService.dashboard_patch_instance`
+    submitted through `SettingsUseCases.dashboard_patch_instance`
     exactly as the Dashboard submits one.
     """
 
@@ -157,28 +114,10 @@ def instance_settings_scoped_patch_from_fields(
     return ScopedSettingsPatch.model_validate(sections)
 
 
-def _merge_section[SectionModel: BaseModel](
-    current: SectionModel | None,
-    incoming: SectionModel | None,
-    section_type: type[SectionModel],
-) -> SectionModel | None:
-    if incoming is None:
-        return current
-    merged_payload: dict[str, object] = {}
-    if current is not None:
-        merged_payload.update(current.model_dump(mode="json", exclude_unset=True))
-    merged_payload.update(incoming.model_dump(mode="json", exclude_unset=True))
-    if not merged_payload:
-        return None
-    return section_type.model_validate(merged_payload)
-
-
 __all__ = [
     "ScopedModelsSettingsPatch",
     "ScopedNotificationSettingsPatch",
     "ScopedProfileSettingsPatch",
-    "ScopedSettingsFieldState",
     "ScopedSettingsPatch",
     "instance_settings_scoped_patch_from_fields",
-    "merge_scoped_settings_patch",
 ]

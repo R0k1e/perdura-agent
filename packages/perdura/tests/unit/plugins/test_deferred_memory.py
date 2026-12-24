@@ -9,7 +9,6 @@ import pytest
 from helpers.builtin_plugins import builtin_plugin_package_snapshot
 from helpers.memory_authority import (
     MEMORY_OWNER,
-    MEMORY_RUN,
     MemorySnapshots,
     memory_runtimes,
 )
@@ -204,7 +203,7 @@ async def test_context_memory_ensure_loads_only_on_first_operation(
         )
     )
     snapshots = MemorySnapshots(registry)
-    run = snapshots.states[MEMORY_OWNER].run(MEMORY_RUN)
+    run = snapshots.caller(MEMORY_OWNER)
     runtimes, _queries = memory_runtimes(tmp_path, registry, snapshots)
     directories = ContextDirectories(
         instance_root=tmp_path, directory=lambda: snapshots.instance.contexts
@@ -215,7 +214,7 @@ async def test_context_memory_ensure_loads_only_on_first_operation(
     async with runtimes:
         await runtimes.ensure(run.configuration)
         assert events == []
-        binding = await runtimes.binding(run)
+        binding = await runtimes.native_binding(run)
         assert binding is not None
         runtime = binding.runtimes[MEMORY_OWNER]
         assert runtime is not None

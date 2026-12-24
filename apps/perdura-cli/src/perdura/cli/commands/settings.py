@@ -141,10 +141,10 @@ TRACE_ENABLED_OPTION = typer.Option(
     "--trace-enabled/--no-trace-enabled",
     help="Capture local traces after the next Host start.",
 )
-RETENTION_MAX_TRACES_OPTION = typer.Option(
+RETENTION_MAX_DIAGNOSTICS_OPTION = typer.Option(
     None,
-    "--retention-max-traces",
-    help="Maximum retained whole traces after the next Host start.",
+    "--retention-max-diagnostics",
+    help="Retention budget for recorded runtime diagnostics after the next Host start.",
 )
 EVALUATION_PRESET_OPTION = typer.Option(
     None,
@@ -304,7 +304,7 @@ def settings_set_command(
     interaction_sound_enabled: bool | None = INTERACTION_SOUND_ENABLED_OPTION,
     subagents_enabled: bool | None = SUBAGENTS_ENABLED_OPTION,
     trace_enabled: bool | None = TRACE_ENABLED_OPTION,
-    retention_max_traces: int | None = RETENTION_MAX_TRACES_OPTION,
+    retention_max_diagnostics: int | None = RETENTION_MAX_DIAGNOSTICS_OPTION,
     evaluation_preset: bool | None = EVALUATION_PRESET_OPTION,
 ) -> int:
     """Patch instance settings and print the settings as they stand afterwards."""
@@ -329,7 +329,7 @@ def settings_set_command(
             "interaction_sound_enabled": interaction_sound_enabled,
             "subagents_enabled": subagents_enabled,
             "trace_enabled": trace_enabled,
-            "retention_max_traces": retention_max_traces,
+            "retention_max_diagnostics": retention_max_diagnostics,
             "evaluation_preset": evaluation_preset,
         },
         dependencies=_dependencies(context),

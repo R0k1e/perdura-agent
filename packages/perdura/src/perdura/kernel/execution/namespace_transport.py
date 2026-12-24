@@ -7,14 +7,20 @@ from typing import Annotated
 
 from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
 from perdura.kernel.execution.namespace_generation import (
+    AvailableNamespaceValueGraph,
     HeldNamespaceBuffer,
     NamespaceGenerationAvailability,
+    NamespaceGenerationManifest,
     NamespaceGenerationPayload,
     NamespaceGraphBuffer,
     NamespaceHandleBinding,
     NamespacePayloadChecksum,
+    NamespaceRestorePayload,
+    RestoredHandleBinding,
     UnavailableNamespaceValueGraph,
+    dump_namespace,
 )
+from perdura.primitive.identities import CommandId, MessageId
 from pydantic import BaseModel, ConfigDict, Field
 
 _PREFIX = b"perdura.namespace\x00"
@@ -132,4 +138,57 @@ def decode_generation(payload: bytes) -> NamespaceGenerationPayload:
         value_graph_buffers=buffers,
         handle_bindings=metadata.handle_bindings,
         observation=metadata.observation,
+    )
+
+
+def encode_namespace_restore(
+    generation: NamespaceGenerationPayload,
+    *,
+    handles: tuple[RestoredHandleBinding, ...],
+) -> bytes:
+    """Build the restore IPC payload after storage and Handle recovery."""
+    buffers = tuple(
+        buffer for buffer in generation.value_graph_buffers if isinstance(buffer, bytes)
+    )
+    if len(buffers) != len(generation.value_graph_buffers):
+        raise ValueError("A read namespace generation must carry every buffer's bytes")
+    return dump_namespace(
+        NamespaceRestorePayload(
+            value_graph=generation.value_graph,
+            value_graph_buffers=buffers,
+            handles=handles,
+            previous_functions=generation.observation.functions,
+            previous_variables=generation.observation.variables,
+        )
+    )
+
+
+def build_namespace_generation_manifest(
+    encoded_payload: bytes,
+    *,
+    terminal_message_id: MessageId,
+    command_id: CommandId,
+) -> NamespaceGenerationManifest:
+    """Bind a captured namespace to its producer's actual terminal fact."""
+    generation = decode_generation(encoded_payload)
+    graph = generation.value_graph
+    if generation.availability is NamespaceGenerationAvailability.AVAILABLE:
+        if graph is None:
+            raise ValueError("Available namespace generation requires a value graph")
+        value_graph = AvailableNamespaceValueGraph(
+            payload_size=len(graph),
+            checksum=NamespacePayloadChecksum(sha256(graph).hexdigest()),
+            payload=graph,
+            buffers=generation.value_graph_buffers,
+        )
+    else:
+        if generation.unavailable is None:
+            raise ValueError("Unavailable namespace generation requires a reason")
+        value_graph = generation.unavailable
+    return NamespaceGenerationManifest(
+        step_terminal_message_id=terminal_message_id,
+        committed_command_id=command_id,
+        value_graph=value_graph,
+        handle_bindings=generation.handle_bindings,
+        observation=generation.observation,
     )

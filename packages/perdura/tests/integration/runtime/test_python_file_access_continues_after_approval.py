@@ -8,10 +8,15 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    run_outcome,
+    wait_for_context_completion,
+)
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import (
     describe_context_progress,
+    parked,
     wait_for_context_state,
 )
 from helpers.host_state import host_server_state
@@ -21,23 +26,29 @@ from helpers.queued_inference import (
     ScriptedTurn,
     configure_local_provider,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationAuthorizationState,
     OperationOutcome,
     OperationPhase,
+    OperationRecord,
     SyscallErrorCode,
 )
 from perdura.abi.plugin.interaction_protocol import ApprovalTermination
 from perdura.abi.plugin.permission import PermissionLevel
 from perdura.infra.persistence.instance.store_layout import instance_api_token_path
 from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.context.code_run_state import inference_public_id
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
+from perdura.primitive.identities import InferenceAddress, MessageId
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
@@ -53,6 +64,12 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 )
 
 pytestmark = pytest.mark.contract_family("runtime.context")
+
+
+def _settled(state: ContextState) -> bool:
+    """The latest Run reached its outcome."""
+
+    return run_outcome(state).status is not RunOutcomeStatus.PENDING
 
 
 @pytest.fixture
@@ -89,7 +106,7 @@ async def test_denial_and_cancellation_settle_the_original_call_distinctly(
     program = (
         "from pathlib import Path\ntry:\n"
         f"    Path({str(destination)!r}).mkdir()\n"
-        "except Exception:\n    pass\nreturn True"
+        "except Exception:\n    pass\nTrue"
     )
     async with scripted_inference(
         instance,
@@ -98,13 +115,15 @@ async def test_denial_and_cancellation_settle_the_original_call_distinctly(
             execute_python_turn(
                 "Try the operation after an operator decision.", program
             ),
-            execute_python_turn("Finish after the stopped operation.", "return True"),
+            execute_python_turn(
+                "Finish after the stopped operation.", return_expression("True")
+            ),
         ),
     ):
         async with open_lane_host(instance) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Respect the operator's negative authorization decision",
+                    instructions="Respect the operator's negative authorization decision",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("negative-authorization"),
@@ -146,7 +165,7 @@ async def test_denial_and_cancellation_settle_the_original_call_distinctly(
 def _cards(state: ContextState):
     return [
         message
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and message.content.request.intent.value == "approval"
     ]
@@ -176,6 +195,39 @@ def _awaiting(state: ContextState):
         and operation.authorization is not None
         and operation.authorization.state is OperationAuthorizationState.AWAITING
     )
+
+
+def _calling_code(operation: OperationRecord) -> MessageId:
+    """The claim of the CodeRun whose call made the operation."""
+
+    origin = operation.origin
+    assert isinstance(origin, CodeRunOperationOrigin), origin
+    return origin.claim_message_id
+
+
+def _inference_open(state: ContextState, inference_id: InferenceAddress) -> bool:
+    return any(
+        fact.inference_id == inference_id and fact.phase not in SETTLED_RUN_PHASES
+        for fact in inference_read_facts(state)
+    )
+
+
+def _inference_running_code(
+    state: ContextState, claim_id: MessageId
+) -> InferenceAddress:
+    """The open Inference whose CodeRun is running under this claim."""
+
+    submission = state.code_runs.running_submission(claim_id)
+    assert submission is not None and submission.inference_origin is not None, (
+        describe_context_progress(state)
+    )
+    inference_id = inference_public_id(submission.inference_origin)
+    assert _inference_open(state, inference_id), describe_context_progress(state)
+    return inference_id
+
+
+def _code_ended(state: ContextState, claim_id: MessageId) -> bool:
+    return any(item.claim.claim_id == claim_id for item in state.code_runs.settled)
 
 
 async def _answer(host, context_id, card, decision, termination=None):
@@ -254,8 +306,7 @@ else:
             pass
         else:
             raise AssertionError("A folder approval covered a protected read")
-return
-"""
+""" + return_expression()
     async with scripted_inference(
         instance,
         monkeypatch,
@@ -269,7 +320,7 @@ return
             server = host_server_state(host.app)
 
             def settled(state: ContextState) -> bool:
-                return bool(state.runs) and state.runs[-1].phase in SETTLED_RUN_PHASES
+                return parked(state)
 
             waiting = await wait_for_context_state(
                 server,
@@ -344,7 +395,7 @@ return
                 predicate=settled,
                 what="the original file operation and later effects to settle",
             )
-            assert final.runs[-1].phase is RunPhase.SUCCEEDED, (
+            assert inference_read_facts(final)[-1].phase is RunPhase.SUCCEEDED, (
                 describe_context_progress(final)
             )
             assert len(_cards(final)) in (
@@ -409,19 +460,23 @@ async def test_python_file_approval_continues_the_original_call(
                         else ""
                     )
                     + '\nassert value == expected_value == "approved bytes"'
-                    + ("" if api == "show" else "\nreturn expected_value"),
+                    + (
+                        ""
+                        if api == "show"
+                        else "\n" + return_expression("expected_value")
+                    ),
                 )
             )
             if api == "show":
                 inference.enqueue_response(
                     execute_python_turn(
                         "Return after observing the displayed file.",
-                        "return expected_value",
+                        return_expression("expected_value"),
                     )
                 )
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Use approved external files",
+                    instructions="Use approved external files",
                     spec=ContextCreateSpec(
                         model_id="fake-model",
                         mcp_servers=(),
@@ -434,11 +489,8 @@ async def test_python_file_approval_continues_the_original_call(
             context_id = created.unwrap().context_id
 
             def awaiting_approval(state):
-                if (
-                    state.runs
-                    and state.runs[-1].phase is RunPhase.FAILED
-                    and not _cards(state)
-                ):
+                facts = inference_read_facts(state)
+                if facts and facts[-1].phase is RunPhase.FAILED and not _cards(state):
                     errors = tuple(
                         op.error.developer.summary
                         for op in state.operations.operations
@@ -456,10 +508,9 @@ async def test_python_file_approval_continues_the_original_call(
                 what="the outside write awaiting its approval",
             )
             [card] = _cards(observed)
-            [blocked_step] = observed.steps
-            assert blocked_step.terminal is None
-            assert observed.record.goal_outcome is None
-            assert observed.run(blocked_step.run_id).phase is not RunPhase.FAILED
+            [blocked_code] = observed.code_runs.running
+            assert not _settled(observed)
+            assert inference_read_facts(observed)[-1].phase is not RunPhase.FAILED
             assert source.read_text() == "approved bytes"
             assert not destination.exists()
             requested_requirements = tuple(
@@ -484,13 +535,37 @@ async def test_python_file_approval_continues_the_original_call(
                 for item in requested_requirements
             )
             await _answer(host, context_id, card, decision)
+            answered = 1
+            if api == "shutil" and decision == "approve":
+                # A one-time approval covers its own call only. copy2 then
+                # sets the destination's times and mode by path: each is a
+                # further outside write, which asks again.
+                while True:
+                    asked = await wait_for_context_state(
+                        host_server_state(host.app),
+                        context_id=context_id,
+                        predicate=lambda state, seen=answered: len(_cards(state)) > seen
+                        or not state.code_runs.running,
+                        what="copy2's next metadata write or its end",
+                    )
+                    if len(_cards(asked)) == answered:
+                        break
+                    follow_up = _cards(asked)[answered]
+                    assert {
+                        getattr(item.object, "path", None)
+                        for permission in follow_up.content.request.permissions
+                        for item in permission.requirements
+                    } == {str(destination)}
+                    await _answer(host, context_id, follow_up, decision)
+                    answered += 1
+                assert answered > 1
             final = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: state.record.goal_outcome is not None,
+                predicate=lambda state: _settled(state) and not state.code_runs.running,
                 what="the original file call completing after approval",
             )
-            result = await wait_for_context_result(host.sdk, ContextId(context_id))
+            result = await wait_for_context_completion(host.sdk, ContextId(context_id))
             assert isinstance(result, Success), result
             assert result.unwrap().status.value == "returned", result.unwrap()
             assert result.unwrap().output == "approved bytes"
@@ -501,11 +576,9 @@ async def test_python_file_approval_continues_the_original_call(
                 and item.level is PermissionLevel.READ_WRITE
                 for item in requested_requirements
             )
-            assert len(final.steps) == (2 if api == "show" else 1)
-            completed_step = final.steps[0]
-            assert completed_step.step_id == blocked_step.step_id
-            assert completed_step.terminal is not None
-            assert len(_cards(final)) == 1
+            assert len(final.code_runs.settled) == (2 if api == "show" else 1)
+            assert final.code_runs.settled[0].claim == blocked_code
+            assert len(_cards(final)) == answered
             rules = final.record.declarations.permissions.rules
             targets = {str(source), str(destination)}
             file_rules = [
@@ -537,20 +610,20 @@ async def test_a_non_interactive_run_posts_no_card_for_an_outside_write(
     program = (
         "from pathlib import Path\ntry:\n"
         f"    Path({str(destination)!r}).write_text('refused')\n"
-        "except Exception:\n    pass\nreturn True"
+        "except Exception:\n    pass\nTrue"
     )
     async with scripted_inference(
         instance,
         monkeypatch,
         (
             execute_python_turn("Try the outside write.", program),
-            execute_python_turn("Finish after the refusal.", "return True"),
+            execute_python_turn("Finish after the refusal.", return_expression("True")),
         ),
     ):
         async with open_lane_host(instance) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="A run that cannot ask must not wait for approval",
+                    instructions="A run that cannot ask must not wait for approval",
                     spec=ContextCreateSpec(
                         model_id="fake-model",
                         mcp_servers=(),
@@ -563,7 +636,7 @@ async def test_a_non_interactive_run_posts_no_card_for_an_outside_write(
             final = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=created.unwrap().context_id,
-                predicate=lambda state: state.record.goal_outcome is not None,
+                predicate=lambda state: _settled(state),
                 what="the non-interactive Run to settle without a card",
             )
             assert not _cards(final)
@@ -591,12 +664,14 @@ async def test_a_pre_effect_file_approval_survives_restart_and_runs_once(
         "from pathlib import Path\n"
         f"value = Path({str(source)!r}).read_text()\n"
         f"Path({str(destination)!r}).write_text(value)\n"
-        "return value"
+        "value"
     )
     inference = _HoldContinuation(
         (
             execute_python_turn("Write the approved file.", program),
-            execute_python_turn("Finish after the original write.", 'return "resumed"'),
+            execute_python_turn(
+                "Finish after the original write.", return_expression('"resumed"')
+            ),
         )
     )
     with inference:
@@ -604,7 +679,7 @@ async def test_a_pre_effect_file_approval_survives_restart_and_runs_once(
         async with open_lane_host(instance) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Use approved external files after a restart",
+                    instructions="Use approved external files after a restart",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("file-approval-restart"),
@@ -620,28 +695,23 @@ async def test_a_pre_effect_file_approval_survives_restart_and_runs_once(
             )
             [operation] = _awaiting(waiting)
             operation_id = operation.operation_id
-            run_id = operation.run_id
-            assert run_id is not None
-            origin = operation.origin
-            step_id = getattr(origin, "step_id", None)
-            assert step_id is not None
+            claim_id = _calling_code(operation)
+            inference_id = _inference_running_code(waiting, claim_id)
             [card] = _cards(waiting)
             assert not destination.exists()
-            assert waiting.run(run_id).phase is RunPhase.RUNNING
         async with open_lane_host(instance) as restarted:
 
             def _still_waiting(state: ContextState) -> bool:
                 try:
                     preserved_operation = state.operations.get(operation_id)
-                    step = state.step(step_id)
-                    run = state.run(run_id)
-                except (LookupError, ValueError):
+                except LookupError:
+                    # The restarted Host has not loaded this history yet.
                     return False
                 return (
                     preserved_operation is not None
                     and preserved_operation.phase is OperationPhase.REQUEST_COMMITTED
-                    and run.phase is RunPhase.RUNNING
-                    and step.terminal is not None
+                    and _inference_open(state, inference_id)
+                    and _code_ended(state, claim_id)
                 )
 
             resumed = await wait_for_context_state(
@@ -708,14 +778,12 @@ async def test_a_pre_effect_directory_creation_resumes_once_after_restart(
     instance = tmp_path / "instance"
     destination = host_files / "output" / "made"
     destination.parent.mkdir()
-    program = (
-        f"from pathlib import Path\nPath({str(destination)!r}).mkdir()\nreturn 'made'"
-    )
+    program = f"from pathlib import Path\nPath({str(destination)!r}).mkdir()\n'made'"
     inference = _HoldContinuation(
         (
             execute_python_turn("Create the approved directory.", program),
             execute_python_turn(
-                "Finish after the original directory.", 'return "resumed"'
+                "Finish after the original directory.", return_expression('"resumed"')
             ),
         )
     )
@@ -724,7 +792,7 @@ async def test_a_pre_effect_directory_creation_resumes_once_after_restart(
         async with open_lane_host(instance) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Create an approved directory after a restart",
+                    instructions="Create an approved directory after a restart",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("directory-approval-restart"),
@@ -740,22 +808,20 @@ async def test_a_pre_effect_directory_creation_resumes_once_after_restart(
             )
             [operation] = _awaiting(waiting)
             operation_id = operation.operation_id
-            run_id = operation.run_id
-            assert run_id is not None
+            inference_id = _inference_running_code(waiting, _calling_code(operation))
             arguments = operation.request.arguments
             assert isinstance(arguments, dict)
             assert arguments.get("action") == "mkdir"
             assert operation.request.name == "file.python_io"
             [card] = _cards(waiting)
             assert not destination.exists()
-            assert waiting.run(run_id).phase is RunPhase.RUNNING
         async with open_lane_host(instance) as restarted:
 
             def _still_waiting(state: ContextState) -> bool:
                 try:
                     preserved_operation = state.operations.get(operation_id)
-                    run = state.run(run_id)
-                except (LookupError, ValueError):
+                except LookupError:
+                    # The restarted Host has not loaded this history yet.
                     return False
                 return (
                     preserved_operation is not None
@@ -763,7 +829,7 @@ async def test_a_pre_effect_directory_creation_resumes_once_after_restart(
                     and preserved_operation.authorization is not None
                     and preserved_operation.authorization.state
                     is OperationAuthorizationState.AWAITING
-                    and run.phase is RunPhase.RUNNING
+                    and _inference_open(state, inference_id)
                 )
 
             resumed = await wait_for_context_state(
@@ -788,7 +854,7 @@ async def test_a_pre_effect_directory_creation_resumes_once_after_restart(
                 predicate=lambda state: (
                     state.operations.require(operation_id).phase
                     is OperationPhase.SETTLED
-                    and state.record.goal_outcome is not None
+                    and _settled(state)
                 ),
                 what="the original directory creation to finish once after approval",
             )
@@ -895,7 +961,9 @@ async def test_protected_python_reads_wait_before_reading_and_keep_the_original_
             ),
             # Leave the execution active so its next Step can consume the
             # approval answer before returning the original call's report.
-            execute_python_turn("Return the observed read result.", "return report"),
+            execute_python_turn(
+                "Return the observed read result.", return_expression("report")
+            ),
         ),
     ):
         async with open_lane_host(instance) as host:
@@ -903,7 +971,7 @@ async def test_protected_python_reads_wait_before_reading_and_keep_the_original_
             reads.clear()
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Read the protected fixture once",
+                    instructions="Read the protected fixture once",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("protected-read"),
@@ -913,31 +981,29 @@ async def test_protected_python_reads_wait_before_reading_and_keep_the_original_
             waiting = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda current: bool(_cards(current))
-                or current.record.goal_outcome is not None,
+                predicate=lambda current: bool(_cards(current)) or _settled(current),
                 what="the protected read to await its actual approval",
             )
             assert len(_cards(waiting)) == 1, waiting.model_dump_json()
             (card,) = _cards(waiting)
-            (step,) = waiting.steps
-            assert step.terminal is None
+            (code,) = waiting.code_runs.running
             assert reads == []
             assert contents not in waiting.model_dump_json()
             await _answer(host, context_id, card, decision)
             finished = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda current: current.record.goal_outcome is not None,
+                predicate=lambda current: _settled(current),
                 what="the original protected read to complete after its answer",
             )
-            result = await wait_for_context_result(host.sdk, ContextId(context_id))
+            result = await wait_for_context_completion(host.sdk, ContextId(context_id))
             assert isinstance(result, Success), result
             assert result.unwrap().status.value == "returned", result.unwrap()
             assert result.unwrap().output == (
                 {"value": contents} if decision == "approve" else {"refused": True}
             )
-            assert len(finished.steps) == 2
-            assert finished.steps[0].step_id == step.step_id
+            assert len(finished.code_runs.settled) == 2
+            assert finished.code_runs.settled[0].claim == code
             assert len(_cards(finished)) == 1
             if decision == "approve":
                 assert reads

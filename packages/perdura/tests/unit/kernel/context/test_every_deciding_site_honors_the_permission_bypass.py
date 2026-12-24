@@ -42,7 +42,7 @@ from perdura.abi.plugin.permission import (
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_boundary_for_mode,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import OperationId
 
 # The sandbox temporary root is writable in every sandbox mode; the other
@@ -138,7 +138,7 @@ async def test_stored_rules_do_not_decide_an_in_sandbox_requirement(
         ),
         _rule(owner, target, PermissionLevel.NONE, "target-none"),
     )
-    messages_before = boundary.state.communication.messages
+    messages_before = boundary.state.communication.all_messages()
     await boundary.executor(
         "fixture.effect", {}, operation_id=OperationId("allowed")
     ).require_permissions(
@@ -146,7 +146,7 @@ async def test_stored_rules_do_not_decide_an_in_sandbox_requirement(
         reason="Requested fixture effect",
         ownership=(requirement,) if owned else (),
     )
-    assert boundary.state.communication.messages == messages_before
+    assert boundary.state.communication.all_messages() == messages_before
 
 
 @pytest.mark.anyio
@@ -187,7 +187,7 @@ async def test_full_access_does_not_grant_plugin_shell_or_network_off(
         ),
         level=PermissionLevel.READ,
     )
-    messages_before = boundary.state.communication.messages
+    messages_before = boundary.state.communication.all_messages()
     for requirement in (plugin, external, network):
         with pytest.raises(PermissionDeniedError) as refused:
             await boundary.executor(
@@ -205,7 +205,7 @@ async def test_full_access_does_not_grant_plugin_shell_or_network_off(
     ).require_permissions((file_requirement,), reason="Requested fixture effect")
     explanations = [
         item
-        for item in boundary.state.communication.messages
+        for item in boundary.state.communication.all_messages()
         if item not in messages_before
     ]
     assert len(explanations) == 3

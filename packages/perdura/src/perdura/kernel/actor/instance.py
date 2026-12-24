@@ -4,47 +4,41 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from typing import Protocol
 
 import anyio
 from loguru import logger
-from perdura.abi.notice.message import revalidate_closed_frozen_model
-from perdura.abi.notice.message_definition import MessageScope
 from perdura.kernel.actor.domain_command import (
     LogAdvanceObserver,
     ObserverPublishFailure,
-    _process_domain_command,
-    retain_reduced_state,
 )
-from perdura.kernel.actor.instance_current_state import plan_instance_state_commit
 from perdura.kernel.actor.ref import (
     ActorFaultedError,
     ActorMailbox,
     ActorRef,
     ActorRequest,
 )
-from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.messaging.command import (
-    ActorScope,
-    Command,
-    CommandDefinitionRegistry,
-)
-from perdura.kernel.messaging.definition_installation import (
-    CommittedMessageDefinitionInstaller,
-    EffectiveMessageDefinitionRegistry,
-)
-from perdura.kernel.messaging.definition_publication import (
-    CommittedDefinitionInstallationFailed,
-    MessageDefinitionPublicationLoader,
-)
+from perdura.kernel.instance.definitions import INSTANCE_COMMANDS
+from perdura.kernel.instance.rows import InstanceRows, InstanceTransaction
+from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
     CommandIdReuseDetected,
-    MessageLog,
+    ConcurrentWriterDetected,
     MessageLogError,
     MessageLogValidationFailed,
 )
+from perdura.kernel.messaging.row_commands import CommandStore, execute_command
+from perdura.kernel.messaging.rows import RowStore
+from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.identities import LogPosition
 from returns.result import Failure, Result
+
+
+class InstanceStore(CommandStore, Protocol):
+    """The store the Instance owner writes, and closes when it stops."""
+
+    async def close(self) -> None: ...
 
 
 class InstanceActorShutdownFailed(RuntimeError):
@@ -81,52 +75,17 @@ class InstanceActor:
     def __init__(
         self,
         *,
-        message_log: MessageLog,
-        commands: CommandDefinitionRegistry,
-        message_definitions: EffectiveMessageDefinitionRegistry,
-        publication_loader: MessageDefinitionPublicationLoader,
-        publication_installer: CommittedMessageDefinitionInstaller,
-        initial_state: InstanceState,
+        message_log: InstanceStore,
+        initial_rows: InstanceRows,
+        verify_resource: Callable[[ResourceRecord], bool],
         observer: LogAdvanceObserver,
         mailbox_capacity: int,
         on_fault: Callable[[BaseException], None] | None = None,
     ) -> None:
-        validated_initial_state = revalidate_closed_frozen_model(
-            initial_state,
-            model_type=InstanceState,
-            location="InstanceActor.initial_state",
-        )
-        if not commands.is_closed:
-            raise ValueError(
-                "InstanceActor.__init__: CommandDefinitionRegistry must be closed"
-            )
-        if not isinstance(
-            message_definitions,
-            EffectiveMessageDefinitionRegistry,
-        ):
-            raise ValueError(
-                "InstanceActor.__init__: expected the sole "
-                "EffectiveMessageDefinitionRegistry authority"
-            )
-        if not isinstance(publication_loader, MessageDefinitionPublicationLoader):
-            raise ValueError(
-                "InstanceActor.__init__: expected a typed "
-                "MessageDefinitionPublicationLoader composition capability"
-            )
-        if not isinstance(
-            publication_installer,
-            CommittedMessageDefinitionInstaller,
-        ):
-            raise ValueError(
-                "InstanceActor.__init__: expected a private "
-                "CommittedMessageDefinitionInstaller composition capability"
-            )
         self._message_log = message_log
-        self._commands = commands
-        self._message_definitions = message_definitions
-        self._publication_loader = publication_loader
-        self._publication_installer = publication_installer
-        self._state = validated_initial_state
+        # What readers see: the rows of the last commit. Commands read the store.
+        self._state = initial_rows
+        self._verify_resource = verify_resource
         self._observer = observer
         self._on_fault = on_fault
         self._mailbox = ActorMailbox[Command, AppendReceipt](
@@ -140,7 +99,7 @@ class InstanceActor:
         return self._mailbox.ref
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self._state
 
     @property
@@ -154,9 +113,6 @@ class InstanceActor:
         """
 
         return self._mailbox.fault_cause
-
-    def _install_state(self, state: InstanceState) -> None:
-        self._state = state
 
     def _publish_log_advance(
         self,
@@ -177,25 +133,36 @@ class InstanceActor:
         self,
         request: ActorRequest[Command, AppendReceipt],
     ) -> None:
-        receipt, committed = await _process_domain_command(
-            command=request.input,
-            state=self._state,
-            state_type=InstanceState,
-            installed_position=self._state.log_position,
-            actor_scope=ActorScope.INSTANCE,
-            message_scope=MessageScope.INSTANCE,
-            commands=self._commands,
-            message_definitions=self._message_definitions,
-            publication_loader=self._publication_loader,
-            publication_installer=self._publication_installer,
-            message_log=self._message_log,
-            state_commit_planner=plan_instance_state_commit,
-            reduced_message_projector=retain_reduced_state,
-            install_state=self._install_state,
-        )
+        receipt, committed = await self._commit(request.input)
         await request.reply(receipt)
-        if committed is not None:
-            self._publish_log_advance(committed.receipt.last_position)
+        if committed:
+            self._publish_log_advance(receipt.last_position)
+
+    async def _commit(self, command: Command) -> tuple[AppendReceipt, bool]:
+        """Run one Command in the store and show readers what it committed."""
+
+        committed = await execute_command(
+            self._message_log, INSTANCE_COMMANDS, command, self._begin
+        )
+        if committed.transaction is None:
+            return committed.receipt, False
+        self._state = self._state.after(committed.transaction)
+        return committed.receipt, True
+
+    def _begin(
+        self, store: RowStore, position: LogPosition, command: Command
+    ) -> InstanceTransaction:
+        if position != self._state.log_position:
+            raise ConcurrentWriterDetected(
+                expected_position=self._state.log_position, actual_position=position
+            )
+        return InstanceTransaction(
+            store,
+            position,
+            command.data,
+            verify_resource=self._verify_resource,
+            host_timezone=self._state.host_timezone,
+        )
 
     async def _reject_buffered_requests(self, fault: BaseException) -> None:
         rejection = ActorFaultedError(
@@ -220,10 +187,7 @@ class InstanceActor:
                     await self._process_request(request)
                 except (CommandIdReuseDetected, MessageLogValidationFailed) as exc:
                     await request.fail(exc)
-                except (
-                    CommittedDefinitionInstallationFailed,
-                    MessageLogError,
-                ) as exc:
+                except MessageLogError as exc:
                     # Decided once, here, at the moment the fault happens:
                     # this actor is never rebuilt in its process, so this is
                     # the only place that says why the control plane died, and
@@ -257,12 +221,9 @@ class InstanceActor:
     async def running(
         cls,
         *,
-        message_log: MessageLog,
-        commands: CommandDefinitionRegistry,
-        message_definitions: EffectiveMessageDefinitionRegistry,
-        publication_loader: MessageDefinitionPublicationLoader,
-        publication_installer: CommittedMessageDefinitionInstaller,
-        initial_state: InstanceState,
+        message_log: InstanceStore,
+        initial_rows: InstanceRows,
+        verify_resource: Callable[[ResourceRecord], bool],
         observer: LogAdvanceObserver,
         mailbox_capacity: int,
         on_fault: Callable[[BaseException], None] | None = None,
@@ -277,11 +238,8 @@ class InstanceActor:
         try:
             actor = cls(
                 message_log=message_log,
-                commands=commands,
-                message_definitions=message_definitions,
-                publication_loader=publication_loader,
-                publication_installer=publication_installer,
-                initial_state=initial_state,
+                initial_rows=initial_rows,
+                verify_resource=verify_resource,
                 observer=observer,
                 mailbox_capacity=mailbox_capacity,
                 on_fault=on_fault,

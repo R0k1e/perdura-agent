@@ -20,7 +20,7 @@ export function CreateApplicationRequest({ api, target, onClose, onNavigate }: {
   const client = useQueryClient();
   const channels = useContextChannelsQuery(api, target.connectionId, target.contextId);
   const mutation = useMutation({ mutationFn: async (request: { message: string; channelId: string; idempotencyKey: string }) => {
-    if (target.runId !== null) throw new Error("An application request requires a live Context");
+    if (target.inferenceId !== null) throw new Error("An application request requires a live Context");
     const result = await sendChannelMessage(api, { contextId: target.contextId, channelId: request.channelId }, { message: request.message, attachments: [], reply_to_message_id: null }, request);
     await client.invalidateQueries({ queryKey: queryKeys.contextScope(target.connectionId, target.contextId) });
     onNavigate(target, "conversation", { kind: "message", channelId: request.channelId, messageId: result.message_id });

@@ -24,7 +24,9 @@ from perdura.infra.persistence.instance.generation_gate import (
 from perdura.infra.persistence.instance.store_layout import (
     DOMAIN_DB_NAME,
     SQLITE_JOURNAL_SIDECAR_SUFFIXES,
+    UPGRADE_SNAPSHOT_STORES,
     instance_upgrade_snapshot_root,
+    upgrade_snapshot_store,
 )
 from perdura.infra.persistence.message_log.schema import readonly_uri
 from perdura.infra.persistence.message_log.store_publication import (
@@ -35,7 +37,6 @@ from perdura.infra.runtime.instance_lock import (
     InstanceLockHolder,
     instance_lock_path,
 )
-from perdura.infra.telemetry.trace_store import TRACE_DATABASE_NAME
 from perdura.primitive.durable_io import (
     PublicationMode,
     ensure_directory,
@@ -49,7 +50,6 @@ from pydantic import BaseModel, ConfigDict, field_validator
 
 UPGRADE_SNAPSHOT_FORMAT_REVISION = 1
 _MANIFEST_NAME = "manifest.json"
-_STORES_DIRECTORY = "stores"
 _STAGING_SUFFIX = ".partial"
 _FILE_PERMISSIONS = 0o600
 
@@ -146,7 +146,6 @@ async def take_upgrade_snapshot(
         if instance_root.exists():
             reclaim_store_reservations(instance_root)
             inspection = await inspect_instance_store_generation(instance_root)
-            observation_database = instance_root / TRACE_DATABASE_NAME
             candidates = (
                 *(
                     (inspection.instance_log_path,)
@@ -154,14 +153,13 @@ async def take_upgrade_snapshot(
                     else ()
                 ),
                 *(root / DOMAIN_DB_NAME for root in inspection.context_roots),
-                *((observation_database,) if observation_database.is_file() else ()),
             )
             stores.extend(path.relative_to(instance_root) for path in candidates)
         shutil.rmtree(staging_root, ignore_errors=True)
-        ensure_directory(staging_root / _STORES_DIRECTORY)
+        ensure_directory(staging_root / UPGRADE_SNAPSHOT_STORES)
         for store in stores:
             _copy_database(
-                instance_root / store, staging_root / _STORES_DIRECTORY / store
+                instance_root / store, staging_root / UPGRADE_SNAPSHOT_STORES / store
             )
         manifest = UpgradeSnapshotManifest(
             format_revision=UPGRADE_SNAPSHOT_FORMAT_REVISION,
@@ -194,7 +192,6 @@ def restore_upgrade_snapshot(instance_root: Path) -> UpgradeSnapshotManifest:
             "restore_upgrade_snapshot: no retained snapshot; "
             f"instance_root={str(instance_root)!r}"
         )
-    snapshot_stores = instance_upgrade_snapshot_root(instance_root) / _STORES_DIRECTORY
     with InstanceLock(path=instance_lock_path(instance_root), holder=_switch_holder()):
         for store in manifest.stores:
             target = instance_root / store
@@ -202,7 +199,7 @@ def restore_upgrade_snapshot(instance_root: Path) -> UpgradeSnapshotManifest:
             for suffix in SQLITE_JOURNAL_SIDECAR_SUFFIXES:
                 target.with_name(target.name + suffix).unlink(missing_ok=True)
             with (
-                (snapshot_stores / store).open("rb") as source,
+                upgrade_snapshot_store(instance_root, store).open("rb") as source,
                 staged_file(
                     target,
                     permissions=_FILE_PERMISSIONS,

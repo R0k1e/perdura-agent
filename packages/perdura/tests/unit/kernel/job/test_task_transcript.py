@@ -12,8 +12,6 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.code_history import CodeHistoryState
 from perdura.kernel.execution.code_history_compaction import CompactablePrefixMode
 from perdura.kernel.run.transcript import (
-    render_generation_turn,
-    retained_turns_compactable_source,
     run_generation_turns,
 )
 from perdura.primitive.identities import RunId, StepSeq
@@ -83,53 +81,3 @@ def test_an_indexed_code_history_withdraws_no_turn(
     assert tuple(turn.step_id for turn in turns) == tuple(
         step.step_id for step in steps
     )
-
-
-def test_the_compactable_source_is_the_text_the_provider_was_charged_for(
-    recorded_context: ContextState,
-) -> None:
-    turns = run_generation_turns(
-        recorded_context,
-        prior_steps=recorded_context.steps_of(_RUN)[:2],
-        history=CodeHistoryState(),
-    )
-    expected = (
-        '{"text":"turn 0 of run-0"}\nWorking on run-0.',
-        '{"text":"turn 1 of run-0"}\n' + "observed 0 " * 20 + "\nWorking on run-0.",
-    )
-
-    source = retained_turns_compactable_source(
-        turns, history=CodeHistoryState(), replays_calls=False
-    )
-
-    assert source.mode is CompactablePrefixMode.RETAINED_TURNS_SUMMARY
-    assert source.already_compacted_text == ""
-    assert tuple(entry.rendered_text for entry in source.entries) == expected
-    assert (
-        tuple(render_generation_turn(turn, replays_calls=False) for turn in turns)
-        == expected
-    )
-
-
-def test_a_second_compaction_subsumes_the_summary_the_first_left(
-    recorded_context: ContextState,
-) -> None:
-    history = CodeHistoryState(
-        compacted_text=_SUMMARY,
-        compacted_until_step_index=StepSeq(1),
-        compacted_prefix_mode=CompactablePrefixMode.RETAINED_TURNS_SUMMARY,
-    )
-    turns = run_generation_turns(
-        recorded_context,
-        prior_steps=recorded_context.steps_of(_RUN),
-        history=history,
-    )
-
-    source = retained_turns_compactable_source(
-        turns, history=history, replays_calls=False
-    )
-
-    assert source.already_compacted_text == (
-        "# Compacted Steps 0-1 (Agent-authored summary)\n" + _SUMMARY
-    )
-    assert tuple(int(entry.step_index) for entry in source.entries) == (2,)

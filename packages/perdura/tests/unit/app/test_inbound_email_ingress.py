@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.email_delivery import email_delivery_account, email_delivery_credentials
+from helpers.instance_rows import instance_rows
 from helpers.instance_state import build_empty_instance_settings
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.plugin.email import (
@@ -35,7 +36,6 @@ from perdura.app.gateway_ingress_use_cases import (
     normalize_email_event,
 )
 from perdura.app.resource_use_cases import ResourceApplicationService
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.communication.channel_commands import ADD_MEMBER, AddChannelMember
 from perdura.kernel.communication.endpoint_commands import (
     REGISTER_ENDPOINT,
@@ -62,7 +62,7 @@ from perdura.kernel.communication.reducer import (
     EndpointProjection,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.models import (
     DeliveryPhase,
@@ -75,6 +75,7 @@ from perdura.kernel.instance.gateways import (
     GatewayProfileId,
     InstanceGatewayState,
 )
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.idempotency import IdempotencyKey
@@ -100,7 +101,7 @@ _SENDER = "correspondent@example.test"
 
 @dataclass
 class _Runtime:
-    state: InstanceState
+    state: InstanceRows
     contexts: dict[ContextId, ContextState]
     instance_commands: list[Command] = field(default_factory=list)
     context_commands: list[tuple[ContextId, Command]] = field(default_factory=list)
@@ -242,7 +243,7 @@ def _runtime(*, known_correspondent: bool = False, agent_sent: str = "") -> _Run
             )
         )
     return _Runtime(
-        state=InstanceState(
+        state=instance_rows(
             settings=build_empty_instance_settings(),
             gateways=InstanceGatewayState(profiles=(_profile(),)),
         ),
@@ -253,7 +254,7 @@ def _runtime(*, known_correspondent: bool = False, agent_sent: str = "") -> _Run
                     parent_context_id=None,
                     layer=AgentRole.PERSONAL,
                     title="Inbound email",
-                    goal="Route watched email into its Context channel",
+                    instructions="Route watched email into its Context channel",
                 ),
                 communication=CommunicationState(
                     endpoints=endpoints, memberships=memberships
@@ -271,7 +272,7 @@ async def _deliver(runtime: _Runtime, event: EmailEvent) -> None:
         occurred_at=OccurredAt(10.0),
     )
     await CommunicationIngressService(
-        runtime, goal_grants=GoalApprovalGrants()
+        runtime, approval_grants=HostApprovalGrants()
     ).ingest_bound(envelope, context_id=_CONTEXT, channel_id=_CHANNEL)
 
 

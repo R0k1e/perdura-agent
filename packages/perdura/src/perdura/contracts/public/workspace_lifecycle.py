@@ -38,7 +38,7 @@ class PublicWorkspaceListItem(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     workspace_id: ContextId
     title: str | None
-    goal: str
+    instructions: str
     revision: int = Field(ge=0)
     lifecycle: ContextLifecycle
     cursor: MessageLogCursor

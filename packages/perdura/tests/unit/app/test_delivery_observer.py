@@ -9,6 +9,7 @@ from collections.abc import Callable
 import anyio
 import pytest
 from helpers.actor_deadline import actor_test_deadline
+from helpers.communication_state import complete_communication
 from helpers.im_delivery import prepared_im_delivery_binding
 from helpers.work_counters import async_executed_lines, executed_lines
 from perdura.abi.execution.deadline import LocalDeadline
@@ -53,7 +54,6 @@ from perdura.kernel.communication.messages import (
     ImDeliveryTarget,
 )
 from perdura.kernel.communication.models import PostedCommunicationMessage
-from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.scheduling.models import (
     DeliveryRetryTarget,
@@ -262,7 +262,9 @@ class _Runtime:
                     )
                 )
             if decision.abandoned is not None:
-                delivery = reduce_delivery_abandoned(delivery, decision.abandoned)
+                delivery = reduce_delivery_abandoned(
+                    delivery, decision.abandoned, at=data.occurred_at
+                )
                 if data.companion_message_id is None:
                     raise AssertionError("abandonment must carry a MessageId")
                 self.abandoned.append(
@@ -431,9 +433,9 @@ def _state(
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Delivery context",
-            goal="Deliver committed messages",
+            instructions="Deliver committed messages",
         ),
-        communication=CommunicationState(messages=(posted,)),
+        communication=complete_communication(messages=(posted,)),
         delivery=DeliveryState(deliveries=(record,)),
         resources=resources,
     )
@@ -988,7 +990,7 @@ def _settled_history(size: int) -> ContextState:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Delivery context",
-            goal="Deliver committed messages",
+            instructions="Deliver committed messages",
         ),
         delivery=DeliveryState(deliveries=records),
     )

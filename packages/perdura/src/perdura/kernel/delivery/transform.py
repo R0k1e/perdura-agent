@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from perdura.abi.execution.syscall import OperationRecord
+from typing import TYPE_CHECKING
+
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.abi.notice.message_transform import (
     AgentViewContext,
@@ -10,20 +11,15 @@ from perdura.abi.notice.message_transform import (
     normalize_agent_visible_data,
 )
 from perdura.abi.notice.message_visibility import (
-    DeliveryOriginRunAudience,
     MessageVisibility,
     MessageVisibilityCondition,
     MessageVisibilityContext,
-    NoRunAudience,
     WakeAlways,
     WakeNever,
 )
-from perdura.abi.plugin.endpoint import DASHBOARD_PLATFORM, parse_endpoint_id
-from perdura.abi.plugin.im_operation import IMOperation
-from perdura.abi.tool.handle_ready import IMActivationIdentity
-from perdura.kernel.communication.messages import ImDeliveryTarget
-from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.communication.queries import message_by_id
+from perdura.abi.plugin.endpoint import (
+    parse_endpoint_id,
+)
 from perdura.kernel.context.message_visibility_state import context_visibility_state
 from perdura.kernel.delivery.messages import (
     DELIVERY_ABANDONED,
@@ -32,9 +28,15 @@ from perdura.kernel.delivery.messages import (
     DeliveryFailed,
     DeliverySucceeded,
 )
-from perdura.kernel.delivery.models import DeliveryPhase
+from perdura.kernel.delivery.notice_ownership import (
+    admitted_delivery_notice,
+    pending_activation_user_action,
+)
 from perdura.primitive.identities import EndpointId, MessageId
 from pydantic import BaseModel, ConfigDict
+
+if TYPE_CHECKING:
+    from perdura.kernel.context.state import ContextState
 
 
 class VisibleDeliveryAbandoned(BaseModel):
@@ -101,7 +103,7 @@ def project_delivery_failure(
     if message.meta.name == DELIVERY_FAILED:
         # communication.delivery_failed is NoTaskAudience (MBX-013): no Task
         # ever reads this projection, only the Job-scope Glance/Dashboard
-        # opening summary (has_presentation gate), so it keeps its existing
+        # opening summary (has_visibility gate), so it keeps its existing
         # full-fidelity shape unchanged.
         payload = require_closed_frozen_model_instance(
             message.data,
@@ -223,72 +225,71 @@ def _send_delivery_succeeded(
     state = context_visibility_state(
         context, location="delivery.transform.admit.succeeded"
     )
-    delivery_id = require_closed_frozen_model_instance(
-        message.data,
-        model_type=DeliverySucceeded,
-        location="delivery.transform.admit.succeeded",
-    ).delivery_id
-    delivery = state.delivery.require(delivery_id)
-    if delivery.phase is not DeliveryPhase.SUCCEEDED:
-        return False
-    target = delivery.provider_target
-    if isinstance(target, ImDeliveryTarget) and target.provider == DASHBOARD_PLATFORM:
-        return False
-    posted = message_by_id(state.communication, delivery.message_id)
-    if posted is None or isinstance(posted.content, InteractionRequestContent):
-        return False
-    return not any(
-        _activation_greeting(operation) == delivery.message_id
-        for operation in state.operations.operations
+    return admitted_delivery_notice(
+        state,
+        require_closed_frozen_model_instance(
+            message.data,
+            model_type=DeliverySucceeded,
+            location="delivery.transform.admit.succeeded",
+        ),
     )
 
 
-def _activation_greeting(operation: OperationRecord) -> MessageId | None:
-    if operation.request.name != IMOperation.ACTIVATION.value:
-        return None
-    arguments = operation.request.arguments
-    identity = arguments.get("identity") if isinstance(arguments, dict) else None
-    if not isinstance(identity, dict):
-        return None
-    activation = IMActivationIdentity.model_validate(identity)
-    if activation.delivery is None:
-        return None
-    return activation.delivery.message_id
+def native_delivery_projection(
+    message: Message, state: ContextState
+) -> AgentVisibleMessageProjection:
+    """The same public outcome as the existing delivery presentation.
+
+    An abandoned activation greeting names the action its still pending
+    activation needs.
+    """
+    if isinstance(message.data, DeliverySucceeded):
+        return project_delivery_success(message, AgentViewContext())
+    abandoned = require_closed_frozen_model_instance(
+        message.data,
+        model_type=DeliveryAbandoned,
+        location="delivery.transform.native_delivery_projection",
+    )
+    action = pending_activation_user_action(state, abandoned)
+    return project_delivery_failure(
+        message,
+        AgentViewContext(
+            im_activation_user_actions=() if action is None else (action,)
+        ),
+    )
 
 
 def _delivery_is_abandoned(
     message: Message,
     context: MessageVisibilityContext,
 ) -> bool:
-    """Every abandoned delivery reaches the Task whose send it was.
+    """Every abandoned delivery of the Context's own reaches it.
 
     MBX-013:
-    `DeliveryOriginTaskAudience` already resolves the delivery's originating
-    Task on its own; the previous predicate additionally required the
-    delivery to be carrying this Task's own `InteractionRequestContent`, so
-    an ordinary abandoned send never reached its Task at all. This keeps
-    the one defensive check that predicate made -- the delivery has
-    actually reached its terminal ABANDONED phase -- and drops the content
-    restriction entirely.
+    An earlier predicate also required the delivery to carry an
+    `InteractionRequestContent`, so an ordinary abandoned send never reached
+    its sender. This keeps the one defensive check that predicate made --
+    the delivery has actually reached its terminal ABANDONED phase -- and
+    drops the content restriction entirely.
     """
 
     state = context_visibility_state(
         context, location="delivery.transform.admit.abandoned"
     )
-    delivery_id = require_closed_frozen_model_instance(
-        message.data,
-        model_type=DeliveryAbandoned,
-        location="delivery.transform.admit.abandoned",
-    ).delivery_id
-    delivery = state.delivery.require(delivery_id)
-    return delivery.phase is DeliveryPhase.ABANDONED
+    return admitted_delivery_notice(
+        state,
+        require_closed_frozen_model_instance(
+            message.data,
+            model_type=DeliveryAbandoned,
+            location="delivery.transform.admit.abandoned",
+        ),
+    )
 
 
 _DELIVERY_ABANDONED_ADMIT_RULE = (
-    "Admits the delivery's originating Task once the delivery has reached "
-    "ABANDONED. DeliveryOriginTaskAudience already resolves that Task; every "
-    "abandoned delivery of its own now reaches it, not only one carrying an "
-    "interaction request."
+    "Admits the notice once the delivery has reached ABANDONED: every "
+    "abandoned delivery of the Context's own reaches it, not only one "
+    "carrying an interaction request."
 )
 
 _DELIVERY_FAILED_NO_TASK_REASON = (
@@ -300,12 +301,12 @@ _DELIVERY_FAILED_NO_TASK_REASON = (
 )
 
 DELIVERY_FAILED_VISIBILITY = MessageVisibility(
-    audience=NoRunAudience(reason=_DELIVERY_FAILED_NO_TASK_REASON),
+    inbox=False,
     wake=WakeNever(),
 )
 
 DELIVERY_ABANDONED_VISIBILITY = MessageVisibility(
-    audience=DeliveryOriginRunAudience(delivery_field="delivery_id"),
+    inbox=True,
     wake=WakeAlways(),
     admit=MessageVisibilityCondition(
         predicate=_delivery_is_abandoned,
@@ -315,7 +316,7 @@ DELIVERY_ABANDONED_VISIBILITY = MessageVisibility(
 
 
 DELIVERY_SUCCEEDED_VISIBILITY = MessageVisibility(
-    audience=DeliveryOriginRunAudience(delivery_field="delivery_id"),
+    inbox=True,
     wake=WakeAlways(),
     admit=MessageVisibilityCondition(
         predicate=_send_delivery_succeeded,
@@ -337,6 +338,7 @@ __all__ = [
     "VisibleDeliveryAbandoned",
     "VisibleDeliverySucceeded",
     "VisibleRefusedRecipient",
+    "native_delivery_projection",
     "project_delivery_failure",
     "project_delivery_success",
 ]

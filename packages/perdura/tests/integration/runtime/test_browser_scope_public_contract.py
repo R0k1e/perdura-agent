@@ -60,7 +60,7 @@ from perdura.abi.plugin.ui import (
 from perdura.abi.tool.results import KernelError
 from perdura.infra.runtime.sandbox import network_egress as native_egress
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import (
     ContextId,
     MessageId,

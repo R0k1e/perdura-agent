@@ -6,6 +6,7 @@ import anyio
 import pytest
 from helpers.context_execution import responsible_descriptor
 from helpers.http_sdk_lane_app import open_lane_host
+from helpers.instance_rows import views
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
 from helpers.queued_inference import scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -32,12 +33,10 @@ from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_lifecycle_use_cases import ContextLifecycleUseCases
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.infra.plugin.message_definition_package import (
-    PinnedPluginMessageDefinitionPublicationLoader,
-)
+from perdura.infra.runtime import context_artifacts
 from perdura.infra.telemetry.runtime_diagnostics import (
     BindableRuntimeDiagnosticSink,
-    SQLiteRuntimeDiagnosticStore,
+    RuntimeDiagnosticFileStore,
 )
 from perdura.kernel.actor.ref import ActorFaultedError
 from perdura.kernel.context.models import ContextDeclarations
@@ -45,7 +44,6 @@ from perdura.kernel.context.settings_commands import (
     CHANGE_CONTEXT_SETTINGS,
     ChangeContextSettings,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
 from perdura.kernel.instance.settings_models import (
     CHANGE_INSTANCE_SETTINGS_NAME,
@@ -85,7 +83,7 @@ async def provision(opened: NativeExternalRuns, owner: ContextId) -> None:
             layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
             operation_id=OperationId(f"provision:{owner}"),
             title=str(owner),
-            goal="Owner isolation",
+            instructions="Owner isolation",
             initial_declarations=ContextDeclarations(),
             initial_responsible=responsible_descriptor(owner),
             parent_endpoint=responsible_descriptor(parent),
@@ -310,7 +308,7 @@ async def test_instance_fault_is_stable_while_contexts_keep_serving(
         ).record.declarations.settings.default_model_id == "context-model"
     async with native_external_runs(tmp_path, recover=True) as reopened:
         assert reopened.instance.control_plane_fault is None
-        assert reopened.instance.state == before
+        assert views(reopened.instance.state) == views(before)
         await reopened.instance.submit_instance(
             instance_settings_command(
                 reopened, "instance-after-restart", "recovered-instance-model"
@@ -361,24 +359,22 @@ async def test_owner_local_startup_cancellation_does_not_cancel_siblings(
 ) -> None:
     owner, sibling = ContextId("cancelled-opening"), ContextId("startup-sibling")
     diagnostics: list[RuntimeDiagnosticDraft] = []
-    original_publish = SQLiteRuntimeDiagnosticStore.publish
+    original_publish = RuntimeDiagnosticFileStore.publish
 
     def capture(sink, diagnostic):
         diagnostics.append(diagnostic)
         original_publish(sink, diagnostic)
 
-    monkeypatch.setattr(SQLiteRuntimeDiagnosticStore, "publish", capture)
-    original_load = PinnedPluginMessageDefinitionPublicationLoader.load_current
+    monkeypatch.setattr(RuntimeDiagnosticFileStore, "publish", capture)
+    original = context_artifacts.require_context_packages
 
-    async def cancel_owner_opening(loader, state):
-        if isinstance(state, ContextState) and state.record.context_id == owner:
+    def cancel_owner_opening(state, catalog, *, builtin_names):
+        if state.record.context_id == owner:
             raise anyio.get_cancelled_exc_class()()
-        return await original_load(loader, state)
+        original(state, catalog, builtin_names=builtin_names)
 
     monkeypatch.setattr(
-        PinnedPluginMessageDefinitionPublicationLoader,
-        "load_current",
-        cancel_owner_opening,
+        context_artifacts, "require_context_packages", cancel_owner_opening
     )
     sibling_committed = False
     async with native_external_runs(tmp_path) as opened:
@@ -406,9 +402,7 @@ async def test_owner_local_startup_cancellation_does_not_cancel_siblings(
             if entry.intent.context_id == owner
         )
     assert sibling_committed
-    monkeypatch.setattr(
-        PinnedPluginMessageDefinitionPublicationLoader, "load_current", original_load
-    )
+    monkeypatch.setattr(context_artifacts, "require_context_packages", original)
     async with native_external_runs(tmp_path, recover=True) as reopened:
         ready = await reopened.provisioning.create(retained)
         assert ready.intent == retained
@@ -478,7 +472,7 @@ async def test_http_owner_fault_retains_diagnostic_and_requires_new_lifetime(
                 ]
                 assert len(groups) == 1
                 assert groups[0]["context_id"] == owner
-                assert groups[0]["run_id"] is None
+                assert groups[0]["inference_id"] is None
             sibling = await host.http.get("/ui-api/v1/personal-context")
             assert sibling.status_code == 200, sibling.text
             with sqlite_transaction(context_store_path(tmp_path, owner)) as connection:
@@ -486,9 +480,9 @@ async def test_http_owner_fault_retains_diagnostic_and_requires_new_lifetime(
             still_unavailable = await host.http.get(path)
             assert still_unavailable.status_code == 503, still_unavailable.text
             personal = sibling.json()["context_id"]
-            completion = await host.http.get(f"/api/v1/contexts/{personal}/completion")
-            assert completion.status_code == 200, completion.text
-            assert completion.json()["context_id"] == personal
+            scheduling = await host.http.get(f"/api/v1/contexts/{personal}/state")
+            assert scheduling.status_code == 200, scheduling.text
+            assert scheduling.json()["context_id"] == personal
             assert (
                 len(
                     [

@@ -6,6 +6,7 @@ import { dashboardContextMetadataPatch } from "@/generated/ui/client";
 import type { DashboardContextMetadataPatchRequest, DashboardContextDetailViewOutput } from "@/generated/ui/schemas";
 import type { ApiClient } from "@/infra/platform/apiClient";
 import { ApiError } from "@/infra/platform/apiError";
+import { takesMessages } from "@/infra/platform/agentOpenness";
 import { createMutationIntent, mutationRequestOptions, type MutationIntent } from "@/infra/platform/mutationIntent";
 import { FailureNote } from "@/infra/platform/failurePresentation";
 import { queryKeys } from "@/infra/query/keys";
@@ -14,8 +15,15 @@ import { TextField } from "@/primitives/TextField";
 import { Button } from "@/primitives/Button";
 import { AppDialog } from "@/primitives/dialog/AppDialog";
 
-/** A title or goal where it is read, clamped with a way to read all of it. */
-export function WorkMetadataText({ text, field, heading = false }: { text: string; field: "title" | "goal"; heading?: boolean }) {
+const FIELD_LABEL = { title: "personal.workTitle", workItem: "personal.receipt.workItem", instructions: "personal.workInstructions" } as const;
+const EXPAND_LABEL = {
+  title: { open: "primitives.clampedBlock.showAll", close: "primitives.clampedBlock.showLess" },
+  workItem: { open: "personal.showFullWorkItem", close: "personal.showLessWorkItem" },
+  instructions: { open: "personal.showFullInstructions", close: "personal.showLessInstructions" },
+} as const;
+
+/** A title, a WorkItem or a Context's instructions where it is read, clamped with a way to read all of it. */
+export function WorkMetadataText({ text, field, heading = false }: { text: string; field: "title" | "workItem" | "instructions"; heading?: boolean }) {
   const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
   const copy = useRef<HTMLHeadingElement | HTMLParagraphElement>(null);
@@ -30,20 +38,20 @@ export function WorkMetadataText({ text, field, heading = false }: { text: strin
     observer.observe(element);
     return () => observer.disconnect();
   }, [text, heading, expanded]);
-  const label = t(field === "title" ? "personal.workTitle" : "personal.workGoal");
-  const expandLabel = field === "goal" ? t(expanded ? "personal.showLessGoal" : "personal.showFullGoal") : t(expanded ? "primitives.clampedBlock.showLess" : "primitives.clampedBlock.showAll");
+  const label = t(FIELD_LABEL[field]);
+  const expandLabel = t(expanded ? EXPAND_LABEL[field].close : EXPAND_LABEL[field].open);
   const disclosure = overflows ? <Button variant="link" size="sm" aria-controls={copyId} aria-expanded={expanded} aria-label={`${expandLabel} · ${label}`} onClick={() => setExpanded(value => !value)}>{expandLabel}</Button> : null;
   return <Row align="center" gap="normal" className="personal-inline-metadata">
-    {heading ? <div className="personal-work-title-copy"><h1 ref={copy} id={copyId} className="personal-work-title-text" data-expanded={expanded || undefined}>{text}</h1>{disclosure}</div> : field === "goal" ? <div className="personal-work-goal-copy"><p ref={copy} id={copyId} className="personal-work-goal-text" data-expanded={expanded || undefined}>{text}</p>{disclosure}</div> : <p>{text}</p>}
+    {heading ? <div className="personal-work-title-copy"><h1 ref={copy} id={copyId} className="personal-work-title-text" data-expanded={expanded || undefined}>{text}</h1>{disclosure}</div> : field !== "title" ? <div className="personal-work-goal-copy"><p ref={copy} id={copyId} className="personal-work-goal-text" data-expanded={expanded || undefined}>{text}</p>{disclosure}</div> : <p>{text}</p>}
   </Row>;
 }
 
-/** Rename or edit the goal. Mounted while open, so each opening starts from the value now in force. */
+/** Rename or edit the instructions. Mounted while open, so each opening starts from the value now in force. */
 export function WorkMetadataDialog({ api, target, document, field, onClose, returnFocusRef }: {
   api: ApiClient;
   target: ContextTarget;
   document: DashboardContextDetailViewOutput;
-  field: "title" | "goal";
+  field: "title" | "instructions";
   onClose: () => void;
   returnFocusRef?: RefObject<HTMLElement | null>;
 }) {
@@ -53,9 +61,9 @@ export function WorkMetadataDialog({ api, target, document, field, onClose, retu
   const pending = useRef<{ fingerprint: string; intent: MutationIntent<DashboardContextMetadataPatchRequest> } | null>(null);
   const client = useQueryClient();
   const stale = document.revision !== baseline.revision;
-  const label = t(field === "title" ? "personal.workTitle" : "personal.workGoal");
+  const label = t(FIELD_LABEL[field]);
   const mutation = useMutation({ mutationFn: async (request: DashboardContextMetadataPatchRequest) => {
-    if (target.runId !== null || document.context_id !== target.contextId || document.lifecycle !== "open") throw new Error("Metadata edits require their open live Context");
+    if (target.inferenceId !== null || document.context_id !== target.contextId || !takesMessages(document)) throw new Error("Metadata edits require a live Context that takes them");
     const fingerprint = JSON.stringify([target.connectionId, target.contextId, request]);
     const intent = pending.current?.fingerprint === fingerprint ? pending.current.intent : createMutationIntent(request);
     pending.current = { fingerprint, intent };
@@ -84,7 +92,7 @@ export function WorkMetadataDialog({ api, target, document, field, onClose, retu
   const close = () => { if (!mutation.isPending) onClose(); };
   return <AppDialog
     open
-    title={t(field === "title" ? "personal.renameWork" : "personal.editGoal")}
+    title={t(field === "title" ? "personal.renameWork" : "personal.editInstructions")}
     heightTier="form"
     returnFocusRef={returnFocusRef}
     showHeaderClose={false}
@@ -99,7 +107,7 @@ export function WorkMetadataDialog({ api, target, document, field, onClose, retu
       event.preventDefault();
       if (!blocked) mutation.mutate({ expected_revision: baseline.revision, [field]: value });
     }}>
-      <TextField multiline={field === "goal"} rows={field === "goal" ? 5 : undefined} label={label} value={value} onChange={setValue} disabled={mutation.isPending} />
+      <TextField multiline={field === "instructions"} rows={field === "instructions" ? 5 : undefined} label={label} value={value} onChange={setValue} disabled={mutation.isPending} />
       {stale ? <p role="status">{t("personal.metadataChanged")}</p> : null}
       <FailureNote failure={mutation.error} />
     </Grid>

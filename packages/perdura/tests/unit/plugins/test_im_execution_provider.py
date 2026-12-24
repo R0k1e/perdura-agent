@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from helpers.builtin_plugins import builtin_plugin_package_snapshot, builtin_registry
 from helpers.direct_tool_invoker import direct_tool_invoker
+from helpers.instance_rows import instance_rows
 from helpers.instance_state import build_empty_instance_state
 from helpers.plugin_acquisition_context import (
     CurrentLineage,
@@ -73,7 +74,6 @@ from perdura.app.gateway_session_use_cases import GatewaySessionUseCases
 from perdura.app.plugin_host.runtime_config_binding import (
     effective_context_plugin_configuration,
 )
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.models import (
     ContextDeclarations,
     ContextPluginConfiguration,
@@ -86,6 +86,7 @@ from perdura.kernel.instance.gateways import (
     GatewaySessionId,
     InstanceGatewayState,
 )
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.plugin_configuration import (
@@ -135,7 +136,7 @@ class _Ctx:
                 context_id=self.context_id,
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
-                goal="IM provider boundary",
+                instructions="IM provider boundary",
             )
         )
         self.permission_operations = CurrentPermissionOperations(
@@ -249,7 +250,7 @@ def _provider(*platforms: str) -> IMExecutionProvider:
 
 @dataclass
 class _Runtime:
-    state: InstanceState
+    state: InstanceRows
     submitted: list[Command] = field(default_factory=list)
     timeline: list[str] = field(default_factory=list)
 
@@ -476,7 +477,7 @@ def _runtime_with_session() -> _Runtime:
         connection_name="main",
     )
     return _Runtime(
-        InstanceState(
+        instance_rows(
             settings=build_empty_instance_state().settings,
             gateways=InstanceGatewayState(profiles=(profile,), sessions=(session,)),
         )
@@ -541,7 +542,7 @@ async def test_builtin_configured_profiles_use_only_adapter_configuration(
                     parent_context_id=None,
                     layer=AgentRole.PERSONAL,
                     title="Personal",
-                    goal="",
+                    instructions="",
                     opened_message_id=MessageId("opened"),
                     declarations=ContextDeclarations(
                         plugin_bindings=tuple(
@@ -643,7 +644,7 @@ async def test_im_list_configured_projects_canonical_runtime_failure() -> None:
         error_message="lark_oapi.ws.client code is unavailable",
     )
     runtime = _Runtime(
-        InstanceState(
+        instance_rows(
             settings=build_empty_instance_state().settings,
             gateways=InstanceGatewayState(
                 profiles=(profile,),

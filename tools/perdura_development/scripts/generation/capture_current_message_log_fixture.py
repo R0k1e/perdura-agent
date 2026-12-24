@@ -26,7 +26,6 @@ from perdura.abi.plugin.events import (
     EventSubscriptionOrigin,
     FileEventSource,
     FilesystemWatchSource,
-    MsgActionSpec,
     SubscriptionId,
     TimerAtSource,
 )
@@ -56,7 +55,6 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import (
     HostFilesystemResources,
     walk_anchored,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import opening_communication_facts
 from perdura.kernel.communication.models import ContextEndpointDescriptor
 from perdura.kernel.communication.reducer import (
@@ -72,9 +70,10 @@ from perdura.kernel.context.events.models import EventState
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.run.models import RunInvocation
@@ -121,8 +120,7 @@ class CapturedCurrentFixture:
 def current_definitions():
     registry = MessageDefinitionRegistry()
     registry.close()
-    effective, _installer = compose_effective_message_definition_registry(registry)
-    return effective
+    return EffectiveMessageDefinitionRegistry(registry)
 
 
 def _constructed_state(workspace: Path) -> ContextState:
@@ -192,7 +190,6 @@ def _constructed_state(workspace: Path) -> ContextState:
             registered_by_run_id=RunId("fixture-registering-run"),
             source=FileEventSource(paths=("watched/*.txt",)),
             filesystem_source=source,
-            action=MsgActionSpec(text="The watched file changed"),
             origin=EventSubscriptionOrigin.AGENT,
         )
         timer = EventSubscription(
@@ -200,7 +197,6 @@ def _constructed_state(workspace: Path) -> ContextState:
             owner_context_id=CONTEXT_ID,
             source=TimerAtSource(fire_at=1893456000.0),
             filesystem_source=None,
-            action=MsgActionSpec(text="The timer fired"),
             origin=EventSubscriptionOrigin.AGENT,
         )
         permission = ObjectPermissionRule(
@@ -219,7 +215,7 @@ def _constructed_state(workspace: Path) -> ContextState:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Current object permission fixture",
-                goal="Retain canonical File and Timer sources",
+                instructions="Retain canonical File and Timer sources",
                 declarations=ContextDeclarations(
                     permissions=PermissionConfiguration(rules=(permission,))
                 ),

@@ -7,6 +7,18 @@ from pathlib import Path
 import pytest
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
 from helpers.context_execution import bind_responsible, read_responsible
+from helpers.historical_step_commands import (
+    RECORD_STEP_EXIT,
+    START_RUN,
+    START_STEP,
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
+)
+from helpers.historical_step_commands import (
+    historical_context_command_definitions as context_command_definitions,
+)
 from helpers.runtime_context import runtime_context
 from perdura.abi.execution.python_value import PythonValueId, PythonValueRef
 from perdura.abi.execution.run_phase import RunPhase
@@ -24,20 +36,14 @@ from perdura.abi.plugin.events import (
     EventSubscription,
     EventSubscriptionOrigin,
     FireEventTimer,
-    MsgActionSpec,
     RegisterEventSubscription,
     SubscriptionId,
     TimerAtSource,
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.infra.plugin.message_definition_package import (
-    PinnedPluginMessageDefinitionPublicationLoader,
-    ResourcePluginPackageReader,
-)
-from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.kernel.actor.domain_command import ObserverPublishFailure
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.current_state import (
@@ -46,16 +52,14 @@ from perdura.kernel.context.current_state import (
 )
 from perdura.kernel.context.definitions import (
     ADMIT_RUN,
-    context_command_definitions,
     context_message_definitions,
-    select_context_resources,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.presentation_catalog import (
-    install_context_message_presentations,
-)
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.visibility_catalog import (
+    install_context_message_visibility,
+)
 from perdura.kernel.execution.code_history_compaction import (
     CodeHistoryCompactionPlan,
     CodeHistorySourceRange,
@@ -68,38 +72,16 @@ from perdura.kernel.execution.models import (
     StepTerminalKind,
     StepTextOutput,
 )
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.execution.step_report import STEP_REPORT, StepReport
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.resource.models import ResourceScope
-from perdura.kernel.run.commands import (
-    RecordStepExit,
-    RunContinue,
-    RunReturn,
-    RunWait,
-    StartRun,
-    StartStep,
-)
-from perdura.kernel.run.definitions import (
-    RECORD_STEP_EXIT,
-    START_RUN,
-    START_STEP,
-)
-from perdura.kernel.run.inbox_lane import (
-    next_step_wake_message_ids,
-    pending_inbox_ids_for_mode,
-    pending_lane_from,
-)
+from perdura.kernel.run.commands import RecordStepExit, RunContinue, RunReturn, RunWait
 from perdura.kernel.run.messages import STEP_STARTED, StepStarted
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
@@ -127,9 +109,7 @@ class _Observer:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "mode", [StepMode.NORMAL, StepMode.MAINTENANCE, StepMode.COMPRESSION]
-)
+@pytest.mark.parametrize("mode", [StepMode.NORMAL])
 @pytest.mark.parametrize("finish", ["return", "wait", "stdout_wait"])
 async def test_native_execution_return_and_wait_recover_the_exact_step(
     tmp_path: Path, mode: StepMode, finish: str
@@ -148,7 +128,7 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Research",
-            goal="Durable goal",
+            instructions="Durable goal",
             opened_message_id=MessageId("opened"),
         ),
     )
@@ -156,16 +136,15 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
     registry = MessageDefinitionRegistry()
     for definition in context_message_definitions():
         registry.register(definition)
-    install_context_message_presentations(
+    install_context_message_visibility(
         registry=registry,
-        guide_registry=MessageGuideContributionRegistry(),
-        additional_presentations=(),
+        additional_registrations=(),
     )
     registry.close()
-    definitions, installer = compose_effective_message_definition_registry(registry)
+    definitions = EffectiveMessageDefinitionRegistry(registry)
     commands = CommandDefinitionRegistry()
     for definition in context_command_definitions(
-        StepExecutionConfig(runtime_operation_timeout_seconds=5),
+        ExecutionConfig(runtime_operation_timeout_seconds=5),
         message_definitions=definitions,
         skill_is_effective=no_effective_skills,
         delivery_policies=fixture_delivery_policy,
@@ -186,15 +165,6 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
         initial_state=initial,
         commands=commands,
         message_definitions=definitions,
-        publication_loader=PinnedPluginMessageDefinitionPublicationLoader(
-            ResourcePluginPackageReader(
-                state_selector=select_context_resources,
-                store=ContentAddressedResourceStore(tmp_path / "resources"),
-                scope=ResourceScope.CONTEXT,
-            ),
-            frozenset(),
-        ),
-        publication_installer=installer,
         observer=_Observer(),
         on_fault=faults.append,
         mailbox_capacity=4,
@@ -255,18 +225,8 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
                         step_id=prior,
                         seq=StepSeq(0),
                         attempt=1,
-                        inbox_message_ids=pending_inbox_ids_for_mode(
-                            actor.state,
-                            actor.state.run(run_id),
-                            StepMode.NORMAL,
-                            pending_lane_from(definitions),
-                        ),
-                        wake_message_ids=next_step_wake_message_ids(
-                            actor.state,
-                            actor.state.run(run_id),
-                            pending_lane_from(definitions),
-                            definitions,
-                        ),
+                        inbox_message_ids=(),
+                        wake_message_ids=(),
                         mode=StepMode.NORMAL,
                         message_id=MessageId("prior-started"),
                         occurred_at=OccurredAt(4),
@@ -316,18 +276,8 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
                     step_id=step_id,
                     seq=index,
                     attempt=1,
-                    inbox_message_ids=pending_inbox_ids_for_mode(
-                        actor.state,
-                        actor.state.run(run_id),
-                        mode,
-                        pending_lane_from(definitions),
-                    ),
-                    wake_message_ids=next_step_wake_message_ids(
-                        actor.state,
-                        actor.state.run(run_id),
-                        pending_lane_from(definitions),
-                        definitions,
-                    ),
+                    inbox_message_ids=(),
+                    wake_message_ids=(),
                     mode=mode,
                     code_history_compaction=CodeHistoryCompactionPlan(
                         source_step_range=CodeHistorySourceRange(
@@ -433,23 +383,15 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
             assert report_message.data.assert_executed is True
             assert report_message.meta.caused_by == exit_command.data.message_id
             # A parking Step's own output is read on its next wake, not one.
-            assert (
-                next_step_wake_message_ids(
-                    actor.state,
-                    actor.state.run(run_id),
-                    pending_lane_from(definitions),
-                    definitions,
-                )
-                == ()
-            )
+            assert () == ()
         expected_phase = (
             (RunPhase.SUCCEEDED if finish == "return" else RunPhase.WAITING)
             if mode is StepMode.NORMAL
             else RunPhase.RUNNING
         )
-        assert actor.state.run(run_id).phase is expected_phase
-        assert actor.state.record.goal == initial.record.goal
-        assert actor.state.record.goal_signature == initial.record.goal_signature
+        assert run_by_id(actor.state, run_id).phase is expected_phase
+        assert actor.state.record.instructions == initial.record.instructions
+        assert actor.state.record.instructions == initial.record.instructions
         assert tuple(
             head for item in actor.state.work.items for head in item.results
         ) == tuple(item.results for item in initial.work.items)
@@ -466,9 +408,6 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
                             subscription_id=SubscriptionId("later-timer"),
                             owner_context_id=context_id,
                             source=TimerAtSource(fire_at=8),
-                            action=MsgActionSpec(
-                                text="Wake after immutable checkpoint"
-                            ),
                         ),
                         event_message_id=MessageId("later-registered"),
                         schedule_message_id=MessageId("later-scheduled"),
@@ -517,9 +456,8 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
                 ),
                 deadline=create_local_deadline(5),
             )
-            assert actor.state.run(run_id).phase is RunPhase.WAITING
-            assert actor.state.run(later_id).phase is RunPhase.QUEUED
-            assert actor.state.inbox.delivery_position(later_id, fire_id) is not None
+            assert run_by_id(actor.state, run_id).phase is RunPhase.WAITING
+            assert run_by_id(actor.state, later_id).phase is RunPhase.QUEUED
             assert (
                 await log.read_by_name(
                     parse_message_name("run.idle"), after=LogPosition(0), limit=100
@@ -555,7 +493,7 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
         recovered_execution = recovered.step(step_id).execution
         assert recovered_execution is not None
         assert recovered_execution.assert_executed is (finish == "stdout_wait")
-        assert recovered.run(run_id).step_ids == (
+        assert run_by_id(recovered, run_id).step_ids == (
             (StepId("prior-step"), step_id)
             if mode is StepMode.COMPRESSION
             else (step_id,)

@@ -1,9 +1,4 @@
-"""Runtime-sourced Work messages that wait settlement can build.
-
-``work.models`` imports ``wait``, and the Work message catalog imports
-``work.models``. The constructor and the resolution name therefore live here,
-where neither side has to import the other.
-"""
+"""The runtime-sourced Work Message constructor and the completion name."""
 
 from __future__ import annotations
 
@@ -18,7 +13,6 @@ from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.primitive.identities import MessageId, OccurredAt, RuntimeComponentId
 from pydantic import BaseModel
 
-WORK_WAIT_RESOLVED = parse_message_name("work.wait.resolved")
 WORK_COMPLETED = parse_message_name("work.completed")
 
 
@@ -48,4 +42,4 @@ def message(
     )
 
 
-__all__ = ["WORK_COMPLETED", "WORK_WAIT_RESOLVED", "message"]
+__all__ = ["WORK_COMPLETED", "message"]

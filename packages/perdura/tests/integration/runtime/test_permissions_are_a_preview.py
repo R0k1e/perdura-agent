@@ -19,7 +19,7 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcome, wait_for_context_completion
 from helpers.permissions_preview import run_permissions_preview
 from helpers.queued_inference import execute_python_turn, written_report_return
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -30,6 +30,8 @@ from helpers.tool_sandbox_lane_support import (
     scripted_agent_host,
 )
 from helpers.wire_recording_origin import WireRecordingOrigin
+from perdura.kernel.communication.attention_queries import pending_owned_interaction
+from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     AddressableChannelInteractionRequestData,
@@ -59,6 +61,17 @@ pytestmark = pytest.mark.contract_family("runtime.execution")
 _SEATBELT = platform.system() == "Darwin" and shutil.which("sandbox-exec") is not None
 
 
+def _no_pending_request(report: RunOutcome) -> bool:
+    """The Context left no interaction request waiting on the person."""
+
+    return (
+        pending_owned_interaction(
+            report.state.communication, report.context_id, run_id=None
+        )
+        is None
+    )
+
+
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
     reason="Emit one loopback GET and one read of a scenario file, both repr-quoted; no process or package operation is generated.",
@@ -70,7 +83,7 @@ def _reach_and_read(url: str, outside: Path | None = None) -> str:
     return (
         f"""report = {{"read": None, "status": None, "refused": None, "category": None, "asked": False}}
 try:
-    page = await (await web.request("GET", {url!r})).get()
+    page = await (web.request("GET", {url!r}))
     report["status"] = page["status_code"]
 except OperationFailure as failure:
     report["refused"] = failure.error.code
@@ -87,7 +100,7 @@ except OperationFailure as failure:
     reason="Emit one repr-quoted loopback GET whose refusal is left uncaught; no process or package operation is generated.",
 )
 def _reach_uncaught(url: str) -> str:
-    return f'page = await (await web.request("GET", {url!r})).get()\n'
+    return f'page = await (web.request("GET", {url!r}))\n'
 
 
 @local_launch_effect(
@@ -134,7 +147,7 @@ async def test_a_default_host_reaches_an_ungranted_endpoint_and_reads_anywhere(
                 store_root, ContextId(report.context_id), context="reach and read"
             )
 
-    assert report.interaction is None
+    assert _no_pending_request(report)
     assert observed["refused"] is None
     assert observed["status"] == 200
     assert observed["read"] == "outside the workspace"
@@ -215,13 +228,13 @@ async def test_a_default_sandboxed_host_writes_only_its_roots(
             assert isinstance(completed, Success), completed
             report = completed.unwrap()
             if (
-                report.execution_status.value not in {"idle", "waiting"}
-                or report.execution_error is not None
+                context_execution_status(report.state).value not in {"idle", "waiting"}
+                or report.error is not None
             ):
                 raise AssertionError(
                     "outside write did not finish after deny; "
-                    f"status={report.execution_status.value} "
-                    f"error={report.execution_error!r}"
+                    f"status={context_execution_status(report.state).value} "
+                    f"error={report.error!r}"
                 )
             observed = await read_written_json_object(
                 store_root, ContextId(report.context_id), context="write three"
@@ -262,7 +275,7 @@ async def test_a_preview_host_asks_for_an_ungranted_endpoint(
             )
 
     # A stored preview no longer asks. The endpoint is allowed.
-    assert report.interaction is None
+    assert _no_pending_request(report)
     assert observed["refused"] is None
     assert observed["status"] == 200
 
@@ -344,7 +357,7 @@ async def test_network_off_never_refuses_the_request_without_asking(
                 store_root, ContextId(report.context_id), context="network off never"
             )
 
-    assert report.interaction is None
+    assert _no_pending_request(report)
     assert observed["refused"] == "object_permission_denied"
     assert observed["category"] == "policy"
     assert observed["asked"] is False
@@ -461,13 +474,13 @@ async def test_network_off_on_request_asks_and_does_not_connect(
             assert isinstance(completed, Success), completed
             report = completed.unwrap()
             if (
-                report.execution_status.value not in {"idle", "waiting"}
-                or report.execution_error is not None
+                context_execution_status(report.state).value not in {"idle", "waiting"}
+                or report.error is not None
             ):
                 raise AssertionError(
                     "network off on-request did not finish after deny; "
-                    f"status={report.execution_status.value} "
-                    f"error={report.execution_error!r}"
+                    f"status={context_execution_status(report.state).value} "
+                    f"error={report.error!r}"
                 )
             observed = await read_written_json_object(
                 store_root,
@@ -475,7 +488,7 @@ async def test_network_off_on_request_asks_and_does_not_connect(
                 context="network off on-request",
             )
 
-    assert report.interaction is None
+    assert _no_pending_request(report)
     assert observed["refused"] == "object_permission_denied"
     assert observed["category"] == "policy"
     assert observed["asked"] is False
@@ -520,7 +533,7 @@ async def test_network_off_always_allow_of_the_endpoint_reaches_it(
                 context="network off always allow",
             )
 
-    assert report.interaction is None
+    assert _no_pending_request(report)
     assert observed["refused"] is None
     assert observed["status"] == 200
     assert len(origin.requests_for("/get")) == 1

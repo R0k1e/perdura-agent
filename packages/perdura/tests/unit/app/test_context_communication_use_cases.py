@@ -9,6 +9,7 @@ from helpers.context_stream_reads import ContextStreamReads
 from helpers.long_context_history import LONG_CONTEXT_ID, LongContext, long_context
 from helpers.long_context_reads import call_context
 from helpers.native_external_runs import native_external_runs
+from helpers.upgraded_history import upgraded_state
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
@@ -22,7 +23,11 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
-from perdura.abi.plugin.channel import ChannelMessageView, ChannelRunInboxDeliveryView
+from perdura.abi.plugin.channel import (
+    ChannelInferenceInboxDeliveryPhase,
+    ChannelInferenceInboxDeliveryView,
+    ChannelMessageView,
+)
 from perdura.abi.plugin.endpoint import EndpointKind, im_session_endpoint_id
 from perdura.abi.plugin.resource import MediaType, ResourceDigest
 from perdura.abi.resource_attachment import ResourceAttachment
@@ -69,6 +74,8 @@ from perdura.kernel.execution.step_interruption import (
     StepFailureOrigin,
     StepInterruptionEvidence,
 )
+from perdura.kernel.inbox.frame import RunInboxFrame
+from perdura.kernel.inbox.models import InboxEntry, InboxState, RunDelivery
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -83,11 +90,6 @@ from perdura.kernel.resource.models import (
     canonical_resource_locator,
 )
 from perdura.kernel.run.commands import RunContinue
-from perdura.kernel.run.inbox_models import (
-    RunInboxDelivery,
-    RunInboxFrame,
-    RunInboxState,
-)
 from perdura.kernel.run.messages import (
     STEP_EXIT_RECORDED,
     STEP_STARTED,
@@ -98,6 +100,7 @@ from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    InferenceAddress,
     LogPosition,
     MessageId,
     OccurredAt,
@@ -208,15 +211,16 @@ async def test_channel_stream_cancellation_propagates_and_closes_subscription():
         await runtime.close()
 
 
+_RUN_IDS = (RunId("run-0"), RunId("run-1"))
+
+
 def _replace_state(runtime, state):
     runtime.fixture = LongContext(state=state, log=runtime.fixture.log)
 
 
-def _receiving_step(
-    state, message_id, *, identity="receiver", requeued=False, retained=False
-):
+def _receiving_step(state, message_id, *, identity="receiver", requeued=False):
     terminal = None
-    if requeued or retained:
+    if requeued:
         terminal = StepTerminal(
             kind=StepTerminalKind.FAILED,
             output=None,
@@ -230,18 +234,14 @@ def _receiving_step(
             interruption=StepInterruptionEvidence(
                 recovered_by=RuntimeComponentId("test.recovery"),
                 execution=StepExecutionEvidence(
-                    code_began=retained, outcome_unknown_operation_ids=()
+                    code_began=False, outcome_unknown_operation_ids=()
                 ),
-                inbox_disposition=(
-                    InterruptedInboxDisposition.RETAINED_IN_PRIOR_TURN
-                    if retained
-                    else InterruptedInboxDisposition.REQUEUED
-                ),
+                inbox_disposition=InterruptedInboxDisposition.REQUEUED,
             ),
         )
     return StepProjection(
         context_id=state.record.context_id,
-        run_id=state.runs[0].invocation.run_id,
+        run_id=_RUN_IDS[0],
         step_id=StepId(identity),
         seq=StepSeq(0),
         attempt=AttemptOrdinal(1),
@@ -254,24 +254,28 @@ def _receiving_step(
     )
 
 
-def _inbox(state, message, phase, *, step_id=None, run_id=None):
+def _inbox(state, message, *phases):
+    """The message as an input given to the first Runs, one phase per Run."""
+
     source = _message_fact(message)
-    return RunInboxState(
-        frames=(
-            RunInboxFrame(
-                message_id=message.message_id,
-                schema_version=SchemaVersion(1),
-                meta=source.meta,
-                payload=source.data.model_dump(mode="json"),
-            ),
-        ),
-        deliveries=(
-            RunInboxDelivery(
-                run_id=run_id or state.runs[0].invocation.run_id,
+    return InboxState(
+        entries=(
+            InboxEntry(
                 message_id=message.message_id,
                 position=LogPosition(1),
-                phase=phase,
-                reserved_by_step_id=step_id,
+                source_context_id=state.record.context_id,
+                source_message_id=message.message_id,
+                channel_id=message.channel_id,
+                frame=RunInboxFrame(
+                    message_id=message.message_id,
+                    schema_version=SchemaVersion(1),
+                    meta=source.meta,
+                    payload=source.data.model_dump(mode="json"),
+                ),
+                run_deliveries=tuple(
+                    RunDelivery(run_id=run_id, phase=phase)
+                    for run_id, phase in zip(_RUN_IDS, phases, strict=False)
+                ),
             ),
         ),
     )
@@ -336,97 +340,50 @@ def test_sender_operator_role_comes_from_the_typed_transport_not_the_name(
     assert identity.display_name == "Operator"
 
 
-def test_channel_run_inbox_delivery_view_enforces_phase_step_and_unique_owner_contract():
-    pending = ChannelRunInboxDeliveryView(
+def test_a_message_names_each_inference_it_was_delivered_to_once():
+    pending = ChannelInferenceInboxDeliveryView(
         context_id=LONG_CONTEXT_ID,
-        run_id=RunId("run-0"),
-        phase=RunInboxDeliveryPhase.PENDING,
-        step_id=None,
-        run_failed=False,
+        inference_id=InferenceAddress("run-0"),
+        phase=ChannelInferenceInboxDeliveryPhase.PENDING,
+        inference_failed=False,
     )
-    reserved = pending.model_copy(
-        update={"phase": RunInboxDeliveryPhase.RESERVED, "step_id": StepId("receiver")}
-    )
-    assert pending.model_dump(mode="json") == {
-        "context_id": "long-context",
-        "run_id": "run-0",
-        "phase": "pending",
-        "step_id": None,
-        "run_failed": False,
-    }
-    assert reserved.step_id == StepId("receiver")
-    with pytest.raises(ValidationError):
-        ChannelRunInboxDeliveryView(
-            **{**pending.model_dump(), "step_id": StepId("receiver")}
-        )
-    with pytest.raises(ValidationError):
-        ChannelRunInboxDeliveryView(
-            **{**pending.model_dump(), "phase": RunInboxDeliveryPhase.CONSUMED}
-        )
     state = long_context(
         runs=1,
         steps_per_run=1,
         messages_per_run=1,
     ).state
-    view = channel_message_view(state.communication.messages[0], state=state)
+    view = channel_message_view(state.communication.all_messages()[0], state=state)
     with pytest.raises(ValidationError):
         ChannelMessageView.model_validate(
-            {**view.model_dump(), "run_inbox_deliveries": [pending, pending]}
+            {**view.model_dump(), "inference_inbox_deliveries": [pending, pending]}
         )
     foreign = pending.model_copy(update={"context_id": ContextId("foreign")})
     assert (
         len(
             ChannelMessageView.model_validate(
-                {**view.model_dump(), "run_inbox_deliveries": [pending, foreign]}
-            ).run_inbox_deliveries
+                {**view.model_dump(), "inference_inbox_deliveries": [pending, foreign]}
+            ).inference_inbox_deliveries
         )
         == 2
     )
 
 
 @pytest.mark.parametrize(
-    "phase,step_kind,expected",
+    "phase",
     [
-        (RunInboxDeliveryPhase.PENDING, "none", None),
-        (RunInboxDeliveryPhase.RESERVED, "live", "receiver"),
-        (RunInboxDeliveryPhase.CONSUMED, "after-requeue", "receiver"),
-        (RunInboxDeliveryPhase.CONSUMED, "retained", "retained"),
+        RunInboxDeliveryPhase.PENDING,
+        RunInboxDeliveryPhase.RESERVED,
+        RunInboxDeliveryPhase.CONSUMED,
     ],
 )
 @pytest.mark.parametrize("closed", [False, True])
-async def test_channel_history_projects_exact_receiving_step(
-    phase, step_kind, expected, closed
-):
+async def test_channel_history_states_how_far_a_delivery_went(phase, closed):
     runtime = ContextStreamReads()
-    state = runtime.fixture.state
-    message = state.communication.messages[0]
-    steps = ()
-    if step_kind == "live":
-        steps = (_receiving_step(state, message.message_id),)
-    elif step_kind == "after-requeue":
-        steps = (
-            _receiving_step(
-                state, message.message_id, identity="requeued", requeued=True
-            ),
-            _receiving_step(state, message.message_id),
-        )
-    elif step_kind == "retained":
-        steps = (
-            _receiving_step(
-                state, message.message_id, identity="retained", retained=True
-            ),
-        )
+    state = upgraded_state(runtime.fixture.state)
+    message = state.communication.all_messages()[0]
     state = state.model_copy(
         update={
-            "steps": steps,
-            "inbox": _inbox(
-                state,
-                message,
-                phase,
-                step_id=StepId("receiver")
-                if phase is RunInboxDeliveryPhase.RESERVED
-                else None,
-            ),
+            "inbox": _inbox(state, message, phase),
             "record": state.record.model_copy(
                 update={
                     "lifecycle": ContextLifecycle.CLOSED
@@ -447,15 +404,21 @@ async def test_channel_history_projects_exact_receiving_step(
             item for item in page.messages if item.message_id == message.message_id
         )
         assert [
-            item.model_dump(mode="json") for item in projected.run_inbox_deliveries
+            item.model_dump(mode="json")
+            for item in projected.inference_inbox_deliveries
         ] == [
             {
                 "context_id": "long-context",
-                "run_id": "run-0",
+                "inference_id": "run-0",
                 "phase": phase.value,
-                "step_id": expected,
-                "run_failed": False,
+                # The upgrade ended the Run a stopped Host left running.
+                "inference_failed": True,
             }
+            | (
+                {"read_by_inference_id": "run-0"}
+                if phase is RunInboxDeliveryPhase.CONSUMED
+                else {}
+            )
         ]
         assert runtime.history_reads == []
     finally:
@@ -463,55 +426,68 @@ async def test_channel_history_projects_exact_receiving_step(
 
 
 def test_group_channel_projects_each_run_delivery_once_in_canonical_order():
-    state = long_context(
-        runs=2,
-        steps_per_run=1,
-        messages_per_run=1,
-    ).state
-    message = state.communication.messages[0]
-    inbox = _inbox(state, message, RunInboxDeliveryPhase.PENDING)
-    second = inbox.deliveries[0].model_copy(
-        update={
-            "run_id": RunId("run-1"),
-            "phase": RunInboxDeliveryPhase.RESERVED,
-            "reserved_by_step_id": StepId("second-step"),
-        }
+    state = upgraded_state(
+        long_context(runs=2, steps_per_run=1, messages_per_run=1).state
     )
+    message = state.communication.all_messages()[0]
     state = state.model_copy(
         update={
-            "steps": (),
-            "inbox": RunInboxState(
-                frames=inbox.frames, deliveries=(*inbox.deliveries, second)
+            "inbox": _inbox(
+                state,
+                message,
+                RunInboxDeliveryPhase.PENDING,
+                RunInboxDeliveryPhase.RESERVED,
             ),
         }
     )
-    deliveries = channel_message_view(message, state=state).run_inbox_deliveries
-    assert [(d.context_id, d.run_id, d.phase, d.step_id) for d in deliveries] == [
-        (LONG_CONTEXT_ID, RunId("run-0"), RunInboxDeliveryPhase.PENDING, None),
+    deliveries = channel_message_view(message, state=state).inference_inbox_deliveries
+    assert [(d.context_id, d.inference_id, d.phase) for d in deliveries] == [
         (
             LONG_CONTEXT_ID,
-            RunId("run-1"),
-            RunInboxDeliveryPhase.RESERVED,
-            StepId("second-step"),
+            InferenceAddress("run-0"),
+            ChannelInferenceInboxDeliveryPhase.PENDING,
+        ),
+        (
+            LONG_CONTEXT_ID,
+            InferenceAddress("run-1"),
+            ChannelInferenceInboxDeliveryPhase.RESERVED,
         ),
     ]
 
 
-def test_consumed_channel_delivery_refuses_missing_receiving_step():
-    state = long_context(
-        runs=1,
-        steps_per_run=1,
-        messages_per_run=1,
-    ).state
-    message = state.communication.messages[0]
-    state = state.model_copy(
-        update={
-            "steps": (),
-            "inbox": _inbox(state, message, RunInboxDeliveryPhase.CONSUMED),
-        }
-    )
-    with pytest.raises(ValidationError):
-        channel_message_view(message, state=state)
+@pytest.mark.parametrize(
+    ("phase", "receivers", "accepted"),
+    [
+        ("pending", (), True),
+        ("pending", ("claim",), False),
+        ("reserved", (), True),
+        ("reserved", ("inference",), False),
+        ("consumed", (), False),
+        ("consumed", ("inference",), True),
+        ("consumed", ("claim",), True),
+        ("consumed", ("inference", "claim"), False),
+    ],
+)
+def test_a_delivery_names_the_one_receiver_its_phase_requires(
+    phase: str, receivers: tuple[str, ...], accepted: bool
+):
+    fields = {
+        "inference": {"read_by_inference_id": "run-1"},
+        "claim": {"claimed_by": {"kind": "code", "consumer_id": "operation"}},
+    }
+    row: dict[str, object] = {
+        "context_id": LONG_CONTEXT_ID,
+        "inference_id": "run-0",
+        "phase": phase,
+        "inference_failed": False,
+    }
+    for receiver in receivers:
+        row |= fields[receiver]
+    if accepted:
+        ChannelInferenceInboxDeliveryView.model_validate(row)
+    else:
+        with pytest.raises(ValidationError):
+            ChannelInferenceInboxDeliveryView.model_validate(row)
 
 
 def test_channel_attachment_projects_resource_identity_without_a_filesystem_path():
@@ -520,7 +496,7 @@ def test_channel_attachment_projects_resource_identity_without_a_filesystem_path
         steps_per_run=1,
         messages_per_run=1,
     ).state
-    message = state.communication.messages[0].model_copy(
+    message = state.communication.all_messages()[0].model_copy(
         update={
             "attachments": (
                 ResourceAttachment(resource_id=ResourceId("report"), name="report.txt"),
@@ -718,7 +694,7 @@ async def test_a_closed_context_admits_the_readers_cursor_advance_and_nothing_el
         assert seen.last_seen_info_message_id == posted.message_id
         after = await opened.contexts.snapshot(context_id)
         assert after.record == before.record
-        assert after.communication.messages == before.communication.messages
+        assert after.communication.all_messages() == before.communication.all_messages()
 
 
 class _DrainingReads(ContextStreamReads):
@@ -732,8 +708,8 @@ class _DrainingReads(ContextStreamReads):
 @pytest.mark.parametrize("cause", ["message", "reserved", "requeued", "internal"])
 async def test_channel_stream_resumes_cursor_and_projects_only_affected_messages(cause):
     runtime = _DrainingReads()
-    state = runtime.fixture.state
-    message = state.communication.messages[0]
+    state = upgraded_state(runtime.fixture.state)
+    message = state.communication.all_messages()[0]
     at = LogPosition(100)
     if cause == "message":
         fact = _message_fact(message)
@@ -781,10 +757,8 @@ async def test_channel_stream_resumes_cursor_and_projects_only_affected_messages
                 ),
                 data=StepStarted(step=step),
             )
-            inbox = _inbox(
-                state, message, RunInboxDeliveryPhase.RESERVED, step_id=step.step_id
-            )
-        state = state.model_copy(update={"steps": (step,), "inbox": inbox})
+            inbox = _inbox(state, message, RunInboxDeliveryPhase.RESERVED)
+        state = state.model_copy(update={"inbox": inbox})
     _replace_state(runtime, state.model_copy(update={"log_position": at}))
     runtime.messages = (
         (LogPosition(99), SchemaVersion(1), _message_fact(message)),
@@ -816,14 +790,11 @@ async def test_channel_stream_resumes_cursor_and_projects_only_affected_messages
             )
             assert event.data.message_id == message.message_id
             if cause in ("reserved", "requeued"):
-                delivery = event.data.run_inbox_deliveries[0]
+                delivery = event.data.inference_inbox_deliveries[0]
                 assert delivery.phase is (
-                    RunInboxDeliveryPhase.RESERVED
+                    ChannelInferenceInboxDeliveryPhase.RESERVED
                     if cause == "reserved"
-                    else RunInboxDeliveryPhase.PENDING
-                )
-                assert delivery.step_id == (
-                    StepId("receiver") if cause == "reserved" else None
+                    else ChannelInferenceInboxDeliveryPhase.PENDING
                 )
             assert event.cursor == encode_message_log_cursor(
                 at,

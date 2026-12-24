@@ -82,9 +82,9 @@ SETTINGS_FIELDS: tuple[SettingsField, ...] = (
         restart_required=True,
     ),
     SettingsField(
-        "retention_max_traces",
+        "retention_max_diagnostics",
         "int",
-        "Maximum whole traces retained by the Host.",
+        "Retention budget for the Host's recorded runtime diagnostics, twenty records per unit.",
         _INSTANCE,
         restart_required=True,
         depends_on="trace_enabled",
@@ -109,6 +109,20 @@ SETTINGS_FIELDS: tuple[SettingsField, ...] = (
         "str",
         "The user's IANA time zone for rendered times.",
         _ALL,
+        agent_writable=True,
+    ),
+    SettingsField(
+        "operation_timeout",
+        "float",
+        "Seconds one external operation may run when its call states no timeout=.",
+        (OwnerScopeKind.CONTEXT,),
+        agent_writable=True,
+    ),
+    SettingsField(
+        "progress_reminder",
+        "float",
+        "Seconds before the first reminder that a CodeRun still runs, when its code call states none; 0 turns it off.",
+        (OwnerScopeKind.CONTEXT,),
         agent_writable=True,
     ),
     SettingsField(

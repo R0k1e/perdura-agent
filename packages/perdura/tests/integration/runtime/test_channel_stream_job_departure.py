@@ -13,9 +13,11 @@ from fastapi import FastAPI
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import ContextId as PrimitiveContextId
 from perdura.sdk import (
     ChannelId,
@@ -30,9 +32,13 @@ from perdura.sdk import (
 from returns.result import Success
 from starlette.types import Message, Scope
 
-_WAIT_FOR_CONTROL = execute_python_turn(
-    "Wait for the operator to finish this Run.",
-    "await suspend()",
+_WAIT_FOR_CONTROL = code_tool_turn(
+    "Wait for the operator to cancel this code.",
+    "import asyncio\n"
+    "await me.dashboard.send('Code waiting for control.')\n"
+    "await asyncio.Event().wait()",
+    background=True,
+    notify="never",
 )
 
 
@@ -104,12 +110,16 @@ async def _serve_channel_stream(
 
 
 @pytest.mark.anyio
-async def test_context_channel_stream_survives_run_completion(
+async def test_context_channel_stream_survives_code_completion(
     tmp_path,
     monkeypatch,
 ) -> None:
     store_root = tmp_path / "context-channel-stream"
-    async with scripted_inference(store_root, monkeypatch, (_WAIT_FOR_CONTROL,)):
+    async with scripted_inference(
+        store_root,
+        monkeypatch,
+        (_WAIT_FOR_CONTROL, "Waiting for control.", "Received."),
+    ):
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
             state = host_server_state(app)
@@ -121,7 +131,7 @@ async def test_context_channel_stream_survives_run_completion(
             ) as client:
                 started = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="wait for cancellation while the Context channel stays open",
+                        instructions="wait for cancellation while the Context channel stays open",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -136,17 +146,25 @@ async def test_context_channel_stream_survives_run_completion(
                     str(operator_channel_id(PrimitiveContextId(run.context_id)))
                 )
 
-                await _await_stage(
-                    "wait_for_run_waiting",
+                waiting = await _await_stage(
+                    "wait_for_live_code",
                     30.0,
                     wait_for_context_state(
                         state,
                         context_id=run.context_id,
-                        predicate=lambda snapshot: bool(snapshot.runs)
-                        and snapshot.runs[-1].phase is RunPhase.WAITING,
-                        what="initial execution settled waiting",
+                        predicate=lambda snapshot: bool(snapshot.code_runs.running)
+                        and bool(inference_read_facts(snapshot))
+                        and inference_read_facts(snapshot)[-1].phase
+                        is RunPhase.SUCCEEDED
+                        and any(
+                            getattr(message.content, "text", None)
+                            == "Code waiting for control."
+                            for message in snapshot.communication.all_messages()
+                        ),
+                        what="native code waiting for Context control",
                     ),
                 )
+                (claim,) = waiting.code_runs.running
                 exchange = _ChannelStreamExchange()
                 disconnect = asyncio.Event()
                 stream_task = asyncio.create_task(
@@ -179,6 +197,19 @@ async def test_context_channel_stream_survives_run_completion(
                         ),
                     )
                     assert isinstance(cancelled, Success), cancelled
+                    settled = await _await_stage(
+                        "wait_for_code_completion",
+                        30.0,
+                        wait_for_context_state(
+                            state,
+                            context_id=run.context_id,
+                            predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                            what="the cancelled native CodeRun to settle",
+                        ),
+                    )
+                    (completion,) = settled.code_runs.settled
+                    assert completion.claim == claim
+                    assert completion.outcome is CodeRunOutcome.CANCELLED
 
                     posted = await _await_stage(
                         "send_context_channel_message",

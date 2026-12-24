@@ -43,7 +43,7 @@ class AcquisitionOwner(BaseModel):
 
     instance_id: InstanceId
     context_id: ContextId
-    run_id: RunId
+    run_id: RunId | None
     operation_id: OperationId
 
     @classmethod

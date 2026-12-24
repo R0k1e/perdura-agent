@@ -12,6 +12,7 @@ dedicated_markers = [
 ]
 dedicated_paths = []
 performance_paths = [
+  "packages/perdura/tests/integration/runtime/test_a_commit_stays_flat_with_history.py",
   "packages/perdura/tests/integration/runtime/test_a_start_stays_cheap_under_transfers.py",
   "packages/perdura/tests/integration/runtime/test_host_event_loop_liveness.py",
   "packages/perdura/tests/integration/runtime/test_shell_dashboard_liveness.py",
@@ -24,22 +25,12 @@ performance_paths = [
 default_seconds = 1800.0
 test_seconds = 600.0
 
-# Repeated current recoveries block member readiness at this threshold.
-# Final reports the same history without changing its verdict.
-[flakes]
-flake_window_receipts = 30
-flake_repeat_threshold = 3
-
 # Every validation script this repository declares as an authority, and
 # whether a gate runs it. check_validation_authority.py verifies that each
 # `gated = true` script appears in a command the gate or the selector runs;
 # a script no gate runs states why.
 [authorities.selector]
 path = "tools/perdura_development/scripts/validation/test_gate.py"
-gated = true
-
-[authorities.receipts]
-path = "tools/perdura_development/scripts/validation/validation_receipt.py"
 gated = true
 
 [authorities.fixture_dom_mirror]
@@ -66,10 +57,6 @@ gated = true
 path = "tools/perdura_development/scripts/prepare_worktree.py"
 gated = false
 reason = "Project preparation only; called by the declared prepare gate."
-
-[authorities.local_gate_environment]
-path = ".github/ci/checks/check_local_gate_environment.py"
-gated = true
 
 # The CI job that runs each dedicated marker. A job named "(manual dispatch)"
 # runs only when CI or its workflow is dispatched by hand.
@@ -163,21 +150,6 @@ name = "runtime.web"
 
 [[contract_families]]
 name = "runtime.work"
-
-[selection]
-# Generated or discovered as files rather than only executed: a change here
-# reaches every unit test whatever an execution map observed. The dynamic
-# loaders' paths below count as well.
-impact_whole_shard_paths = ["packages/perdura-sdk/src/perdura/sdk/_generated"]
-# Where the sandbox Task interpreter starts: the isolated bootstrap the launch
-# command names (`infra/runtime/sandbox/process_launch.py`), which runs the
-# sandbox bootstrap, and the ABI whose Handle classes, context setter and
-# client modules it resolves by name. No recording observes that interpreter,
-# so a member change to a module these import is selected by imports.
-sandbox_entries = [
-  "packages/perdura/src/perdura/infra/runtime/sandbox/isolated_bootstrap.py",
-  "packages/perdura-abi/src/perdura/abi",
-]
 
 [[selection.dynamic_loaders]]
 module = "perdura.infra.plugin.manager"
@@ -394,7 +366,7 @@ paths = [
   "packages/perdura-abi/src/perdura/abi/execution/current_context.py",
   "packages/perdura/src/perdura/infra/runtime/context_activity_reads.py",
   "packages/perdura/src/perdura/infra/runtime/context_deletion.py",
-  "packages/perdura/src/perdura/infra/runtime/context_execution.py",
+  "packages/perdura/src/perdura/infra/inbox/scheduler.py",
   "packages/perdura/src/perdura/infra/runtime/context_execution_access.py",
   "packages/perdura/src/perdura/infra/runtime/context_external_bootstrap.py",
   "packages/perdura/src/perdura/infra/runtime/context_external_runs.py",
@@ -429,7 +401,6 @@ paths = [
   "packages/perdura/src/perdura/infra/runtime/event_source_binding.py",
   "packages/perdura/src/perdura/infra/runtime/execution/event_action_arguments.py",
   "packages/perdura/src/perdura/infra/runtime/execution/run_event_operations.py",
-  "packages/perdura/src/perdura/infra/runtime/execution/run_webhook_network.py",
   "packages/perdura/src/perdura/infra/runtime/webhook_delivery_supervisor.py",
   "packages/perdura/src/perdura/kernel/context/events",
   "packages/perdura/src/perdura/kernel/context/scheduling",
@@ -470,7 +441,6 @@ paths = [
   "packages/perdura-abi/src/perdura/abi/execution/tool_invocation.py",
   "packages/perdura-abi/src/perdura/abi/execution/tool_outcome.py",
   "packages/perdura-abi/src/perdura/abi/execution/value_preview.py",
-  "packages/perdura-abi/src/perdura/abi/execution/verification.py",
   "packages/perdura-abi/src/perdura/abi/execution/workdir.py",
   "packages/perdura-abi/src/perdura/abi/execution/workdir_snapshot.py",
   "packages/perdura/src/perdura/app/execution",
@@ -480,21 +450,15 @@ paths = [
   "packages/perdura/src/perdura/infra/runtime/execution/agent_projection_binding.py",
   "packages/perdura/src/perdura/infra/runtime/execution/attachment_materialization.py",
   "packages/perdura/src/perdura/infra/runtime/execution/data_plane_resolution.py",
-  "packages/perdura/src/perdura/infra/runtime/execution/fresh_per_step_execution.py",
   "packages/perdura/src/perdura/infra/runtime/execution/invocation_grant_consumers.py",
-  "packages/perdura/src/perdura/infra/runtime/execution/live_step_execution.py",
-  "packages/perdura/src/perdura/infra/runtime/execution/production_factories.py",
-  "packages/perdura/src/perdura/infra/runtime/execution/python_result.py",
-  "packages/perdura/src/perdura/infra/runtime/execution/python_runtime_composition.py",
   "packages/perdura/src/perdura/infra/runtime/execution/python_runtime_factory.py",
   "packages/perdura/src/perdura/infra/runtime/execution/recorded_runtime_factory.py",
   "packages/perdura/src/perdura/infra/runtime/execution/run_interaction_operations.py",
-  "packages/perdura/src/perdura/infra/runtime/execution/run_owned_operation_executor.py",
+  "packages/perdura/src/perdura/infra/runtime/execution/operation_executor.py",
   "packages/perdura/src/perdura/infra/runtime/execution/run_owned_operation_factory.py",
   "packages/perdura/src/perdura/infra/runtime/execution/run_owned_tool_effects.py",
   "packages/perdura/src/perdura/infra/runtime/execution/run_step_report.py",
   "packages/perdura/src/perdura/infra/runtime/execution/step_runtime_preparation.py",
-  "packages/perdura/src/perdura/infra/runtime/execution/step_text_output.py",
   "packages/perdura/src/perdura/infra/runtime/instance_cache.py",
   "packages/perdura/src/perdura/infra/runtime/instance_lifecycle.py",
   "packages/perdura/src/perdura/infra/runtime/message_history.py",
@@ -660,7 +624,7 @@ paths = [
   "packages/perdura/src/perdura/infra/runtime/config",
   "packages/perdura/src/perdura/infra/runtime/execution/provider_owned_tool_effects.py",
   "packages/perdura/src/perdura/infra/runtime/execution/provider_session_ownership.py",
-  "packages/perdura/src/perdura/infra/runtime/execution/step_decision_provider.py",
+  "packages/perdura/src/perdura/infra/runtime/execution/model_request.py",
   "packages/perdura/src/perdura/infra/runtime/inference",
   "packages/perdura/src/perdura/infra/runtime/provider_delivery.py",
   "packages/perdura/src/perdura/plugins/builtin/litellm",
@@ -681,8 +645,6 @@ paths = [
   "packages/perdura/src/perdura/infra/runtime/execution/recorded_syscall_dispatcher.py",
   "packages/perdura/src/perdura/infra/runtime/execution/run_sandbox_profile.py",
   "packages/perdura/src/perdura/infra/runtime/execution/sandbox_launch.py",
-  "packages/perdura/src/perdura/infra/runtime/execution/sandbox_step_adapter.py",
-  "packages/perdura/src/perdura/infra/runtime/execution/sandbox_tool_surface.py",
   "packages/perdura/src/perdura/infra/runtime/sandbox",
   "packages/perdura/src/perdura/kernel/syscall",
 ]
@@ -694,7 +656,7 @@ requirement = "supplemental"
 families = ["runtime.secrets"]
 paths = [
   "packages/perdura/src/perdura/infra/persistence/security",
-  "packages/perdura/src/perdura/infra/runtime/secret_operation_recovery.py",
+  "packages/perdura/src/perdura/infra/runtime/unreferenced_secrets.py",
 ]
 tests = []
 

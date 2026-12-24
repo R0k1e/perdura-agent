@@ -11,7 +11,7 @@ from perdura.abi.execution.reference_input import (
 )
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.infra.plugin.artifact_materializer import materialize_confined_file
-from perdura.primitive.identities import ContextId, RunId, StepId
+from perdura.primitive.identities import ContextId
 
 
 @dataclass(frozen=True)
@@ -22,8 +22,7 @@ class ContextReferenceInputs:
         self,
         *,
         context_id: ContextId,
-        run_id: RunId,
-        step_id: StepId,
+        delivery: str,
         reference: ResolvedReference,
         content: bytes,
     ) -> StepReferenceAvailable:
@@ -36,16 +35,14 @@ class ContextReferenceInputs:
             )
         relative = (
             PurePosixPath(REFERENCE_INPUTS_DIRECTORY)
-            / sha256(str(step_id).encode()).hexdigest()
+            / sha256(delivery.encode()).hexdigest()
             / sha256(str(reference.reference.reference_id).encode()).hexdigest()
             / "content"
         )
         root = context_shared_root(self.instance_root, context_id)
         target = root / str(relative)
         if target.exists() and target.read_bytes() != content:
-            raise ValueError(
-                "A delivered Step input cannot change its immutable content"
-            )
+            raise ValueError("A delivered input cannot change its immutable content")
         materialize_confined_file(root=root, target=target, content=content)
         return StepReferenceAvailable(
             reference_id=reference.reference.reference_id,

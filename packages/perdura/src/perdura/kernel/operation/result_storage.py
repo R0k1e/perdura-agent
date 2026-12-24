@@ -26,6 +26,7 @@ class HistoryBlob(BaseModel):
 
 @unique
 class ResultValueCodec(StrEnum):
+    # Read only: the body is the raw bytes an `entropy.bytes` result returned.
     ENTROPY_BASE64 = "entropy_base64"
     JSON = "json"
     WRAPPED_RESULT_JSON = "wrapped_result_json"
@@ -69,7 +70,6 @@ class ResultValueRef(BaseModel):
 
 
 _CODEC_BY_SYSCALL = {
-    "entropy.bytes": ResultValueCodec.ENTROPY_BASE64,
     "web.request": ResultValueCodec.JSON,
     "operation.result.read": ResultValueCodec.WRAPPED_RESULT_JSON,
 }
@@ -101,16 +101,6 @@ def _body(
         return canonical_json(value).encode("utf-8"), ()
     if not isinstance(value, dict):
         return None
-    if codec is ResultValueCodec.ENTROPY_BASE64:
-        if set(value) != {"data_b64"} or not isinstance(data := value["data_b64"], str):
-            return None
-        try:
-            raw = base64.b64decode(data, validate=True)
-        except ValueError:
-            return None
-        if base64.b64encode(raw).decode("ascii") != data:
-            return None
-        return raw, ()
     if set(value) != {"kind", "result"} or value["kind"] != "succeeded":
         return None
     result = value["result"]

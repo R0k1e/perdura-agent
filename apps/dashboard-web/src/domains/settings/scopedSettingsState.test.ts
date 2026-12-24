@@ -9,7 +9,7 @@ import type { DashboardScopedSettingsDocumentView } from "@/generated/ui/schemas
 const document: DashboardScopedSettingsDocumentView = {
   scope: "instance",
   context_id: null,
-  run_id: null,
+  inference_id: null,
   revision: null,
   lineage: [],
   read_only: false,
@@ -67,9 +67,9 @@ const document: DashboardScopedSettingsDocumentView = {
 
 describe("native Settings document ownership", () => {
   it("matches the exact live or frozen owner and refuses another execution", () => {
-    const owner = { ...document, scope: "context" as const, context_id: "work", run_id: "run-a", revision: 7, read_only: true };
-    expect(scopedSettingsDocumentMatchesTarget(owner, { scope: "context", contextId: "work", runId: "run-a" })).toBe(true);
-    expect(scopedSettingsDocumentMatchesTarget(owner, { scope: "context", contextId: "work", runId: "run-b" })).toBe(false);
+    const owner = { ...document, scope: "context" as const, context_id: "work", inference_id: "run-a", revision: 7, read_only: true };
+    expect(scopedSettingsDocumentMatchesTarget(owner, { scope: "context", contextId: "work", inferenceId: "run-a" })).toBe(true);
+    expect(scopedSettingsDocumentMatchesTarget(owner, { scope: "context", contextId: "work", inferenceId: "run-b" })).toBe(false);
     expect(scopedSettingsDocumentMatchesTarget(owner, { scope: "instance" })).toBe(false);
   });
 });
@@ -154,7 +154,7 @@ describe("buildScopedSettingsPatch", () => {
 
 it("builds native diagnostic patches from boolean and number controls", () => {
   expect(buildScopedSettingsPatch(
-    { diagnostics: { trace_enabled: true, retention_max_traces: 900, evaluation_preset: true } },
-    { diagnostics: { trace_enabled: false, retention_max_traces: 500, evaluation_preset: false } },
-  )).toEqual({ diagnostics: { trace_enabled: true, retention_max_traces: 900, evaluation_preset: true } });
+    { diagnostics: { trace_enabled: true, retention_max_diagnostics: 900, evaluation_preset: true } },
+    { diagnostics: { trace_enabled: false, retention_max_diagnostics: 500, evaluation_preset: false } },
+  )).toEqual({ diagnostics: { trace_enabled: true, retention_max_diagnostics: 900, evaluation_preset: true } });
 });

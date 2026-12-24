@@ -26,13 +26,16 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.plugin.channel import (
     ChannelOperation,
-    CommunicationOrigin,
     InteractionRequestLifecycleState,
 )
 from perdura.abi.plugin.configuration_value_source import PluginConfigValueSource
 from perdura.abi.plugin.delivery import DeliveryPolicy
 from perdura.abi.plugin.email import EmailConnectionId, EmailOutboundMessage
-from perdura.abi.plugin.endpoint import dashboard_endpoint_id, im_session_endpoint_id
+from perdura.abi.plugin.endpoint import (
+    context_endpoint_id,
+    dashboard_endpoint_id,
+    im_session_endpoint_id,
+)
 from perdura.abi.plugin.gateway import (
     CommunicationIngressResult,
     GatewayProfile,
@@ -87,7 +90,6 @@ from perdura.infra.runtime.provider_delivery import (
 )
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.actor.ref import ActorFaultedError
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
@@ -101,9 +103,10 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import interaction_response_for
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.security_commands import ChangeContextPermissions
 from perdura.kernel.delivery.models import DeliveryPhase
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
 from perdura.plugins.builtin.feishu import adapter as feishu_adapter
 from perdura.plugins.builtin.feishu.adapter import FeiShuAdapter
@@ -119,6 +122,7 @@ from perdura.primitive.identities import (
     OccurredAt,
     RuntimeComponentId,
 )
+from perdura.primitive.object_identity import ObjectKind, is_short_object_id
 
 P2CardActionTrigger = _feishu_attr(
     "event.callback.model.p2_card_action_trigger.P2CardActionTrigger"
@@ -223,7 +227,7 @@ async def _card_effect(runtime, executor, operation, arguments, *, interaction):
         # the exact prepared account/Channel/counterpart, through the real writer.
         state = runtime.context
         command_id = CommandId(
-            f"card-authority:{runtime.run_id}:{executor.operation_id}"
+            f"card-authority:{runtime.claim.claim_id}:{executor.operation_id}"
         )
         permissions = materialize_permission_rules(
             PermissionRulesDraft(
@@ -380,12 +384,12 @@ class _ObservedIngress(CommunicationIngressService):
         self,
         runtime: NativeIMRuntime,
         *,
-        goal_grants: GoalApprovalGrants,
+        approval_grants: HostApprovalGrants,
         expected: int,
     ) -> None:
         super().__init__(
             runtime,
-            goal_grants=goal_grants,
+            approval_grants=approval_grants,
             sessions=runtime.sessions,
             owner_context_id=runtime.context_id,
         )
@@ -514,7 +518,7 @@ async def _click(
     failures = _ProfileFailures()
     committed_before = {command.command_id for _, command in runtime.context_commands}
     ingress = _ObservedIngress(
-        runtime, goal_grants=GoalApprovalGrants(), expected=len(clicks)
+        runtime, approval_grants=HostApprovalGrants(), expected=len(clicks)
     )
     gateway = IMAdapterRuntime(
         builder=_OneAdapter(adapter), ingress=ingress, failure_reporter=failures
@@ -714,7 +718,7 @@ async def test_a_refused_answer_is_dropped_and_the_connection_stays_up(
             "/api/v1/contexts",
             headers={"Idempotency-Key": "sibling-after-refusal"},
             json={
-                "goal": "Sibling owner remains writable",
+                "instructions": "Sibling owner remains writable",
                 "spec": {"model_id": "model", "mcp_servers": []},
             },
         )
@@ -938,7 +942,7 @@ async def _telegram_connection(
     )
     failures = _ProfileFailures()
     ingress = _ObservedIngress(
-        runtime, goal_grants=GoalApprovalGrants(), expected=expected_events
+        runtime, approval_grants=HostApprovalGrants(), expected=expected_events
     )
     gateway = IMAdapterRuntime(
         builder=_OneTelegramAdapter(adapter), ingress=ingress, failure_reporter=failures
@@ -1021,9 +1025,7 @@ async def test_telegram_upload_uses_the_bytes_committed_on_the_message(
                 name=POST_MESSAGE,
                 data=PostCommunicationMessage(
                     channel_id=channel_id,
-                    sender_endpoint_id=runtime.context.run(
-                        runtime.run_id
-                    ).responsible_endpoint_id,
+                    sender_endpoint_id=context_endpoint_id(owner),
                     content=TextMessageContent(
                         kind=MessageContentKind.TEXT, text="Report attached."
                     ),
@@ -1031,9 +1033,9 @@ async def test_telegram_upload_uses_the_bytes_committed_on_the_message(
                     message_id=message_id,
                     occurred_at=runtime.command_time(),
                     reply_to=None,
-                    origin=CommunicationOrigin(
-                        context_id=owner, run_id=runtime.run_id, step_id=runtime.step_id
-                    ),
+                    # A CodeRun's message states its CodeRun, not an origin.
+                    origin=None,
+                    code_run_id=str(runtime.claim.code_run_id),
                     delivery_targets=(
                         DirectDeliveryTarget(
                             endpoint_id=target.endpoint_id,
@@ -1094,7 +1096,7 @@ async def test_a_telegram_choice_card_is_sent_and_answered_for_a_real_request(
         answer = interaction_response_for(
             runtime.context.communication, request_message_id
         )
-        assert len(str(request_message_id)) == 64
+        assert is_short_object_id(str(request_message_id), ObjectKind.MESSAGE)
         assert connection.failures.failures == []
         assert status is GatewayProfileRuntimeStatus.READY
         assert answer is not None
@@ -1175,7 +1177,7 @@ async def test_a_telegram_confirmation_card_answers_as_a_confirmation(
         answer = interaction_response_for(
             runtime.context.communication, request_message_id
         )
-        assert len(str(request_message_id)) == 64
+        assert is_short_object_id(str(request_message_id), ObjectKind.MESSAGE)
         assert connection.failures.failures == []
         assert status is GatewayProfileRuntimeStatus.READY
         assert answer is not None

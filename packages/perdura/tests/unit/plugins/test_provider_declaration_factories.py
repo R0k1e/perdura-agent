@@ -36,14 +36,12 @@ class _ProviderFactory(Protocol):
 def test_a_demanded_provider_realizes_its_admitted_capabilities(name: str) -> None:
     sources = canonical_builtin_plugin_packages()
     package = next(package for package in sources if str(package.manifest.name) == name)
-    document, identity = PluginPackageRootStore(
-        instance_cache_for_tests()
-    ).declaration_document(
+    opened = PluginPackageRootStore(instance_cache_for_tests()).open(
         package,
-        available_plugins=frozenset(
-            (source.manifest.name, source.manifest.version) for source in sources
-        ),
+        holds=None,
     )
+    document, identity = opened.declarations, opened.module
+    assert document is not None
     (declaration,) = document.providers
     factory = PLUGIN_MODULE_LOADER.resolve(identity, declaration.factory)
     assert isinstance(factory, _ProviderFactory)

@@ -12,12 +12,12 @@ from perdura.abi.execution.current_context import (
     get_sandbox_ctx,
     get_sandbox_ctx_optional,
 )
+from perdura.abi.execution.run_owned_operations import OperationOperation
 from perdura.abi.execution.sandbox import ISandboxCtx
 from perdura.abi.execution.tool_invocation import get_tool_invoker
 from perdura.abi.json import JsonObject, validate_json_object_projection
 from perdura.abi.tool.control_status import ControlState, control_status
 from perdura.abi.tool.definition import Tool, returned_value
-from perdura.abi.tool.gist import digest_outcome, gist_of
 from perdura.abi.tool.handle_status import (
     HandleCapability,
     HandleStates,
@@ -39,7 +39,7 @@ from perdura.abi.tool.specification import (
     HandleStateResult,
     HandleVectorSummaryProjection,
 )
-from perdura.abi.tool.unawaited_call import UnawaitedCallGuard
+from perdura.abi.tool.submitted_handle import submitting_or_awaitable
 from perdura.primitive.identities import ContextId, OperationId, RunId
 from perdura.primitive.text import clip_cell
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
@@ -263,11 +263,10 @@ class HandleToolMeta(ABCMeta):
             )
 
         def _bound(*args: object, **kwargs: object) -> Awaitable[object]:
-            call = _dispatch(*args, **kwargs)
-            if get_sandbox_ctx_optional() is None:
-                return call
-            return UnawaitedCallGuard(
-                call, callee=f"<{type(obj).__name__}>.{cls.__name__}"
+            return submitting_or_awaitable(
+                lambda: _dispatch(*args, **kwargs),
+                return_kind=method_contract.return_kind.value,
+                handle_type=method_contract.return_handle_type,
             )
 
         _bound.__name__ = cls.__name__
@@ -353,6 +352,7 @@ class BaseHandle(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     contract: ClassVar[HandleSpec]
+    native_method_signatures: ClassVar[Mapping[str, str]] = {}
     __perdura_builtin_handle__: ClassVar[bool]
 
     reference: ReferenceState = Field(default=ReferenceState.PRESENT, exclude=True)
@@ -390,9 +390,46 @@ class BaseHandle(BaseModel):
                 "configuration, and mutable state cannot be declared as identity"
             )
 
+    async def read_current(self) -> bool | None:
+        """Refresh this Handle's state fields from the authority that owns it.
+
+        Return whether that authority answered, or None for a Handle type no
+        authority answers for, whose own fields are its state.
+        """
+
+        return None
+
     class state(HandleTool):
         async def __call__(self) -> JsonObject:
+            current = await self._handle.read_current()
             observation = project_local_handle_state(self._handle)
+            operation: JsonObject = {}
+            operation_id = observation.identity.get("operation_id")
+            ctx = get_sandbox_ctx_optional()
+            operation_backed = (
+                isinstance(operation_id, str)
+                and bool(operation_id)
+                and isinstance(self._handle, ResultCapability)
+                and _handle_spec(type(self._handle)).result_reader() is not None
+            )
+            if (
+                operation_backed
+                and isinstance(operation_id, str)
+                and ctx is not None
+                and ctx.run_id is None
+            ):
+                operation = validate_json_object_projection(
+                    await ctx.sys_call(
+                        OperationOperation.STATE_READ.value,
+                        operation_target_arguments(
+                            self._handle, operation_id=operation_id
+                        ),
+                    ),
+                    location="BaseHandle.state.operation",
+                )
+                current = True
+            elif operation_backed and current is None:
+                current = False
             return {
                 "reference": observation.reference.value,
                 **(
@@ -401,7 +438,20 @@ class BaseHandle(BaseModel):
                     else {}
                 ),
                 **observation.details,
+                **operation,
+                # Said only when the authority that owns the object could not
+                # answer here, so the fields are the ones this Handle last
+                # received.
+                **({"current": False} if current is False else {}),
             }
+
+    def __hash__(self) -> int:
+        # asyncio.gather and asyncio.wait key their awaitables in a dict or a
+        # set. Identity fields are frozen, so the hash holds while the state
+        # fields change, and equal Handles name the same object.
+        spec = getattr(type(self), "contract", None)
+        fields = spec.identity_fields if isinstance(spec, HandleSpec) else ()
+        return hash((type(self), *(repr(getattr(self, field)) for field in fields)))
 
     def identity_data(self) -> dict[str, object]:
         fields = _handle_spec(type(self)).identity_fields
@@ -515,9 +565,9 @@ class SessionHandle(BaseHandle):
 class ResultCapability:
     """The result capability: a value this reference will one day yield.
 
-    Declared by every Handle that can read an ending through ``get`` or reach
-    one through ``cancel``. It carries no methods of its own so that a Handle
-    with a bespoke ``get`` declares the same lifecycle as one using the shared
+    Declared by every Handle whose ending is awaited or reached through
+    ``cancel``. It carries no methods of its own so that a Handle with a
+    bespoke ``await`` declares the same lifecycle as one using the shared
     ``AsyncResultMixin``.
     """
 
@@ -525,10 +575,10 @@ class ResultCapability:
 
     @classmethod
     def result_value(cls, committed: object) -> object:
-        """The value ``get()`` returns for this Handle's committed Operation value.
+        """The value ``await`` returns for this Handle's committed Operation value.
 
         The one declaration of how a Handle type reshapes its committed result:
-        ``get()`` applies it after reading the Operation, and a delivered
+        ``await`` applies it after reading the Operation, and a delivered
         ``handle.ready`` applies it to the same recorded value, so the two
         never state one result in two shapes. A type that does not
         reshape returns the committed value unchanged.
@@ -538,15 +588,15 @@ class ResultCapability:
 
     @classmethod
     def result_digest(cls, value: object) -> object:
-        """The digest of the value ``get()`` returns, for a ``get`` that declares one.
+        """The digest of the awaited value, for a result that declares one.
 
-        A Handle whose ``get`` declares ``ToolGist.DIGEST`` defines it, and
-        registration refuses such a Handle without one. A Handle whose ``get``
+        A Handle whose result declares ``ToolGist.DIGEST`` defines it, and
+        registration refuses such a Handle without one. A Handle whose result
         declares ``ToolGist.VALUE`` defines none.
         """
 
         raise NotImplementedError(
-            f"{cls.__name__}.result_digest: this Handle's get declares no digest"
+            f"{cls.__name__}.result_digest: this Handle's result declares no digest"
         )
 
     @classmethod
@@ -554,27 +604,6 @@ class ResultCapability:
         """Whether this Handle type supplies its own ``result_digest``."""
 
         return cls.result_digest.__func__ is not ResultCapability.result_digest.__func__
-
-    @classmethod
-    def result_gist(cls, value: object) -> object:
-        """What the row of ``get()``, and a delivered ``handle.ready``, says of ``value``.
-
-        The one gist of a Handle type's result, so the two never state one
-        result two ways: the value itself for a ``get`` that declares
-        ``ToolGist.VALUE`` or when it is small, else ``result_digest``.
-        """
-
-        if not cls.declares_result_digest():
-            return value
-        return gist_of(value, cls.result_digest)
-
-    @classmethod
-    def result_outcome(cls, value: object) -> object:
-        """What the shared ``get()`` hands back: the value, with its gist when digested."""
-
-        if not cls.declares_result_digest():
-            return value
-        return digest_outcome(value, cls.result_digest)
 
 
 def mark_result(handle: BaseHandle, state: ResultState) -> None:
@@ -834,6 +863,34 @@ def project_local_handle_state(handle: BaseHandle) -> HandleStateResult:
     )
 
 
+def operation_target_arguments(handle: BaseHandle, *, operation_id: str) -> JsonObject:
+    """Name the exact Operation and any returned Handle owner provenance."""
+    request: JsonObject = {"operation_id": operation_id}
+    owner_context_id = handle._result_owner_context_id
+    owner_run_id = handle._result_owner_run_id
+    source_operation_id = handle._result_source_operation_id
+    if any(
+        value is not None
+        for value in (owner_context_id, owner_run_id, source_operation_id)
+    ):
+        if (
+            owner_context_id is None
+            or owner_run_id is None
+            or source_operation_id is None
+        ):
+            raise ValueError(
+                "Run-returned Handle is missing its exact owner provenance"
+            )
+        request.update(
+            {
+                "result_owner_context_id": str(owner_context_id),
+                "result_owner_run_id": str(owner_run_id),
+                "result_source_operation_id": str(source_operation_id),
+            }
+        )
+    return request
+
+
 __all__ = [
     "BaseHandle",
     "HandleTool",
@@ -843,6 +900,7 @@ __all__ = [
     "handle_states",
     "handle_tool_result_name",
     "handle_tool_result_name_for_spec",
+    "operation_target_arguments",
     "require_declared_states",
     "require_dispatchable_handle",
     "restore_handle_states",

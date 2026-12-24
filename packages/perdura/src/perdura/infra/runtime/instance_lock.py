@@ -9,6 +9,7 @@ from typing import Self, TextIO
 from urllib.parse import urlparse
 
 import portalocker
+from perdura.infra.process.process_liveness import ProcessIdentity
 from perdura.primitive.durable_io import sync_directory, sync_file
 from pydantic import BaseModel, ConfigDict, field_validator
 
@@ -26,6 +27,8 @@ class InstanceLockHolder(BaseModel):
     runtime_id: str
     listen_origin: str | None = None
     product_version: str | None = None
+    # Set by a holder that another process may have to signal.
+    process: ProcessIdentity | None = None
 
     @field_validator("pid")
     @classmethod
@@ -176,7 +179,8 @@ def _is_owned(stream: TextIO) -> bool:
 def _write_holder(stream: TextIO, holder: InstanceLockHolder) -> None:
     stream.seek(0)
     stream.truncate()
-    stream.write(holder.model_dump_json())
+    # An older version refuses a field it does not know, so an unset one is absent.
+    stream.write(holder.model_dump_json(exclude_none=True))
     sync_file(stream)
 
 

@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "observe-reports-wakes-and-maintenance"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24 (wake ledger and Maintenance effect part of long-run observability): read models derived from recorded state for why each inference was admitted and what it did, and for what each Maintenance did to the context and how often folded material is read back."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized a wake ledger and a Maintenance effect report read through observe commands, derived from existing records, with no storage format change outside the unreleased revision step, as a member of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "ab266862d8e8e68fef612256809000d4a9e0f408" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "perdura observe wakes reports, per inference in a time window, why it was admitted, which inputs it claimed, whether it submitted code, sent a message, changed a WorkItem or edited its context, and its model calls; and in total the empty-wake share and the model calls per external event."
+acceptance = ["One useful wake and one deliberately empty wake are reported with one empty wake counted.", "Every row names its Inference and claimed input messages, and its model calls equal the recorded turns.", "The returned rows are bounded by a limit while the totals cover the window."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "perdura observe maintenance reports for each Maintenance the estimated context size before and after it, how much it folded, and how often folded material was read back later with me.history(refs=...)."
+acceptance = ["After a Maintenance and one read of a folded record, the report shows both sizes and one read-back.", "A Maintenance settlement recorded without the new optional field still decodes and is listed without sizes."]
+
+[change.contract.autonomy]
+allowed = ["Choose record fields, module names, bounds and report shape", "Make minimal call-site changes outside the member's files where wiring requires them, and report them"]
+requires_confirmation = ["A storage format change that does not fold into the unreleased revision step", "A change to Maintenance triggers or to what the runtime decides"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Add the wake ledger and Maintenance effect read models, record the effect on the settlement that publishes a Maintenance, add the two observe subcommands, and test them with unit tests and one live Host scenario."

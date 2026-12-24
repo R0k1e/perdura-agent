@@ -14,10 +14,16 @@ from pathlib import Path
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
+from helpers.communication_state import complete_communication
 from helpers.context_execution import responsible_descriptor
 from helpers.email_delivery import email_delivery_credentials
 from helpers.gateway_identity import NoGatewaySpecReads
 from helpers.im_delivery import prepared_im_delivery_binding, require_fixture_im_account
+from helpers.instance_rows import (
+    instance_receipt,
+    instance_rows,
+    run_command,
+)
 from helpers.instance_state import build_empty_instance_settings
 from helpers.json_narrowing import as_dict, as_list
 from helpers.long_context_history import long_context
@@ -26,7 +32,7 @@ from helpers.native_publication import NativePublication
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from helpers.prepared_communication import prepared_channel
 from perdura.abi.execution.syscall import (
-    StepOperationOrigin,
+    CodeRunOperationOrigin,
     SyscallName,
     SyscallRequest,
 )
@@ -116,7 +122,7 @@ from perdura.app.native_delivery_reference import NativeDeliveryReference
 from perdura.app.plugin_host.secret_resolver import SecretResolver
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
 from perdura.infra.runtime.context_resources import ContextResourceServices
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
+from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.infra.runtime.gateway.email_operation_port import (
@@ -128,7 +134,6 @@ from perdura.infra.runtime.provider_delivery import (
     ProductionProviderDeliveryPortResolver,
 )
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import (
     DirectDeliveryTarget,
@@ -186,14 +191,7 @@ from perdura.kernel.delivery.reducer import (
 from perdura.kernel.execution.models import (
     AttemptOrdinal,
 )
-from perdura.kernel.instance.gateways import (
-    InstanceGatewayState,
-    RegisterEmailConnection,
-    SetEmailBinding,
-    decide_register_email_connection,
-    decide_set_email_binding,
-    reduce_gateway_message,
-)
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import LocalDeadline
@@ -371,7 +369,9 @@ class _DeliveryRuntime:
             if decision.failed is not None:
                 delivery = reduce_delivery_failed(delivery, decision.failed)
             if decision.abandoned is not None:
-                delivery = reduce_delivery_abandoned(delivery, decision.abandoned)
+                delivery = reduce_delivery_abandoned(
+                    delivery, decision.abandoned, at=self.command_time()
+                )
         else:
             raise AssertionError(f"unexpected delivery command; name={command.name!r}")
         self.state = self.state.model_copy(update={"delivery": delivery})
@@ -414,7 +414,7 @@ def _context_state(
         messages_per_run=0,
     ).state.model_copy(
         update=dict(
-            communication=CommunicationState(messages=(posted,)),
+            communication=complete_communication(messages=(posted,)),
             delivery=DeliveryState(deliveries=(record,)),
             resources=ResourceState(scope=ResourceScope.CONTEXT, records=resources),
         )
@@ -621,7 +621,7 @@ def _broadcast_state(second_endpoint: EndpointId) -> CommunicationState:
             for endpoint_id in (_session_endpoint(), second_endpoint)
         ),
     )
-    return CommunicationState(
+    return complete_communication(
         endpoints=endpoints,
         channels=(
             ChannelProjection(
@@ -1183,36 +1183,20 @@ async def test_unread_email_exposes_summary_and_locator_without_the_body() -> No
 
 @dataclass
 class _EmailInstanceRuntime(BackendGatewayCommandAccess):
-    instance_state: InstanceState = field(
-        default_factory=lambda: InstanceState(settings=build_empty_instance_settings())
+    instance_state: InstanceRows = field(
+        default_factory=lambda: instance_rows(settings=build_empty_instance_settings())
     )
-    committed: list[object] = field(default_factory=list)
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self.instance_state
 
     def command_time(self) -> OccurredAt:
         return OccurredAt(4.0)
 
     async def submit_instance(self, command: Command) -> AppendReceipt:
-        data = command.data
-        gateways = self.instance_state.gateways
-        if isinstance(data, RegisterEmailConnection):
-            message = decide_register_email_connection(data, gateways)
-        elif isinstance(data, SetEmailBinding):
-            message = decide_set_email_binding(data, gateways)
-        else:
-            raise AssertionError(f"unexpected command; name={command.name!r}")
-        self.committed.append(message)
-        self.instance_state = self.instance_state.model_copy(
-            update={"gateways": reduce_gateway_message(gateways, message)}
-        )
-        return AppendReceipt(
-            first_position=LogPosition(1),
-            last_position=LogPosition(1),
-            message_ids=(MessageId(str(message.meta.id)),),
-        )
+        self.instance_state, facts = run_command(self.instance_state, command.data)
+        return instance_receipt(self.instance_state, facts)
 
 
 @pytest.mark.anyio
@@ -1247,15 +1231,8 @@ async def test_durable_owner_resolution_routes_email_after_restart() -> None:
         operation_id=OperationId("op-bind"),
     )
 
-    replayed = InstanceGatewayState()
-    for message in runtime.committed:
-        replayed = reduce_gateway_message(replayed, message)
     after_restart = EmailConnectionUseCases(
-        _EmailInstanceRuntime(
-            instance_state=InstanceState(
-                settings=build_empty_instance_settings(), gateways=replayed
-            ),
-        )
+        _EmailInstanceRuntime(instance_state=runtime.state)
     )
 
     bindings = after_restart.bindings(connection_id=connection.connection_id)
@@ -1845,10 +1822,10 @@ async def test_run_local_qr_becomes_one_resource_while_content_only_falls_back(
 async def test_replayed_setup_result_reuses_the_committed_resource_and_message(
     tmp_path: Path,
 ) -> None:
-    async with native_active_run(tmp_path) as (opened, context_id, run_id, step_id):
+    async with native_active_run(tmp_path) as (opened, context_id, _, claim):
         isolated = NativeRunOperationBoundary(tmp_path / "isolated-ports")
         projection = isolated.template.services.filesystem_projection.model_copy(
-            update={"context_id": context_id, "run_id": run_id}
+            update={"context_id": context_id, "run_id": None}
         )
         projection.workdir.mkdir(parents=True, exist_ok=True)
         qr_path = _write_run_local_qr(projection.workdir)
@@ -1859,14 +1836,14 @@ async def test_replayed_setup_result_reuses_the_committed_resource_and_message(
             "files": [str(qr_path)],
         }
         operation_id = OperationId("send-qr")
-        origin = StepOperationOrigin(step_id=step_id)
+        origin = CodeRunOperationOrigin(claim_message_id=claim.claim_id)
         for name, payload in (
             (
                 RECORD_SYSCALL_REQUEST,
                 RecordSyscallRequest(
                     host_handle_source_operation_id=None,
                     context_id=context_id,
-                    run_id=run_id,
+                    run_id=None,
                     operation_id=operation_id,
                     origin=origin,
                     request=SyscallRequest(
@@ -1914,8 +1891,8 @@ async def test_replayed_setup_result_reuses_the_committed_resource_and_message(
         executor = replace(
             isolated.template,
             context_id=context_id,
-            run_id=run_id,
-            step_id=step_id,
+            origin_run_id=None,
+            origin_step_id=None,
             operation_id=operation_id,
             operation_origin=origin,
             instance_root=tmp_path,
@@ -1943,7 +1920,7 @@ async def test_replayed_setup_result_reuses_the_committed_resource_and_message(
         assert len(after_retry.resources.records) == 1
         posted = tuple(
             item
-            for item in after_retry.communication.messages
+            for item in after_retry.communication.all_messages()
             if item.channel_id == channel_id
             and item.sender_endpoint_id == context_endpoint_id(context_id)
         )

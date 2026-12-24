@@ -24,7 +24,12 @@ from perdura.abi.execution.file_write_capture import (
 )
 from perdura.abi.execution.syscall import OperationFailed, SyscallErrorCategory
 from perdura.abi.json import JsonValue
-from perdura.infra.runtime.sandbox.deadline_stop import FrameOwner, nearest_frame_owner
+from perdura.infra.runtime.sandbox.code_run_protocol import CODE_RUN_FILENAME_PREFIX
+from perdura.infra.runtime.sandbox.deadline_stop import (
+    AGENT_CODE_FILENAME,
+    FrameOwner,
+    nearest_frame_owner,
+)
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.infra.runtime.sandbox.syscall_bus import sys_call
 
@@ -140,7 +145,11 @@ class PythonFileIO:
         if not self.ctx.in_agent_exec or self.ctx._write_capture_suppressed:
             return False
         if (
-            nearest_frame_owner(sys._getframe(2), ignored_filenames=(__file__,))
+            nearest_frame_owner(
+                sys._getframe(2),
+                ignored_filenames=(__file__,),
+                agent_filename_prefix=(AGENT_CODE_FILENAME, CODE_RUN_FILENAME_PREFIX),
+            )
             is not FrameOwner.AGENT
         ):
             return False

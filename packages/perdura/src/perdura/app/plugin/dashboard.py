@@ -27,6 +27,7 @@ from perdura.app.application_boundary import (
 from perdura.app.config.experiment import USER_CONFIGURABLE_WEB_SEARCH_PROVIDERS
 from perdura.app.plugin.catalog import (
     PluginCatalogRuntime,
+    ResolvedCatalogPackage,
     _catalog_package,
     _components,
     _require_package,
@@ -56,9 +57,6 @@ from perdura.contracts.dashboard.plugins import (
     DashboardPluginSkillDetailView,
     PluginAssetContent,
     ToolDirectoryCatalogView,
-)
-from perdura.kernel.messaging.presentation_registry import (
-    RegisteredMessageGuideContribution,
 )
 from perdura.primitive.identities import (
     CapabilityToken,
@@ -94,16 +92,6 @@ def _dashboard_plugin_hook_view(binding: OwnedHookBinding) -> DashboardPluginHoo
         phase=binding.phase,
         hook_name=binding.hook_name,
         tool_names=tuple(sorted(binding.tool_names)),
-    )
-
-
-def _dashboard_plugin_message_guide_view(
-    contribution: RegisteredMessageGuideContribution,
-) -> DashboardPluginMessageGuideView:
-    return DashboardPluginMessageGuideView(
-        target=contribution.contribution.target,
-        contributor_id=contribution.contribution.contributor_id,
-        injection_rule=contribution.contribution.injection_rule,
     )
 
 
@@ -306,6 +294,28 @@ def ports(self: PluginUseCases, plugin_name: str) -> DashboardPluginPortListView
     )
 
 
+def exact_package(
+    self: PluginUseCases,
+    name: str,
+    version: str,
+    *,
+    runtime: PluginCatalogRuntime | None,
+) -> PluginPackageRegistration | ResolvedCatalogPackage:
+    """The package this name and version mean, registered or only catalogued."""
+
+    package = self._registry.plugin_package(name, version)
+    if package is not None:
+        return package
+    catalogued = (
+        None
+        if runtime is None
+        else _catalog_package(self, runtime, PluginName(name), PluginVersion(version))
+    )
+    if catalogued is None:
+        raise PluginNotFoundError(f"Plugin {name!r} version {version!r} not found")
+    return catalogued
+
+
 def plugin_detail(
     self: PluginUseCases,
     name: str,
@@ -314,16 +324,7 @@ def plugin_detail(
     runtime: PluginCatalogRuntime | None = None,
 ) -> DashboardPluginDetailView:
     registration = self._registry.plugin_package(name, version)
-    catalog_package = (
-        None
-        if runtime is None
-        else _catalog_package(self, runtime, PluginName(name), PluginVersion(version))
-    )
-    if registration is None and catalog_package is None:
-        raise PluginNotFoundError(f"Plugin {name!r} version {version!r} not found")
-    package = registration if registration is not None else catalog_package
-    if package is None:
-        raise PluginNotFoundError(f"Plugin {name!r} version {version!r} not found")
+    package = exact_package(self, name, version, runtime=runtime)
     manifest = package.manifest
     memory_provider = self._registry.memory_providers.get(name)
     # Read membership once per response: every Skill and every filesystem
@@ -365,18 +366,26 @@ def plugin_detail(
         ),
         hooks=tuple(
             _dashboard_plugin_hook_view(binding)
-            for binding in self._registry.list_plugin_hooks_for_owner(name)
+            for binding in self._registry.hook_registry.bindings_for_owner(name)
         ),
         tools=self._registry.list_plugin_tools_for_owner(name),
         handles=self._registry.list_plugin_handles_for_owner(name),
         message_guides=tuple(
-            _dashboard_plugin_message_guide_view(contribution)
-            for contribution in self._registry.message_guide_registry.registrations()
-            if contribution.owner == name
+            DashboardPluginMessageGuideView(
+                target=guide.target,
+                contributor_id=guide.contributor_id,
+                injection_rule=guide.injection_rule,
+            )
+            for surface in (
+                ()
+                if registration is None or registration.declarations is None
+                else registration.declarations.message_guides
+            )
+            for guide in surface.contributions
         ),
         providers=tuple(
             _dashboard_plugin_provider_view(spec)
-            for spec in self._registry.list_plugin_providers_for_owner(name)
+            for spec in self._registry.provider_registry.specs_for_owner(name)
         ),
         data_plane=DashboardPluginDataPlaneView(
             contributions=tuple(

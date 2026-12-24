@@ -29,7 +29,7 @@ from perdura.kernel.instance.settings_models import (
     InstanceSettingField,
     InstanceSettingsState,
 )
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress
 
 
 def _config(tmp_path: Path):
@@ -53,7 +53,7 @@ def _context_document():
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Root",
-        goal="",
+        instructions="",
         revision=3,
         declarations=ContextDeclarations(
             settings=ExecutionSettings(user_timezone="Asia/Tokyo")
@@ -64,7 +64,7 @@ def _context_document():
         parent_context_id=root.context_id,
         layer=AgentRole.WORKSPACE,
         title="Child",
-        goal="",
+        instructions="",
         revision=7,
         declarations=ContextDeclarations(
             settings=ExecutionSettings(user_timezone="UTC")
@@ -74,7 +74,7 @@ def _context_document():
     document = build_context_settings_document(
         configuration=resolved,
         context_id=child.context_id,
-        run_id=RunId("run"),
+        inference_id=InferenceAddress("run"),
         read_only=False,
         provider_options_catalog=ProviderOptionsCatalogView(protocol_details=()),
         instance_model_ids=(),
@@ -125,7 +125,7 @@ def test_moving_a_group_keeps_every_field_and_its_persisted_value(
     settings = build_empty_instance_settings().model_copy(
         update={
             "trace_enabled": False,
-            "retention_max_traces": 800,
+            "retention_max_diagnostics": 800,
             "evaluation_preset": True,
         }
     )
@@ -158,7 +158,7 @@ def test_moving_a_group_keeps_every_field_and_its_persisted_value(
         for key in capture.field_keys
     } == {
         "diagnostics.trace_enabled": False,
-        "diagnostics.retention_max_traces": 800,
+        "diagnostics.retention_max_diagnostics": 800,
         "diagnostics.evaluation_preset": True,
     }
 
@@ -197,7 +197,7 @@ def test_context_catalog_projects_instance_defaults_from_resolver_provenance() -
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Root",
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(),
     )
     instance = InstanceSettingsState(
@@ -212,7 +212,7 @@ def test_context_catalog_projects_instance_defaults_from_resolver_provenance() -
     document = build_context_settings_document(
         configuration=resolved,
         context_id=context.context_id,
-        run_id=RunId("run"),
+        inference_id=InferenceAddress("run"),
         read_only=False,
         provider_options_catalog=ProviderOptionsCatalogView(protocol_details=()),
         instance_model_ids=(),

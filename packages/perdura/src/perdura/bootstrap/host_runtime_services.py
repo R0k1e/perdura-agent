@@ -15,15 +15,18 @@ from perdura.abi.execution.process_environment import (
     select_inherited_environment,
 )
 from perdura.abi.observability import RuntimeStartupPhaseName
-from perdura.app.ablation_surfaces import absent_tool_modules, withdrawn_tool_modules
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
 from perdura.app.config.service import ConfigService
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.app.plugin_host.registry import PluginRegistry
+from perdura.app.tool_module_availability import (
+    absent_tool_modules,
+    withdrawn_tool_modules,
+)
 from perdura.bootstrap.settings_command import InstanceStateProvider
 from perdura.infra.config.paths import (
     PerduraPaths,
     instance_secrets_dir,
-    instance_secrets_operations_path,
 )
 from perdura.infra.config.store import ConfigStore
 from perdura.infra.persistence.instance.store_layout import (
@@ -33,18 +36,12 @@ from perdura.infra.persistence.security.secrets.factory import build_secret_back
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
-from perdura.infra.plugin.declaration_store import (
-    DeclarationReport,
-    DeclarationSource,
-)
 from perdura.infra.plugin.external_catalog.github_marketplace_source import (
     GithubMarketplaceCatalogSource,
     open_github_marketplace_source,
 )
-from perdura.infra.plugin.install import create_plugin_runtime_registries
 from perdura.infra.plugin.package_archive import (
     CanonicalPluginArchiveAdapter,
-    CanonicalPluginPackage,
 )
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.process.host_cli import HostCliExecutor
@@ -67,7 +64,6 @@ from perdura.infra.runtime.instance_cache import CacheArea
 from perdura.infra.runtime.process_scratch import ProcessScratch
 from perdura.infra.runtime.registration import (
     RuntimeDriverRegistry,
-    build_vfs_dispatcher,
 )
 from perdura.infra.runtime.sandbox.blob_store import reclaim_shared_blob_journals
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
@@ -86,6 +82,7 @@ from perdura.infra.runtime.sandbox.shell_runtime_ports import (
 from perdura.infra.runtime.shutdown_debt import reclaim_shutdown_debt
 from perdura.infra.runtime.tree_discard import TreeDiscard
 from perdura.infra.setup.playwright_runtime_probe import (
+    CHROMIUM_INSTALL_ACTION,
     PlaywrightProbeResult,
     PlaywrightProbeStatus,
     SubprocessPlaywrightRuntimeProbe,
@@ -94,6 +91,7 @@ from perdura.infra.setup.runtime_checks import record_host_sandbox_status
 from perdura.infra.telemetry.startup import try_active
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.operation.task_group_support import run_both
+from perdura.kernel.vfs.dispatcher import VFSDispatcher
 
 
 @contextmanager
@@ -104,41 +102,22 @@ def _startup_phase(name: RuntimeStartupPhaseName) -> Iterator[None]:
         yield
 
 
-def _admit_builtin_plugin_declarations(
+def admit_builtin_plugin_declarations(
     package_roots: PluginPackageRootStore,
     builtin_sources: tuple[CanonicalPluginPackage, ...],
 ) -> None:
     with _startup_phase(RuntimeStartupPhaseName.PLUGIN_DECLARATION):
         prepare_builtin_plugin_declarations(package_roots, builtin_sources)
-    log_stale_shipped_declarations(
-        package_roots.declarations.report(
-            package.content_digest for package in builtin_sources
+    admitted = package_roots.declarations.admitted_beside_shipped(
+        package.content_digest for package in builtin_sources
+    )
+    if admitted:
+        logger.warning(
+            "[plugin-declarations] shipped Builtin declaration documents do not match "
+            "the installed sources; admitted={admitted}; regenerate them with the "
+            "checkout's prepare step.",
+            admitted=admitted,
         )
-    )
-
-
-def log_stale_shipped_declarations(report: DeclarationReport) -> None:
-    """Name stale shipped Builtin documents once, at the level their cost earns.
-
-    A shipped set that exists but does not match the installed sources means
-    every missing document was taken from the user's shared cache or admitted
-    in its own child. Admission is the slow outcome, so it warns; documents
-    all served from the shared cache cost nothing worth a warning.
-    """
-
-    if not report.shipped_stale:
-        return
-    shared = report.count(DeclarationSource.SHARED)
-    admitted = report.count(DeclarationSource.ADMITTED)
-    emit = logger.warning if admitted else logger.info
-    emit(
-        "[plugin-declarations] shipped Builtin declaration documents do not match "
-        "the installed sources; shared_from_user_cache={shared} admitted={admitted} "
-        "shipped={shipped}; regenerate them with the checkout's prepare step.",
-        shared=shared,
-        admitted=admitted,
-        shipped=report.count(DeclarationSource.SHIPPED),
-    )
 
 
 def _probe_installed_browser() -> PlaywrightProbeResult:
@@ -168,7 +147,7 @@ async def prepare_host_plugin_sources(
     _, probes = await run_both(
         partial(
             to_thread.run_sync,
-            partial(_admit_builtin_plugin_declarations, package_roots, builtin_sources),
+            partial(admit_builtin_plugin_declarations, package_roots, builtin_sources),
         ),
         partial(
             run_both,
@@ -190,10 +169,13 @@ def log_browser_module_state(chromium: PlaywrightProbeResult) -> None:
     if chromium.status is not PlaywrightProbeStatus.FAILED:
         logger.info("[application_host] the browser module is ready")
         return
-    if chromium.executable_path and not Path(chromium.executable_path).exists():
+    if chromium.package_version == "not-installed" or (
+        chromium.executable_path and not Path(chromium.executable_path).exists()
+    ):
         logger.info(
             "[application_host] the browser module is not installed; run "
-            "`./scripts/install.sh --with-browser` to enable it."
+            "`{command}` to enable it.",
+            command=CHROMIUM_INSTALL_ACTION,
         )
         return
     logger.warning(
@@ -216,17 +198,16 @@ def prepare_host_plugin_registry(
     GithubMarketplaceCatalogSource,
 ]:
     log_browser_module_state(chromium)
-    plugin_registry = create_plugin_runtime_registries(
+    plugin_registry = PluginRegistry(
         withdrawn_tool_modules=(
             withdrawn_tool_modules(
-                bootstrap.runtime.ablation,
                 chromium_ready=chromium.status is PlaywrightProbeStatus.OK,
             )
         ),
         absent_tool_modules=absent_tool_modules(
             chromium_ready=chromium.status is PlaywrightProbeStatus.OK
         ),
-    ).plugin_registry
+    )
     package_archive = CanonicalPluginArchiveAdapter(
         process_scratch,
         validate_declarations=package_roots.declarations.validate_declarations,
@@ -261,7 +242,6 @@ def compose_host_configuration(
     # bound -- each Job's and the instance's -- not equal copies of them.
     instance_state_provider = InstanceStateProvider()
     secret_backend = SecretOperationBackend(
-        instance_secrets_operations_path(paths.instance_dir),
         build_secret_backend(
             bootstrap.runtime.security.secret_backend,
             instance_secrets_dir(paths.instance_dir),
@@ -320,7 +300,7 @@ async def prepare_host_process_services(
     await to_thread.run_sync(
         record_host_sandbox_status, paths.runtime_status_path, process_boundary
     )
-    dispatcher = build_vfs_dispatcher(bootstrap)
+    dispatcher = VFSDispatcher()
     driver_registry = RuntimeDriverRegistry(dispatcher, browser_driver=None)
     process_home_registry = ProcessHomeRegistry(process_registry)
     await reclaim_shutdown_debt(paths.instance_dir, reclaim_timeout=shutdown_deadline)

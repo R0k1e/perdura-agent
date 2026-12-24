@@ -5,14 +5,13 @@ LiteLLMService — concrete implementation backed by LiteLLM
 
 Every completion on this path is opened by ``litellm`` itself and does not
 reach the Host egress owner. ``litellm.acompletion`` and
-``litellm.aresponses`` dispatch to per-provider handlers that build their own
-client in ``AsyncHTTPHandler.create_client``, which constructs its transport
-inline and accepts no caller-supplied transport or client; the one
-process-global seam, ``litellm.aclient_session``, carries a single client for
-every provider, so it cannot represent one owner per configured endpoint.
-Moving this path means replacing the library's dispatch for the providers Perdura
-supports, which is a larger change than the stage that introduced the two
-owners.
+``litellm.aresponses`` dispatch to per-provider handlers, and some of them
+ignore a client the caller passes; the one process-global seam,
+``litellm.aclient_session``, carries a single client for every provider, so it
+cannot represent one owner per configured endpoint. ``endpoint`` holds each
+request to the configured endpoint instead. Moving this path means replacing
+the library's dispatch for the providers Perdura supports, which is a larger
+change than the stage that introduced the two owners.
 """
 
 import json
@@ -69,7 +68,6 @@ from perdura.abi.plugin.native_calls import (
 )
 from perdura.abi.plugin.output_cap import default_reply_output_tokens
 from perdura.abi.plugin.provider import (
-    NATIVE_TOOL_CHOICE_POLICY_KEY,
     AnthropicCacheBoundaryKind,
     CostBasis,
     ILLMService,
@@ -79,7 +77,6 @@ from perdura.abi.plugin.provider import (
     ModelOutputItemCounts,
     ModelReasoningContinuity,
     NativeToolChoicePolicy,
-    PromptCacheDirective,
     ProviderAttempt,
     ProviderError,
     ProviderErrorCategory,
@@ -111,7 +108,11 @@ from perdura.plugins.builtin.litellm.capabilities import (
     DIRECT_IMAGE_MEDIA_CAPABILITY,
     DIRECT_VIDEO_MEDIA_CAPABILITY,
     LITELLM_WIRE_PROTOCOL_BY_PROVIDER,
+    configured_api_base,
     litellm_model_name,
+    own_api_bases,
+    own_api_keys,
+    own_sign_in,
     protocol_default_media_capabilities,
 )
 from perdura.plugins.builtin.litellm.credentials import (
@@ -119,12 +120,18 @@ from perdura.plugins.builtin.litellm.credentials import (
     redact_litellm_debug_arguments,
 )
 from perdura.plugins.builtin.litellm.discovery import resolve_litellm_provider_runtime
+from perdura.plugins.builtin.litellm.endpoint import (
+    NO_API_KEY,
+    ConfiguredEndpoint,
+    RequestLeavesConfiguration,
+    require_a_checked_route,
+    takes_its_providers_own_key,
+)
 from perdura.plugins.builtin.litellm.response_shape import (
     LiteLLMInvalidResponse,
     provider_error_from_exception,
     require_first_choice,
 )
-from perdura.plugins.builtin.litellm.responses_input import project_responses_input
 from perdura.plugins.builtin.litellm.sdk import litellm, record_output_item_chunk
 from perdura.plugins.builtin.litellm.search import (
     litellm_anthropic_messages_search,
@@ -139,8 +146,23 @@ from perdura.plugins.builtin.litellm.supplemental_prices import (
     SUPPLEMENTAL_MODEL_PRICES,
 )
 from perdura.plugins.media_renderer import (
+    media_input_ref,
     prepare_media_bytes,
     render_presentation_artifacts,
+    selects_the_whole_pdf,
+)
+from perdura.plugins.provider_inference import (
+    read_function_tool,
+    require_bound_model,
+    stop_sequence_list,
+    take_prompt_cache_directive,
+    take_tool_choice_policy,
+    truncate_at_first_stop,
+)
+from perdura.plugins.provider_responses import (
+    function_call_parts,
+    project_responses_input,
+    read_openai_usage,
 )
 from perdura.primitive.identities import ContextId, RunId, StepId
 from perdura.primitive.text_redaction import sanitize_diagnostic_text
@@ -179,119 +201,18 @@ def _request_metadata(arguments: Mapping[str, object]) -> dict[str, object]:
     }
 
 
-def _raw_field(raw_usage: object, name: str) -> object:
-    if isinstance(raw_usage, dict):
-        raw_usage_map = {str(key): item for key, item in raw_usage.items()}
-        return raw_usage_map.get(name)
-    return getattr(raw_usage, name, None)
-
-
-def _usage_value(raw_usage: object, *names: str) -> int | None:
-    """The first candidate field a provider actually reported, or None.
-
-    Candidate names are mutually-exclusive spellings from different response
-    shapes (e.g. Responses API `input_tokens` vs Chat Completions
-    `prompt_tokens`), tried in order. A present, non-negative value wins
-    immediately -- including an explicit ``0`` -- so a provider-reported zero
-    stays distinguishable from a field the provider never sent
-    (USAGE-AUTH-001).
-    A negative value is provider garbage, not a quantity; it is skipped like a
-    missing field rather than surfaced as a fabricated positive count.
-    """
-    for name in names:
-        value = _raw_field(raw_usage, name)
-        if not isinstance(value, str | int | float) or isinstance(value, bool):
-            continue
-        try:
-            parsed = int(value)
-        except (TypeError, ValueError):
-            continue
-        if parsed < 0:
-            continue
-        return parsed
-    return None
-
-
-def _usage_nested_value(raw_usage: object, *path: str) -> int | None:
-    current: object = raw_usage
-    for name in path:
-        current = _raw_field(current, name)
-    if not isinstance(current, str | int | float) or isinstance(current, bool):
-        return None
-    try:
-        parsed = int(current)
-    except (TypeError, ValueError):
-        return None
-    return parsed if parsed >= 0 else None
-
-
-def _combine_optional_max(*values: int | None) -> int | None:
-    """The largest reported candidate, or None when none of them reported."""
-    present = tuple(value for value in values if value is not None)
-    return max(present) if present else None
-
-
 def _usage_metrics_from_raw(
     *,
     raw_usage: object,
     model: str,
     cost: float,
 ) -> UsageMetrics:
-    """Read the token counts litellm's raw usage payload actually reports.
-
-    A field the provider did not send stays None all the way through: no
-    count here is ever estimated from message or completion text
-    (USAGE-AUTH-002).
-    """
-    input_tokens = _usage_value(raw_usage, "input_tokens", "prompt_tokens")
-    output_tokens = _usage_value(raw_usage, "output_tokens", "completion_tokens")
-    cached_input_tokens = _combine_optional_max(
-        _usage_nested_value(raw_usage, "input_tokens_details", "cached_tokens"),
-        _usage_nested_value(raw_usage, "prompt_tokens_details", "cached_tokens"),
-    )
-    cache_write_input_tokens = _combine_optional_max(
-        _usage_nested_value(raw_usage, "input_tokens_details", "cache_write_tokens"),
-        _usage_nested_value(raw_usage, "prompt_tokens_details", "cache_write_tokens"),
-    )
-    total_tokens = _usage_value(raw_usage, "total_tokens")
-    # completion_tokens_details.reasoning_tokens is the Chat Completions
-    # shape (OpenAI o-series); output_tokens_details.reasoning_tokens is the
-    # Responses API shape. Exactly one is ever present for one call.
-    reasoning_tokens = _combine_optional_max(
-        _usage_nested_value(raw_usage, "completion_tokens_details", "reasoning_tokens"),
-        _usage_nested_value(raw_usage, "output_tokens_details", "reasoning_tokens"),
-    )
-    if (
-        cached_input_tokens is not None
-        and input_tokens is not None
-        and cached_input_tokens > input_tokens
-    ):
-        # cached_tokens is a breakdown of prompt_tokens, never an addition to it.
-        # Clamping here would hide a provider whose accounting disagrees.
-        raise ValueError(
-            "litellm usage reports more cached input than input; "
-            f"model={model!r} input={input_tokens} cached={cached_input_tokens} "
-            f"output={output_tokens}"
-        )
-    if (
-        cache_write_input_tokens is not None
-        and input_tokens is not None
-        and cache_write_input_tokens > input_tokens - (cached_input_tokens or 0)
-    ):
-        raise ValueError(
-            "litellm usage reports more cache writes than uncached input; "
-            f"model={model!r} input={input_tokens} cached={cached_input_tokens} "
-            f"writes={cache_write_input_tokens} output={output_tokens}"
-        )
-    return UsageMetrics(
-        input_tokens=input_tokens,
-        cached_input_tokens=cached_input_tokens,
-        cache_write_input_tokens=cache_write_input_tokens,
-        output_tokens=output_tokens,
-        total_tokens=total_tokens,
-        reasoning_tokens=reasoning_tokens,
-        total_cost=cost,
-        cost_basis=CostBasis.PRICE_TABLE if cost > 0.0 else CostBasis.NONE,
+    """The reported token counts beside the cost litellm's price table gives."""
+    return read_openai_usage(raw_usage, provider="litellm", model=model).model_copy(
+        update={
+            "total_cost": cost,
+            "cost_basis": CostBasis.PRICE_TABLE if cost > 0.0 else CostBasis.NONE,
+        }
     )
 
 
@@ -386,65 +307,6 @@ def _reasoning_content_from_responses_output(output: Sequence[object]) -> str | 
     return "".join(parts) or None
 
 
-def _merge_stop_sequences(
-    base_stop: Sequence[str] | None, call_stop: Sequence[str] | None
-) -> list[str]:
-    """Merge model-level and call-level stop sequences with deduplication."""
-    base_list = list(base_stop) if base_stop is not None else []
-    call_list = list(call_stop) if call_stop is not None else []
-    merged_stop = list(dict.fromkeys(base_list + call_list))
-    return merged_stop
-
-
-def _stop_sequences(value: object) -> tuple[str, ...]:
-    """Validate one provider stop-sequence setting at the adapter boundary."""
-
-    if value is None:
-        return ()
-    if isinstance(value, str):
-        return (value,)
-    if not isinstance(value, list | tuple):
-        raise ValueError(
-            "litellm_service._stop_sequences: expected text or a text sequence; "
-            f"actual_type={type(value).__name__!r} value={value!r}"
-        )
-    normalized: list[str] = []
-    for item in value:
-        if not isinstance(item, str):
-            raise ValueError(
-                "litellm_service._stop_sequences: expected every sequence member "
-                f"to be text; actual_type={type(item).__name__!r} value={item!r}"
-            )
-        normalized.append(item)
-    return tuple(normalized)
-
-
-def _truncate_at_first_stop(
-    content: str, stop_sequences: Sequence[str] | None
-) -> tuple[str, str]:
-    """Truncate content at the first matching stop sequence.
-
-    Returns the possibly truncated content and the stop sequence that matched,
-    or an empty string when no stop sequence was found.
-    """
-    if not stop_sequences:
-        return content, ""
-
-    matched_stop = ""
-    stop_index = len(content)
-    for stop_sequence in stop_sequences:
-        candidate_index = content.find(stop_sequence)
-        if candidate_index == -1:
-            continue
-        if candidate_index < stop_index:
-            stop_index = candidate_index
-            matched_stop = stop_sequence
-
-    if not matched_stop:
-        return content, ""
-    return content[:stop_index], matched_stop
-
-
 _FIRST_CHUNK_LATENCY_ATTRIBUTE = "llm.ttft_ms"
 
 
@@ -465,6 +327,9 @@ def _record_first_token_latency(requested_at: float) -> None:
     )
 
 
+_stops = partial(stop_sequence_list, provider="LiteLLM")
+
+
 class _TextChunks:
     """Append-only output with bounded overlap for cross-chunk stop matching."""
 
@@ -479,7 +344,7 @@ class _TextChunks:
             self.parts.append(delta)
             return False
         candidate = self.tail + delta
-        retained, stop = _truncate_at_first_stop(candidate, self.stops)
+        retained, stop = truncate_at_first_stop(candidate, self.stops)
         if stop:
             self.parts.append(retained)
             self.tail = ""
@@ -827,9 +692,7 @@ class _MediaPass:
             for block in content:
                 if block.get("type") != AgentContentBlockKind.MEDIA_REF:
                     continue
-                source = _media_input_ref_from_block(block)
-                if source is None:
-                    continue
+                source = media_input_ref(block)
                 showing = seen.get(source.sha256, 0)
                 seen[source.sha256] = showing + 1
                 self._filenames.setdefault(source.sha256, source.filename)
@@ -987,13 +850,6 @@ def _file_block(block: dict[str, object], path: str) -> dict[str, object]:
     }
 
 
-def _selects_the_whole_pdf(source: MediaInputRef, plan: MediaPresentationPlan) -> bool:
-    """Whether the planned pages are every page, so the source goes as it is."""
-    return source.page_count is not None and plan.pages == tuple(
-        range(1, source.page_count + 1)
-    )
-
-
 def _image_not_accepted_block(block: dict[str, object]) -> dict[str, object]:
     """The text standing where an image the model does not accept would be."""
     filename = block.get("filename")
@@ -1086,38 +942,6 @@ def _matches_audio_container(audio_format: str, content: bytes) -> bool:
     return False
 
 
-def _media_input_ref_from_block(block: dict[str, object]) -> MediaInputRef | None:
-    """Admit declared media with its required immutable-resource provenance."""
-
-    if block.get("type") != AgentContentBlockKind.MEDIA_REF:
-        return None
-    media_type = _required_media_string(block, "media_type")
-    path = _required_media_string(block, "path")
-    filename = block.get("filename")
-    sha256 = _required_media_string(block, "sha256")
-    source_path = _required_media_string(block, "source_path")
-    resource_id = _required_media_string(block, "resource_id")
-    page = block.get("page")
-    page_count = block.get("page_count")
-    return MediaInputRef(
-        path=path,
-        filename=filename if isinstance(filename, str) else "",
-        media_type=media_type,
-        sha256=sha256,
-        source_path=source_path,
-        resource_id=resource_id,
-        page=page if isinstance(page, int) else None,
-        page_count=page_count if isinstance(page_count, int) else None,
-    )
-
-
-def _required_media_string(block: dict[str, object], field: str) -> str:
-    value = block.get(field)
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"media_ref requires non-empty {field}")
-    return value
-
-
 def _normalize_chat_message_roles(
     messages: Sequence[LLMMessage],
     *,
@@ -1185,9 +1009,7 @@ def _chat_body_reaches_a_conversation_wire(provider: str) -> bool:
     Messages wire for the provider declaring that protocol -- the same reason
     this builder marks `cache_control` blocks there rather than setting
     `prompt_cache_key`. That one declared wire carries no conversation header.
-    Every other Chat route does, including the non-catalogued neutral `custom`
-    name, which declares no capability and reaches an OpenAI-compatible
-    endpoint.
+    Every other Chat route does.
     """
 
     return (
@@ -1218,25 +1040,6 @@ def _extra_headers_naming_the_conversation(
         return headers
     headers[_SESSION_HEADER_NAME] = session_id
     return headers
-
-
-def _prompt_cache_directive(
-    request_kwargs: dict[str, object],
-) -> PromptCacheDirective | None:
-    if "prompt_cache_key" in request_kwargs:
-        raise ValueError(
-            "LiteLLM prompt_cache_key is provider-owned and cannot be supplied by "
-            "the caller; pass PromptCacheDirective instead."
-        )
-    raw_directive = request_kwargs.pop("prompt_cache_directive", None)
-    if raw_directive is None:
-        return None
-    if not isinstance(raw_directive, PromptCacheDirective):
-        raise ValueError(
-            "LiteLLM prompt_cache_directive must be PromptCacheDirective; "
-            f"actual={type(raw_directive).__name__}"
-        )
-    return raw_directive
 
 
 # OpenAI Responses streaming event taxonomy (mirrors litellm ResponsesAPIStreamEvents).
@@ -1370,7 +1173,7 @@ def _output_limit_body(
     arguments as content."""
 
     return output_limit_calls(
-        _function_call_parts(items),
+        function_call_parts(items),
         assistant_text,
         location="LiteLLMService._output_limit_body",
     )
@@ -1381,29 +1184,18 @@ def _chat_tools(raw_tools: object) -> list[dict[str, object]]:
         raise ValueError("LiteLLM chat request tools must be a list")
     tools: list[dict[str, object]] = []
     for index, raw_tool in enumerate(raw_tools):
-        if not isinstance(raw_tool, dict):
-            raise ValueError(f"LiteLLM chat request tools[{index}] must be an object")
-        if isinstance(raw_tool.get("function"), dict):
+        if isinstance(raw_tool, dict) and isinstance(raw_tool.get("function"), dict):
             tools.append({str(key): value for key, value in raw_tool.items()})
             continue
-        if raw_tool.get("type") != "function":
-            raise ValueError(
-                f"LiteLLM chat request tools[{index}] must have type='function'"
-            )
-        name = raw_tool.get("name")
-        parameters = raw_tool.get("parameters")
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError(f"LiteLLM chat request tools[{index}] needs a name")
-        if not isinstance(parameters, dict):
-            raise ValueError(
-                f"LiteLLM chat request tools[{index}] needs object parameters"
-            )
+        name, description, parameters = read_function_tool(
+            raw_tool, location=f"LiteLLM chat request tools[{index}]"
+        )
         tools.append(
             {
                 "type": "function",
                 "function": {
-                    "name": name.strip(),
-                    "description": str(raw_tool.get("description") or ""),
+                    "name": name,
+                    "description": description,
                     "parameters": parameters,
                 },
             }
@@ -1420,21 +1212,9 @@ def _tool_calls_from_output_items(items: Sequence[object]) -> NativeCalls:
     the response.
     """
     return _native_calls_or_invalid(
-        _function_call_parts(items),
+        function_call_parts(items),
         location="LiteLLMService._tool_calls_from_output_items",
     )
-
-
-def _function_call_parts(items: Sequence[object]) -> list[NativeCallPart]:
-    return [
-        NativeCallPart(
-            call_id=_value(item, "call_id") or _value(item, "id"),
-            name=_value(item, "name"),
-            arguments=_value(item, "arguments"),
-        )
-        for item in items
-        if _value(item, "type") == "function_call"
-    ]
 
 
 def _native_calls_or_invalid(
@@ -1597,6 +1377,61 @@ def unsupported_request_parameters(
     )
 
 
+_TOOL_PARAMETERS = ("tools", "tool_choice")
+
+
+# The litellm handlers that send the conversation and leave the tools out.
+_ROUTES_WITHOUT_TOOLS = frozenset(
+    {
+        "a2a",
+        "custom",
+        "databricks_agent",
+        "langflow",
+        "langgraph",
+        "text-completion-openai",
+    }
+)
+
+
+def _require_a_route_that_carries_tools(arguments: Mapping[str, object]) -> None:
+    """Refuse model arguments that would send the request without its tools.
+
+    An Agent acts only through its tool. litellm sends such a request anyway
+    and the reply reads as a success, so nothing later would show the loss.
+    """
+    named = arguments.get("custom_llm_provider")
+    if named in _ROUTES_WITHOUT_TOOLS:
+        raise ValueError(
+            f"The request parameter custom_llm_provider={named!r} selects a "
+            "route that cannot send the Agent's tool. Remove it. For an "
+            "OpenAI-compatible endpoint, use the provider 'openai' with the "
+            "endpoint's API base."
+        )
+    dropped = arguments.get("additional_drop_params")
+    if isinstance(dropped, list | tuple) and "tools" in dropped:
+        raise ValueError(
+            "The request parameter additional_drop_params removes the Agent's "
+            "tool. Remove 'tools' from it."
+        )
+    body = arguments.get("extra_body")
+    if isinstance(body, Mapping) and "tools" in body:
+        raise ValueError(
+            "The request parameter extra_body replaces the Agent's tool. Remove "
+            "'tools' from it."
+        )
+
+
+def _allowing_tools(configured: object) -> list[object]:
+    """litellm's pass-through list, with the tool parameters on it.
+
+    litellm removes a parameter its model table does not list for a model. The
+    table can lag or misread a gateway's model name, so the endpoint decides:
+    it takes the tool, or refuses the request in its own words.
+    """
+    stated = configured if isinstance(configured, list | tuple) else ()
+    return list(dict.fromkeys((*stated, *_TOOL_PARAMETERS)))
+
+
 class DroppedParameterReports:
     """Which (model, dropped parameter set) pairs were already reported."""
 
@@ -1735,15 +1570,9 @@ class LiteLLMService:
         return effective_args
 
     def _apply_native_tool_choice_policy(self, kwargs: dict[str, object]) -> None:
-        raw_policy = kwargs.pop(NATIVE_TOOL_CHOICE_POLICY_KEY, None)
-        if raw_policy is None:
+        policy = take_tool_choice_policy(kwargs, provider="LiteLLM")
+        if policy is None:
             return
-        if not isinstance(raw_policy, NativeToolChoicePolicy):
-            raise ValueError(
-                "LiteLLM native tool-choice policy must be a "
-                "NativeToolChoicePolicy; "
-                f"actual={type(raw_policy).__name__}"
-            )
         if (
             LITELLM_WIRE_PROTOCOL_BY_PROVIDER.get(self.provider)
             is WireProtocol.ANTHROPIC_MESSAGES
@@ -1751,13 +1580,15 @@ class LiteLLMService:
             # litellm builds the Messages `tool_choice` object from two
             # Chat-shaped arguments: its `type` from `tool_choice`, and
             # `disable_parallel_tool_use` as the inverse of `parallel_tool_calls`.
-            choice = anthropic_messages_tool_choice(raw_policy)
+            choice = anthropic_messages_tool_choice(policy)
             if choice is not None:
                 kwargs["tool_choice"] = choice["type"]
                 kwargs["parallel_tool_calls"] = not choice["disable_parallel_tool_use"]
             return
-        if raw_policy is NativeToolChoicePolicy.REQUIRED_SINGLE:
+        if policy is NativeToolChoicePolicy.REQUIRED_SINGLE:
             kwargs["tool_choice"] = "required"
+            kwargs["parallel_tool_calls"] = False
+        elif policy is NativeToolChoicePolicy.SINGLE:
             kwargs["parallel_tool_calls"] = False
 
     def _build_completion_kwargs(
@@ -1770,13 +1601,10 @@ class LiteLLMService:
         """Build the kwargs dict shared by both sync and async completion calls."""
         kwargs = self._effective_inference_args(request_kwargs)
         self._apply_native_tool_choice_policy(kwargs)
-        prompt_cache_directive = _prompt_cache_directive(kwargs)
+        prompt_cache_directive = take_prompt_cache_directive(kwargs, provider="LiteLLM")
         session_id = take_prompt_session_id(kwargs)
 
-        if "temperature" not in kwargs and "temperature" in self.inference_args:
-            kwargs["temperature"] = temperature
-        elif "temperature" not in kwargs:
-            kwargs["temperature"] = temperature
+        kwargs.setdefault("temperature", temperature)
 
         if "seed" not in kwargs:
             kwargs["seed"] = self.config.seed
@@ -1859,11 +1687,15 @@ class LiteLLMService:
             )
         if self.api_base:
             completion_kwargs["api_base"] = self.api_base
-        if self.api_key:
-            completion_kwargs["api_key"] = self.api_key
+        if api_key := self._api_key_argument():
+            completion_kwargs["api_key"] = api_key
         _DROPPED_PARAMETER_REPORTS.report(
             litellm_model,
-            unsupported_request_parameters(litellm_model, self.provider, kwargs),
+            unsupported_request_parameters(
+                litellm_model,
+                self.provider,
+                (name for name in kwargs if name not in _TOOL_PARAMETERS),
+            ),
         )
         logger.opt(lazy=True).debug(
             "[LLM] Request: {}", lambda: self._safe_request_metadata(completion_kwargs)
@@ -1885,7 +1717,7 @@ class LiteLLMService:
         kwargs = self._effective_inference_args(request_kwargs)
         self._apply_native_tool_choice_policy(kwargs)
         kwargs["reasoning"] = _responses_reasoning(kwargs)
-        prompt_cache_directive = _prompt_cache_directive(kwargs)
+        prompt_cache_directive = take_prompt_cache_directive(kwargs, provider="LiteLLM")
         session_id = take_prompt_session_id(kwargs)
 
         # The current ChatGPT-backed Responses route does not support the
@@ -1900,10 +1732,7 @@ class LiteLLMService:
             media_renderer=self._render_media_ref_block,
         )
 
-        if "temperature" not in kwargs and "temperature" in self.inference_args:
-            kwargs["temperature"] = temperature
-        elif "temperature" not in kwargs:
-            kwargs["temperature"] = temperature
+        kwargs.setdefault("temperature", temperature)
 
         litellm_model = self.litellm_model
 
@@ -1931,8 +1760,8 @@ class LiteLLMService:
             responses_kwargs["instructions"] = instructions
         if self.api_base:
             responses_kwargs["api_base"] = self.api_base
-        if self.api_key:
-            responses_kwargs["api_key"] = self.api_key
+        if api_key := self._api_key_argument():
+            responses_kwargs["api_key"] = api_key
         logger.opt(lazy=True).debug(
             "[LLM/Responses] Request: {}",
             lambda: self._safe_request_metadata(responses_kwargs),
@@ -2043,9 +1872,7 @@ class LiteLLMService:
         to fail loudly on it.
         """
 
-        source = _media_input_ref_from_block(block)
-        if source is None:
-            return None
+        source = media_input_ref(block)
         refusals = () if media is None else media.refusals_of_next()
         plan = self._plan_media(source, frozenset(refusal.kind for refusal in refusals))
         if media is not None:
@@ -2075,7 +1902,7 @@ class LiteLLMService:
             image_block = _image_url_block_from_media_ref(block)
             return None if image_block is None else [image_block]
         if plan.kind == MediaPresentationKind.DIRECT_DOCUMENT:
-            if _selects_the_whole_pdf(source, plan):
+            if selects_the_whole_pdf(plan):
                 file_block = _file_block_from_media_ref(block)
                 return None if file_block is None else [file_block]
             return [
@@ -2129,6 +1956,8 @@ class LiteLLMService:
         so every item of the kind is demoted for this one request and nothing
         is reported.
         """
+        if isinstance(error, RequestLeavesConfiguration):
+            return None
         # The one classification of a deterministic rejection is
         # `provider_error_from_exception`: INVALID_CONFIGURATION is a client
         # refusal of this request; a credential rejection, a context overflow,
@@ -2252,10 +2081,18 @@ class LiteLLMService:
                 timeout,
             )
 
-        base_stop = _stop_sequences(self.inference_args.get("stop"))
-        call_stop = _stop_sequences(kwargs.get("stop"))
+        if completion_kwargs.get("tools"):
+            _require_a_route_that_carries_tools(completion_kwargs)
+            completion_kwargs["allowed_openai_params"] = _allowing_tools(
+                completion_kwargs.get("allowed_openai_params")
+            )
+
         _ = completion_kwargs.pop("stop", None)
-        merged_stop = _merge_stop_sequences(base_stop, call_stop)
+        merged_stop = list(
+            dict.fromkeys(
+                (*_stops(self.inference_args.get("stop")), *_stops(kwargs.get("stop")))
+            )
+        )
         if merged_stop:
             completion_kwargs["stop"] = merged_stop
 
@@ -2297,7 +2134,7 @@ class LiteLLMService:
             raise LiteLLMInvalidResponse(
                 "Responses request for a stream returned a single response"
             )
-        accumulated = _TextChunks(_stop_sequences(completion_kwargs.get("stop")))
+        accumulated = _TextChunks(_stops(completion_kwargs.get("stop")))
         reasoning_parts: list[str] = []
         last_response: Any = None  # Type-boundary rationale: Responses event payload has no exported stable Python type
         finish_reason = ""
@@ -2398,9 +2235,8 @@ class LiteLLMService:
             # A reasoning item states `content` as null rather than omitting it.
             for part in getattr(item, "content", None) or ():
                 content += getattr(part, "text", "") or ""
-        content, matched_stop = _truncate_at_first_stop(
-            content,
-            completion_kwargs.get("stop"),
+        content, matched_stop = truncate_at_first_stop(
+            content, _stops(completion_kwargs.get("stop"))
         )
         terminal = _responses_terminal_finish(response, "")
         finish_reason = terminal.finish_reason
@@ -2440,7 +2276,7 @@ class LiteLLMService:
             raise LiteLLMInvalidResponse(
                 "Chat request for a stream returned a single response"
             )
-        accumulated = _TextChunks(_stop_sequences(completion_kwargs.get("stop")))
+        accumulated = _TextChunks(_stops(completion_kwargs.get("stop")))
         reasoning_parts: list[str] = []
         thinking_blocks: list[JsonObject] = []
         finish_reason = ""
@@ -2537,8 +2373,8 @@ class LiteLLMService:
         response = await litellm.acompletion(**completion_kwargs)
         usage.observe(response)
         content, _usage, reasoning_content, tool_calls = self._parse_response(response)
-        content, matched_stop = _truncate_at_first_stop(
-            content, completion_kwargs.get("stop")
+        content, matched_stop = truncate_at_first_stop(
+            content, _stops(completion_kwargs.get("stop"))
         )
         choice = require_first_choice(
             response,
@@ -2588,9 +2424,7 @@ class LiteLLMService:
                 "request": self._safe_request_metadata(completion_kwargs),
                 "error": error.model_dump(mode="json"),
             },
-            credentials=litellm_request_credentials(
-                self.api_key, {**self.inference_args, **completion_kwargs}
-            ),
+            credentials=self._request_credentials(completion_kwargs),
         )
 
     def _safe_request_metadata(
@@ -2598,9 +2432,7 @@ class LiteLLMService:
     ) -> dict[str, object]:
         return redact_litellm_debug_arguments(
             _request_metadata(completion_kwargs),
-            credentials=litellm_request_credentials(
-                self.api_key, {**self.inference_args, **completion_kwargs}
-            ),
+            credentials=self._request_credentials(completion_kwargs),
         )
 
     def _error_from_attempt(
@@ -2609,9 +2441,7 @@ class LiteLLMService:
         completion_kwargs: Mapping[str, object],
     ) -> ProviderError:
         source = exc.error if isinstance(exc, _MeasuredAttemptFailure) else exc
-        credentials = litellm_request_credentials(
-            self.api_key, {**self.inference_args, **completion_kwargs}
-        )
+        credentials = self._request_credentials(completion_kwargs)
         error = provider_error_from_exception(
             source,
             model=self.model_name,
@@ -2660,23 +2490,24 @@ class LiteLLMService:
         """One provider request on this service's protocol and streaming mode."""
         measured = _AttemptUsage()
         try:
-            if self.use_responses_api:
-                return await self._run_responses_attempt(
-                    completion_kwargs,
-                    measured,
-                    deadline=deadline,
-                    stream_idle_timeout_seconds=stream_idle_timeout_seconds,
+            with self._endpoint().held():
+                if self.use_responses_api:
+                    return await self._run_responses_attempt(
+                        completion_kwargs,
+                        measured,
+                        deadline=deadline,
+                        stream_idle_timeout_seconds=stream_idle_timeout_seconds,
+                    )
+                if self.stream:
+                    return await self._run_chat_streaming_attempt(
+                        completion_kwargs,
+                        measured,
+                        deadline=deadline,
+                        stream_idle_timeout_seconds=stream_idle_timeout_seconds,
+                    )
+                return await self._run_chat_non_streaming_attempt(
+                    completion_kwargs, measured
                 )
-            if self.stream:
-                return await self._run_chat_streaming_attempt(
-                    completion_kwargs,
-                    measured,
-                    deadline=deadline,
-                    stream_idle_timeout_seconds=stream_idle_timeout_seconds,
-                )
-            return await self._run_chat_non_streaming_attempt(
-                completion_kwargs, measured
-            )
         except Exception as exc:
             usage = self._build_usage_metrics(
                 last_chunk=measured.response, completion_kwargs=completion_kwargs
@@ -2700,6 +2531,52 @@ class LiteLLMService:
         )
         return Failure(error)
 
+    def _endpoint(self) -> ConfiguredEndpoint:
+        """The one endpoint this model's requests may reach, and with whose key."""
+
+        require_a_checked_route(self.inference_args)
+        api_base = configured_api_base(self.model_config)
+        provider = self.model_config.provider
+        takes_own_key = self._takes_the_providers_own_key()
+        stated = litellm_request_credentials(self.api_key, self.inference_args)
+        if not self.api_key and not takes_own_key:
+            environment = own_api_keys(provider)
+            return ConfiguredEndpoint(
+                api_base,
+                keys=None if stated else (),
+                withheld=tuple(key for key in environment if key not in stated),
+            )
+        if stated:
+            return ConfiguredEndpoint(api_base, keys=None)
+        if "custom_llm_provider" in self.inference_args:
+            return ConfiguredEndpoint(api_base, keys=own_api_keys(provider))
+        return ConfiguredEndpoint(api_base, keys=None, sign_in=own_sign_in(provider))
+
+    def _takes_the_providers_own_key(self) -> bool:
+        """Whether LiteLLM may read the provider's own key variable for this model."""
+
+        return not self.api_key and takes_its_providers_own_key(
+            configured_api_base(self.model_config),
+            own_api_bases(self.model_config.provider),
+        )
+
+    def _api_key_argument(self) -> str | None:
+        """The model's key, or the statement that its endpoint is sent none."""
+
+        if self.api_key or self._takes_the_providers_own_key():
+            return self.api_key
+        if "custom_llm_provider" in self.inference_args and (
+            litellm_request_credentials(None, self.inference_args)
+        ):
+            return None  # The route authenticates with what the arguments state.
+        headers = self.inference_args.get("extra_headers")
+        if self.provider == "anthropic" and isinstance(headers, Mapping):
+            # LiteLLM writes its key over this header, so the header is the key.
+            for name, value in headers.items():
+                if str(name).lower() == "x-api-key" and isinstance(value, str):
+                    return value
+        return NO_API_KEY
+
     async def _prepare_generation_kwargs(
         self,
         messages: list[LLMMessage],
@@ -2713,6 +2590,7 @@ class LiteLLMService:
         completion_kwargs: dict[str, LiteLLMBoundaryValue] | None = None
         if timeout is None or timeout > 0.0:
             try:
+                self._endpoint()  # An unusable configuration fails here.
                 completion_kwargs = await run_sync(
                     partial(
                         self._build_generation_kwargs,
@@ -2772,11 +2650,9 @@ class LiteLLMService:
         # use for them and is never called with them directly (retry.py never
         # forwards them to the wrapped service it decorates).
         del context_id, run_id, step_id
-        if model_name and model_name != self.model_name:
-            raise ValueError(
-                "LiteLLMService.complete: model_name does not match the service's "
-                f"bound model; bound={self.model_name!r} requested={model_name!r}"
-            )
+        require_bound_model(
+            "LiteLLMService.complete", bound=self.model_name, requested=model_name
+        )
         kwargs: dict[str, LiteLLMBoundaryValue] = request_kwargs or {}
         with self._tracer.start_as_current_span("llm.complete") as span:
             span.set_attribute("llm.model", self.model_name)
@@ -2816,9 +2692,7 @@ class LiteLLMService:
                     message_list,
                     accepted_media,
                     media_history,
-                    credentials=litellm_request_credentials(
-                        self.api_key, {**self.inference_args, **completion_kwargs}
-                    ),
+                    credentials=self._request_credentials(completion_kwargs),
                 )
                 if retry is None:
                     return self._attempt_failure(span, completion_kwargs, exc)
@@ -2955,9 +2829,16 @@ class LiteLLMService:
             credentials=self._request_credentials(),
         )
 
-    def _request_credentials(self) -> tuple[str, ...]:
+    def _request_credentials(
+        self, arguments: Mapping[str, object] | None = None
+    ) -> tuple[str, ...]:
         """What every error text of this service's requests is masked with."""
-        return litellm_request_credentials(self.api_key, self.inference_args)
+        carried = litellm_request_credentials(
+            self.api_key, {**self.inference_args, **(arguments or {})}
+        )
+        if not self._takes_the_providers_own_key():
+            return carried
+        return (*carried, *own_api_keys(self.model_config.provider))
 
 
 def build_litellm_service(

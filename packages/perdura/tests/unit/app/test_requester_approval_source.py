@@ -1,8 +1,15 @@
 """Automatic approval routing rejects unrelated or ambiguous canonical input."""
 
 import pytest
-from helpers.communication_state import context_endpoint
+from helpers.communication_state import (
+    complete_communication,
+    context_endpoint,
+    with_messages,
+)
+from helpers.inbox_entries import inbox_entry
 from helpers.long_context_history import long_context
+from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.plugin.endpoint import EndpointKind, im_session_endpoint_id
 from perdura.abi.plugin.gateway import gateway_profile_id
 from perdura.abi.plugin.ownership import IMProfileOwner
@@ -19,17 +26,31 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.reducer import (
     ChannelMembership,
     ChannelProjection,
-    CommunicationState,
     EndpointProjection,
 )
+from perdura.kernel.context.code_run_state import (
+    CodeRunState,
+    ContextInferenceOrigin,
+    InferenceAdmission,
+    InferenceLifecycle,
+    InferencePhase,
+)
 from perdura.kernel.context.conversation import (
-    ContextConversationInput,
     RunCommunicationOrigin,
 )
-from perdura.primitive.identities import ChannelId, LogPosition, MessageId, OccurredAt
+from perdura.kernel.inbox.models import InboxState
+from perdura.kernel.run.configuration_storage import configuration_ref
+from perdura.primitive.identities import (
+    ChannelId,
+    LogPosition,
+    MessageId,
+    OccurredAt,
+    OperationId,
+    RunId,
+)
 
 
-def _source():
+def _source(*, released: bool = False):
     state = long_context(runs=1, steps_per_run=1, messages_per_run=0).state
     owner = state.record.context_id
     run = state.runs[-1]
@@ -61,7 +82,7 @@ def _source():
     )
     state = state.model_copy(
         update={
-            "communication": CommunicationState(
+            "communication": complete_communication(
                 channels=(
                     ChannelProjection(
                         definition=ChannelDefinition(
@@ -82,48 +103,83 @@ def _source():
                 ),
                 messages=(message,),
             ),
-            "conversation_inputs": (),
+            "inbox": InboxState(),
         }
     )
-    state = state.with_execution(
-        run.model_copy(
-            update={
-                "invocation": run.invocation.model_copy(
-                    update={
-                        "communication_origin": RunCommunicationOrigin(
-                            channel_id=channel,
-                            source_context_id=owner,
-                            message_id=message.message_id,
-                        )
-                    }
-                )
-            }
+    origin = RunCommunicationOrigin(
+        channel_id=channel, source_context_id=owner, message_id=message.message_id
+    )
+    admission = InferenceAdmission(
+        context_id=owner,
+        origin=ContextInferenceOrigin(
+            run_id=RunId("asking-run") if released else None,
+            operation_id=OperationId("current-inference"),
+            input_message_id=message.message_id,
+        ),
+        admission_message_id=MessageId("current-inference-admitted"),
+        admitted_at=OccurredAt(1),
+        request_message_id=message.message_id,
+        communication_origin=origin,
+        configuration_ref=configuration_ref(run.configuration),
+        request_flags=RequestFlags(),
+        permission_goal_epoch=run.permission_goal_epoch,
+        goal_revision=0,
+        responsible_endpoint_id=run.responsible_endpoint_id,
+        lifecycle=InferenceLifecycle(),
+        legacy_proof_message_id=MessageId("released-proof") if released else None,
+    )
+    claim = (
+        InputClaim(kind=InputClaimKind.RUN, consumer_id="asking-run")
+        if released
+        else InputClaim(
+            kind=InputClaimKind.INFERENCE,
+            consumer_id=str(admission.origin.operation_id),
         )
     )
-    return state, run.invocation.run_id, endpoint, channel
+    state = state.model_copy(
+        update={
+            "runs": (),
+            "steps": (),
+            "code_runs": CodeRunState(admissions=(admission,)),
+            "inbox": InboxState(
+                entries=(
+                    inbox_entry(
+                        message.message_id,
+                        source_context_id=owner,
+                        source_message_id=message.message_id,
+                        channel_id=channel,
+                        position=LogPosition(1),
+                        claimed_by=claim,
+                    ),
+                )
+            ),
+        }
+    )
+    return state, admission, endpoint, channel
 
 
-def test_the_recorded_im_source_is_one_exact_destination():
-    state, run_id, endpoint, channel = _source()
-    assert requester_approval_source(state, run_id) == (channel, endpoint)
+@pytest.mark.parametrize("released", (False, True))
+def test_the_recorded_im_source_is_one_exact_destination(released: bool):
+    state, admission, endpoint, channel = _source(released=released)
+    assert requester_approval_source(state, admission.origin) == (channel, endpoint)
 
 
+@pytest.mark.parametrize("released", (False, True))
 @pytest.mark.parametrize(
     "change",
     ("no-origin", "agent-sender", "detached", "reattached", "ambiguous", "closed"),
 )
-def test_unproven_requester_routes_do_not_select_an_im_destination(change):
-    state, run_id, endpoint, channel = _source()
-    run = state.run(run_id)
+def test_unproven_requester_routes_do_not_select_an_im_destination(change, released):
+    state, admission, endpoint, _channel = _source(released=released)
     if change == "no-origin":
-        state = state.with_execution(
-            run.model_copy(
-                update={
-                    "invocation": run.invocation.model_copy(
-                        update={"communication_origin": None}
+        state = state.model_copy(
+            update={
+                "code_runs": CodeRunState(
+                    admissions=(
+                        admission.model_copy(update={"communication_origin": None}),
                     )
-                }
-            )
+                )
+            }
         )
     elif change == "closed":
         state = state.model_copy(
@@ -142,16 +198,15 @@ def test_unproven_requester_routes_do_not_select_an_im_destination(change):
     elif change == "agent-sender":
         state = state.model_copy(
             update={
-                "communication": state.communication.model_copy(
-                    update={
-                        "messages": (
-                            state.communication.messages[0].model_copy(
-                                update={
-                                    "sender_endpoint_id": run.responsible_endpoint_id
-                                }
-                            ),
-                        )
-                    }
+                "communication": with_messages(
+                    state.communication,
+                    (
+                        state.communication.all_messages()[0].model_copy(
+                            update={
+                                "sender_endpoint_id": admission.responsible_endpoint_id
+                            }
+                        ),
+                    ),
                 )
             }
         )
@@ -176,18 +231,100 @@ def test_unproven_requester_routes_do_not_select_an_im_destination(change):
             }
         )
     else:
+        (read,) = state.inbox.all_entries()
         state = state.model_copy(
             update={
-                "conversation_inputs": (
-                    ContextConversationInput(
-                        message_id=MessageId("another-input"),
-                        source_context_id=state.record.context_id,
-                        source_message_id=MessageId("another-message"),
-                        channel_id=ChannelId("another-channel"),
-                        position=LogPosition(2),
-                        assigned_run_id=run_id,
-                    ),
+                "inbox": InboxState(
+                    entries=(
+                        read,
+                        inbox_entry(
+                            MessageId("another-input"),
+                            source_context_id=state.record.context_id,
+                            source_message_id=MessageId("another-message"),
+                            channel_id=ChannelId("another-channel"),
+                            position=LogPosition(2),
+                            claimed_by=read.claimed_by,
+                        ),
+                    )
                 )
             }
         )
-    assert requester_approval_source(state, run_id) is None
+    assert requester_approval_source(state, admission.origin) is None
+
+
+@pytest.mark.parametrize("continued", (False, True))
+@pytest.mark.parametrize("foreign_claimed", (False, True))
+def test_native_requester_uses_only_its_exact_inference_claims(
+    continued: bool, foreign_claimed: bool
+) -> None:
+    state, template, endpoint, channel = _source()
+    communication_origin = template.communication_origin
+    assert communication_origin is not None
+    owner = state.record.context_id
+
+    def admission(identity: str) -> InferenceAdmission:
+        return template.model_copy(
+            update={
+                "origin": template.origin.model_copy(
+                    update={"operation_id": OperationId(identity)}
+                ),
+                "admission_message_id": MessageId(f"{identity}-admitted"),
+            }
+        )
+
+    current = admission("current-inference")
+    original = current
+    if continued:
+        original = admission("original-inference").model_copy(
+            update={
+                "lifecycle": InferenceLifecycle(
+                    phase=InferencePhase.PAUSED,
+                    terminal_message_id=MessageId("original-ended"),
+                    settled_at=OccurredAt(2),
+                )
+            }
+        )
+        current = current.model_copy(
+            update={"continued_from": original.origin.operation_id}
+        )
+    claim = InputClaim(
+        kind=InputClaimKind.INFERENCE,
+        consumer_id=str(original.origin.operation_id),
+    )
+    state = state.model_copy(
+        update={
+            "code_runs": CodeRunState(
+                admissions=(original, current) if continued else (current,)
+            ),
+            "inbox": InboxState(
+                entries=(
+                    inbox_entry(
+                        communication_origin.message_id,
+                        source_context_id=owner,
+                        source_message_id=communication_origin.message_id,
+                        channel_id=channel,
+                        position=LogPosition(1),
+                        claimed_by=claim,
+                    ),
+                    inbox_entry(
+                        MessageId("unrelated-input"),
+                        source_context_id=owner,
+                        source_message_id=MessageId("another-message"),
+                        channel_id=ChannelId("another-channel"),
+                        position=LogPosition(2),
+                        claimed_by=(
+                            InputClaim(
+                                kind=InputClaimKind.INFERENCE,
+                                consumer_id=str(current.origin.operation_id),
+                            )
+                            if foreign_claimed
+                            else None
+                        ),
+                    ),
+                )
+            ),
+        }
+    )
+    assert requester_approval_source(state, current.origin) == (
+        None if foreign_claimed else (channel, endpoint)
+    )

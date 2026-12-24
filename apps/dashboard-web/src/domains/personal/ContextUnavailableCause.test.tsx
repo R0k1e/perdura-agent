@@ -48,11 +48,11 @@ it("names the parent a workspace is waiting on and opens the parent", async () =
   try {
     expect(view.text()).toContain("Finance app cannot open because Personal is unavailable.");
     await view.click("Open Personal");
-    expect(useWorkspaceStore.getState().selectedContextTarget).toEqual({ connectionId: "remote", contextId: "personal", runId: null });
+    expect(useWorkspaceStore.getState().selectedContextTarget).toEqual({ connectionId: "remote", contextId: "personal", inferenceId: null });
   } finally { await view.close(); }
 });
 
-const ownerFailures = ["records_invalid", "plugin_failed", "store_failed", "other"] as const;
+const ownerFailures = ["records_invalid", "store_failed", "other"] as const;
 
 it.each([Locale.EN, Locale.ZH_CN].flatMap(locale => ownerFailures.map(failure => [locale, failure] as const)))("states in %s what failed for an owner failure (%s) and the restart that opens it", async (locale, kind) => {
   setLocale(locale);

@@ -27,12 +27,12 @@ from perdura.abi.runtime_diagnostics import (
 )
 from perdura.infra.runtime.context_observer_supervisor import ObserverRestartPolicy
 from perdura.infra.runtime.event_source_binding import EventSourceBindingRuntime
-from perdura.infra.telemetry.capture import resolve_trace_database_path
 from perdura.infra.telemetry.runtime_diagnostics import (
     BindableRuntimeDiagnosticSink,
-    RuntimeDiagnosticReads,
+    RuntimeDiagnosticFileReader,
+    RuntimeDiagnosticLatest,
     RuntimeDiagnosticSink,
-    SQLiteRuntimeDiagnosticStore,
+    resolve_runtime_diagnostic_file_path,
 )
 from perdura.primitive.identities import ContextId
 
@@ -74,13 +74,8 @@ async def _until_groups(
 
 
 def _stored(root: Path, code: RuntimeDiagnosticCode) -> int:
-    store = SQLiteRuntimeDiagnosticStore(
-        resolve_trace_database_path(root), retention_max_records=1, read_only=True
-    )
-    try:
-        return sum(record.code is code for record in store.list_records())
-    finally:
-        store.close()
+    store = RuntimeDiagnosticFileReader(resolve_runtime_diagnostic_file_path(root))
+    return sum(record.code is code for record in store.list_records())
 
 
 async def test_a_heartbeat_another_host_run_missed_is_not_attention(
@@ -93,9 +88,9 @@ async def test_a_heartbeat_another_host_run_missed_is_not_attention(
         self: BindableRuntimeDiagnosticSink,
         target: RuntimeDiagnosticSink,
         *,
-        reads: RuntimeDiagnosticReads | None = None,
+        latest: RuntimeDiagnosticLatest | None = None,
     ) -> None:
-        original_bind(self, target, reads=reads)
+        original_bind(self, target, latest=latest)
         bound.append(self)
 
     monkeypatch.setattr(BindableRuntimeDiagnosticSink, "bind", bind)

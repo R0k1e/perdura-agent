@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _call, _harness
+from helpers.instance_rows import instance_receipt, run_command, with_views
 from helpers.instance_state import build_empty_instance_state
 from helpers.runtime_registries import (
     build_test_provider_registry,
@@ -42,7 +43,6 @@ from perdura.app.execution.sandbox_capability import DANGEROUS_SANDBOX_CAPABILIT
 from perdura.app.secret_operations import (
     SecretBindingKey,
     SecretBindingOwnerKind,
-    SecretOperationState,
 )
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.contracts.config.models import ModelEntryPatch
@@ -53,18 +53,9 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 from perdura.kernel.context.security_commands import ChangeContextSecret
 from perdura.kernel.context.settings_commands import ChangeContextSettings
 from perdura.kernel.execution.profile_config import RetryConfig
-from perdura.kernel.instance.settings import (
-    decide_instance_secret_binding_removal,
-    decide_instance_secret_binding_set,
-    reduce_instance_secret_binding_removed,
-    reduce_instance_secret_binding_set,
-    reduce_instance_settings_changed,
-)
 from perdura.kernel.instance.settings_models import (
     ChangeInstanceSettings,
     InstanceSettingField,
-    InstanceSettingsChanged,
-    RemoveInstanceSecretBinding,
     SetInstanceSecretBinding,
 )
 from perdura.kernel.messaging.command import Command
@@ -72,7 +63,6 @@ from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ContextId,
-    LogPosition,
     OccurredAt,
     PrincipalId,
     RequestId,
@@ -91,41 +81,13 @@ class _Runtime:
         return OccurredAt(10.0)
 
     async def submit_instance(self, command: Command) -> AppendReceipt:
+        self.state, facts = run_command(self.state, command.data)
         self.instance_commands.append(command)
-        if isinstance(command.data, ChangeInstanceSettings):
-            settings = reduce_instance_settings_changed(
-                self.state.settings,
-                InstanceSettingsChanged(patch=command.data.patch),
-                message_id=command.data.message_id,
-            )
-        elif isinstance(command.data, SetInstanceSecretBinding):
-            settings = reduce_instance_secret_binding_set(
-                self.state.settings,
-                decide_instance_secret_binding_set(command.data, self.state.settings),
-            )
-        elif isinstance(command.data, RemoveInstanceSecretBinding):
-            settings = reduce_instance_secret_binding_removed(
-                self.state.settings,
-                decide_instance_secret_binding_removal(
-                    command.data, self.state.settings
-                ),
-            )
-        else:
-            raise TypeError(
-                "_Runtime.submit_instance: unexpected command data="
-                f"{type(command.data)!r}"
-            )
-        self.state = self.state.model_copy(update={"settings": settings})
-        return AppendReceipt(
-            first_position=LogPosition(len(self.instance_commands)),
-            last_position=LogPosition(len(self.instance_commands)),
-            message_ids=(command.data.message_id,),
-        )
+        return instance_receipt(self.state, facts)
 
 
 def _backend(tmp_path: Path) -> SecretOperationBackend:
     return SecretOperationBackend(
-        tmp_path / "operations.json",
         LocalSecretBackend(tmp_path / "secrets.json"),
     )
 
@@ -176,10 +138,6 @@ async def test_context_secret_commits_only_opaque_revision_and_retries_idempoten
         request.value.get_secret_value() if request.value is not None else ""
     )
     assert secret_plaintext not in command.model_dump_json()
-    receipt = backend.receipt(command.command_id)
-    assert receipt is not None
-    assert receipt.state is SecretOperationState.FINALIZED
-    assert receipt.revision == binding.revision
     assert (
         backend.resolve(
             SecretBindingKey(
@@ -197,7 +155,6 @@ async def test_context_secret_commits_only_opaque_revision_and_retries_idempoten
     assert not isinstance(second, Failure)
     assert second.unwrap() == first.unwrap()
     assert runtime.commands == [command]
-    assert backend.receipt(command.command_id) == receipt
     assert runtime.states[context_id].record.revision == request.expected_revision + 1
 
 
@@ -396,15 +353,14 @@ async def test_global_patch_commits_models_and_execution_only_as_instance_messag
 
 async def test_global_timezone_null_resets_explicit_ownership(tmp_path: Path) -> None:
     runtime = _Runtime()
-    runtime.state = runtime.state.model_copy(
-        update={
-            "settings": runtime.state.settings.model_copy(
-                update={
-                    "user_timezone": "Asia/Shanghai",
-                    "explicit_fields": (InstanceSettingField.USER_TIMEZONE,),
-                }
-            )
-        }
+    runtime.state = with_views(
+        runtime.state,
+        settings=runtime.state.settings.model_copy(
+            update={
+                "user_timezone": "Asia/Shanghai",
+                "explicit_fields": (InstanceSettingField.USER_TIMEZONE,),
+            }
+        ),
     )
     config = _config(tmp_path)
     use_cases = SettingsUseCases(_backend(tmp_path), config)
@@ -459,8 +415,6 @@ async def test_global_patch_is_idempotent_and_preserves_existing_model_secret_re
     )
     first_commands = tuple(runtime.instance_commands)
     first_state = runtime.state
-    secret_command = first_commands[0]
-    first_receipt = backend.receipt(secret_command.command_id)
     await use_cases.patch_instance_and_read(
         runtime,
         config,
@@ -469,7 +423,6 @@ async def test_global_patch_is_idempotent_and_preserves_existing_model_secret_re
     )
     assert tuple(runtime.instance_commands[2:]) == first_commands
     assert runtime.state == first_state
-    assert backend.receipt(secret_command.command_id) == first_receipt
     original_reference = runtime.state.settings.models[0].api_key_ref
 
     await use_cases.patch_instance_and_read(
@@ -642,12 +595,11 @@ async def test_revoking_always_allow_replaces_the_stored_list(tmp_path: Path) ->
     kept = AlwaysAllowEntry(kind=EscalationKind.NETWORK, target="example.com")
     dropped = AlwaysAllowEntry(kind=EscalationKind.SHELL_EXTERNAL, target="*")
     runtime = _Runtime()
-    runtime.state = runtime.state.model_copy(
-        update={
-            "settings": runtime.state.settings.model_copy(
-                update={"always_allow": (kept, dropped)}
-            )
-        }
+    runtime.state = with_views(
+        runtime.state,
+        settings=runtime.state.settings.model_copy(
+            update={"always_allow": (kept, dropped)}
+        ),
     )
     result = await SettingsUseCases(
         _backend(tmp_path), _config(tmp_path)
@@ -788,6 +740,15 @@ async def test_instance_secret_binding_lifetime_rotates_and_recreates_through_it
     tmp_path: Path,
 ) -> None:
     runtime = _Runtime()
+
+    def stored() -> set[str | None]:
+        store = LocalSecretBackend(tmp_path / "secrets.json")
+        return {
+            store.get(name)
+            for name in store.list_names()
+            if name.startswith("perdura-operation:")
+        }
+
     service = SettingsUseCases(_backend(tmp_path), _config(tmp_path))
     await service.write_instance_secret(
         runtime, "api", "test-only-original", IdempotencyKey("create-binding")
@@ -799,10 +760,12 @@ async def test_instance_secret_binding_lifetime_rotates_and_recreates_through_it
     rotated = runtime.state.settings.secret_bindings[0]
     assert rotated.binding_identity == original.binding_identity
     assert rotated.revision != original.revision
+    assert stored() == {"test-only-rotated"}
     await service.remove_instance_secret(
         runtime, "api", IdempotencyKey("remove-binding")
     )
     assert runtime.state.settings.secret_bindings == ()
+    assert stored() == set()
     await service.write_instance_secret(
         runtime, "api", "test-only-recreated", IdempotencyKey("recreate-binding")
     )

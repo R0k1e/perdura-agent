@@ -1,9 +1,9 @@
-"""A task grant holds for its Context's current goal, and ends with it.
+"""A workspace grant holds for its Context until the Context closes.
 
 Stored task rules are not the sandbox authority. These cases run the canonical
-commands and reducers: a settled goal and a revised goal advance the epoch and
-drop task-lifetime rules, a Run that ends while its goal is pending keeps the
-epoch, and a task grant for that goal is what admits a network leaving.
+commands and reducers: a Run that returns, a Run that ends otherwise and
+revised instructions all keep the epoch and its rules, and a grant recorded in
+that epoch is what admits a network leaving.
 """
 
 from __future__ import annotations
@@ -12,6 +12,12 @@ from contextvars import Context
 
 from helpers.context_definitions import context_commands
 from helpers.context_execution import bind_responsible, read_responsible
+from helpers.historical_step_commands import (
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
+)
 from helpers.python_values import python_value_ref
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
@@ -38,7 +44,6 @@ from perdura.abi.plugin.permission import (
     PermissionRuleProvenance,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
@@ -48,9 +53,9 @@ from perdura.kernel.context.metadata_commands import (
 )
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import (
-    GoalApprovalGrants,
-    bind_allow_once_goal,
-    note_task_grants,
+    HostApprovalGrants,
+    bind_approval_grants,
+    note_workspace_grants,
 )
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
@@ -60,16 +65,9 @@ from perdura.kernel.execution.models import (
     StepTerminal,
     StepTerminalKind,
 )
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.execution.step_interruption import StepExecutionEvidence
-from perdura.kernel.run.commands import (
-    FailRun,
-    RecordStepExit,
-    RunReturn,
-    StartRun,
-    StartStep,
-)
+from perdura.kernel.legacy.runs import run_by_id
+from perdura.kernel.run.commands import FailRun, RecordStepExit, RunReturn
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
@@ -94,13 +92,7 @@ _SOURCE = RuntimeMessageSource(
 
 
 def _apply(state: ContextState, name: str, data: object) -> ContextState:
-    definition = next(
-        item
-        for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-        if str(item.name) == name
-    )
+    definition = next(item for item in context_commands() if str(item.name) == name)
     for message in definition.decision(data, state):
         reducer = next(
             item.reducer
@@ -175,7 +167,7 @@ def _watching() -> ContextState:
         # A workspace record: Personal's own return never settles a goal.
         layer=AgentRole.WORKSPACE,
         title="Watch",
-        goal="Watch the price page.",
+        instructions="Watch the price page.",
         opened_message_id=MessageId("opened"),
     )
     state = bind_responsible(
@@ -186,7 +178,9 @@ def _watching() -> ContextState:
     state = _with_grant(_admitted(state, RunId("tick-1")), RunId("tick-1"), "first")
     # The first tick read its price and ended; the watch goes on.
     state = state.with_execution(
-        state.run(RunId("tick-1")).model_copy(update={"phase": RunPhase.SUCCEEDED})
+        run_by_id(state, RunId("tick-1")).model_copy(
+            update={"phase": RunPhase.SUCCEEDED}
+        )
     )
     state = _admitted(state, RunId("tick-2"))
     state = _apply(
@@ -252,7 +246,7 @@ def _current_access(state: ContextState):
     return _policy(state).resolve((_requirement(), _other()))
 
 
-def _note_current(grants: GoalApprovalGrants, state: ContextState) -> None:
+def _note_current(grants: HostApprovalGrants, state: ContextState) -> None:
     """Record a task grant inside the call that holds this goal.
 
     A later call does not see this contextvar. Binding that goal loads its
@@ -260,29 +254,29 @@ def _note_current(grants: GoalApprovalGrants, state: ContextState) -> None:
     """
 
     epoch = state.record.permission_goal_epoch
-    with bind_allow_once_goal(grants, str(state.record.context_id), epoch):
-        note_task_grants(
+    with bind_approval_grants(grants, str(state.record.context_id), epoch):
+        note_workspace_grants(
             (_entry(),),
         )
         assert _policy(state).resolve((_requirement(),)).permits_effect
 
 
-def _bound_access(grants: GoalApprovalGrants, state: ContextState, epoch: int):
-    with bind_allow_once_goal(grants, str(state.record.context_id), epoch):
+def _bound_access(grants: HostApprovalGrants, state: ContextState, epoch: int):
+    with bind_approval_grants(grants, str(state.record.context_id), epoch):
         return _current_access(state)
 
 
 def test_every_run_of_the_goal_reads_the_grants_its_earlier_runs_received() -> None:
-    grants = GoalApprovalGrants()
+    grants = HostApprovalGrants()
     state = _watching()
     assert state.record.declarations.permissions.rules
     bare = _current_access(state)
     assert bare.denied == (_requirement(), _other())
     assert bare.missing == bare.asks == ()
-    with bind_allow_once_goal(
+    with bind_approval_grants(
         grants, str(state.record.context_id), state.record.permission_goal_epoch
     ):
-        note_task_grants(
+        note_workspace_grants(
             (_entry(),),
         )
         granted = _current_access(state)
@@ -291,8 +285,8 @@ def test_every_run_of_the_goal_reads_the_grants_its_earlier_runs_received() -> N
         assert _policy(state).resolve((_requirement(),)).permits_effect
 
 
-def test_a_settled_goal_ends_every_grant_of_the_context() -> None:
-    grants = GoalApprovalGrants()
+def test_a_settled_goal_keeps_the_grants_of_the_context() -> None:
+    grants = HostApprovalGrants()
     state = _watching()
     epoch = state.record.permission_goal_epoch
     Context().run(lambda: _note_current(grants, state))
@@ -316,24 +310,19 @@ def test_a_settled_goal_ends_every_grant_of_the_context() -> None:
             source=_SOURCE,
         ),
     )
-    assert settled.record.goal_outcome is not None
-    assert settled.record.permission_goal_epoch == epoch + 1
-    assert not any(
+    assert run_by_id(settled, RunId("tick-2")).phase is RunPhase.SUCCEEDED
+    assert settled.record.permission_goal_epoch == epoch
+    assert any(
         rule.lifetime is PermissionRuleLifetime.TASK
         for rule in settled.record.declarations.permissions.rules
     )
-    refused = Context().run(
-        lambda: _bound_access(grants, settled, settled.record.permission_goal_epoch)
-    )
-    assert refused.denied == (_requirement(), _other())
-    assert refused.missing == refused.asks == ()
-    ended = Context().run(lambda: _bound_access(grants, settled, epoch))
-    assert ended.denied == (_requirement(), _other())
-    assert ended.missing == ended.asks == ()
+    kept = Context().run(lambda: _bound_access(grants, settled, epoch))
+    assert kept.allowed == (_requirement(),)
+    assert kept.denied == (_other(),)
 
 
 def test_a_run_that_ends_with_its_goal_pending_keeps_the_grants() -> None:
-    grants = GoalApprovalGrants()
+    grants = HostApprovalGrants()
     state = _watching()
     epoch = state.record.permission_goal_epoch
     Context().run(lambda: _note_current(grants, state))
@@ -359,7 +348,6 @@ def test_a_run_that_ends_with_its_goal_pending_keeps_the_grants() -> None:
             source=_SOURCE,
         ),
     )
-    assert failed.record.goal_outcome is None
     assert failed.record.permission_goal_epoch == epoch
     assert any(
         rule.lifetime is PermissionRuleLifetime.TASK
@@ -370,8 +358,8 @@ def test_a_run_that_ends_with_its_goal_pending_keeps_the_grants() -> None:
     assert kept.denied == (_other(),)
 
 
-def test_a_revised_goal_ends_every_grant_of_the_context() -> None:
-    grants = GoalApprovalGrants()
+def test_a_revised_goal_keeps_the_grants_of_the_context() -> None:
+    grants = HostApprovalGrants()
     state = _watching()
     epoch = state.record.permission_goal_epoch
     assert state.record.lifecycle is ContextLifecycle.OPEN
@@ -389,23 +377,18 @@ def test_a_revised_goal_ends_every_grant_of_the_context() -> None:
             data=ContextMetadataChanged(
                 context_id=_CONTEXT,
                 expected_revision=state.record.revision,
-                goal="Watch another page.",
-                previous_goal=state.record.goal,
+                instructions="Watch another page.",
+                previous_instructions=state.record.instructions,
             ),
         ),
     )
     assert isinstance(revised, ContextState)
-    assert revised.record.goal == "Watch another page."
-    assert revised.record.permission_goal_epoch == epoch + 1
-    assert not any(
+    assert revised.record.instructions == "Watch another page."
+    assert revised.record.permission_goal_epoch == epoch
+    assert any(
         rule.lifetime is PermissionRuleLifetime.TASK
         for rule in revised.record.declarations.permissions.rules
     )
-    refused = Context().run(
-        lambda: _bound_access(grants, revised, revised.record.permission_goal_epoch)
-    )
-    assert refused.denied == (_requirement(), _other())
-    assert refused.missing == refused.asks == ()
-    ended = Context().run(lambda: _bound_access(grants, revised, epoch))
-    assert ended.denied == (_requirement(), _other())
-    assert ended.missing == ended.asks == ()
+    kept = Context().run(lambda: _bound_access(grants, revised, epoch))
+    assert kept.allowed == (_requirement(),)
+    assert kept.denied == (_other(),)

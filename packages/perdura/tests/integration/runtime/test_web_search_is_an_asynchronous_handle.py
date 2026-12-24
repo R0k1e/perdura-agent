@@ -1,10 +1,10 @@
-"""web.search is an asynchronous Handle operation, through a real Run.
+"""web.search is an asynchronous Handle operation, through a real CodeRun.
 
 The run is real: a real instance, a real sandbox subprocess and the real
-supervision that parks and wakes a Run. Only the backends are fixtures: a
+supervision that keeps an Operation alive after its submitting code. Only the backends are fixtures: a
 keyed search backend whose HTTP answer the test holds until it releases it, and
 the scripted provider endpoint whose hosted-search request the active model's
-provider capability issues. The window the behaviour lives in is between a Step
+provider capability issues. The window the behaviour lives in is between code
 submitting a search and a backend answering.
 
 Scenarios: SEARCH-HANDLE, SEARCH-ROW-SHAPE, SEARCH-DEFAULT-API,
@@ -21,8 +21,11 @@ import anyio
 import httpx
 import pytest
 from helpers.builtin_plugins import builtin_plugin_module
-from helpers.context_completion import wait_for_context_completion
-from helpers.grounded_work_prelude import grounded_programs
+from helpers.context_completion import (
+    RunOutcome,
+    RunOutcomeStatus,
+    wait_for_context_completion,
+)
 from helpers.host_context_observation import (
     describe_context_progress,
     wait_for_context_state,
@@ -31,17 +34,16 @@ from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
     QueuedInferenceServer,
-    execute_python_turn,
+    code_tool_turn,
     scripted_inference,
-    written_report_return,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.search_configuration import configured_search_context
 from helpers.tool_sandbox_lane_support import (
-    read_written_json_object,
+    json_object,
 )
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationOutcome,
     OperationPhase,
     OperationRecord,
@@ -49,16 +51,15 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.provider_search import WebSearchProvider
 from perdura.api.http.deps import HostServerState
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
 from perdura.plugins.builtin.web.driver import WebClients
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     Client,
-    ContextCompletionReport,
     ContextCreated,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     IdempotencyKey,
 )
 from perdura.sdk import (
@@ -70,18 +71,15 @@ pytestmark = pytest.mark.contract_family("runtime.web")
 
 _QUERY = "perdura asynchronous search"
 
-_SUBMIT_PROGRAM = execute_python_turn(
-    "Starting the search this scenario needs and parking on it.",
-    f"""search_handle = await web.search("{_QUERY}", num_results=2, timeout=60)
-submitted_type = type(search_handle).__name__
-await scenario_work.wait(search_handle)
-await suspend()""",
+_SUBMIT_PROGRAM = code_tool_turn(
+    "Starting the search this scenario needs.",
+    f"""search_handle = await web.search("{_QUERY}", num_results=2, timeout=60).handle()
+submitted_type = type(search_handle).__name__""",
 )
 
-_COLLECT_PROGRAM = execute_python_turn(
-    "Collecting the search results, closing the work and reporting them.",
-    """envelope = await search_handle.get()
-await scenario_work.cancel()
+_COLLECT_PROGRAM = code_tool_turn(
+    "Collecting the search results and reporting them.",
+    """envelope = await search_handle
 report = {
     "submitted_type": submitted_type,
     "keys": sorted(envelope),
@@ -90,8 +88,7 @@ report = {
         [row["rank"], row["url"], row["snippet"]] for row in envelope["results"]
     ],
 }
-"""
-    + written_report_return(),
+report""",
 )
 
 
@@ -152,8 +149,8 @@ async def test_a_configured_backend_answers_a_search_that_outlives_its_step(
 ) -> None:
     """SEARCH-HANDLE and SEARCH-ROW-SHAPE on a held keyed backend.
 
-    While the keyed backend is held the submitting Step has already reached its
-    terminal fact and its Run is parked, which an inline search could not
+    While the keyed backend is held the submitting CodeRun has already reached
+    its terminal fact, which an inline search could not
     produce. The provider's hosted search is never asked, because tavily is the
     selected route, and a row the backend gave no snippet for reports `None`.
     """
@@ -173,28 +170,31 @@ async def test_a_configured_backend_answers_a_search_that_outlives_its_step(
     ):
         await _until(
             lambda: bool(backend.requests),
-            what="the keyed backend the Step's search reached",
+            what="the keyed backend the CodeRun's search reached",
             state=state,
             started=started,
         )
-        await wait_for_context_state(
+        submitted = await wait_for_context_state(
             state,
             context_id=started.context_id,
-            predicate=lambda snapshot: bool(snapshot.runs)
-            and snapshot.runs[0].phase is RunPhase.WAITING,
-            what="the search-submitting execution ending at its wait",
+            predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+            what="the search-submitting CodeRun to settle while its search is held",
         )
+        first = submitted.code_runs.settled[0]
+        assert first.outcome is CodeRunOutcome.SUCCEEDED, first.traceback
 
         (operation,) = _handle_operations(_snapshot(state, started))
         assert operation.phase is OperationPhase.EXECUTING
         assert operation.request.arguments["identity"]["query"] == _QUERY
         assert operation.context_id == ContextId(started.context_id)
-        assert operation.run_id == _snapshot(state, started).runs[0].invocation.run_id
+        assert isinstance(operation.origin, CodeRunOperationOrigin)
+        assert operation.origin.claim_message_id == first.claim.claim_id
+        assert operation.run_id is None
 
         backend.release.set()
         result, report = await observe()
 
-        assert result.status is ContextGoalStatus.RETURNED, result.error
+        assert result.status is RunOutcomeStatus.RETURNED, result.error
         assert report == {
             "submitted_type": "WebSearchHandle",
             "keys": ["query", "results"],
@@ -225,7 +225,7 @@ async def test_empty_providers_use_the_active_model_search(
     ):
         result, report = await observe()
 
-        assert result.status is ContextGoalStatus.RETURNED, result.error
+        assert result.status is RunOutcomeStatus.RETURNED, result.error
         assert report == {
             "submitted_type": "WebSearchHandle",
             "keys": ["query", "results"],
@@ -245,7 +245,7 @@ async def test_a_failed_keyed_backend_does_not_fall_through_to_provider_search(
     backend = _KeyedBackend(answers=False)
     backend.release.set()
     _a_keyed_backend_is_configured(monkeypatch, backend)
-    programs = grounded_programs(_FAILED_ROUTE_PROGRAM)
+    programs = (_FAILED_ROUTE_PROGRAM, "The selected route failed.")
     store_root = tmp_path / "instance"
     async with scripted_inference(
         store_root,
@@ -272,7 +272,7 @@ async def test_a_failed_keyed_backend_does_not_fall_through_to_provider_search(
                 ) as authorize:
                     started_result = await client.contexts.create(
                         ContextCreateRequest(
-                            goal=task,
+                            instructions=task,
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=[],
@@ -288,20 +288,18 @@ async def test_a_failed_keyed_backend_does_not_fall_through_to_provider_search(
                 result = await wait_for_context_completion(client, context_id)
                 assert isinstance(result, Success), result
                 observed = result.unwrap()
-                report = await read_written_json_object(
-                    store_root, ContextId(started.context_id), context=task
-                )
+                report = json_object(observed.output, context=task)
 
-    assert observed.status is ContextGoalStatus.RETURNED, observed.error
+    assert observed.status is RunOutcomeStatus.RETURNED, observed.error
     assert report["got"] is False
     assert len(backend.requests) == 1
     assert inference.search_request_count == 0
 
 
-_SHORT_CIRCUIT_PROGRAM = execute_python_turn(
+_SHORT_CIRCUIT_PROGRAM = code_tool_turn(
     "Starting a search whose keyed backend has no key.",
     f"""try:
-    search_handle = await web.search("{_QUERY}", num_results=2, timeout=30)
+    search_handle = await web.search("{_QUERY}", num_results=2, timeout=30).handle()
     report = {{"has_handle": True, "type": type(search_handle).__name__}}
 except BaseException as exc:
     report = {{
@@ -311,16 +309,14 @@ except BaseException as exc:
         "code": str(exc.error.code),
         "details": exc.error.details,
     }}
-"""
-    + written_report_return(),
+report""",
 )
 
-_FAILED_ROUTE_PROGRAM = execute_python_turn(
+_FAILED_ROUTE_PROGRAM = code_tool_turn(
     "Starting a search whose selected keyed backend fails.",
     f"""try:
-    search_handle = await web.search("{_QUERY}", num_results=2, timeout=30)
-    await scenario_work.wait(search_handle)
-    envelope = await search_handle.get()
+    search_handle = web.search("{_QUERY}", num_results=2, timeout=30)
+    envelope = await search_handle
     report = {{"got": True, "query": envelope["query"]}}
 except BaseException as exc:
     report = {{
@@ -328,9 +324,7 @@ except BaseException as exc:
         "type": type(exc).__name__,
         "message": str(exc)[:400],
     }}
-await scenario_work.cancel()
-"""
-    + written_report_return(),
+report""",
 )
 
 
@@ -344,8 +338,8 @@ async def test_tavily_without_a_key_raises_in_the_submitting_step(
     backend = _KeyedBackend(answers=True)
     backend.release.set()
     _a_keyed_backend_is_configured(monkeypatch, backend)
-    # No WorkItem and no wait: the refused search is the Run's one Step.
-    programs = (_SHORT_CIRCUIT_PROGRAM,)
+    # No WorkItem and no wait: the refused search is one CodeRun.
+    programs = (_SHORT_CIRCUIT_PROGRAM, "The key is absent.")
     store_root = tmp_path / "instance"
     async with scripted_inference(
         store_root,
@@ -370,7 +364,7 @@ async def test_tavily_without_a_key_raises_in_the_submitting_step(
                 ) as authorize:
                     started_result = await client.contexts.create(
                         ContextCreateRequest(
-                            goal=task,
+                            instructions=task,
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=[],
@@ -386,12 +380,10 @@ async def test_tavily_without_a_key_raises_in_the_submitting_step(
                 result = await wait_for_context_completion(client, context_id)
                 assert isinstance(result, Success), result
                 observed = result.unwrap()
-                report = await read_written_json_object(
-                    store_root, ContextId(started.context_id), context=task
-                )
+                report = json_object(observed.output, context=task)
                 handle_operations = _handle_operations(_snapshot(state, started))
 
-    assert observed.status is ContextGoalStatus.RETURNED, observed.error
+    assert observed.status is RunOutcomeStatus.RETURNED, observed.error
     assert report["has_handle"] is False
     assert report["code"] == "kernel_operation_refused"
     details = report["details"]
@@ -414,12 +406,12 @@ async def _a_started_run(
         QueuedInferenceServer,
         HostServerState,
         ContextCreated,
-        Callable[[], Awaitable[tuple[ContextCompletionReport, JsonObject]]],
+        Callable[[], Awaitable[tuple[RunOutcome, JsonObject]]],
     ]
 ]:
     """Start one scripted run on a model whose provider declares hosted search."""
 
-    programs = grounded_programs(_SUBMIT_PROGRAM, _COLLECT_PROGRAM)
+    programs = (_SUBMIT_PROGRAM, _COLLECT_PROGRAM, "The results are recorded.")
     async with scripted_inference(
         store_root,
         monkeypatch,
@@ -443,7 +435,7 @@ async def _a_started_run(
                 ) as authorize:
                     started_result = await client.contexts.create(
                         ContextCreateRequest(
-                            goal=task,
+                            instructions=task,
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=[],
@@ -455,15 +447,13 @@ async def _a_started_run(
                     started = started_result.unwrap()
                     await authorize(started)
 
-                async def observe() -> tuple[ContextCompletionReport, JsonObject]:
+                async def observe() -> tuple[RunOutcome, JsonObject]:
                     result = await wait_for_context_completion(
                         client, SdkContextId(started.context_id)
                     )
                     assert isinstance(result, Success), result
-                    report = await read_written_json_object(
-                        store_root, ContextId(started.context_id), context=task
-                    )
-                    return result.unwrap(), report
+                    observed = result.unwrap()
+                    return observed, json_object(observed.output, context=task)
 
                 yield inference, state, started, observe
 

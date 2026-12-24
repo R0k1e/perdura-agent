@@ -1,29 +1,21 @@
-"""Canonical Step-to-Operation extraction of recorded filesystem requests."""
+"""The one extraction of recorded filesystem requests from Operations."""
 
-from collections.abc import Iterator
-from typing import Protocol
+from collections.abc import Iterable, Iterator
 
-from perdura.abi.execution.syscall import OperationRecord, OperationState
+from perdura.abi.execution.syscall import OperationRecord
 from perdura.kernel.vfs.policy.access_policy import (
     FileOperationDirection,
     file_operation_direction,
     recorded_file_path,
 )
-from perdura.primitive.identities import StepId
 
 
-class OperationHistory(Protocol):
-    @property
-    def operations(self) -> OperationState: ...
-
-
-def step_recorded_file_operations(
-    state: OperationHistory,
-    step_id: StepId,
+def recorded_file_operations(
+    operations: Iterable[OperationRecord],
 ) -> Iterator[tuple[OperationRecord, str, FileOperationDirection | None]]:
-    """Yield complete recorded file requests for one Step in log order."""
+    """Yield the file requests among these Operations, in the order given."""
 
-    for operation in state.operations.submitted_by_step(step_id):
+    for operation in operations:
         path = recorded_file_path(operation.request)
         if path is None:
             continue

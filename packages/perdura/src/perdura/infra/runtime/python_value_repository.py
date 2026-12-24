@@ -1,50 +1,62 @@
-"""Filesystem adapter for immutable Context-owned Python value graphs."""
+"""Context-owned Python value graphs and long text in its content-addressed store.
+
+A value's bytes are put in the Context's one content-addressed store under
+`resources/sha256`, beside Resource bytes and result bodies. Its reference
+keeps the producer-derived `python_value_id`, so a replayed write keeps its
+identity, and carries the bytes' digest. The fact that first names the
+reference indexes it in the Context value index in the same commit.
+
+A Context written before values were content-addressed kept each value in its
+own `python-values/<id>/` directory with a manifest. That layout is only read
+here: once to adopt it when the Context first opens, and for a reference whose
+Context has not been opened since.
+"""
 
 from __future__ import annotations
 
 import json
-import tempfile
+import shutil
+from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
 from perdura.abi.execution.python_value import PythonValueId, PythonValueRef
-from perdura.infra.runtime.retained_directory import reconcile_retained_children
+from perdura.abi.plugin.resource import ResourceDigest
+from perdura.infra.persistence.instance.store_layout import store_resources_root
+from perdura.infra.persistence.message_log.result_blobs import (
+    read_indexed_value_digest,
+)
+from perdura.infra.resource.store import ContentAddressedResourceStore
+from perdura.kernel.context.value_index import StoredValue, ValueKind
 from perdura.kernel.execution.namespace_generation import dump_namespace
 from perdura.kernel.execution.python_value import (
     PYTHON_VALUE_FORMAT_ID,
     PYTHON_VALUE_FORMAT_REVISION,
-    PythonValueChecksum,
     PythonValueCorrupt,
     PythonValueEncoding,
     PythonValueGraph,
-    PythonValueIdentityConflict,
     PythonValueManifest,
     PythonValueNotTransferable,
     PythonValueProducer,
     PythonValueSlot,
     PythonValueUnavailable,
 )
-from perdura.primitive.durable_io import (
-    PublicationMode,
-    ensure_directory,
-    publish_staged,
-    sync_directory,
-    sync_path,
-    sync_published_directory,
-    write_new_file,
-)
+from perdura.kernel.resource.errors import ResourceCorrupt
 from perdura.primitive.identities import OccurredAt
-from perdura.primitive.json import canonical_json
 from pydantic import ValidationError
 
+_LEGACY_ROOT = "python-values"
 _MANIFEST_FILENAME = "manifest.json"
 _PAYLOAD_FILENAME = "value-graph.cloudpickle"
+_DATABASE_FILENAME = "domain.db"
 
 
-def _python_value_id(
+def python_value_id(
     producer: PythonValueProducer,
     slot: PythonValueSlot,
 ) -> PythonValueId:
+    """The identity a stored value has by who produced it and for what."""
+
     material = "\x00".join(
         (
             PYTHON_VALUE_FORMAT_ID,
@@ -56,24 +68,14 @@ def _python_value_id(
     return PythonValueId(sha256(material.encode("utf-8")).hexdigest())
 
 
-def context_python_values_root(context_root: Path) -> Path:
-    """Host-private immutable values of one explicitly selected Context store."""
-    return context_root.resolve() / "python-values"
-
-
-def python_value_dir(context_root: Path, reference: PythonValueRef) -> Path:
-    return context_python_values_root(context_root) / str(reference.python_value_id)
-
-
-def python_value_payload_path(context_root: Path, reference: PythonValueRef) -> Path:
-    return python_value_dir(context_root, reference) / _PAYLOAD_FILENAME
-
-
 class FilesystemPythonValueRepository:
-    """Publish immutable value graphs and load only explicit references."""
+    """Put value bytes in the Context store and read only explicit references."""
 
     def __init__(self, context_root: Path) -> None:
         self._context_root = context_root.resolve()
+        self._store = ContentAddressedResourceStore(
+            store_resources_root(self._context_root)
+        )
 
     def write(
         self,
@@ -83,7 +85,7 @@ class FilesystemPythonValueRepository:
         slot: PythonValueSlot,
         created_at: OccurredAt,
     ) -> PythonValueRef:
-        reference = PythonValueRef(python_value_id=_python_value_id(producer, slot))
+        del created_at
         try:
             payload = (
                 value.payload
@@ -104,14 +106,7 @@ class FilesystemPythonValueRepository:
                 "serialization produced no bytes; "
                 f"producer_id={str(producer.producer_id)!r} slot={slot.value!r}"
             )
-        return self._publish(
-            payload,
-            encoding=PythonValueEncoding.CLOUDPICKLE_VALUE_GRAPH,
-            reference=reference,
-            producer=producer,
-            slot=slot,
-            created_at=created_at,
-        )
+        return self._put(payload, producer=producer, slot=slot)
 
     def write_text(
         self,
@@ -121,16 +116,9 @@ class FilesystemPythonValueRepository:
         slot: PythonValueSlot,
         created_at: OccurredAt,
     ) -> PythonValueRef:
-        """Publish one durable text body under the same immutable lifecycle.
+        """Put one durable text body in the same store as value graphs."""
 
-        LARGE-VALUE-001/004 (a-large-durable-value-is-stored-once). A text body
-        shares this store's root, manifest, identity derivation and prune, and
-        differs only in its encoding, so it is published here rather than
-        through a sibling store whose separate prune could silently disagree
-        with this one.
-        """
-
-        reference = PythonValueRef(python_value_id=_python_value_id(producer, slot))
+        del created_at
         payload = text.encode("utf-8")
         if len(payload) == 0:
             raise PythonValueNotTransferable(
@@ -138,129 +126,26 @@ class FilesystemPythonValueRepository:
                 "must not be empty; "
                 f"producer_id={str(producer.producer_id)!r} slot={slot.value!r}"
             )
-        return self._publish(
-            payload,
-            encoding=PythonValueEncoding.UTF8_TEXT,
-            reference=reference,
-            producer=producer,
-            slot=slot,
-            created_at=created_at,
-        )
+        return self._put(payload, producer=producer, slot=slot)
 
-    def _publish(
+    def _put(
         self,
         payload: bytes,
         *,
-        encoding: PythonValueEncoding,
-        reference: PythonValueRef,
         producer: PythonValueProducer,
         slot: PythonValueSlot,
-        created_at: OccurredAt,
     ) -> PythonValueRef:
-        checksum = PythonValueChecksum(sha256(payload).hexdigest())
-        manifest = PythonValueManifest(
-            format_id=PYTHON_VALUE_FORMAT_ID,
-            format_revision=PYTHON_VALUE_FORMAT_REVISION,
-            python_value_id=reference.python_value_id,
-            encoding=encoding,
-            byte_size=len(payload),
-            checksum=checksum,
-            producer=producer,
-            slot=slot,
-            created_at=created_at,
-        )
-        target = python_value_dir(self._context_root, reference)
-        if target.exists():
-            return self._accept_existing_value(reference, manifest, payload)
-
-        parent = target.parent
-        ensure_directory(parent)
-        with tempfile.TemporaryDirectory(
-            prefix=f".{reference.python_value_id}.staging-",
-            dir=parent,
-        ) as staging_text:
-            staging = Path(staging_text)
-            write_new_file(staging / _PAYLOAD_FILENAME, payload, permissions=0o666)
-            manifest_json = canonical_json(
-                manifest.model_dump(mode="json"), allow_nan=True
-            )
-            write_new_file(
-                staging / _MANIFEST_FILENAME,
-                manifest_json.encode("utf-8"),
-                permissions=0o666,
-            )
-            sync_directory(staging)
-            try:
-                publish_staged(staging, target, mode=PublicationMode.REPLACE)
-            except FileExistsError:
-                return self._accept_existing_value(reference, manifest, payload)
-        return reference
-
-    def _accept_existing_value(
-        self,
-        reference: PythonValueRef,
-        manifest: PythonValueManifest,
-        payload: bytes,
-    ) -> PythonValueRef:
-        existing_manifest, existing_payload = self._read_bytes(reference)
-        if not (
-            existing_manifest.producer == manifest.producer
-            and existing_manifest.slot is manifest.slot
-            and existing_payload == payload
-        ):
-            raise PythonValueIdentityConflict(
-                "FilesystemPythonValueRepository.write: immutable Python value "
-                "identity already contains different bytes; "
-                f"python_value_id={str(reference.python_value_id)!r} "
-                f"producer_id={str(manifest.producer.producer_id)!r} slot={manifest.slot.value!r}"
-            )
-        self._sync_existing(python_value_dir(self._context_root, reference))
-        return reference
-
-    @staticmethod
-    def _sync_existing(target: Path) -> None:
-        sync_path(target / _MANIFEST_FILENAME)
-        sync_path(target / _PAYLOAD_FILENAME)
-        sync_published_directory(target)
-
-    def copy_from(
-        self,
-        source: FilesystemPythonValueRepository,
-        reference: PythonValueRef,
-        *,
-        producer: PythonValueProducer,
-        slot: PythonValueSlot,
-        created_at: OccurredAt,
-    ) -> PythonValueRef:
-        """Publish verified immutable bytes under the receiving invocation's identity."""
-        manifest, payload = source._read_bytes(reference)
-        return self._publish(
-            payload,
-            encoding=manifest.encoding,
-            reference=self.reference_for(producer=producer, slot=slot),
-            producer=producer,
-            slot=slot,
-            created_at=created_at,
+        written = self._store.put(payload)
+        return PythonValueRef(
+            python_value_id=python_value_id(producer, slot),
+            digest=written.digest,
         )
 
-    def reference_for(
-        self,
-        *,
-        producer: PythonValueProducer,
-        slot: PythonValueSlot,
-    ) -> PythonValueRef:
-        return PythonValueRef(python_value_id=_python_value_id(producer, slot))
+    def read(self, reference: PythonValueRef) -> PythonValueGraph:
+        return PythonValueGraph(payload=self._read_bytes(reference))
 
     def read_text(self, reference: PythonValueRef) -> str:
-        manifest, payload = self._read_bytes(reference)
-        if manifest.encoding is not PythonValueEncoding.UTF8_TEXT:
-            raise PythonValueCorrupt(
-                "FilesystemPythonValueRepository.read_text: referenced object is "
-                "not a text body; "
-                f"python_value_id={str(reference.python_value_id)!r} "
-                f"encoding={manifest.encoding.value!r}",
-                python_value_id=reference.python_value_id,
-            )
+        payload = self._read_bytes(reference)
         try:
             return payload.decode("utf-8")
         except UnicodeDecodeError as error:
@@ -272,154 +157,174 @@ class FilesystemPythonValueRepository:
                 python_value_id=reference.python_value_id,
             ) from error
 
-    def read(self, reference: PythonValueRef) -> PythonValueGraph:
-        manifest, payload = self._read_bytes(reference)
-        if manifest.encoding is not PythonValueEncoding.CLOUDPICKLE_VALUE_GRAPH:
-            raise PythonValueCorrupt(
-                "FilesystemPythonValueRepository.read: referenced object is not a "
-                "value graph; "
-                f"python_value_id={str(reference.python_value_id)!r} "
-                f"encoding={manifest.encoding.value!r}",
-                python_value_id=reference.python_value_id,
-            )
-        return PythonValueGraph(payload=payload)
-
     def fingerprint(self, reference: PythonValueRef) -> str:
         """Read admitted content identity without loading the value graph."""
-        return str(self._read_manifest(reference).checksum)
 
-    def prune(
-        self,
-        retained: frozenset[PythonValueRef],
-    ) -> tuple[PythonValueId, ...]:
-        """Delete only repository objects absent from canonical retained refs."""
-
-        root = context_python_values_root(self._context_root)
-        retained_names = frozenset(
-            str(reference.python_value_id) for reference in retained
+        digest = self._digest(reference)
+        if digest is not None:
+            return str(digest)
+        manifest, _payload = read_legacy_value(
+            self._context_root, reference.python_value_id
         )
-        removed = reconcile_retained_children(
-            root,
-            retained_names,
-            keep_root_when_empty=True,
-            is_staging_name=_is_staging_name,
-            validate_root=_validate_repository_root,
-            validate_candidate=_validate_repository_member,
-        )
-        return tuple(PythonValueId(name) for name in removed)
+        return str(manifest.checksum)
 
-    def _read_manifest(
-        self,
-        reference: PythonValueRef,
-    ) -> PythonValueManifest:
-        directory = python_value_dir(self._context_root, reference)
-        manifest_path = directory / _MANIFEST_FILENAME
-        payload_path = directory / _PAYLOAD_FILENAME
-        if not manifest_path.is_file() or not payload_path.is_file():
-            raise PythonValueUnavailable(
-                "FilesystemPythonValueRepository._read_manifest: referenced Python "
-                "value is unavailable; "
-                f"python_value_id={str(reference.python_value_id)!r} "
-                f"directory={str(directory)!r}",
-                python_value_id=reference.python_value_id,
-            )
+    def discard(self, digests: frozenset[ResourceDigest]) -> tuple[ResourceDigest, ...]:
+        """Delete the bytes of each digest cleanup chose; return those removed."""
+
+        return tuple(digest for digest in sorted(digests) if self._store.remove(digest))
+
+    def _digest(self, reference: PythonValueRef) -> ResourceDigest | None:
+        if reference.digest is not None:
+            return ResourceDigest(reference.digest)
+        return read_indexed_value_digest(
+            self._context_root / _DATABASE_FILENAME, reference.python_value_id
+        )
+
+    def _read_bytes(self, reference: PythonValueRef) -> bytes:
+        digest = self._digest(reference)
+        if digest is None:
+            # Not adopted yet: the Context has not opened since values moved.
+            return read_legacy_value(self._context_root, reference.python_value_id)[1]
         try:
-            raw_manifest = json.loads(
-                manifest_path.read_text(encoding="utf-8"),
-            )
-            manifest = PythonValueManifest.model_validate(raw_manifest)
-        except (OSError, json.JSONDecodeError, ValidationError) as error:
+            payload = self._store.read_content(digest)
+        except ResourceCorrupt as error:
             raise PythonValueCorrupt(
-                "FilesystemPythonValueRepository._read_manifest: manifest validation "
-                "failed; "
+                "FilesystemPythonValueRepository._read_bytes: stored value "
+                "fails its digest; "
                 f"python_value_id={str(reference.python_value_id)!r} "
-                f"manifest={str(manifest_path)!r} "
-                f"reason={type(error).__name__}: {error}",
+                f"digest={str(digest)!r} reason={error}",
                 python_value_id=reference.python_value_id,
             ) from error
-        if manifest.python_value_id != reference.python_value_id:
-            raise PythonValueCorrupt(
-                "FilesystemPythonValueRepository._read_manifest: manifest identity "
-                "mismatch; "
-                f"expected={str(reference.python_value_id)!r} "
-                f"actual={str(manifest.python_value_id)!r}",
-                python_value_id=reference.python_value_id,
-            )
-        if (
-            manifest.format_id != PYTHON_VALUE_FORMAT_ID
-            or manifest.format_revision != PYTHON_VALUE_FORMAT_REVISION
-        ):
-            raise PythonValueCorrupt(
-                "FilesystemPythonValueRepository._read_manifest: unsupported "
-                "Python value format; "
+        if payload is None:
+            raise PythonValueUnavailable(
+                "FilesystemPythonValueRepository._read_bytes: referenced Python "
+                "value is unavailable; "
                 f"python_value_id={str(reference.python_value_id)!r} "
-                f"format_id={manifest.format_id!r} "
-                f"format_revision={manifest.format_revision!r}",
+                f"digest={str(digest)!r}",
                 python_value_id=reference.python_value_id,
             )
-        return manifest
-
-    def _read_bytes(
-        self,
-        reference: PythonValueRef,
-    ) -> tuple[PythonValueManifest, bytes]:
-        manifest = self._read_manifest(reference)
-        payload_path = (
-            python_value_dir(self._context_root, reference) / _PAYLOAD_FILENAME
-        )
-        payload = payload_path.read_bytes()
-        if len(payload) != manifest.byte_size:
-            raise PythonValueCorrupt(
-                "FilesystemPythonValueRepository._read_bytes: payload size "
-                "mismatch; "
-                f"python_value_id={str(reference.python_value_id)!r} "
-                f"expected={manifest.byte_size!r} actual={len(payload)!r}",
-                python_value_id=reference.python_value_id,
-            )
-        actual_checksum = sha256(payload).hexdigest()
-        if actual_checksum != manifest.checksum:
-            raise PythonValueCorrupt(
-                "FilesystemPythonValueRepository._read_bytes: payload checksum "
-                "mismatch; "
-                f"python_value_id={str(reference.python_value_id)!r} "
-                f"expected={str(manifest.checksum)!r} actual={actual_checksum!r}",
-                python_value_id=reference.python_value_id,
-            )
-        return manifest, payload
+        return payload
 
 
-def _is_staging_name(name: str) -> bool:
-    return name.startswith(".") and ".staging-" in name
+@dataclass(frozen=True, slots=True)
+class LegacyValue:
+    """One value of a retired `python-values/<id>/` directory."""
+
+    entry: StoredValue
+    payload: bytes
 
 
-def _validate_repository_root(root: Path) -> None:
+def legacy_values_root(context_root: Path) -> Path:
+    return context_root.resolve() / _LEGACY_ROOT
+
+
+def legacy_values(context_root: Path) -> tuple[LegacyValue, ...]:
+    """Every complete value of a Context's retired directory layout.
+
+    A staging directory an interrupted write left, or a member without a
+    readable manifest and payload, was never published and is skipped.
+    """
+
+    root = legacy_values_root(context_root)
     if root.is_symlink() or not root.is_dir():
-        raise PythonValueCorrupt(
-            "FilesystemPythonValueRepository.prune: Python value root must "
-            "be a real directory; "
-            f"root={str(root)!r}"
+        return ()
+    found: list[LegacyValue] = []
+    for candidate in sorted(root.iterdir(), key=lambda item: item.name):
+        if candidate.is_symlink() or not candidate.is_dir():
+            continue
+        try:
+            identity = PythonValueRef(
+                python_value_id=PythonValueId(candidate.name)
+            ).python_value_id
+            manifest, payload = read_legacy_value(context_root, identity)
+        except (ValidationError, PythonValueUnavailable, PythonValueCorrupt):
+            continue
+        kind = (
+            ValueKind.LONG_TEXT
+            if manifest.encoding is PythonValueEncoding.UTF8_TEXT
+            else ValueKind.PYTHON_VALUE
         )
+        found.append(
+            LegacyValue(
+                entry=StoredValue(
+                    kind=kind,
+                    python_value_id=identity,
+                    digest=ResourceDigest(str(manifest.checksum)),
+                ),
+                payload=payload,
+            )
+        )
+    return tuple(found)
 
 
-def _validate_repository_member(candidate: Path) -> None:
-    if candidate.is_symlink() or not candidate.is_dir():
-        raise PythonValueCorrupt(
-            "FilesystemPythonValueRepository.prune: repository member "
-            "must be a real directory; "
-            f"member={str(candidate)!r}"
+def remove_legacy_values(context_root: Path) -> None:
+    root = legacy_values_root(context_root)
+    if root.is_symlink():
+        root.unlink()
+    elif root.exists():
+        shutil.rmtree(root)
+
+
+def read_legacy_value(
+    context_root: Path, python_value_id: PythonValueId
+) -> tuple[PythonValueManifest, bytes]:
+    """Read and verify one value of the retired directory layout."""
+
+    directory = legacy_values_root(context_root) / str(python_value_id)
+    manifest_path = directory / _MANIFEST_FILENAME
+    payload_path = directory / _PAYLOAD_FILENAME
+    if not manifest_path.is_file() or not payload_path.is_file():
+        raise PythonValueUnavailable(
+            "read_legacy_value: referenced Python value is unavailable; "
+            f"python_value_id={str(python_value_id)!r} "
+            f"directory={str(directory)!r}",
+            python_value_id=python_value_id,
         )
     try:
-        PythonValueRef(python_value_id=PythonValueId(candidate.name))
-    except ValidationError as error:
+        manifest = PythonValueManifest.model_validate(
+            json.loads(manifest_path.read_text(encoding="utf-8"))
+        )
+    except (OSError, json.JSONDecodeError, ValidationError) as error:
         raise PythonValueCorrupt(
-            "FilesystemPythonValueRepository.prune: repository member "
-            "has an invalid Python value identity; "
-            f"member={str(candidate)!r} reason={error}"
+            "read_legacy_value: manifest validation failed; "
+            f"python_value_id={str(python_value_id)!r} "
+            f"manifest={str(manifest_path)!r} "
+            f"reason={type(error).__name__}: {error}",
+            python_value_id=python_value_id,
         ) from error
+    if (
+        manifest.python_value_id != python_value_id
+        or manifest.format_id != PYTHON_VALUE_FORMAT_ID
+        or manifest.format_revision != PYTHON_VALUE_FORMAT_REVISION
+    ):
+        raise PythonValueCorrupt(
+            "read_legacy_value: manifest does not describe this value; "
+            f"python_value_id={str(python_value_id)!r} "
+            f"manifest_id={str(manifest.python_value_id)!r} "
+            f"format_id={manifest.format_id!r} "
+            f"format_revision={manifest.format_revision!r}",
+            python_value_id=python_value_id,
+        )
+    payload = payload_path.read_bytes()
+    if (
+        len(payload) != manifest.byte_size
+        or sha256(payload).hexdigest() != manifest.checksum
+    ):
+        raise PythonValueCorrupt(
+            "read_legacy_value: payload does not match its manifest; "
+            f"python_value_id={str(python_value_id)!r} "
+            f"expected_size={manifest.byte_size!r} actual_size={len(payload)!r}",
+            python_value_id=python_value_id,
+        )
+    return manifest, payload
 
 
 __all__ = [
     "FilesystemPythonValueRepository",
-    "python_value_dir",
-    "python_value_payload_path",
+    "LegacyValue",
+    "legacy_values",
+    "legacy_values_root",
+    "python_value_id",
+    "read_legacy_value",
+    "remove_legacy_values",
 ]

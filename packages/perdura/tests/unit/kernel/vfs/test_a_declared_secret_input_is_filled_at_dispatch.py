@@ -17,7 +17,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from helpers.secret_resolver import secret_resolver_from_mapping
 from perdura.abi.execution.agent_signal import AgentSignal
+from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.syscall import SyscallName, SyscallRequest
 from perdura.abi.json import JsonObject
@@ -35,10 +37,9 @@ from perdura.abi.plugin.secret_boundary import (
     filled_arguments,
 )
 from perdura.abi.plugin.security import SecretInjectionError, secret_placeholder
-from perdura.app.plugin_host.secret_resolver import secret_resolver_from_mapping
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.builtin.browser.locator_handle import member_contract
-from perdura.plugins.builtin.browser.locator_surface_generated import LOCATOR_MEMBERS
+from perdura.plugins.builtin.browser.locator_surface import LOCATOR_MEMBERS
 from perdura.plugins.builtin.mcp.handles import MCPHandle
 from perdura.plugins.builtin.shell.driver import (
     ShellExternalTool,
@@ -87,6 +88,7 @@ class _Ctx:
     step_id: StepId = field(default_factory=lambda: StepId("step-1"))
     pending_signals: set[AgentSignal] = field(default_factory=set)
     context_id: ContextId = field(default_factory=lambda: ContextId("context-1"))
+    settings: ExecutionSettings = field(default_factory=ExecutionSettings)
 
     @property
     def context_lineage(self):

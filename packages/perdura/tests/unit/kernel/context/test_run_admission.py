@@ -6,15 +6,26 @@ from pathlib import Path
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
-from helpers.context_definitions import context_message_registry
+from helpers.context_definitions import context_commands
 from helpers.context_execution import bind_responsible, read_responsible
-from helpers.native_external_runs import NativeExternalRuns, native_external_runs
+from helpers.historical_step_commands import (
+    START_RUN,
+    START_STEP,
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
+)
+from helpers.native_external_runs import (
+    NativeExternalRuns,
+    historical_external_runs,
+    native_external_runs,
+)
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
-from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -30,7 +41,6 @@ from perdura.abi.plugin.permission import (
     PermissionRuleProvenance,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.admission import admit_run, resolve_run_configuration
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.definitions import ADMIT_RUN
@@ -38,25 +48,15 @@ from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import CancellationMode, ErrorCategory
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.execution.step_interruption import StepExecutionEvidence
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import ResolvedSettings
+from perdura.kernel.legacy.runs import original_invocation, run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.run.commands import CancelRun, FailRun, StartRun, StartStep
-from perdura.kernel.run.definitions import (
-    CANCEL_RUN,
-    FAIL_RUN,
-    START_RUN,
-    START_STEP,
-)
+from perdura.kernel.run.commands import CancelRun, FailRun
+from perdura.kernel.run.definitions import CANCEL_RUN, FAIL_RUN
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
-from perdura.kernel.run.inbox_lane import (
-    next_step_wake_message_ids,
-    pending_inbox_ids_for_mode,
-    pending_lane_from,
-)
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
     CommandId,
@@ -186,7 +186,7 @@ async def test_ordinary_admission_after_failure_keeps_the_source_and_uses_a_new_
             deadline=actor_test_deadline(),
         )
         failed = await opened.contexts.snapshot(OWNER)
-        source = failed.run(RunId("failed-source"))
+        source = run_by_id(failed, RunId("failed-source"))
         assert source.phase is RunPhase.FAILED
 
         await _admit_command(
@@ -194,8 +194,8 @@ async def test_ordinary_admission_after_failure_keeps_the_source_and_uses_a_new_
         )
         admitted = await opened.contexts.snapshot(OWNER)
 
-        assert admitted.run(RunId("failed-source")) == source
-        fresh = admitted.run(RunId("fresh-run"))
+        assert run_by_id(admitted, RunId("failed-source")) == source
+        fresh = run_by_id(admitted, RunId("fresh-run"))
         assert fresh.invocation.run_id != source.invocation.run_id
         assert fresh.phase is RunPhase.QUEUED
         assert fresh.step_ids == ()
@@ -211,7 +211,7 @@ def _state() -> ContextState:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Research",
-                goal="Durable goal",
+                instructions="Durable goal",
             ),
         )
     )
@@ -236,6 +236,34 @@ def _admit(state: ContextState, invocation: RunInvocation) -> ContextState:
     )
 
 
+def test_live_context_registry_cannot_admit_historical_steps() -> None:
+    names = {definition.name for definition in context_commands()}
+    assert START_RUN not in names
+    assert START_STEP not in names
+
+
+def test_an_unopened_context_cannot_authorize_a_run_before_its_opening() -> None:
+    state = _state()
+    assert state.record.opened_message_id is None
+    lineage = ContextLineage(nodes=(state.record,))
+    request = AdmitRun(
+        invocation=_invoke("premature"),
+        lineage=lineage,
+        configuration=resolve_context(lineage),
+        responsible=read_responsible(state),
+        message_id=MessageId("premature-admission"),
+        occurred_at=OccurredAt(1),
+        source=SOURCE,
+        system_recovery_ceiling=3,
+    )
+    definition = next(
+        definition for definition in context_commands() if definition.name == ADMIT_RUN
+    )
+
+    assert not definition.authorizer(request, state)
+    assert state.runs == () and state.steps == ()
+
+
 def test_retry_returns_the_committed_identity_without_another_invocation() -> None:
     invocation = _invoke("first")
     admitted = _admit(_state(), invocation)
@@ -248,7 +276,7 @@ def test_retry_returns_the_committed_identity_without_another_invocation() -> No
 
 @pytest.mark.asyncio
 async def test_a_busy_context_queues_and_keeps_its_durable_goal(tmp_path: Path) -> None:
-    async with native_external_runs(tmp_path) as opened:
+    async with historical_external_runs(tmp_path) as opened:
         initial = await opened.contexts.snapshot(OWNER)
         await _admit_command(opened, _owned_invocation("first"), identity="admit:first")
         await _start_command(opened, "first")
@@ -264,7 +292,7 @@ async def test_a_busy_context_queues_and_keeps_its_durable_goal(tmp_path: Path) 
             RunPhase.RUNNING,
             RunPhase.QUEUED,
         )
-        assert unchanged.record.goal == initial.record.goal
+        assert unchanged.record.instructions == initial.record.instructions
         assert (
             await opened.contexts.read_command_receipt(OWNER, CommandId("second:start"))
             is None
@@ -288,13 +316,13 @@ async def test_cancel_of_queued_run_leaves_context_and_other_run_addressable(
             RunPhase.CANCELLED,
         )
         assert cancelled.record.context_id == state.record.context_id
-        assert cancelled.record.goal == state.record.goal
-        assert cancelled.record.goal_signature == state.record.goal_signature
+        assert cancelled.record.instructions == state.record.instructions
+        assert cancelled.record.instructions == state.record.instructions
         assert cancelled.record.lifecycle == state.record.lifecycle
         assert tuple(
             head for item in cancelled.work.items for head in item.results
         ) == tuple(item.results for item in state.work.items)
-        assert cancelled.run(RunId("first")) == state.run(RunId("first"))
+        assert run_by_id(cancelled, RunId("first")) == run_by_id(state, RunId("first"))
         assert await _cancel_command(opened, "second") == receipt
         assert await opened.contexts.snapshot(OWNER) == cancelled
 
@@ -303,12 +331,11 @@ async def test_cancel_of_queued_run_leaves_context_and_other_run_addressable(
 async def test_running_cancel_waits_for_step_settlement_before_reporting_terminal(
     tmp_path: Path,
 ) -> None:
-    async with native_external_runs(tmp_path) as opened:
+    async with historical_external_runs(tmp_path) as opened:
         await _admit_command(opened, _owned_invocation("first"), identity="admit:first")
         await _start_command(opened, "first")
         started = await opened.contexts.snapshot(OWNER)
-        run = started.run(RunId("first"))
-        pending_lane = pending_lane_from(context_message_registry())
+        run_by_id(started, RunId("first"))
         await opened.commands.submit(
             OWNER,
             Command(
@@ -320,12 +347,8 @@ async def test_running_cancel_waits_for_step_settlement_before_reporting_termina
                     step_id=StepId("first:step"),
                     seq=StepSeq(0),
                     attempt=1,
-                    inbox_message_ids=pending_inbox_ids_for_mode(
-                        started, run, StepMode.NORMAL, pending_lane
-                    ),
-                    wake_message_ids=next_step_wake_message_ids(
-                        started, run, pending_lane, context_message_registry()
-                    ),
+                    inbox_message_ids=(),
+                    wake_message_ids=(),
                     message_id=MessageId("first:step-started"),
                     occurred_at=OccurredAt(7),
                     source=SOURCE,
@@ -336,9 +359,9 @@ async def test_running_cancel_waits_for_step_settlement_before_reporting_termina
         running = await opened.contexts.snapshot(OWNER)
         await _cancel_command(opened, "first")
         cancelling = await opened.contexts.snapshot(OWNER)
-        assert cancelling.run(RunId("first")).phase is RunPhase.CANCELLING
+        assert run_by_id(cancelling, RunId("first")).phase is RunPhase.CANCELLING
         assert (
-            cancelling.run(RunId("first")).cancellation_mode
+            run_by_id(cancelling, RunId("first")).cancellation_mode
             is CancellationMode.GRACEFUL
         )
         assert cancelling.step(StepId("first:step")) == running.step(
@@ -372,8 +395,8 @@ async def test_empty_identity_refuses_before_commit_and_preserves_exact_opaque_o
             opened, _owned_invocation(identity), identity="exact:admit"
         )
         admitted = await opened.contexts.snapshot(OWNER)
-        assert admitted.run(RunId(identity)).invocation.context_id == OWNER
-        assert admitted.run(RunId(identity)).invocation.run_id == RunId(identity)
+        assert run_by_id(admitted, RunId(identity)).invocation.context_id == OWNER
+        assert run_by_id(admitted, RunId(identity)).invocation.run_id == RunId(identity)
 
 
 def test_admission_freezes_effective_settings_and_permission_input_evidence():
@@ -443,9 +466,11 @@ def test_admission_freezes_actual_host_defaults_instead_of_recomputing_empty_set
         responsible=read_responsible(state),
         system_recovery_ceiling=3,
     )
-    assert admitted.run(RunId("actual-defaults")).configuration == configuration
+    assert run_by_id(admitted, RunId("actual-defaults")).configuration == configuration
     assert (
-        admitted.run(RunId("actual-defaults")).configuration.origin_for("user_timezone")
+        run_by_id(admitted, RunId("actual-defaults")).configuration.origin_for(
+            "user_timezone"
+        )
         is None
     )
     forged = configuration.model_copy(update={"lineage": ()})
@@ -491,7 +516,7 @@ def test_admission_preserves_instance_default_and_context_override_origins() -> 
         system_recovery_ceiling=3,
     )
 
-    frozen = admitted.run(RunId("instance-defaults")).configuration
+    frozen = run_by_id(admitted, RunId("instance-defaults")).configuration
     assert frozen == configuration
     assert frozen.scope_for("default_model_id") is OwnerScopeKind.INSTANCE
     assert frozen.setting_origin_for("default_model_id").origin is None
@@ -588,3 +613,29 @@ def test_declarations_without_the_original_operator_activation_do_not_supply_fla
         ).settings
         == defaults
     )
+
+
+def test_a_run_that_recovers_another_answers_the_input_of_the_first_one():
+    state = _state()
+    admitted = _admit(state, _invoke("first")).runs[0]
+    causes = (("first", "asked", None), ("second", "first-failed", "first"))
+    runs = tuple(
+        admitted.model_copy(
+            update={
+                "invocation": _invoke(identity).model_copy(
+                    update={
+                        "wake_message_id": MessageId(wake),
+                        "recovery_of": None if recovered is None else RunId(recovered),
+                    }
+                )
+            }
+        )
+        for identity, wake, recovered in (
+            *causes,
+            ("third", "second-failed", "second"),
+        )
+    )
+    recovered_state = state.model_copy(update={"runs": runs})
+    assert [
+        original_invocation(recovered_state, run).input_message_id for run in runs
+    ] == [MessageId("asked")] * 3

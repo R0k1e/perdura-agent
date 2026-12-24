@@ -8,7 +8,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    run_outcome,
+    wait_for_context_completion,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LANE_RESPONSES_MODEL_ID, LaneHost
@@ -22,13 +26,7 @@ from helpers.queued_inference import (
 from helpers.tool_sandbox_lane_support import read_written_json_object
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
-from perdura.sdk import (
-    Client,
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
@@ -45,16 +43,16 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 def _web_success_code(base_url: str) -> ExecutePythonTurn:
     return execute_python_turn(
         "Executing the requested step.",
-        f"""page = await web.request(
+        f"""page = web.request(
     "GET",
     {base_url + "/data.txt"!r},
 )
-response_handle = await web.request(
+response_handle = web.request(
     "GET",
     {base_url + "/api"!r},
     params={{"q": "sandbox"}},
 )
-download = await web.download(
+download = web.download(
     {base_url + "/file.txt"!r},
     filename="fixture.txt",
 )""",
@@ -64,15 +62,15 @@ download = await web.download(
 def _web_success_collect_code() -> ExecutePythonTurn:
     return execute_python_turn(
         "Reading the web handles the previous step started.",
-        """fetched = await page.get()
-response = await response_handle.get()
-download_path = await download.get()
+        """fetched = await page
+response = await response_handle
+download_path = await download
 with open(download_path, "r", encoding="utf-8") as stream:
     downloaded = stream.read()
 download_state = await download.state()
 state_after_completion = await download.state()
 try:
-    second_download_path = await download.get()
+    second_download_path = await download
     reuse_after_completion = {
         "rejected": False,
         "path": str(second_download_path),
@@ -136,7 +134,7 @@ accepted = True""",
 def _data_wins_start_code(base_url: str) -> ExecutePythonTurn:
     return execute_python_turn(
         "Starting a request with both data and json.",
-        f"""handle = await web.request(
+        f"""handle = web.request(
     "POST",
     {base_url + "/echo"!r},
     json={{"a": 1}},
@@ -147,7 +145,7 @@ def _data_wins_start_code(base_url: str) -> ExecutePythonTurn:
 
 _DATA_WINS_GET_CODE = execute_python_turn(
     "Reading the data-wins snapshot.",
-    """response = await handle.get()
+    """response = await handle
 report = {
     "kind": response["kind"],
     "echo": response["json"],
@@ -170,14 +168,14 @@ corrected = {"corrected": "unaddressable_url", "guard_held": guard_held}
 
 _UNCONFIGURED_SEARCH_START_CODE = execute_python_turn(
     "Starting the requested search.",
-    """search_handle = await web.search("Perdura event driven runtime", num_results=3)
-await search_handle.get()""",
+    """search_handle = web.search("Perdura event driven runtime", num_results=3)
+await search_handle""",
 )
 
 _UNCONFIGURED_SEARCH_CODE = execute_python_turn(
     "Reading the search the previous step started.",
     """try:
-    await search_handle.get()
+    await search_handle
     search = {"rejected": False}
 except BaseException as exc:
     search = {
@@ -192,8 +190,8 @@ report = {"search": search}
 
 _API_KEY_SEARCH_CODE = execute_python_turn(
     "Executing the requested step.",
-    """search_handle = await web.search("Perdura server-side search", num_results=1)
-results = await search_handle.get()
+    """search_handle = web.search("Perdura server-side search", num_results=1)
+results = await search_handle
 report = {"results": results}
 """
     + written_report_return(),
@@ -208,8 +206,8 @@ def _network_deny_probe_code(base_url: str) -> ExecutePythonTurn:
     return execute_python_turn(
         "Executing the requested step.",
         f"""try:
-    handle = await web.request("GET", {base_url + "/data.txt"!r})
-    await handle.get()
+    handle = web.request("GET", {base_url + "/data.txt"!r})
+    await handle
     result = {{"reached": True}}
 except BaseException as exc:
     # `type(exc).__name__` alone is the generic OperationFailed every
@@ -326,7 +324,8 @@ async def _settled_context(host: LaneHost, context_id: str) -> ContextState:
     return await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda state: state.record.goal_outcome is not None,
+        predicate=lambda state: run_outcome(state).status
+        is not RunOutcomeStatus.PENDING,
         what="the settled Context",
     )
 
@@ -334,7 +333,7 @@ async def _settled_context(host: LaneHost, context_id: str) -> ContextState:
 def _approval_cards(state: ContextState) -> list[object]:
     return [
         message
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if message.content.kind.value == "interaction_request"
         and message.content.request.intent.value == "approval"
     ]
@@ -347,7 +346,7 @@ async def _run(
 ):
     created = await client.contexts.create(
         ContextCreateRequest(
-            goal=task,
+            instructions=task,
             spec=ContextCreateSpec(
                 model_id=model_id,
                 mcp_servers=(),
@@ -405,7 +404,7 @@ async def test_public_web_lifecycle_and_input_guards(
             "surface a public web search no backend answers as a recoverable failure",
         )
 
-        assert success.status is ContextGoalStatus.RETURNED, success.error
+        assert success.status is RunOutcomeStatus.RETURNED, success.error
         success_output = await host.read(
             read_written_json_object,
             ContextId(success.context_id),
@@ -446,13 +445,35 @@ async def test_public_web_lifecycle_and_input_guards(
         assert download_path.is_file()
         assert download_path.read_text(encoding="utf-8") == "download fixture\n"
         assert success_output["downloaded"] == "download fixture\n"
-        assert success_output["download_state"] == {
+        download_state = success_output["download_state"]
+        assert isinstance(download_state, dict)
+        # A Handle's state also states its Operation's outcome, how long it
+        # ran, its deadline and whether the Context read its result.
+        assert {
+            key: value
+            for key, value in download_state.items()
+            if key not in {"elapsed_seconds", "deadline_seconds"}
+        } == {
             "reference": "present",
             "url": f"http://{_LocalHttpFixture.ORIGIN_HOST}:{http_fixture.port}/file.txt",
+            "outcome": "succeeded",
+            "read": True,
         }
-        assert (
-            success_output["state_after_completion"] == success_output["download_state"]
+        assert isinstance(download_state["elapsed_seconds"], int | float)
+        assert download_state["deadline_seconds"] is None or isinstance(
+            download_state["deadline_seconds"], int | float
         )
+        after_completion = success_output["state_after_completion"]
+        assert isinstance(after_completion, dict)
+        assert {
+            key: value
+            for key, value in after_completion.items()
+            if key != "elapsed_seconds"
+        } == {
+            key: value
+            for key, value in download_state.items()
+            if key != "elapsed_seconds"
+        }
         reuse = success_output["reuse_after_completion"]
         assert isinstance(reuse, dict)
         assert reuse["rejected"] is False
@@ -465,7 +486,7 @@ async def test_public_web_lifecycle_and_input_guards(
             "a gzip-encoded response; "
             f"compressed={http_fixture.compressed_response_count}"
         )
-        assert unaddressable_url.status is ContextGoalStatus.RETURNED
+        assert unaddressable_url.status is RunOutcomeStatus.RETURNED
         # `guard_held` is what pins the refusal itself: the probe Step binds
         # `accepted` only when the link-local address was reached, and the
         # correcting Step reports whether that name exists.
@@ -488,7 +509,7 @@ async def test_public_web_lifecycle_and_input_guards(
             if str(operation.request.name) == "web.request_start"
         ] == ["failed"]
         assert _approval_cards(unaddressable_state) == []
-        assert data_wins.status is ContextGoalStatus.RETURNED
+        assert data_wins.status is RunOutcomeStatus.RETURNED
         assert await host.read(
             read_written_json_object,
             ContextId(data_wins.context_id),
@@ -498,7 +519,7 @@ async def test_public_web_lifecycle_and_input_guards(
             "echo": {"echo": {"raw": "body"}},
             "ok": True,
         }
-        assert unconfigured_search.status is ContextGoalStatus.RETURNED
+        assert unconfigured_search.status is RunOutcomeStatus.RETURNED
         search_output = await host.read(
             read_written_json_object,
             ContextId(unconfigured_search.context_id),
@@ -510,10 +531,11 @@ async def test_public_web_lifecycle_and_input_guards(
         # An unconfigured search never reached a provider, so the Agent is told
         # the effect did not apply rather than that it might have.
         assert search["type"] == "OperationFailed"
-        # Eight turns for four Runs: success starts handles then reads them;
-        # the unaddressable guard spends a second turn correcting; data-wins
-        # starts then reads; search starts then reads its failure.
-        assert inference.request_count == 8
+        # Eight scripted turns for four inferences: success starts handles then
+        # reads them; the unaddressable guard spends a second turn correcting;
+        # data-wins starts then reads; search starts then reads its failure.
+        # Each inference then reads its written report once more.
+        assert inference.request_count == 12
         assert http_fixture.request_count > 0
 
 
@@ -534,7 +556,7 @@ async def test_network_off_never_refuses_before_the_endpoint_is_reached(
             base_url = f"http://{_LocalHttpFixture.ORIGIN_HOST}:{http_fixture.port}"
             lane_inference.load((_network_deny_probe_code(base_url),))
             result = await _run(host.sdk, "refuse the network leaving")
-            assert result.status is ContextGoalStatus.RETURNED, result.error
+            assert result.status is RunOutcomeStatus.RETURNED, result.error
             assert await host.read(
                 read_written_json_object,
                 ContextId(result.context_id),
@@ -563,7 +585,7 @@ async def test_enabled_network_admits_an_arbitrary_web_request_without_endpoint_
         base_url = f"http://{_LocalHttpFixture.ORIGIN_HOST}:{http_fixture.port}"
         lane_inference.load((_network_deny_probe_code(base_url),))
         result = await _run(host.sdk, "reach the enabled network")
-        assert result.status is ContextGoalStatus.RETURNED, result.error
+        assert result.status is RunOutcomeStatus.RETURNED, result.error
         assert await host.read(
             read_written_json_object,
             ContextId(result.context_id),
@@ -584,7 +606,7 @@ async def test_public_web_search_uses_api_key_responses_capability(
         model_id=LANE_RESPONSES_MODEL_ID,
     )
 
-    assert result.status is ContextGoalStatus.RETURNED, result.error
+    assert result.status is RunOutcomeStatus.RETURNED, result.error
     assert await host.read(
         read_written_json_object, ContextId(result.context_id), context="api-key search"
     ) == {
@@ -604,7 +626,8 @@ async def test_public_web_search_uses_api_key_responses_capability(
     assert inference.search_authorizations == ["Bearer local-test-key"]
     assert inference.search_requests[0]["model"] == "gpt-5.4"
     assert inference.search_requests[0]["tools"] == [{"type": "web_search"}]
-    assert inference.request_count == 1
+    # The program's request and the one that reads its written report.
+    assert inference.request_count == 2
 
 
 pytestmark = pytest.mark.contract_family("runtime.web")

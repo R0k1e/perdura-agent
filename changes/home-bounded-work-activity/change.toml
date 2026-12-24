@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "home-bounded-work-activity"
+
+[change.source]
+kind = "human_direction"
+summary = "Reduce the Dashboard and runtime overhead measured in the async runtime trial."
+
+[change.contract]
+version = 1
+approved_base = "ef0459620419ddcf51032346b0ed41fae4665a73" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Home can read an active WorkItem after restart without loading complete Context history for its activity."
+acceptance = ["A cold Home request preserves historical operation wait labels, question and response ownership, and attribution of the Personal request that opened the Workspace.", "The cold Home request leaves full histories unloaded for the affected Contexts and agrees with the warm Home response."]
+
+[change.contract.autonomy]
+allowed = ["Implement and validate the scoped Home reads and deliver the verified candidate to the async runtime test branch."]
+requires_confirmation = ["Merge the async runtime changes into the release branch after the owner trial."]
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing and delivering product and performance improvements and providing the runtime refactor for independent trial."
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Extend the current Home and receipt read paths and the restart scenario that exercises historical evidence."

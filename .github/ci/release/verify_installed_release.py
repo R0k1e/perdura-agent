@@ -32,7 +32,7 @@ _ARRAY = TypeAdapter(list[JsonValue])
 _RETIRED_DIAGNOSTICS_PLUGIN = "observability"
 _PROOF_CAPTURE_POLICY: dict[str, JsonValue] = {
     "trace_enabled": False,
-    "retention_max_traces": 800,
+    "retention_max_diagnostics": 800,
     "evaluation_preset": False,
 }
 _ACTIVITY_INDEX = "idx_message_log_name_time_seq"
@@ -40,18 +40,53 @@ _ACTIVITY_INDEX_SQL = (
     "CREATE INDEX idx_message_log_name_time_seq "
     "ON message_log (name, occurred_at DESC, seq DESC)"
 )
-_CANONICAL_TABLE_READS = (
-    "SELECT * FROM message_log",
-    "SELECT * FROM actor_state_root",
-    "SELECT * FROM actor_state_partition",
-    "SELECT * FROM actor_state_record",
-)
-_CANONICAL_TABLE_INSERTS = (
-    "INSERT INTO message_log VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    "INSERT INTO actor_state_root VALUES (?, ?, ?, ?, ?)",
-    "INSERT INTO actor_state_partition VALUES (?, ?, ?)",
-    "INSERT INTO actor_state_record VALUES (?, ?, ?, ?, ?, ?)",
-)
+# Each canonical table with the statements that read and copy it. An Instance
+# holds only its log and its objects; a Context also its current state.
+_CANONICAL_TABLES = {
+    "message_log": (
+        "SELECT * FROM message_log",
+        "INSERT INTO message_log VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ),
+    "object": (
+        "SELECT * FROM object",
+        "INSERT INTO object VALUES (?, ?, ?, ?, ?)",
+    ),
+    "object_lookup": (
+        "SELECT * FROM object_lookup",
+        "INSERT INTO object_lookup VALUES (?, ?, ?, ?)",
+    ),
+    "actor_state_root": (
+        "SELECT * FROM actor_state_root",
+        "INSERT INTO actor_state_root VALUES (?, ?, ?, ?, ?)",
+    ),
+    "actor_state_partition": (
+        "SELECT * FROM actor_state_partition",
+        "INSERT INTO actor_state_partition VALUES (?, ?, ?)",
+    ),
+    "actor_state_record": (
+        "SELECT * FROM actor_state_record",
+        "INSERT INTO actor_state_record VALUES (?, ?, ?, ?, ?, ?)",
+    ),
+}
+
+
+def _held_tables(connection: sqlite3.Connection) -> tuple[str, ...]:
+    held = {
+        name
+        for (name,) in connection.execute(
+            "SELECT name FROM sqlite_schema WHERE type = 'table'"
+        )
+    }
+    return tuple(name for name in _CANONICAL_TABLES if name in held)
+
+
+def _table_contents(
+    connection: sqlite3.Connection,
+) -> dict[str, tuple[tuple[object, ...], ...]]:
+    return {
+        name: tuple(sorted(connection.execute(_CANONICAL_TABLES[name][0]), key=repr))
+        for name in _held_tables(connection)
+    }
 
 
 class _ActivityFixture(BaseModel):
@@ -96,10 +131,7 @@ def _canonical_root_snapshot(instance_root: Path) -> dict[str, str]:
                         (_ACTIVITY_INDEX,),
                     )
                 ),
-                tuple(
-                    tuple(sorted(connection.execute(query), key=repr))
-                    for query in _CANONICAL_TABLE_READS
-                ),
+                _table_contents(connection),
             )
         snapshots[str(path.relative_to(instance_root))] = sha256(
             repr(content).encode()
@@ -112,7 +144,7 @@ def _canonical_root_snapshot(instance_root: Path) -> dict[str, str]:
 @dataclass(frozen=True)
 class _StartupDatabaseEvidence:
     metadata: tuple[tuple[tuple[object, ...], ...], ...]
-    tables: tuple[tuple[tuple[object, ...], ...], ...]
+    tables: dict[str, tuple[tuple[object, ...], ...]]
 
 
 def _message_position(row: tuple[object, ...]) -> int:
@@ -145,10 +177,7 @@ def _capture_startup_evidence(
                     )
                 ),
             )
-            tables = tuple(
-                tuple(sorted(connection.execute(query), key=repr))
-                for query in _CANONICAL_TABLE_READS
-            )
+            tables = _table_contents(connection)
         evidence[str(path.relative_to(instance_root))] = _StartupDatabaseEvidence(
             metadata, tables
         )
@@ -179,20 +208,25 @@ def _verify_manifest_only_startup(
                     "installed Host startup changed canonical Context data"
                 )
             continue
-        if (
-            resulting.metadata != before.metadata
-            or resulting.tables[2:] != before.tables[2:]
+        if resulting.metadata != before.metadata or any(
+            resulting.tables[name] != rows
+            for name, rows in before.tables.items()
+            if name != "message_log"
         ):
             raise ValueError(
                 "installed Host startup changed Instance business records or format"
             )
-        old_messages = before.tables[0]
+        old_messages = before.tables["message_log"]
         high_water = max((_message_position(row) for row in old_messages), default=0)
         prefix = tuple(
-            row for row in resulting.tables[0] if _message_position(row) <= high_water
+            row
+            for row in resulting.tables["message_log"]
+            if _message_position(row) <= high_water
         )
         appended = tuple(
-            row for row in resulting.tables[0] if _message_position(row) > high_water
+            row
+            for row in resulting.tables["message_log"]
+            if _message_position(row) > high_water
         )
         if prefix != old_messages or len(appended) != 1:
             raise ValueError(
@@ -206,8 +240,12 @@ def _verify_manifest_only_startup(
         prior = max(manifests, key=_message_position)
         if not isinstance(prior[13], str) or not isinstance(prior[8], str):
             raise ValueError("installed fixture manifest is not typed JSON")
-        if payload != RunManifestRecorded.model_validate_json(prior[13]):
-            raise ValueError("installed Host manifest changed its resolved policy")
+        prior_payload = _OBJECT.validate_json(prior[13])
+        if payload.model_dump(mode="json") != {
+            field: prior_payload.get(field)
+            for field in RunManifestRecorded.model_fields
+        }:
+            raise ValueError("installed Host manifest changed its context bounds")
         if observed.source.model_dump(mode="json") != _OBJECT.validate_json(prior[8]):
             raise ValueError("installed Host manifest has another recorded producer")
         if (
@@ -254,18 +292,6 @@ def _verify_manifest_only_startup(
             or RunManifestRecorded.model_validate_json(row[13]) != payload
         ):
             raise ValueError("installed Host persisted another observed manifest")
-        if len(before.tables[1]) != 1 or len(resulting.tables[1]) != 1:
-            raise ValueError("installed Host changed its Instance root cardinality")
-        old_root = before.tables[1][0]
-        expected_root = (*old_root[:3], high_water + 1, old_root[4])
-        if (
-            old_root[3] != high_water
-            or observed.owner_id != old_root[2]
-            or resulting.tables[1][0] != expected_root
-        ):
-            raise ValueError(
-                "installed Host changed Instance root identity, digest or position"
-            )
     if instance_path not in baseline:
         raise ValueError("installed fixture has no canonical Instance database")
 
@@ -391,9 +417,8 @@ def _copy_activity_fixture(source: Path, destination: Path) -> _ActivityFixture:
                     f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True
                 )
             ) as original:
-                for read, insert in zip(
-                    _CANONICAL_TABLE_READS, _CANONICAL_TABLE_INSERTS, strict=True
-                ):
+                for name in _held_tables(original):
+                    read, insert = _CANONICAL_TABLES[name]
                     connection.executemany(insert, original.execute(read))
                 for pragma in ("application_id", "user_version"):
                     value = original.execute(f"PRAGMA {pragma}").fetchone()
@@ -569,7 +594,12 @@ def _require_capture_policy(values: dict[str, JsonValue], location: str) -> None
 def _observation_snapshot(proof_root: Path) -> dict[str, str]:
     return {
         path.name: sha256(path.read_bytes()).hexdigest()
-        for path in (proof_root / "instance").glob("traces.db*")
+        for pattern in (
+            "runtime-diagnostics.db*",
+            "traces.db*",
+            "_instance/logs/diagnostics*.jsonl",
+        )
+        for path in (proof_root / "instance").glob(pattern)
     }
 
 
@@ -611,7 +641,7 @@ async def _prepare_native_capture_policy(
                 "settings",
                 "set",
                 "--no-trace-enabled",
-                "--retention-max-traces",
+                "--retention-max-diagnostics",
                 "800",
                 "--no-evaluation-preset",
             ],

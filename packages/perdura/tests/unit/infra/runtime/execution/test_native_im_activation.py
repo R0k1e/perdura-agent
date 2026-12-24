@@ -32,14 +32,12 @@ from perdura.abi.tool.handle_ready import IMActivationIdentity
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.plugin_host.runtime_config_binding import ProjectedRuntimeConfigService
 from perdura.infra.runtime.execution.run_gateway_session_admission import (
-    RunGatewaySessionAdmission,
+    GatewaySessionAdmission,
 )
 from perdura.infra.runtime.gateway.im_adapter_coordinator import (
     RuntimeGatewaySessionProjection,
 )
-from perdura.kernel.context.file_permissions import CurrentFilePolicy
-from perdura.kernel.context.resolution import ContextLineage
-from perdura.kernel.execution.directives import RunActivation
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.plugins.builtin.im.execution_provider import (
     IMExecutionProvider,
 )
@@ -175,25 +173,15 @@ async def test_activation_uses_recorded_external_operation_before_internal_attac
         profiles_by_id={profile.profile_id: profile},
         sessions_by_id={session.session_id: session},
     )
-    run = boundary.state.run(executor.run_id)
+    run = run_by_id(boundary.state, executor.run_id)
     executor = replace(
         executor,
         services=replace(
             executor.services,
-            im_admission=RunGatewaySessionAdmission(
-                RunActivation(
-                    file_policy=CurrentFilePolicy(
-                        instance_id=boundary.family.instance_id,
-                        context_id=boundary.state.record.context_id,
-                        goal_epoch=boundary.state.record.permission_goal_epoch,
-                        lineage=ContextLineage(nodes=(boundary.state.record,)),
-                    ),
-                    goal_signature=boundary.state.record.goal_signature,
-                    run=run,
-                    attempt=run.attempt,
-                    settings=run.configuration.settings,
-                ),
-                sessions,
+            im_admission=GatewaySessionAdmission(
+                context_id=run.invocation.context_id,
+                run_id=run.invocation.run_id,
+                sessions=sessions,
             ),
         ),
     )

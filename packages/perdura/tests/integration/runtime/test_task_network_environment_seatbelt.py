@@ -50,7 +50,7 @@ from perdura.abi.plugin.permission_refusal import (
     DeniedPermissionRefusal,
     UnavailablePermissionRefusal,
 )
-from perdura.abi.plugin.shell_runtime import StepShellLaunchOwner
+from perdura.abi.plugin.shell_runtime import AgentShellLaunchOwner
 from perdura.infra.persistence.context.layout import (
     CONTEXT_RUNTIME_CACHE_AREA,
     context_runtime_cache_key,
@@ -78,7 +78,6 @@ from perdura.infra.runtime.sandbox.subprocess_launcher import (
 from perdura.infra.runtime.sandbox.tool_runtime_configuration import (
     open_persistent_shell_session,
 )
-from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
 from perdura.primitive.identities import ContextId, RunId
 
 _sandbox_exec = shutil.which("sandbox-exec")
@@ -90,7 +89,7 @@ _seatbelt_required = pytest.mark.skipif(
 _EXTERNAL_ADDRESS = ("1.1.1.1", 443)
 _CONTEXT_ID = ContextId("context-network-environment")
 _RUN_ID = RunId("run-network-environment")
-_RUNTIME_IDENTITY = derive_run_runtime_identity(_CONTEXT_ID, _RUN_ID, 1)
+_RUNTIME_IDENTITY = "network-environment"
 _BANNER = b"task-local-service"
 
 # One child that asks the kernel every question at once and prints the answers.
@@ -154,7 +153,7 @@ def _seatbelt_boundary() -> ResolvedProcessBoundary:
             ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,
             ProcessBoundaryGuarantee.PYTHON_CONFINEMENT,
             ProcessBoundaryGuarantee.RESOURCE_LIMITS,
-            ProcessBoundaryGuarantee.ZMQ_HANDSHAKE_TIMEOUT,
+            ProcessBoundaryGuarantee.HANDSHAKE_TIMEOUT,
             ProcessBoundaryGuarantee.FILESYSTEM_ISOLATION,
             ProcessBoundaryGuarantee.SYSCALL_RESTRICTIONS,
             ProcessBoundaryGuarantee.NETWORK_ISOLATION,
@@ -277,7 +276,7 @@ async def test_host_default_login_shell_reads_system_profile_without_denial(
                 workdir=workdir,
                 shared_dir=None,
                 context_id=_CONTEXT_ID,
-                owner=StepShellLaunchOwner(_RUN_ID),
+                owner=AgentShellLaunchOwner(_RUN_ID),
                 process_boundary=boundary,
                 sandbox_profile=launch.plan.profile,
                 filesystem_plan=launch.plan,
@@ -558,7 +557,7 @@ async def _task_shell_session(
                 workdir=workdir,
                 shared_dir=None,
                 context_id=_CONTEXT_ID,
-                owner=StepShellLaunchOwner(_RUN_ID),
+                owner=AgentShellLaunchOwner(_RUN_ID),
                 process_boundary=boundary,
                 sandbox_profile=launch.plan.profile,
                 filesystem_plan=launch.plan,

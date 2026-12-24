@@ -253,6 +253,7 @@ wait_for_ci_success() {
       --repo "${REMOTE_REPO_SLUG}" \
       --commit "${commit_sha}" \
       --workflow ci.yml \
+      --event push \
       --json databaseId,status,conclusion \
       --limit 20 2>/dev/null || true)"
     if [[ -z "${run_payload}" || "${run_payload}" == "[]" ]]; then

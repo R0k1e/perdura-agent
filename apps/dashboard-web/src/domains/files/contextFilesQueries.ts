@@ -2,9 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import type { ContextTarget } from "@/app/contextTarget";
 import {
   contextRootsUiApiV1ContextsContextIdFilesRootsGet,
-  runRootsUiApiV1ContextsContextIdRunsRunIdFilesRootsGet,
+  inferenceRootsUiApiV1ContextsContextIdInferencesInferenceIdFilesRootsGet,
   contextTreeUiApiV1ContextsContextIdFilesTreeGet,
-  runTreeUiApiV1ContextsContextIdRunsRunIdFilesTreeGet,
+  inferenceTreeUiApiV1ContextsContextIdInferencesInferenceIdFilesTreeGet,
 } from "@/generated/ui/client";
 import type { FilesystemRoot } from "@/generated/ui/schemas";
 import { requireApiClient, type ApiClient } from "@/infra/platform/apiClient";
@@ -15,10 +15,10 @@ export type FileLocation = Readonly<{ root: FilesystemRoot; path: string }>;
 
 export function useContextFileRoots(api: ApiClient | null, target: ContextTarget) {
   return useQuery({
-    queryKey: queryKeys.contextFileRoots(target.connectionId, target.contextId, target.runId),
+    queryKey: queryKeys.contextFileRoots(target.connectionId, target.contextId, target.inferenceId),
     queryFn: ({ signal }) => {
       const client = requireApiClient(api, "contextFileRoots");
-      return target.runId === null ? contextRootsUiApiV1ContextsContextIdFilesRootsGet(target.contextId, { signal }, client.fetch) : runRootsUiApiV1ContextsContextIdRunsRunIdFilesRootsGet(target.contextId, target.runId, { signal }, client.fetch);
+      return target.inferenceId === null ? contextRootsUiApiV1ContextsContextIdFilesRootsGet(target.contextId, { signal }, client.fetch) : inferenceRootsUiApiV1ContextsContextIdInferencesInferenceIdFilesRootsGet(target.contextId, target.inferenceId, { signal }, client.fetch);
     },
     enabled: api !== null,
   });
@@ -26,12 +26,12 @@ export function useContextFileRoots(api: ApiClient | null, target: ContextTarget
 
 export function useContextFileTree(api: ApiClient | null, target: ContextTarget, location: FileLocation | null) {
   return useQuery({
-    queryKey: queryKeys.contextFileTree(target.connectionId, target.contextId, target.runId, location?.root ?? "none", location?.path ?? ""),
+    queryKey: queryKeys.contextFileTree(target.connectionId, target.contextId, target.inferenceId, location?.root ?? "none", location?.path ?? ""),
     queryFn: ({ signal }) => {
       const client = requireApiClient(api, "contextFileTree");
       if (location === null) throw new Error("A file tree read requires an explicit root");
       const params = { root: location.root, path: location.path };
-      return target.runId === null ? contextTreeUiApiV1ContextsContextIdFilesTreeGet(target.contextId, params, { signal }, client.fetch) : runTreeUiApiV1ContextsContextIdRunsRunIdFilesTreeGet(target.contextId, target.runId, params, { signal }, client.fetch);
+      return target.inferenceId === null ? contextTreeUiApiV1ContextsContextIdFilesTreeGet(target.contextId, params, { signal }, client.fetch) : inferenceTreeUiApiV1ContextsContextIdInferencesInferenceIdFilesTreeGet(target.contextId, target.inferenceId, params, { signal }, client.fetch);
     },
     enabled: api !== null && location !== null,
   });

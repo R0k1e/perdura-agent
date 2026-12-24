@@ -23,6 +23,7 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.sdk import (
@@ -54,14 +55,13 @@ def _probe(url):
         f"""from perdura.abi.execution.syscall import OperationFailure
 rows = await workspace.secrets.list()
 reference = next((row["reference"] for row in rows if row["name"] == {_NAME!r}
-                 and row["origin"]["context_id"] == me.context.context_id), None)
+                 and row["origin"]["context_id"] == me.context_id), None)
 if reference is not None:
     try:
-        request = await web.request("POST", {url!r}, headers={{"X-Synthetic-Token": reference}})
-        result = await request.get()
+        request = web.request("POST", {url!r}, headers={{"X-Synthetic-Token": reference}})
+        result = await request
     except OperationFailure:
         pass
-await suspend()
 """,
     )
 
@@ -100,7 +100,7 @@ async def _call(client, host, created, number, *, send=True):
         return (
             len(calls) == number
             and all(record.phase is OperationPhase.SETTLED for record in calls)
-            and _suspended(state)
+            and _idle(state)
         )
 
     await wait_for_context_state(
@@ -112,12 +112,18 @@ async def _call(client, host, created, number, *, send=True):
     return await runtime.snapshot(created.context_id)
 
 
-def _suspended(state: ContextState) -> bool:
+def _idle(state: ContextState) -> bool:
+    """Whether every admitted inference ended and no code waits to run."""
     return (
-        bool(state.runs)
-        and state.runs[-1].phase is RunPhase.WAITING
-        and bool(state.steps)
-        and state.steps[-1].terminal is not None
+        bool(state.code_runs.admissions)
+        and state.code_runs.active_inference() is None
+        and not state.code_runs.pending
+    )
+
+
+def _ended_inferences(state: ContextState) -> int:
+    return sum(
+        1 for fact in inference_read_facts(state) if fact.phase is RunPhase.SUCCEEDED
     )
 
 
@@ -132,12 +138,11 @@ async def test_rebound_argument_reference_requires_its_current_secret_and_endpoi
     root = tmp_path / "instance"
     with WireRecordingOrigin() as origin:
         turns = (
-            execute_python_turn(
-                "Wait for the operator to configure the synthetic binding.",
-                "await suspend()",
-            ),
+            "Waiting for the operator to configure the synthetic binding.",
             _probe(origin.url("/probe")),
+            "Probed.",
             _probe(origin.url("/probe")),
+            "Probed.",
         )
         async with scripted_inference(root, monkeypatch, turns):
             app = create_test_http_app(root)
@@ -165,8 +170,8 @@ async def test_rebound_argument_reference_requires_its_current_secret_and_endpoi
                     await wait_for_context_state(
                         host,
                         context_id=created.context_id,
-                        predicate=_suspended,
-                        what="the initial Agent Step to suspend before operator edits",
+                        predicate=_idle,
+                        what="the opening inference to end before operator edits",
                     )
                     await _decide_secret(
                         operator,
@@ -207,7 +212,7 @@ async def test_rebound_argument_reference_requires_its_current_secret_and_endpoi
                     assert not any(
                         isinstance(message.content, InteractionRequestContent)
                         and isinstance(message.content.request, ApprovalRequest)
-                        for message in admitted.communication.messages
+                        for message in admitted.communication.all_messages()
                     )
                     await _decide_secret(
                         operator, created.context_id, "inherit", "remove-current"
@@ -222,8 +227,8 @@ async def test_rebound_argument_reference_requires_its_current_secret_and_endpoi
                     final = await wait_for_context_state(
                         host,
                         context_id=created.context_id,
-                        predicate=lambda state: len(state.steps) >= 3
-                        and _suspended(state),
+                        predicate=lambda state: _ended_inferences(state) >= 3
+                        and _idle(state),
                         what="the removed binding to stay unavailable without an HTTP request",
                     )
                     assert len(origin.requests_for("/probe")) == 1
@@ -231,7 +236,7 @@ async def test_rebound_argument_reference_requires_its_current_secret_and_endpoi
                     assert (
                         sum(
                             1
-                            for message in final.communication.messages
+                            for message in final.communication.all_messages()
                             if isinstance(message.content, InteractionRequestContent)
                             and isinstance(message.content.request, ApprovalRequest)
                         )

@@ -5,8 +5,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import ClassVar, TypedDict
 
-from perdura.primitive.identities import MessageId, PluginName
-from pydantic import BaseModel, ConfigDict, Field
+from perdura.kernel.execution.skill_pin import ExecutionSkillPin as ExecutionSkillPin
 from transitions import Machine
 
 
@@ -65,11 +64,3 @@ class SkillLifecycle:
             )
         self._machine.set_state(destination.value)
         return self.state
-
-
-class ExecutionSkillPin(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    plugin_name: PluginName
-    name: str = Field(min_length=1)
-    activation_message_id: MessageId

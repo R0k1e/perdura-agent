@@ -12,14 +12,13 @@ from hypothesis import given
 from hypothesis import strategies as st
 from perdura.abi.execution.syscall import (
     CodeOperationOrigin,
-    EventOperationOrigin,
+    CodeRunOperationOrigin,
     OperationPhase,
     StepOperationOrigin,
     SyscallName,
     SyscallRequest,
 )
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.plugin.events import SubscriptionId
 from perdura.kernel.operation.records import (
     NativeOperationRecord as OperationRecord,
 )
@@ -69,15 +68,19 @@ def _sandbox_id(step_id: str, ordinal: int) -> OperationId:
 def _record(
     operation_id: OperationId,
     *,
-    run_id: str,
-    origin: StepOperationOrigin | CodeOperationOrigin | EventOperationOrigin,
-    name: str = "entropy.bytes",
+    run_id: str | None,
+    origin: StepOperationOrigin | CodeOperationOrigin | CodeRunOperationOrigin,
+    name: str = "shell.execute",
 ) -> OperationRecord:
     return OperationRecord(
         host_handle_source_operation_id=None,
         operation_id=operation_id,
         context_id=ContextId("context-1"),
-        run_id=None if isinstance(origin, EventOperationOrigin) else RunId(run_id),
+        run_id=(
+            None
+            if run_id is None or isinstance(origin, CodeRunOperationOrigin)
+            else RunId(run_id)
+        ),
         origin=origin,
         request=SyscallRequest(
             name=SyscallName(name),
@@ -111,7 +114,7 @@ def _oracle_origin_step(
     origin = operation.origin
     if isinstance(origin, StepOperationOrigin):
         return origin.step_id
-    if isinstance(origin, EventOperationOrigin):
+    if isinstance(origin, CodeRunOperationOrigin):
         return None
     parent = _oracle_get(operations, origin.code_operation_id)
     if parent is None or not isinstance(parent.origin, StepOperationOrigin):
@@ -154,7 +157,7 @@ def _oracle_decision(
     return _oracle_get(operations, _decision_id(str(step_id)))
 
 
-_ORIGIN_KINDS = st.sampled_from(("step", "code", "event", "decision"))
+_ORIGIN_KINDS = st.sampled_from(("step", "code", "code_run", "decision"))
 
 
 @st.composite
@@ -195,11 +198,10 @@ def _operations(draw: st.DrawFn) -> tuple[OperationRecord, ...]:
             )
         else:
             record = _record(
-                OperationId(f"event-{position}"),
+                OperationId(f"code-run-{position}"),
                 run_id=run_id,
-                origin=EventOperationOrigin(
-                    subscription_id=SubscriptionId(f"sub-{position}"),
-                    fired_message_id=MessageId(f"fired-{position}"),
+                origin=CodeRunOperationOrigin(
+                    claim_message_id=MessageId(f"claim-{position}")
                 ),
             )
         if record.operation_id in recorded_ids:
@@ -244,16 +246,16 @@ def test_every_query_equals_the_naive_walk_it_replaced(
 
 
 @given(operations=_operations())
-def test_an_event_operation_belongs_to_no_step(
+def test_a_code_run_operation_belongs_to_no_step(
     operations: tuple[OperationRecord, ...],
 ) -> None:
-    """An event-dispatched operation is an answer, not a failure."""
+    """A CodeRun's operation has no Step behind it, which is an answer."""
 
     state = OperationState(operations=operations)
     event_operations = tuple(
         record
         for record in operations
-        if isinstance(record.origin, EventOperationOrigin)
+        if isinstance(record.origin, CodeRunOperationOrigin)
     )
     for record in event_operations:
         assert record.context_id == ContextId("context-1")
@@ -381,9 +383,9 @@ def test_the_index_is_neither_serialized_nor_compared() -> None:
     assert set(queried.model_dump()) == {"operations"}
 
 
-@given(st.lists(st.sampled_from(_RUNS), min_size=1, max_size=12))
+@given(st.lists(st.one_of(st.sampled_from(_RUNS), st.none()), min_size=1, max_size=12))
 def test_operation_references_follow_context_order_across_executions(
-    readers: list[str],
+    readers: list[str | None],
 ) -> None:
     state = OperationState()
     expected = []
@@ -391,7 +393,13 @@ def test_operation_references_follow_context_order_across_executions(
         record = _record(
             OperationId(f"read-{ordinal}"),
             run_id=reader,
-            origin=StepOperationOrigin(step_id=StepId(f"read-step-{ordinal}")),
+            origin=(
+                CodeRunOperationOrigin(
+                    claim_message_id=MessageId(f"read-claim-{ordinal}")
+                )
+                if reader is None
+                else StepOperationOrigin(step_id=StepId(f"read-step-{ordinal}"))
+            ),
             name="operation.result.read",
         )
         record = record.model_copy(
@@ -406,3 +414,19 @@ def test_operation_references_follow_context_order_across_executions(
         assert state.referring_to("child-goal") == tuple(expected)
     reopened = OperationState.model_validate_json(state.model_dump_json())
     assert reopened.referring_to("child-goal") == tuple(expected)
+
+
+def test_a_decision_recorded_under_an_earlier_identity_is_found() -> None:
+    """A store of an earlier release names its decisions by the whole digest."""
+
+    step_id = "57748296459c9b9a137c50a48b2ec04eb81e265b5173b51586d0b452890ee553"  # pragma: allowlist secret
+    digest = "635dc2320429578fa27e065ad66d339fefeecad99b5bb3a835f2c9eabf4da6fc"  # pragma: allowlist secret
+    recorded = _record(
+        OperationId(digest),
+        run_id="run-0",
+        origin=StepOperationOrigin(step_id=StepId(step_id)),
+        name="model.infer",
+    )
+    state = OperationState(operations=(recorded,))
+    assert state.decision_of(StepId(step_id)) is recorded
+    assert state.decision_of(StepId("step-0")) is None

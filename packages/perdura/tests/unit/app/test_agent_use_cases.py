@@ -82,7 +82,7 @@ def _caller() -> ContextCaller:
 
 
 @pytest.mark.asyncio
-async def test_cancel_preserves_the_goal_and_controls_current_work() -> None:
+async def test_cancel_preserves_the_instructions_and_controls_current_work() -> None:
     control, access = _control()
     before = access.state
 
@@ -101,7 +101,7 @@ async def test_cancel_preserves_the_goal_and_controls_current_work() -> None:
     assert isinstance(command.data, ControlContext)
     assert command.data.action is ContextControlAction.CANCEL
     assert access.state.record.control_revision == before.record.control_revision + 1
-    assert access.state.record.goal_signature == before.record.goal_signature
+    assert access.state.record.instructions == before.record.instructions
 
 
 @pytest.mark.asyncio

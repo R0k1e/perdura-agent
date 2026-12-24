@@ -26,6 +26,9 @@ from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
 )
 from perdura.app.context_lifecycle_use_cases import require_workspace_target
+from perdura.kernel.context.code_run_state import (
+    inference_public_id,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
     ContextDeletedError,
@@ -33,7 +36,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningPhase,
     deletion_subtree,
 )
-from perdura.kernel.instance.context_provisioning_definitions import (
+from perdura.kernel.instance.context_provisioning_commands import (
     MARK_CONTEXTS_DELETED,
     MARK_CONTEXTS_DELETING,
     ContextsDeletionMarked,
@@ -43,7 +46,6 @@ from perdura.kernel.instance.context_provisioning_definitions import (
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import CommandId, ContextId, MessageId, OccurredAt
 from pydantic import BaseModel, ConfigDict
 from returns.result import Result
@@ -314,10 +316,11 @@ class ContextDeletionUseCases:
             state = await self._runtime.snapshot(owner)
             if state.record.lifecycle not in _LIVE_OWNERS:
                 continue
-            live_runs = tuple(
-                run.invocation.run_id
-                for run in state.runs
-                if run.phase not in SETTLED_RUN_PHASES
+            active_inference = state.code_runs.active_inference()
+            live_runs = (
+                ()
+                if active_inference is None
+                else (inference_public_id(active_inference.origin),)
             )
             for reference in state.references:
                 if reference.source_context_id not in members:

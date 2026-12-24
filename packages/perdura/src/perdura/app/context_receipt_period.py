@@ -8,26 +8,33 @@ from fractions import Fraction
 from functools import cached_property
 from itertools import pairwise
 
-from perdura.abi.plugin.provider import CostBasis, UsageMetrics
+from perdura.abi.plugin.provider import CostBasis
 from perdura.app.channel_use_cases import reader_endpoints
 from perdura.app.receipt_buckets import (
     ReceiptBuckets,
     ReceiptScopeBucket,
     ReceiptTotals,
     Scope,
-    UsageTally,
     overlap,
 )
-from perdura.app.receipt_step_facts import ReceiptCharge, ReceiptStepFact
+from perdura.app.receipt_code_run_facts import ReceiptCharge, ReceiptCodeRunFact
 from perdura.contracts.dashboard.contexts import DashboardJobCostBasis
 from perdura.contracts.dashboard.receipts import DashboardReceiptPeriod
 from perdura.kernel.communication.attention_queries import is_delivery
 from perdura.kernel.communication.models import InteractionResponseContent
 from perdura.kernel.communication.read_index import communication_index
+from perdura.kernel.communication.stored_messages import ExchangeTimes
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.usage import JobSpend, ModelPrices, summarize_spend
-from perdura.kernel.run.models import RunNameRecord
-from perdura.primitive.identities import OccurredAt, RunId, StepId, WorkItemId
+from perdura.kernel.context.work.result_reads import work_results
+from perdura.kernel.execution.usage import (
+    JobSpend,
+    ModelCall,
+    ModelPrices,
+    UsageTally,
+    named_inferences,
+)
+from perdura.kernel.run.name_record import RunNameRecord
+from perdura.primitive.identities import InferenceAddress, OccurredAt, WorkItemId
 
 
 def _range(values: tuple[float, ...], since: float, until: float) -> int:
@@ -53,9 +60,10 @@ class ReceiptMeasures:
 
     buckets: ReceiptBuckets
     scope: Scope | None
-    live: ReceiptStepFact | None
+    # The CodeRuns still running, by number.
+    live: tuple[ReceiptCodeRunFact, ...]
     naming: tuple[tuple[float, RunNameRecord], ...]
-    step_only: bool = False
+    code_only: bool = False
 
     def _matches(self, part: ReceiptScopeBucket) -> bool:
         if self.scope is None:
@@ -67,8 +75,8 @@ class ReceiptMeasures:
     def _whole(self, since: float, until: float) -> ReceiptTotals:
         return self.buckets.whole_totals(self.scope, since, until)
 
-    def step_count(self, since: float, until: float) -> int:
-        return self._whole(since, until).steps + sum(
+    def code_run_count(self, since: float, until: float) -> int:
+        return self._whole(since, until).code_runs + sum(
             _range(part.terminal, since, until)
             for bucket in self.buckets.edges(since, until)
             for part in bucket.scopes
@@ -79,11 +87,11 @@ class ReceiptMeasures:
         whole = self._whole(since, until)
         edges = self.buckets.edges(since, until)
         if self.scope is None:
-            total = whole.active if self.step_only else whole.combined
+            total = whole.active if self.code_only else whole.combined
             for bucket in edges:
                 spans = (
                     bucket.active
-                    if self.step_only or bucket.combined is None
+                    if self.code_only or bucket.combined is None
                     else bucket.combined
                 )
                 total += Fraction(overlap(spans.spans, since, until))
@@ -97,13 +105,12 @@ class ReceiptMeasures:
         return float(total)
 
     def seconds(self, since: float, until: float) -> float:
-        live = self.live
-        if live is not None:
-            start = max(since, live.started_at)
+        if self.live:
+            start = max(since, min(live.started_at for live in self.live))
             if self.scope == ():
                 start = max(start, self.buckets.latest_at)
             if start < until:
-                # The live interval covers every instant from its start
+                # The live intervals cover every instant from its start
                 # to the observation bound, including any settled overlap.
                 return self._settled_seconds(since, start) + (until - start)
         return self._settled_seconds(since, until)
@@ -120,17 +127,19 @@ class ReceiptMeasures:
                 if self._matches(part):
                     exact += Fraction(overlap(part.elapsed.spans, since, until))
         total = float(exact)
-        live = self.live
-        if live is not None and (self.scope or live.work_item_ids):
+        held = tuple(live for live in self.live if self.scope or live.work_item_ids)
+        if held:
             through = self.buckets.latest_at
-            started = max(through, live.started_at)
-            # The gap before the live Step belongs to an item both it and the
-            # latest settled Step served; for the Context, to any such item.
+            started = max(through, min(live.started_at for live in held))
+            # The gap before the live CodeRuns belongs to an item both they and
+            # the latest settled one served; for the Context, to any such item.
             carried = (
                 self.scope[0] in self.buckets.last_scope
                 if self.scope
                 else any(
-                    owner in self.buckets.last_scope for owner in live.work_item_ids
+                    owner in self.buckets.last_scope
+                    for live in held
+                    for owner in live.work_item_ids
                 )
             )
             start = through if carried else started
@@ -145,44 +154,36 @@ class ReceiptMeasures:
                 if self._matches(part):
                     first, last = _charge_slice(part.charges, since, until)
                     for charge in part.charges[first:last]:
-                        tally.add_calls(charge.model_id, charge.calls)
-        if self.live is not None:
-            for charge in self.live.charges:
+                        tally.add_calls(charge.calls)
+        for live in self.live:
+            for charge in live.charges:
                 if since <= charge.terminal_at < until:
-                    tally.add_calls(charge.model_id, charge.calls)
+                    tally.add_calls(charge.calls)
         for at, name in self.naming:
-            if since <= at < until and name.usage is not None:
-                tally.add_calls(name.model_id, (name.usage,))
+            if since <= at < until:
+                tally.add_calls((ModelCall(model_id=name.model_id, usage=name.usage),))
         return tally
 
-    def priced_usage(
-        self, prices: ModelPrices, since: float, until: float
-    ) -> tuple[tuple[UsageMetrics, ...], bool]:
-        tally = self.usage(since, until)
-        return tally.priced(prices.by_id.get), not tally.models.isdisjoint(
-            prices.subscriptions
-        )
-
     def spend(self, prices: ModelPrices, since: float, until: float) -> JobSpend:
-        requests, subscription = self.priced_usage(prices, since, until)
-        return summarize_spend(requests, includes_subscription=subscription)
+        return self.usage(since, until).spend(prices)
 
 
 @dataclass(frozen=True)
 class ReceiptPeriodFacts:
     buckets: ReceiptBuckets
     measures: ReceiptMeasures
-    named_runs: tuple[tuple[RunId, float, RunNameRecord], ...]
+    named_runs: tuple[tuple[InferenceAddress, float, RunNameRecord], ...]
     received: tuple[float, ...]
     answered: tuple[float, ...]
     recorded: tuple[float, ...]
 
     @cached_property
-    def work_step_bounds(self) -> Mapping[WorkItemId, tuple[StepId, StepId]]:
+    def work_code_run_bounds(self) -> Mapping[WorkItemId, tuple[str, str]]:
         bounds = dict(self.buckets.work_bounds)
-        live = self.measures.live
-        if live is not None:
-            ref = (live.seq, live.step_id)
+        for live in self.measures.live:
+            if live.code_run_id is None:
+                continue
+            ref = (live.number, live.code_run_id)
             for owner in live.work_item_ids:
                 first, last = bounds.get(owner, (ref, ref))
                 bounds[owner] = min(ref, first), max(ref, last)
@@ -200,17 +201,18 @@ class ReceiptPeriodFacts:
             for run_id in names
             if (scope := self.buckets.run_scopes.get(run_id)) is not None
         }
-        live = self.measures.live
-        if live is not None and live.run_id in names:
-            prior = by_run.get(live.run_id, live.work_item_ids)
-            by_run[live.run_id] = tuple(
+        for live in self.measures.live:
+            if live.inference_id is None or live.inference_id not in names:
+                continue
+            prior = by_run.get(live.inference_id, live.work_item_ids)
+            by_run[live.inference_id] = tuple(
                 owner for owner in prior if owner in live.work_item_ids
             )
         naming: defaultdict[Scope, list[tuple[float, RunNameRecord]]] = defaultdict(
             list
         )
         for run_id, at, record in self.named_runs:
-            # Each item every Step of the Run served counts its naming in full.
+            # Each item every CodeRun of the Run served counts its naming in full.
             scope = by_run.get(run_id, ())
             for group in ((owner,) for owner in scope) if scope else ((),):
                 naming[group].append((at, record))
@@ -219,13 +221,15 @@ class ReceiptPeriodFacts:
     @cached_property
     def work_measures(self) -> Mapping[WorkItemId, ReceiptMeasures]:
         naming = self._naming_by_scope
-        owners = self.work_step_bounds.keys() | {scope[0] for scope in naming if scope}
+        owners = self.work_code_run_bounds.keys() | {
+            scope[0] for scope in naming if scope
+        }
         live = self.measures.live
         return {
             owner: ReceiptMeasures(
                 self.buckets,
                 (owner,),
-                live if live is not None and owner in live.work_item_ids else None,
+                tuple(fact for fact in live if owner in fact.work_item_ids),
                 naming.get((owner,), ()),
             )
             for owner in owners
@@ -233,29 +237,23 @@ class ReceiptPeriodFacts:
 
     @property
     def unowned(self) -> ReceiptMeasures:
-        live = self.measures.live
         return ReceiptMeasures(
             self.buckets,
             (),
-            live if live is not None and not live.work_item_ids else None,
+            tuple(fact for fact in self.measures.live if not fact.work_item_ids),
             self._naming_by_scope.get((), ()),
         )
 
     @property
-    def step_measures(self) -> ReceiptMeasures:
-        return replace(self.measures, step_only=True)
+    def code_run_measures(self) -> ReceiptMeasures:
+        return replace(self.measures, code_only=True)
 
     @property
-    def latest_step_at(self) -> OccurredAt | None:
-        live = self.measures.live
-        if live is None and self.buckets.last_step is None:
+    def latest_code_run_at(self) -> OccurredAt | None:
+        started = [live.started_at for live in self.measures.live]
+        if not started and self.buckets.last_number is None:
             return None
-        return OccurredAt(
-            max(
-                self.buckets.latest_terminal_at,
-                0.0 if live is None else live.started_at,
-            )
-        )
+        return OccurredAt(max((self.buckets.latest_terminal_at, *started)))
 
     @property
     def latest_recorded_at(self) -> float | None:
@@ -263,7 +261,7 @@ class ReceiptPeriodFacts:
         last = max(
             (*self.recorded[-1:], *(() if shell is None else (shell,))), default=None
         )
-        if self.buckets.last_step is None:
+        if self.buckets.last_number is None:
             return last
         return max(self.buckets.latest_at, last if last is not None else 0.0)
 
@@ -277,6 +275,7 @@ class ReceiptPeriodFacts:
             or any(
                 _range(part.started, since, until)
                 or _range(part.terminal, since, until)
+                or _range(part.answered, since, until)
                 for part in bucket.scopes
             )
             for bucket in self.buckets.edges(since, until)
@@ -285,15 +284,14 @@ class ReceiptPeriodFacts:
     def has_work_activity(
         self, owner: WorkItemId, since: float, until: float, now: float
     ) -> bool:
-        live = self.measures.live
-        if (
-            live is not None
-            and owner in live.work_item_ids
+        if any(
+            owner in live.work_item_ids
             and (
                 since <= live.started_at < until
                 or max(since, live.started_at) < min(now, until)
                 or any(since <= charge.terminal_at < until for charge in live.charges)
             )
+            for live in self.measures.live
         ):
             return True
         measures = self.work_measures.get(owner)
@@ -319,59 +317,66 @@ class ReceiptPeriodFacts:
 
     @classmethod
     def from_state(
-        cls, state: ContextState, kept: ReceiptBuckets | None = None
+        cls,
+        state: ContextState,
+        kept: ReceiptBuckets | None = None,
+        exchange: ExchangeTimes | None = None,
     ) -> "ReceiptPeriodFacts":
+        """The period facts of one state.
+
+        `exchange` is what the readers were sent and answered, read from the
+        store for a current view; a complete state derives it itself.
+        """
         if kept is None:
             kept = ReceiptBuckets.from_state(state)
-        live = next(
-            (
-                ReceiptStepFact.from_step(state, state.step(step_id))
-                for step_id in state.active_step_ids()
-            ),
-            None,
+        live = tuple(
+            ReceiptCodeRunFact.from_record(state, record)
+            for record in state.code_runs.records
+            if record.settled_at is None
         )
-        index = communication_index(state.communication)
-        readers = reader_endpoints(state)
-        received: list[float] = []
-        answered: list[float] = []
-        for message in state.communication.messages:
-            if index.members(message.channel_id).isdisjoint(readers):
-                continue
-            if is_delivery(index, message, state.record.context_id):
-                received.append(message.occurred_at)
-            elif (
-                isinstance(message.content, InteractionResponseContent)
-                and not message.content.answered_by_policy
-                and message.sender_endpoint_id in readers
-            ):
-                answered.append(message.occurred_at)
+        received, answered = _exchange_times(state) if exchange is None else exchange
 
-        recorded = set(received) | set(answered)
-        if live is not None:
-            recorded.add(live.started_at)
-        recorded.update(version.occurred_at for version in state.results.versions)
+        recorded: set[float] = {*received, *answered}
+        recorded.update(fact.started_at for fact in live)
+        recorded.update(
+            version.occurred_at for version in work_results(state).versions()
+        )
         recorded.update(
             head.completed_at for item in state.work.items for head in item.results
         )
 
-        named_runs = []
-        for entry in state.run_names:
-            if entry.record.usage is None:
-                continue
-            run = state.run(entry.run_id)
-            at = run.settled_at or run.admitted_at
-            if at is not None:
-                named_runs.append((entry.run_id, float(at), entry.record))
+        named_runs = tuple(
+            item for item in named_inferences(state) if item[2].usage is not None
+        )
         return cls(
             buckets=kept,
             measures=ReceiptMeasures(
                 kept, None, live, tuple((at, record) for _, at, record in named_runs)
             ),
-            named_runs=tuple(named_runs),
+            named_runs=named_runs,
             received=tuple(sorted(received)),
             answered=tuple(sorted(answered)),
             recorded=tuple(sorted(recorded)),
         )
+
+
+def _exchange_times(state: ContextState) -> ExchangeTimes:
+    index = communication_index(state.communication)
+    readers = reader_endpoints(state)
+    received: list[OccurredAt] = []
+    answered: list[OccurredAt] = []
+    for message in state.communication.all_messages():
+        if index.members(message.channel_id).isdisjoint(readers):
+            continue
+        if is_delivery(index, message, state.record.context_id):
+            received.append(message.occurred_at)
+        elif (
+            isinstance(message.content, InteractionResponseContent)
+            and not message.content.answered_by_policy
+            and message.sender_endpoint_id in readers
+        ):
+            answered.append(message.occurred_at)
+    return ExchangeTimes(tuple(received), tuple(answered))
 
 
 def receipt_period(
@@ -384,19 +389,18 @@ def receipt_period(
     day_starts: tuple[float, ...],
     incomplete: bool,
 ) -> DashboardReceiptPeriod:
-    usage = []
-    subscription = False
+    usage = UsageTally()
     for source in sources:
-        priced, uses_subscription = source.measures.priced_usage(prices, since, until)
-        usage.extend(priced)
-        subscription |= uses_subscription
-    spend = summarize_spend(tuple(usage), includes_subscription=subscription)
+        usage.add_totals(source.measures.usage(since, until).totals())
+    spend = usage.spend(prices)
     return DashboardReceiptPeriod(
         active_seconds=sum(
             source.measures.seconds(since, max(since, min(now, until)))
             for source in sources
         ),
-        step_count=sum(source.measures.step_count(since, until) for source in sources),
+        code_run_count=sum(
+            source.measures.code_run_count(since, until) for source in sources
+        ),
         input_tokens=spend.usage.input_tokens or 0,
         output_tokens=spend.usage.output_tokens or 0,
         cost=spend.total_cost,
@@ -407,6 +411,9 @@ def receipt_period(
         else DashboardJobCostBasis.ESTIMATED
         if spend.cost_basis is CostBasis.ESTIMATED
         else DashboardJobCostBasis.BILLED,
+        failed_calls=spend.failed,
+        measured_cost=spend.measured_cost,
+        unmeasured_call_count=spend.unmeasured_calls,
         received_count=sum(_range(source.received, since, until) for source in sources),
         answered_count=sum(_range(source.answered, since, until) for source in sources),
         recorded_days=tuple(

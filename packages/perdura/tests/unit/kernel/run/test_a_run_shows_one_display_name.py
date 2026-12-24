@@ -5,16 +5,25 @@ from __future__ import annotations
 import hashlib
 import json
 
+from helpers.communication_state import with_messages
 from helpers.long_context_history import long_context, personal_run_naming_history
+from helpers.upgraded_history import upgraded_state
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
 from perdura.kernel.context.conversation import RunCommunicationOrigin
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_projection import message_preview_text
-from perdura.kernel.run.display_name import (
-    run_display_name,
-    run_displays,
-    run_trigger_excerpt,
-)
+from perdura.kernel.run.display_name import RunDisplay, inference_displays
+from perdura.kernel.run.models import RunRecord
+
+
+def _shown(state: ContextState, run: RunRecord) -> RunDisplay:
+    """How the Context shows this Run once the upgrade converted it."""
+
+    ((_, display),) = inference_displays(
+        upgraded_state(state.model_copy(update={"runs": (run,)}))
+    )
+    return display
 
 
 def test_an_unnamed_workspace_execution_shows_the_immutable_workspace_goal() -> None:
@@ -26,13 +35,14 @@ def test_an_unnamed_workspace_execution_shows_the_immutable_workspace_goal() -> 
     )
     run = state.runs[0]
 
-    assert state.recorded_name(run.invocation.run_id) is None
-    assert run_display_name(state, run) == state.record.goal
+    shown = _shown(state, run)
+    assert shown.recorded is None
+    assert shown.name == state.record.instructions
 
 
 def test_a_conversation_run_shows_its_trigger_message() -> None:
     state = long_context(runs=1, steps_per_run=1, messages_per_run=1).state
-    trigger = state.communication.messages[0]
+    trigger = state.communication.all_messages()[0]
     run = state.runs[0]
     conversation = run.model_copy(
         update={
@@ -48,14 +58,14 @@ def test_a_conversation_run_shows_its_trigger_message() -> None:
         }
     )
 
-    assert run_display_name(state, conversation) == message_preview_text(
+    assert _shown(state, conversation).name == message_preview_text(
         trigger, communication=state.communication
     )
 
 
 def test_a_trigger_message_citing_a_host_path_shows_no_path() -> None:
     state = long_context(runs=1, steps_per_run=1, messages_per_run=1).state
-    cited = state.communication.messages[0].model_copy(
+    cited = state.communication.all_messages()[0].model_copy(
         update={
             "content": TextMessageContent(
                 kind=MessageContentKind.TEXT,
@@ -65,8 +75,8 @@ def test_a_trigger_message_citing_a_host_path_shows_no_path() -> None:
     )
     state = state.model_copy(
         update={
-            "communication": state.communication.model_copy(
-                update={"messages": (cited, *state.communication.messages[1:])}
+            "communication": with_messages(
+                state.communication, (cited, *state.communication.all_messages()[1:])
             )
         }
     )
@@ -85,7 +95,7 @@ def test_a_trigger_message_citing_a_host_path_shows_no_path() -> None:
         }
     )
 
-    shown = run_display_name(state, conversation)
+    shown = _shown(state, conversation).name
 
     assert "framework-comparison.md" in shown
     assert "/" not in shown
@@ -93,22 +103,19 @@ def test_a_trigger_message_citing_a_host_path_shows_no_path() -> None:
 
 def test_a_long_personal_history_keeps_its_recorded_names_and_excerpts() -> None:
     state = personal_run_naming_history(runs=2_000).state
-    displays = tuple(run_displays(state))
+    displays = tuple(inference_displays(upgraded_state(state)))
     rows = [
         (
-            run.invocation.run_id,
+            admission.origin.run_id,
             display.name,
             None if display.recorded is None else display.recorded.source,
             display.excerpt,
         )
-        for run, display in reversed(displays)
+        for admission, display in reversed(displays)
     ]
-    # Captured by the previous implementation from this same generated history.
+    # Captured from this same generated history before its Runs were converted.
     captured = "56fdcc92d4ff90516111d4214290805799f2b513d72c0b8a65218bb19d84bbba"  # pragma: allowlist secret
     assert (
         hashlib.sha256(json.dumps(rows, ensure_ascii=False).encode()).hexdigest()
         == captured
     )
-    for run, display in displays:
-        assert run_display_name(state, run) == display.name
-        assert run_trigger_excerpt(state, run) == display.excerpt

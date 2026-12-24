@@ -12,9 +12,9 @@ _SECTION_NOTATION = {
     "functions": "Python function declarations for names you can call.",
     "handles": "Python type annotations followed by each Handle's current state.",
     "variables": "Python names, types and bounded value excerpts.",
+    "running_code": "CodeRuns running now: id, title, running time and the names each writes.",
     "namespace_recovery": "Names and changes that could not be restored.",
     "definition_change": "Changes to the earlier definition; these supersede it.",
-    "goal_state": "The current goal outcome.",
     "model_change": "The model change for this Step.",
 }
 
@@ -27,9 +27,7 @@ def section_notation(section: AgentDataPlaneSection) -> str:
 
 
 _ME_BINDINGS = {
-    "me.goal": "your current goal",
-    "me.context.args": "the arguments fixed when this Context was created",
-    "me.context.returns": "the return shape fixed when this Context was created",
+    "me.instructions": "who you are and what you are responsible for",
     "me.workspace": "shared workspace and cwd",
     "me.agentdir": "your own scratch directory",
     "me.userdir": "the user's Personal directory",

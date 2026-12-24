@@ -56,7 +56,7 @@ def _intent(context_id: ContextId, parent_id: ContextId) -> ContextProvisioningI
         source_context_id=parent_id,
         operation_id=OperationId(f"create:{context_id}"),
         title=str(context_id),
-        goal="Keep Context fault containment independent of Instance Catalog facts",
+        instructions="Keep Context fault containment independent of Instance Catalog facts",
         initial_declarations=ContextDeclarations(),
         initial_responsible=responsible_descriptor(context_id),
         parent_endpoint=responsible_descriptor(parent_id),

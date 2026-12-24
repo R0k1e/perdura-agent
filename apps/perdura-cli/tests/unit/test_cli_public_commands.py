@@ -67,6 +67,7 @@ def test_cli_help_invalid_command_and_status_are_publicly_stable(
     assert set(registered.commands) == {
         "dashboard",
         "api-token",
+        "plugin-deps",
         "start",
         "stop",
         "run",

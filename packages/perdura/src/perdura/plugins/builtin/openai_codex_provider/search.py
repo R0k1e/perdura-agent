@@ -43,7 +43,11 @@ from perdura.plugins.builtin.openai_codex_provider.credentials import (
     resolve_codex_credentials,
 )
 from perdura.plugins.network_httpx import host_configured_client
-from perdura.plugins.provider_http import mask_search_rows
+from perdura.plugins.provider_http import (
+    mask_search_rows,
+    materialize_host_search_login,
+    require_search_model,
+)
 
 
 def prepare_openai_codex_search_route(
@@ -64,52 +68,19 @@ async def prepare_openai_codex_search_credentials(
 ) -> MaterializedProviderSearchCredentials:
     """Read the selected Host default once for an already admitted attempt."""
 
-    auth_file = config.args.get("auth_file")
-    if auth_file is not None and (not isinstance(auth_file, str) or auth_file.strip()):
-        raise ProviderSearchError(
-            "Explicit Codex auth files require File preparation", retryable=False
-        )
-    route = prepare_openai_codex_search_route(config)
-    try:
-        credentials = await run_sync(resolve_codex_credentials)
-    except Exception:
-        raise ProviderSearchError(
-            "Codex Host subscription credential is unavailable", retryable=False
-        ) from None
-    if not credentials.access_token:
-        raise ProviderSearchError(
-            "Codex Host subscription credential is unavailable", retryable=True
-        )
-
-    async def invoke(request: ProviderSearchRequest) -> tuple[ProviderSearchRow, ...]:
-        if (
-            (request.model, request.api_base) != (route.model, route.api_base)
-            or request.auth_file is not None
-            or request.api_key is not None
-        ):
-            raise ProviderSearchError(
-                "Prepared Codex search route changed", retryable=False
-            )
-        return await openai_codex_search_with_credentials(
-            request, credentials=credentials, resolve=resolve_codex_credentials
-        )
-
-    return MaterializedProviderSearchCredentials(
-        executor=invoke,
-        mask=secret_mask(
-            codex_request_credentials(credentials.access_token, credentials.account_id)
+    return await materialize_host_search_login(
+        config,
+        prepare_openai_codex_search_route(config),
+        provider="Codex",
+        read=resolve_codex_credentials,
+        access_token=lambda login: login.access_token,
+        carried=lambda login: codex_request_credentials(
+            login.access_token or "", login.account_id
+        ),
+        search=lambda request, login: openai_codex_search_with_credentials(
+            request, credentials=login, resolve=resolve_codex_credentials
         ),
     )
-
-
-def _require_search_model(request: ProviderSearchRequest) -> str:
-    model = request.model.strip()
-    if not model:
-        raise ProviderSearchError(
-            "Codex model unavailable for provider web search.",
-            retryable=False,
-        )
-    return model
 
 
 async def openai_codex_search(
@@ -141,7 +112,7 @@ async def openai_codex_search_with_credentials(
             "Codex subscription token unavailable. Run `codex login`.",
             retryable=True,
         )
-    model = _require_search_model(request)
+    model = require_search_model(request, provider="Codex")
     payload: JsonObject = {
         "model": model,
         "input": [

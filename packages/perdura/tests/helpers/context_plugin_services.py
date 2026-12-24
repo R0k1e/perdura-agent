@@ -46,9 +46,8 @@ from perdura.infra.plugin.context_package_materialization import (
     ContextPluginRuntimeView,
 )
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
-from perdura.infra.plugin.validator import validate_plugin_declaration_shape
+from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.models import (
@@ -63,6 +62,7 @@ from perdura.kernel.context.resolution import (
     resolve_context,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.command_registry import CommandDefinitionRegistry
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
@@ -126,7 +126,7 @@ class _Runtime:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Parent",
-            goal="",
+            instructions="",
             opened_message_id=MessageId("parent-opened"),
             revision=3,
             declarations=declarations
@@ -158,7 +158,7 @@ class _Runtime:
             parent_context_id=parent.context_id,
             layer=AgentRole.WORKSPACE,
             title="Leaf",
-            goal="",
+            instructions="",
             opened_message_id=MessageId("leaf-opened"),
         )
         self.states = {
@@ -178,12 +178,7 @@ class _Runtime:
         self.receipts: dict[CommandId, CommandCommitReceipt] = {}
         self.committed_messages = {}
         self.message_owners = {}
-        self.definitions = {
-            str(item.name): item
-            for item in context_commands(
-                StepExecutionConfig(runtime_operation_timeout_seconds=5)
-            )
-        }
+        self.definitions = {str(item.name): item for item in context_commands()}
         self.command_registry = CommandDefinitionRegistry()
         for definition in self.definitions.values():
             self.command_registry.register(definition)
@@ -373,7 +368,7 @@ class _Agent:
         ):
             raise PermissionError("The admitted fixture caller is required")
         state = self.runtime.states[caller.context_id]
-        state.run(caller.run_id)
+        run_by_id(state, caller.run_id)
         return state
 
     async def target(self, caller, context_id, access):
@@ -423,9 +418,7 @@ def _harness(tmp_path, *, agent: bool = False):
         )
     )
     runtime = _Runtime(registry)
-    backend = SecretOperationBackend(
-        tmp_path / "operations.json", LocalSecretBackend(tmp_path / "secrets.json")
-    )
+    backend = SecretOperationBackend(LocalSecretBackend(tmp_path / "secrets.json"))
     config = build_test_config_service(
         tmp_path, secret_backend=backend, instance_state=lambda: runtime.state
     )
@@ -438,7 +431,7 @@ def _harness(tmp_path, *, agent: bool = False):
         MagicMock(spec=PluginRuntimeLifecycle),
         CanonicalPluginArchiveAdapter(
             process_scratch_for_tests(),
-            validate_declarations=validate_plugin_declaration_shape,
+            validate_declarations=run_sandbox_checks,
         ),
         MagicMock(spec=PluginAssetGrantAuthority),
         lambda manifest, available: (),

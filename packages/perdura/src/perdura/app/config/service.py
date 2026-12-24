@@ -23,14 +23,8 @@ from perdura.app.secret_operations import (
     SecretBindingOwnerKind,
     SecretOperationPort,
 )
-from perdura.contracts.config.sections.secrets import (
-    SecretsSettingsView,
-)
-from perdura.contracts.config.sections.secrets import (
-    read_secrets_settings as read_secrets_settings_section,
-)
 from perdura.contracts.dashboard.settings import ProviderOptionsCatalogView
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.primitive.secrets import SecretBackendKind
 
 if TYPE_CHECKING:
@@ -40,7 +34,7 @@ if TYPE_CHECKING:
 def resolve_instance_secret_values(
     *,
     backend: SecretOperationPort,
-    instance_state: InstanceState,
+    instance_state: InstanceRows,
 ) -> dict[str, str]:
     """Resolve every committed instance secret to its exact backend revision.
 
@@ -72,7 +66,7 @@ def resolve_instance_secret_values(
 def resolve_instance_secret_value(
     *,
     backend: SecretOperationPort,
-    instance_state: InstanceState,
+    instance_state: InstanceRows,
     name: str,
 ) -> str | None:
     """Resolve a single instance secret by name from the owner-scoped store.
@@ -111,7 +105,7 @@ class ConfigService:
         bootstrap_config: FinalBootstrapConfig,
         storage: ConfigStorage,
         secret_backend: SecretOperationPort,
-        instance_state: Callable[[], InstanceState],
+        instance_state: Callable[[], InstanceRows],
         plugin_registry: ProviderCatalog | None = None,
     ) -> None:
         self._bootstrap_config = bootstrap_config
@@ -155,10 +149,6 @@ class ConfigService:
 
     def read_paths_settings(self) -> PathsSettingsView:
         return read_paths_settings(self.storage)
-
-    def read_secrets_settings(self) -> SecretsSettingsView:
-        secrets = self._read_secret_store()
-        return read_secrets_settings_section(secrets)
 
     def read_diagnostics(self) -> tuple[str, ...]:
         return ()

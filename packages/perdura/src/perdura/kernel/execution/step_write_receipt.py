@@ -1,29 +1,15 @@
-"""What one bounded Mailbox observation of a Step's writes is, and may cost.
+"""What one bounded Mailbox observation of a Step's writes was.
 
-A Step's effect on the filesystem used to reach the Agent only as a per-write
-item that was silent on a created file and silent on any path the Task had not
-already `file.show`n. This module declares the one item per Step that replaces
-it: its Message name, the shapes an entry may take, and the budget table those
-shapes are bounded by. Judging the content stays the Agent's.
+A Step-era Host minted one `step.write_receipt` per Step that changed a file:
+its Message name, the shapes an entry may take and the budget table those
+shapes were bounded by are declared here, so a store that holds such receipts
+still decodes and renders them. No exit decided now mints one.
 
-The two sources are the ones the runtime already has. `RecordStepExit.
-captured_file_writes` carries whole-file before/after text for a write that
-crossed a patched Python name. `RecordStepExit.workdir_delta` carries one
-`scandir` traversal's `(size, mtime_ns)` comparison, which sees a file a shell
-wrote as a path and a size and nothing else -- and says so, per entry, rather
-than presenting a size as if it were a reading. Both are read at one scope, the
-Task workspace, and `workdir_relative_path` is where that is decided; the
-capture ledger is the one that needs the decision applied to it, because it
-holds every write the interception layer saw, including writes the runtime
-makes on the Agent's behalf outside the workdir.
-
-The budget below is a contract, not a tuning surface, and the numbers appear
-once here because `RECEIPT-002` is one budget table. They are maxima on what a
-single entry may cost, never a promise that any given entry fits: the cap is
-the master, and `step_write_receipt_budget` is where it is spent, in the order
-`RECEIPT-007` fixes. That module reads these declarations; this one reads
-nothing of its arithmetic, which is what keeps the contract readable on its
-own.
+The two sources were `RecordStepExit.captured_file_writes`, whole-file
+before/after text for a write that crossed a patched Python name, and
+`RecordStepExit.workdir_delta`, one `scandir` traversal's `(size, mtime_ns)`
+comparison, which sees a file a shell wrote as a path and a size and nothing
+else.
 """
 
 from __future__ import annotations
@@ -41,34 +27,23 @@ from perdura.abi.notice.message_definition import (
 )
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.primitive.identities import ContextId, RunId, SchemaVersion, StepId
-from perdura.primitive.text import MAILBOX_ITEM_TEXT_CHAR_LIMIT
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 STEP_WRITE_RECEIPT = parse_message_name("step.write_receipt")
 
 # The whole rendered message, in the characters the Mailbox counts for one
 # item's gist: the Python literal of the Agent-visible projection, which is
-# what `render_mailbox` (`perdura.kernel.execution.agent_prompt_rendering`)
-# puts in the item's `gist` line. It is the Mailbox's own bound for one item,
+# what the Mailbox puts in the item's `gist` line. It is the Mailbox's own bound for one item,
 # so a receipt is shown whole and never folded.
-RECEIPT_RENDERED_CHARACTER_CAP = MAILBOX_ITEM_TEXT_CHAR_LIMIT
 
 # What one entry may cost. Maxima, never promises: whether a given entry gets
 # to spend them is the cap's decision, made in pass order.
-SAMPLED_FILE_LIMIT = 5
-SAMPLE_HEAD_LINES = 8
-SAMPLE_MIDDLE_LINES = 8
-SAMPLE_TAIL_LINES = 6
-SAMPLE_LINE_CHARACTER_LIMIT = 120
-DIRECTORY_LISTING_ENTRY_LIMIT = 8
-DIRECTORY_LISTING_LIMIT = 8
 DIRECTORY_COUNT_LIMIT = 8
 
 # Paths over this many UTF-8 bytes are counted in `paths_not_listed` rather
 # than listed cut. Without a bound, eight directory rows of four-kilobyte
 # paths would exceed the cap on their own and the counts -- the one thing
 # nothing may displace -- would not fit.
-PATH_BYTE_LIMIT = 160
 
 
 @unique
@@ -265,7 +240,6 @@ class WriteReceiptProjection(BaseModel):
 # budget table above and deliberately not spent by it: the sentence is a guide
 # line, rendered outside the projection the cap governs, so it can neither
 # displace a receipt entry nor be displaced by one.
-FIRST_READ_INPUT_LIMIT = 5
 
 
 class WriteReceiptCheckableWorkItem(BaseModel):
@@ -274,8 +248,7 @@ class WriteReceiptCheckableWorkItem(BaseModel):
     Carries only the goal a guide names it by (MBX-004: ``[Handles]`` shows a
     WorkItem's goal, never its ``work_item_id``). Matched once, at Step exit,
     against this Step's own written text paths and each candidate WorkItem's
-    live ``done_when`` (``perdura.kernel.execution.step_write_receipt_budget``) --
-    the same "decided from Work state so a guide reads no Job state" rule
+    live ``done_when`` -- the same "decided from Work state so a guide reads no Job state" rule
     ``work_check_available`` followed before it, replaced by this per-item
     shape so the guide can name which WorkItem's criterion actually concerns
     what was written, instead of a bare "some WorkItem is checkable" flag.
@@ -335,15 +308,6 @@ def step_write_receipt_message_definition(
 
 __all__ = [
     "DIRECTORY_COUNT_LIMIT",
-    "DIRECTORY_LISTING_ENTRY_LIMIT",
-    "DIRECTORY_LISTING_LIMIT",
-    "PATH_BYTE_LIMIT",
-    "RECEIPT_RENDERED_CHARACTER_CAP",
-    "SAMPLED_FILE_LIMIT",
-    "SAMPLE_HEAD_LINES",
-    "SAMPLE_LINE_CHARACTER_LIMIT",
-    "SAMPLE_MIDDLE_LINES",
-    "SAMPLE_TAIL_LINES",
     "STEP_WRITE_RECEIPT",
     "StepWriteReceipt",
     "WriteReceiptCheckableWorkItem",

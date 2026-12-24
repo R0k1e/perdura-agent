@@ -17,10 +17,8 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.kernel.execution.models import (
     ErrorCategory,
-    StepError,
     StepExecutionRecord,
 )
-from perdura.kernel.run.failure import RunFailureClaimOrigin
 
 
 class WorkspaceFolderMissing(FileNotFoundError):
@@ -51,6 +49,10 @@ class SandboxCrashError(RuntimeError):
         self.signal = signal
         self.text_output = text_output
         self.execution = execution
+
+
+class SandboxUnreachable(SandboxCrashError):
+    """The sandbox process exists but was held stopped, so the Host ended it."""
 
 
 class SandboxComputeCeilingExceeded(SandboxCrashError):
@@ -123,34 +125,17 @@ class TaskEnvironmentUnavailable(RuntimeError):
 # no-progress limit; the second discards the
 # residency the failure ran in exactly once per distinct Step regardless of
 # how many times the signature repeats.
-EXEC_DEADLINE_STEP_ERROR_LOCATION = "LiveAgentStepExecution.run.execute"
-EXEC_DEADLINE_STEP_ERROR_SUMMARY = (
-    "Sandbox execution did not complete before the Step's compute deadline. "
-    "A Step does not wait or compute at length: wait across Steps on a Handle, "
-    "a timer, or await suspend(), and run long computation as a uv process spawned "
-    "from a Shell session, then wait on its Handle."
-)
 # A Step whose code was stopped at its compute deadline inside the live
 # process. The category and summary are the deadline kill's; the location is
 # its own, so `is_dead_residency_error` does not match it and the residency
 # that still holds the Step's namespace is not replaced.
-EXEC_DEADLINE_STOP_STEP_ERROR_LOCATION = "LiveAgentStepExecution.run.execute.stopped"
 # SANDBOX-DEATH-002: one signature for a dead subprocess at start, prepare,
 # or execute. The no-progress limit and the dead-residency tracker both
 # read it, so it carries no returncode, pending-future list, or stderr.
-SANDBOX_DEATH_STEP_ERROR_LOCATION = "LiveAgentStepExecution.run.sandbox"
-SANDBOX_DEATH_STEP_ERROR_SUMMARY = (
-    "The sandbox subprocess stopped before this Step finished."
-)
 
 
-def sandbox_death_statement(crash: SandboxCrashError) -> str:
-    """What a dead sandbox states to its Agent: how the process ended.
-
-    Built from the exit status alone. The crash's own message and the
-    sandbox's stderr name Host internals, and what the code printed is the
-    Step's recorded output, not part of this sentence.
-    """
+def sandbox_process_ending(crash: SandboxCrashError) -> str:
+    """How a dead sandbox process ended, from its exit status alone."""
 
     returncode = crash.returncode
     if returncode is None:
@@ -172,58 +157,7 @@ def sandbox_death_statement(crash: SandboxCrashError) -> str:
             pass
         else:
             ended += f" (128 + {name})"
-    return (
-        f"{SANDBOX_DEATH_STEP_ERROR_SUMMARY} The process running this Step's "
-        f"code ended early: {ended}."
-    )
-
-
-def exec_deadline_statement(compute_deadline_seconds: float) -> str:
-    """What a compute-deadline kill states to its Agent: the bound that applied."""
-
-    return (
-        f"This Step's code was stopped at its compute deadline of "
-        f"{compute_deadline_seconds:g} seconds."
-    )
-
-
-def exec_deadline_stop_statement(raised: str, compute_deadline_seconds: float) -> str:
-    """What a deadline stop states to its Agent: the raise, and the bound.
-
-    `raised` is the sandbox's own report of the exception, in the form it
-    reports any uncaught one: the line and the exception's name and message.
-    """
-
-    return f"{raised} The compute deadline is {compute_deadline_seconds:g} seconds."
-
-
-def is_exec_deadline_stop_error(error: StepError) -> bool:
-    """True when the committed StepError is a stop that kept its process."""
-
-    return (
-        error.category is ErrorCategory.RESOURCE_EXHAUSTED
-        and error.location.strip().casefold()
-        == EXEC_DEADLINE_STOP_STEP_ERROR_LOCATION.strip().casefold()
-    )
-
-
-def is_dead_residency_error(error: StepError) -> bool:
-    """True when the committed StepError means the sandbox process is gone.
-
-    The idle-residency tracker unloads on this predicate, so it matches the
-    exec-deadline signature and the sandbox-death signature and nothing else.
-    """
-
-    location = error.location.strip().casefold()
-    if (
-        error.category is ErrorCategory.RESOURCE_EXHAUSTED
-        and location == EXEC_DEADLINE_STEP_ERROR_LOCATION.strip().casefold()
-    ):
-        return True
-    return (
-        error.category is ErrorCategory.SANDBOX_FAILED
-        and location == SANDBOX_DEATH_STEP_ERROR_LOCATION.strip().casefold()
-    )
+    return ended
 
 
 def error_category(error: BaseException) -> ErrorCategory:
@@ -265,31 +199,14 @@ def runtime_failure_limit(error: BaseException) -> RunLimit | None:
     return None
 
 
-def runtime_failure_origin(error: BaseException) -> RunFailureClaimOrigin:
-    """Say which runtime ending a Task-ending exception is."""
-
-    if runtime_failure_limit(error) is not None:
-        return RunFailureClaimOrigin.SYSTEM_LIMIT
-    return RunFailureClaimOrigin.SYSTEM_TERMINAL
-
-
 __all__ = [
-    "EXEC_DEADLINE_STEP_ERROR_LOCATION",
-    "EXEC_DEADLINE_STEP_ERROR_SUMMARY",
-    "EXEC_DEADLINE_STOP_STEP_ERROR_LOCATION",
-    "SANDBOX_DEATH_STEP_ERROR_LOCATION",
-    "SANDBOX_DEATH_STEP_ERROR_SUMMARY",
     "SandboxComputeCeilingExceeded",
     "SandboxCrashError",
     "SandboxExecDeadlineExceeded",
+    "SandboxUnreachable",
     "TaskEnvironmentUnavailable",
     "WorkspaceFolderMissing",
     "error_category",
-    "exec_deadline_statement",
-    "exec_deadline_stop_statement",
-    "is_dead_residency_error",
-    "is_exec_deadline_stop_error",
     "runtime_failure_limit",
-    "runtime_failure_origin",
-    "sandbox_death_statement",
+    "sandbox_process_ending",
 ]

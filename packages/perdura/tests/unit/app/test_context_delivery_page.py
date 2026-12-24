@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from helpers.communication_state import complete_communication, with_messages
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
@@ -27,7 +28,6 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.reducer import (
     ChannelMembership,
     ChannelReadCursor,
-    CommunicationState,
     EndpointProjection,
 )
 from perdura.kernel.context.models import ContextRecord
@@ -122,10 +122,10 @@ def _state(
             parent_context_id=ContextId("personal"),
             layer=AgentRole.WORKSPACE,
             title=context_id,
-            goal="Deliver",
+            instructions="Deliver",
             opened_message_id=MessageId(f"{context_id}-opened"),
         ),
-        communication=CommunicationState(
+        communication=complete_communication(
             endpoints=_endpoints(identity),
             memberships=(
                 ChannelMembership(channel_id=channel, endpoint_id=_READER),
@@ -199,14 +199,16 @@ def test_another_agents_message_in_the_conversation_is_not_a_delivery() -> None:
     )
     state = state.model_copy(
         update={
-            "communication": state.communication.model_copy(
-                update={
-                    "messages": (foreign, *state.communication.messages),
-                    "endpoints": (
-                        *state.communication.endpoints,
-                        *_endpoints(other)[:1],
-                    ),
-                }
+            "communication": with_messages(
+                state.communication.model_copy(
+                    update={
+                        "endpoints": (
+                            *state.communication.endpoints,
+                            *_endpoints(other)[:1],
+                        )
+                    }
+                ),
+                (foreign, *state.communication.all_messages()),
             )
         }
     )

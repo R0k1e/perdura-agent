@@ -18,6 +18,7 @@ from helpers.mcp_fixture import running_mcp_fixture
 from helpers.mcp_sessions import invoke_prepared_mcp
 from helpers.process_scratch import process_scratch_for_tests
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.secret_resolver import secret_resolver_from_mapping
 from helpers.shell_runtime import default_shell_runtime_services
 from mcp.server.fastmcp import FastMCP
 from perdura.abi.plugin.mcp_endpoint import prepare_mcp_http_endpoint
@@ -36,7 +37,6 @@ from perdura.abi.plugin.security import OpaqueSecretRef, SecretBindingMetadata
 from perdura.abi.tool.handle_ready import HandleCompletion, HandleCompletionWithResult
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
-from perdura.app.plugin_host.secret_resolver import secret_resolver_from_mapping
 from perdura.app.plugin_host.status import PluginLoadStatus
 from perdura.infra.plugin.mcp_oauth import InstalledPackageMcpOAuthAdapter
 from perdura.infra.plugin.package_archive import (

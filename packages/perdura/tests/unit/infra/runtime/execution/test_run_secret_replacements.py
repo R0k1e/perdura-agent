@@ -4,10 +4,11 @@ import pytest
 from helpers.run_canonical_code import canonical_source_executor
 from perdura.abi.plugin.security import OpaqueSecretRef
 from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.primitive.identities import CommandId, SecretName
 
@@ -47,14 +48,11 @@ def test_plaintext_redaction_uses_only_the_secret_container(
 
 def _commit(backend, owner_kind, owner_id, command, value):
     command_id = CommandId(command)
-    prepared = backend.set(
+    return backend.set(
         command_id,
         SecretBindingKey(owner_kind=owner_kind, owner_id=owner_id, name="credential"),
         value,
     )
-    assert prepared.revision is not None
-    backend.mark_committed(command_id)
-    return prepared.revision
 
 
 def test_opaque_redaction_never_reads_a_bound_value_or_an_old_revision(
@@ -88,7 +86,7 @@ def test_opaque_redaction_never_reads_a_bound_value_or_an_old_revision(
         }
     )
     configuration = resolve_context(ContextLineage(nodes=(record,)))
-    run = ports.state.run(executor.run_id).model_copy(
+    run = run_by_id(ports.state, executor.run_id).model_copy(
         update={"configuration": configuration}
     )
     ports.state = ports.state.model_copy(update={"runs": (run,)})

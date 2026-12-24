@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 from helpers.directory_storage_owner import directory_storage_guard
+from helpers.instance_rows import instance_rows
 from helpers.instance_state import build_empty_instance_settings
 from perdura.abi.plugin.filesystem import ArtifactCopyScope
 from perdura.abi.plugin.manifest import PluginManifest
@@ -25,13 +26,11 @@ from perdura.abi.plugin.ownership import PluginBinding
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.registry_contracts import PluginPackageRegistration
 from perdura.infra.plugin.artifact_materializer import (
-    PinnedPluginArtifactBinding,
-    ResolvedPluginPackage,
     materialize_pinned_plugin_artifacts,
 )
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.instance.plugins import InstancePluginState
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.identities import (
     MessageId,
     PluginContentDigest,
@@ -98,8 +97,8 @@ def _register_builtin(
     )
 
 
-def _instance_pinned_to(digest: PluginContentDigest) -> InstanceState:
-    return InstanceState(
+def _instance_pinned_to(digest: PluginContentDigest) -> InstanceRows:
+    return instance_rows(
         settings=build_empty_instance_settings(),
         plugins=InstancePluginState(
             bindings=(
@@ -135,25 +134,12 @@ def test_builtin_source_drift_materializes_startup_package(
     assert pin is not None
     startup = registry.plugin_package(str(_NAME), str(_VERSION))
     assert startup is not None
-    package = ResolvedPluginPackage(
-        name=startup.manifest.name,
-        version=startup.manifest.version,
-        content=startup.content,
-        content_digest=startup.content_digest,
-        manifest=startup.manifest,
-    )
     workdir = tmp_path / "workdir"
     workdir.mkdir()
 
     materialized = materialize_pinned_plugin_artifacts(
         storage_guard=directory_storage_guard(tmp_path, request=request),
-        binding=PinnedPluginArtifactBinding(
-            name=pin.name,
-            version=pin.version,
-            content_digest=pin.content_digest,
-            manifest=startup.manifest,
-        ),
-        package=package,
+        package=startup,
         scope=ArtifactCopyScope.CONTEXT,
         target_root=workdir,
         marker_root=tmp_path / "runtime",

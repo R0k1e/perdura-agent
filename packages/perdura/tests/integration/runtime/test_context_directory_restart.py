@@ -9,15 +9,13 @@ import pytest
 from fastapi import FastAPI, Request
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
 from helpers.context_execution import responsible_descriptor
-from helpers.host_environment import TEST_HOST_DEFAULTS
+from helpers.instance_actor import open_instance_log, running_instance
 from helpers.instance_cache import plugin_package_root_store_for_tests
-from helpers.instance_state import build_empty_instance_state
+from helpers.instance_rows import views
 from helpers.native_external_runs import native_external_runs
 from helpers.workspace_folders import workspace_folder_policy
 from httpx import ASGITransport, AsyncClient
 from perdura.abi.execution.context import ExecutionSettings
-from perdura.abi.notice.message import Message
-from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.tool.availability import AgentRole
 from perdura.api.http.dashboard.context_files import router as dashboard_files_router
@@ -37,7 +35,7 @@ from perdura.app.context_result_queries import ContextResultQueries
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.context_transport_preparation import ContextTransportPreparation
 from perdura.app.context_use_cases import ContextUseCases
-from perdura.app.file_use_cases import FileApplicationService, FileUseCases
+from perdura.app.file_use_cases import FileUseCases
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.contracts.public.filesystem.commands import FileUploadRequest
@@ -47,10 +45,9 @@ from perdura.infra.persistence.context.layout import (
     context_store_path,
 )
 from perdura.infra.persistence.fs.backend_files import LocalBackendFileAccess
-from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.plugin.context_package_materialization import ContextPluginRuntime
 from perdura.infra.resource.store import ContentAddressedResourceStore
-from perdura.infra.runtime.actor_state_recovery import recover_instance_state
+from perdura.infra.runtime.context_delivery_targets import ContextDeliveryTargets
 from perdura.infra.runtime.context_files import LocalContextFileRuntime
 from perdura.infra.runtime.context_provisioning import LocalContextProvisioning
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
@@ -60,12 +57,9 @@ from perdura.infra.runtime.context_supervisor import (
     ContextSupervisor,
 )
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
-from perdura.kernel.actor.domain_command import ObserverPublishFailure
 from perdura.kernel.actor.instance import InstanceActor
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.definitions import (
     OPEN_CONTEXT,
     context_command_definitions,
@@ -79,25 +73,17 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningIntent,
     ContextProvisioningPhase,
 )
-from perdura.kernel.instance.context_provisioning_definitions import (
+from perdura.kernel.instance.context_provisioning_commands import (
     ACKNOWLEDGE_CONTEXT,
     PROVISION_CONTEXT,
     AcknowledgeContext,
     ContextReadyAcknowledged,
     ProvisionContext,
 )
-from perdura.kernel.instance.definitions import (
-    build_instance_command_definitions,
-    build_instance_message_definitions,
-)
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
-    ValidatedMessageDefinitionPublication,
-    compose_effective_message_definition_registry,
-)
-from perdura.kernel.messaging.definition_publication import (
-    CurrentMessageDefinitionArtifacts,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.idempotency import (
@@ -105,9 +91,6 @@ from perdura.kernel.messaging.idempotency import (
     derive_message_id,
 )
 from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.resource.definitions import (
     ResourceCommandDependencies,
@@ -127,29 +110,11 @@ from perdura.primitive.identities import (
     RequestId,
 )
 from pydantic import BaseModel
-from returns.result import Failure, Result, Success
+from returns.result import Failure
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
 
 pytestmark = pytest.mark.contract_family("runtime.context")
-
-
-class NoPublications:
-    async def load(
-        self, message: Message, state: BaseModel
-    ) -> ValidatedMessageDefinitionPublication:
-        raise ValueError(f"Unexpected publication {message.meta.id}")
-
-
-class Observer:
-    def publish(
-        self, through_position: LogPosition
-    ) -> Result[None, ObserverPublishFailure]:
-        return Success(None)
-
-
-def resource_invalid(record: ResourceRecord, state: BaseModel) -> bool:
-    return False
 
 
 @pytest.mark.anyio
@@ -157,15 +122,6 @@ async def test_context_directory_intent_and_ack_recover_without_reprovision(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "domain.db"
-    definitions, installer = compose_effective_message_definition_registry(
-        build_instance_message_definitions()
-    )
-    log = await SQLiteMessageLog.open(
-        path,
-        definitions=definitions,
-        scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
-    )
     intent = ProvisionContext(
         intent=ContextProvisioningIntent(
             initial_responsible=responsible_descriptor(ContextId("personal")),
@@ -176,7 +132,7 @@ async def test_context_directory_intent_and_ack_recover_without_reprovision(
             layer=AgentRole.PERSONAL,
             operation_id=OperationId("create-personal"),
             title="Personal",
-            goal="Coordinate",
+            instructions="Coordinate",
         ),
         message_id=MessageId("provisioning"),
         occurred_at=OccurredAt(1),
@@ -184,19 +140,7 @@ async def test_context_directory_intent_and_ack_recover_without_reprovision(
     command = Command(
         command_id=CommandId("create-personal"), name=PROVISION_CONTEXT, data=intent
     )
-    async with InstanceActor.running(
-        message_log=log,
-        commands=build_instance_command_definitions(
-            message_definitions=definitions,
-            resource_integrity_validator=resource_invalid,
-        ),
-        message_definitions=definitions,
-        publication_loader=NoPublications(),
-        publication_installer=installer,
-        initial_state=build_empty_instance_state(),
-        observer=Observer(),
-        mailbox_capacity=4,
-    ) as actor:
+    async with running_instance(path) as actor:
         receipt = await actor.ref.ask(command, deadline=create_local_deadline(5))
         retried = await actor.ref.ask(command, deadline=create_local_deadline(5))
         assert receipt == retried
@@ -216,25 +160,15 @@ async def test_context_directory_intent_and_ack_recover_without_reprovision(
             deadline=create_local_deadline(5),
         )
         committed = actor.state
-    reopened = await SQLiteMessageLog.open(
-        path,
-        definitions=definitions,
-        scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
-    )
-    try:
-        recovered = (
-            await recover_instance_state(reopened, host_defaults=TEST_HOST_DEFAULTS)
-        ).state
-        assert recovered == committed
+    async with running_instance(path) as reopened:
+        recovered = reopened.state
+        assert views(recovered) == views(committed)
         assert recovered.log_position == LogPosition(2)
         assert recovered.contexts.personal_context_id == ContextId("personal")
         assert recovered.contexts.entries[0].phase is ContextProvisioningPhase.READY
         assert recovered.contexts.entries[0].opened_message_id == MessageId(
             "actual-opened"
         )
-    finally:
-        await reopened.close()
 
 
 @pytest.mark.anyio
@@ -266,7 +200,7 @@ async def test_source_retry_recovers_provisioning_crash_gaps_without_duplicate_f
             source_context_id=parent,
             operation_id=OperationId("interrupted-source-operation"),
             title="Interrupted child",
-            goal="Resume the same provisioning operation",
+            instructions="Resume the same provisioning operation",
             initial_responsible=responsible_descriptor(owner),
             initial_declarations=ContextDeclarations(),
             parent_endpoint=responsible_descriptor(parent),
@@ -283,7 +217,7 @@ async def test_source_retry_recovers_provisioning_crash_gaps_without_duplicate_f
         )
 
     async with native_external_runs(tmp_path, recover=True) as restarted:
-        assert restarted.instance.state == interrupted_instance
+        assert views(restarted.instance.state) == views(interrupted_instance)
         ready = await restarted.provisioning.create(intent)
         assert ready.intent == pending.intent
         assert (
@@ -325,13 +259,13 @@ async def test_source_retry_recovers_provisioning_crash_gaps_without_duplicate_f
             == intent.source_operation_identity
         ) == (ready,)
         assert await restarted.provisioning.create(intent) == ready
-        assert restarted.instance.state == committed_instance
+        assert views(restarted.instance.state) == views(committed_instance)
         assert await restarted.contexts.snapshot(owner) == state
 
     async with native_external_runs(tmp_path, recover=True) as again:
-        assert again.instance.state == committed_instance
+        assert views(again.instance.state) == views(committed_instance)
         assert await again.provisioning.create(intent) == ready
-        assert again.instance.state == committed_instance
+        assert views(again.instance.state) == views(committed_instance)
         assert await again.contexts.snapshot(owner) == state
         assert (
             await again.contexts.read_command_receipt(owner, opening_command_id)
@@ -341,15 +275,7 @@ async def test_source_retry_recovers_provisioning_crash_gaps_without_duplicate_f
             await again.contexts.read_after(owner, LogPosition(0), limit=100) == facts
         )
 
-    definitions, _installer = compose_effective_message_definition_registry(
-        build_instance_message_definitions()
-    )
-    log = await SQLiteMessageLog.open(
-        tmp_path / "instance.db",
-        definitions=definitions,
-        scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
-    )
+    log = await open_instance_log(tmp_path / "instance.db")
     try:
         ack_command_id = derive_downstream_command_id(
             pending.provisioning_message_id, ACKNOWLEDGE_CONTEXT
@@ -393,7 +319,7 @@ class ActorControl:
 
 @dataclass(frozen=True)
 class FileServices:
-    files: FileApplicationService
+    files: FileUseCases
 
 
 class AuthenticatedOperator(BaseHTTPMiddleware):
@@ -406,7 +332,7 @@ class AuthenticatedOperator(BaseHTTPMiddleware):
 
 class FileActorControl(ActorControl):
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self.actor.state
 
     def command_time(self) -> OccurredAt:
@@ -423,28 +349,8 @@ class FileActorControl(ActorControl):
 async def test_provisioning_service_crosses_both_actual_owners_and_retries(
     tmp_path: Path,
 ):
-    definitions, installer = compose_effective_message_definition_registry(
-        build_instance_message_definitions()
-    )
-    log = await SQLiteMessageLog.open(
-        tmp_path / "instance.db",
-        definitions=definitions,
-        scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
-    )
-    async with InstanceActor.running(
-        message_log=log,
-        commands=build_instance_command_definitions(
-            message_definitions=definitions,
-            resource_integrity_validator=resource_invalid,
-        ),
-        message_definitions=definitions,
-        publication_loader=NoPublications(),
-        publication_installer=installer,
-        initial_state=build_empty_instance_state(),
-        observer=Observer(),
-        mailbox_capacity=4,
-    ) as actor:
+    log = await open_instance_log(tmp_path / "instance.db")
+    async with running_instance(log) as actor:
         async with ContextSupervisor(
             diagnostics=BindableRuntimeDiagnosticSink(),
             activity=LogAdvanceHub(location="Context integration activity"),
@@ -480,7 +386,7 @@ async def test_provisioning_service_crosses_both_actual_owners_and_retries(
                 layer=AgentRole.PERSONAL,
                 operation_id=OperationId("source-operation"),
                 title="Personal",
-                goal="Work",
+                instructions="Work",
             )
             ready = await service.create(intent)
             before_retry = await supervisor.snapshot(intent.context_id)
@@ -562,7 +468,7 @@ async def test_provisioning_service_crosses_both_actual_owners_and_retries(
                         transports=ContextTransportPreparation(
                             instance_state=lambda: actor.state,
                             instance_policies=registry.resolve_delivery_policy,
-                            contexts=supervisor,
+                            targets=ContextDeliveryTargets(supervisor),
                             configurations=configurations,
                             coordinator=coordinator,
                         ),
@@ -593,23 +499,32 @@ async def test_provisioning_service_crosses_both_actual_owners_and_retries(
                     source_plane=BoundarySourcePlane.DASHBOARD,
                     trace_context=BoundaryTraceContext(),
                 )
-                detail = (await queries.detail(call, intent.context_id)).unwrap()
+                detail = (
+                    await queries.read(call, queries.queries.detail, intent.context_id)
+                ).unwrap()
                 assert detail.context_id == intent.context_id
                 assert detail.title == "Perdura"
                 assert detail.application_count == 0
-                personal = (await queries.personal(call)).unwrap()
+                personal = (await queries.read(call, queries.queries.personal)).unwrap()
                 assert personal.context_id == intent.context_id
-                attention = (await queries.attention(call)).unwrap()
+                attention = (
+                    await queries.read(call, queries.queries.attention)
+                ).unwrap()
                 assert attention.sources[0].context_id == intent.context_id
                 assert attention.sources[0].title == "Perdura"
-                progress = (await queries.progress(call, intent.context_id)).unwrap()
+                progress = (
+                    await queries.read(
+                        call, queries.queries.progress, intent.context_id
+                    )
+                ).unwrap()
                 assert progress.context_id == intent.context_id
                 assert progress.cursor == attention.sources[0].cursor
                 assert progress.plan_counts is None
-                denied = await queries.detail(
+                denied = await queries.read(
                     call.model_copy(
                         update={"source_plane": BoundarySourcePlane.BRIDGE}
                     ),
+                    queries.queries.detail,
                     intent.context_id,
                 )
                 assert denied.failure().kind.value == "forbidden"
@@ -716,11 +631,6 @@ async def test_provisioning_service_crosses_both_actual_owners_and_retries(
                     assert fetched.headers["content-type"].startswith("text/plain")
 
 
-class NativePublications(NoPublications):
-    async def load_current(self, state: BaseModel):
-        return CurrentMessageDefinitionArtifacts(definitions=(), presentations=())
-
-
 @dataclass(frozen=True)
 class NativeArtifacts:
     instance_root: Path
@@ -737,10 +647,9 @@ class NativeArtifacts:
         for definition in context_message_definitions():
             registry.register(definition)
         registry.close()
-        definitions, installer = compose_effective_message_definition_registry(registry)
+        definitions = EffectiveMessageDefinitionRegistry(registry)
         commands = CommandDefinitionRegistry()
         for definition in context_command_definitions(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5),
             message_definitions=definitions,
             skill_is_effective=no_effective_skills,
             delivery_policies=fixture_delivery_policy,
@@ -756,9 +665,7 @@ class NativeArtifacts:
             commands.register(definition)
         commands.close()
         return ContextActorArtifacts(
-            guides=MessageGuideContributionRegistry(),
             commands=commands,
             message_definitions=definitions,
-            publication_loader=NativePublications(),
-            publication_installer=installer,
+            require_packages=lambda state: None,
         )

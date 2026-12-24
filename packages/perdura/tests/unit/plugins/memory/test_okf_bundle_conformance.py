@@ -248,17 +248,6 @@ class _MemorySandbox:
         del tool_name
         yield None
 
-    def append_tool_call(
-        self,
-        *,
-        invocation: object,
-        args: object,
-        result: object,
-        duration_ms: float,
-        error: str | None,
-    ) -> None:
-        del invocation, args, result, duration_ms, error
-
     def register_grounded_write_grant(self, *, path: str, sha256: str) -> None:
         del path, sha256
 
@@ -787,17 +776,17 @@ async def _write_two_concepts(bundle: _Bundle) -> None:
     write = bundle.write
     await write(
         "okf-gaps.md",
-        MemoryConceptType.INSIGHT,
-        "Reader defects",
         "The reader required six frontmatter keys.",
+        type=MemoryConceptType.INSIGHT,
+        title="Reader defects",
         description="Where the reader violates §11.",
         tags=["okf", "memory"],
     )
     await write(
         "projects/perdura.md",
-        MemoryConceptType.DIARY,
-        "Shipped the memory store",
         "The store collapsed to one root today.",
+        type=MemoryConceptType.DIARY,
+        title="Shipped the memory store",
         description="Use when recalling what shipped with the memory store.",
     )
 
@@ -859,9 +848,9 @@ async def test_a_written_concept_reads_back_as_the_record_it_was_written_from(
 
     written = await bundle.write(
         "projects/perdura/okf-gaps.md",
-        MemoryConceptType.INSIGHT,
-        "Reader defects",
         "The reader required six frontmatter keys.",
+        type=MemoryConceptType.INSIGHT,
+        title="Reader defects",
         description="Use when the reader's frontmatter rules matter.",
         tags=["okf"],
     )

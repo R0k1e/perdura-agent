@@ -21,6 +21,7 @@ import pytest
 from helpers.context_completion import observe_context_completion
 from helpers.queued_inference import execute_python_turn, written_report_return
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.sandbox_killing_inference import write_runtime_overlay
 from helpers.tool_sandbox_lane_support import (
     create_agent_context,
     execute_agent_program,
@@ -28,10 +29,10 @@ from helpers.tool_sandbox_lane_support import (
     read_written_json_object,
     scripted_agent_host,
 )
+from perdura.abi.context import ContextExecutionStatus
+from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.primitive.identities import ContextId
-from perdura.sdk import ContextExecutionStatus
 from perdura.sdk import ContextId as SdkContextId
-from returns.result import Success
 
 pytestmark = pytest.mark.contract_family("runtime.sandbox")
 
@@ -46,12 +47,13 @@ _LEASE_HOLDS_PER_PROCESS = 2
 # only the backstop for a lease that never settles.
 _LEASE_SETTLE_SECONDS = RUNTIME_OBSERVATION_BUDGET_SECONDS
 _LEASE_POLL_SECONDS = 0.1
+_IDLE_RECLAIM_SECONDS = 1.0
 
 _RUN_SHELL = execute_python_turn(
     "Run one shell command.",
     """session = await shell.new_session()
-spawned = await session.spawn(["python", "-c", "print('shell ran')"])
-completed = await spawned.get()
+spawned = session.spawn(["python", "-c", "print('shell ran')"])
+completed = await spawned
 await session.close()
 report = {"stdout": completed["stdout"].strip()}
 """
@@ -74,8 +76,8 @@ except NameError:
 try:
     spawned
 except NameError:
-    spawned = await session.spawn(["python", "-c", "print('shell ran')"])
-completed = await spawned.get()
+    spawned = session.spawn(["python", "-c", "print('shell ran')"])
+completed = await spawned
 await session.close()
 report = {"stdout": completed["stdout"].strip()}
 """
@@ -129,7 +131,9 @@ async def test_a_step_and_a_shell_run_past_descriptor_1024(
                 "run a shell command with many descriptors open",
                 permissions=owned_context_permissions(),
             )
-            assert run.execution_status is ContextExecutionStatus.IDLE, run.error
+            assert context_execution_status(run.state) is ContextExecutionStatus.IDLE, (
+                run.error
+            )
             report = await read_written_json_object(
                 store_root, ContextId(run.context_id), context="shell report"
             )
@@ -221,6 +225,12 @@ async def _run_many_contexts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert resource.getrlimit(resource.RLIMIT_NOFILE)[0] == 256
     store_root = tmp_path / "instance"
     store_root.mkdir()
+    # An idle CodeRun process stays resident until it is reclaimed; reclaim
+    # it soon after its code, so the descriptors it holds settle in the test.
+    write_runtime_overlay(
+        store_root,
+        {"residency": {"code_idle_reclaim_seconds": _IDLE_RECLAIM_SECONDS}},
+    )
     reports: dict[int, object] = {}
     async with scripted_agent_host(
         store_root=store_root,
@@ -250,13 +260,11 @@ async def _run_many_contexts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
                 permissions=owned_context_permissions(),
             )
             progress.advance()
-            completed = await observe_context_completion(
+            parked = await observe_context_completion(
                 client, SdkContextId(created.context_id)
             )
-            assert isinstance(completed, Success), completed
-            parked = completed.unwrap()
-            assert parked.execution_status in _PARKED, parked
-            assert parked.execution_error is None, parked
+            assert context_execution_status(parked.state) in _PARKED, parked
+            assert parked.error is None, parked
             progress.advance()
             # The Context reads idle or waiting after its first Step parks, so
             # the report exists once the woken Run has read the command.

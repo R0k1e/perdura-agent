@@ -78,7 +78,7 @@ class RenameApplicationService(Protocol):
         *,
         expected_revision: int,
         title: str | None = None,
-        goal: str | None = None,
+        instructions: str | None = None,
     ) -> Result[ContextMetadataResult, BoundaryError]: ...
 
 
@@ -107,7 +107,7 @@ class RenameUseCases:
         *,
         expected_revision: int,
         title: str | None = None,
-        goal: str | None = None,
+        instructions: str | None = None,
     ) -> Result[ContextMetadataResult, BoundaryError]:
         if call.call.principal_id is None:
             return _unauthenticated()
@@ -146,7 +146,7 @@ class RenameUseCases:
                             expected_revision=revision,
                             title=title,
                             title_source=ContextTitleSource.MANUAL,
-                            goal=goal,
+                            instructions=instructions,
                             message_id=message_id,
                             occurred_at=self._runtime.command_time(),
                             source=_OPERATOR_SOURCE,
@@ -174,15 +174,15 @@ class RenameUseCases:
                 message.meta.name != CONTEXT_METADATA_CHANGED
                 or not isinstance(fact, ContextMetadataChanged)
                 or fact.context_id != context_id
-                or fact.goal is None
+                or fact.instructions is None
             ):
                 raise ValueError("Rename receipt does not identify this mutation")
             return ContextMetadataResult(
                 context_id=context_id,
                 title=project_context_title(
-                    context_id, layer, fact.title, fact.title_source, fact.goal
+                    context_id, layer, fact.title, fact.title_source, fact.instructions
                 ),
-                goal=fact.goal,
+                instructions=fact.instructions,
                 revision=fact.expected_revision + 1,
                 title_source=fact.title_source,
             )

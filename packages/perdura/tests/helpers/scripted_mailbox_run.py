@@ -26,26 +26,22 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.api.http.deps import HostServerState
 from perdura.infra.persistence.security.api_token import InstanceApiToken
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import (
     ContextId as RuntimeContextId,
-)
-from perdura.primitive.identities import (
-    RunId as RuntimeRunId,
 )
 from perdura.sdk import (
     ChannelId,
     Client,
-    ContextCompletionReport,
     ContextId,
     IdempotencyKey,
     MessageRequest,
 )
 from returns.result import Success
 
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcome, wait_for_outcome
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app
 from helpers.queued_inference import (
@@ -94,7 +90,7 @@ def setup_program(*, imap_port: int, smtp_port: int) -> ExecutePythonTurn:
 
     return execute_python_turn(
         "Committing the mailbox profile.",
-        f"""setup = await comms.email.setup.begin(
+        f"""setup = comms.email.setup.begin(
     name="default",
     scope="context",
     email_address="agent@example.test",
@@ -106,7 +102,7 @@ def setup_program(*, imap_port: int, smtp_port: int) -> ExecutePythonTurn:
     smtp_security="none",
     username="agent@example.test",
     **{{"pass" + "word": "agent-passphrase"}})
-await setup.get()""",
+await setup""",
     )
 
 
@@ -114,7 +110,7 @@ await setup.get()""",
 class Observed:
     """What one run left behind, read after it settled."""
 
-    result: ContextCompletionReport
+    result: RunOutcome
     snapshot: ContextState
     report: dict[str, object]
 
@@ -167,10 +163,10 @@ async def a_started_run(
                 ) as operator:
                     # A Run freezes the Context's permission basis when it is
                     # admitted, and mailbox setup refuses a basis that changed
-                    # during its Run. A workspace with no goal admits no Run, so
-                    # the grants commit before the first instruction admits one.
-                    # Such a workspace declares no return shape: the scripted
-                    # Steps end with a bare return.
+                    # during its Run. A workspace created with no instructions
+                    # admits no Run, so the grants commit before the first
+                    # message admits one. The scripted Steps end with a bare
+                    # return.
                     created = await operator.post(
                         "/ui-api/v1/contexts",
                         json={"name": task},
@@ -194,19 +190,18 @@ async def a_started_run(
                 assert isinstance(sent, Success), sent
 
                 async def observe() -> Observed:
-                    completed = await wait_for_context_completion(
-                        client, ContextId(started.context_id)
+                    completed = await wait_for_outcome(
+                        lambda: state.services.runtime.snapshot(
+                            RuntimeContextId(started.context_id)
+                        )
                     )
-                    assert isinstance(completed, Success), completed
                     settled = snapshot_of(state, started)
                     report = await read_written_json_object(
                         store_root,
                         RuntimeContextId(started.context_id),
                         context="scripted mailbox result",
                     )
-                    return Observed(
-                        result=completed.unwrap(), snapshot=settled, report=report
-                    )
+                    return Observed(result=completed, snapshot=settled, report=report)
 
                 yield state, started, observe, client
 
@@ -215,22 +210,21 @@ def snapshot_of(state: HostServerState, started: MailboxContext) -> ContextState
     return state.services.runtime.resident_state(RuntimeContextId(started.context_id))
 
 
-def assert_default_mailbox_profile_admitted(
-    snapshot: ContextState, run_id: RuntimeRunId
-) -> None:
-    """The admitted Run froze the profile committed by its parent Context."""
+def assert_default_mailbox_profile_admitted(snapshot: ContextState) -> None:
+    """The latest admitted Inference froze the profile its Context committed."""
 
-    run = snapshot.run(run_id)
+    admission = snapshot.code_runs.admissions[-1]
+    configuration = snapshot.inference_configuration(admission.configuration_ref.sha256)
     profiles = tuple(
         profile
-        for scope in run.configuration.configuration_scopes
+        for scope in configuration.configuration_scopes
         for configuration in scope.configurations
         if str(configuration.name) == "email"
         for profile in configuration.config.values.get("profiles", [])
         if isinstance(profile, dict)
     )
     assert any(profile.get("name") == "default" for profile in profiles), (
-        "email profile 'default' was not present in the admitted Run configuration"
+        "email profile 'default' was not present in the admitted configuration"
     )
 
 

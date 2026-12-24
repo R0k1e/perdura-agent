@@ -1,16 +1,14 @@
-"""Immutable declarative and visible inputs for one agent context."""
+"""Immutable capability and Data Plane inputs for one agent context."""
 
 from __future__ import annotations
 
 from enum import StrEnum, unique
 from typing import Annotated, Literal, Self
 
-from perdura.abi.context import ContextGoalStatus
 from perdura.abi.context_observation import ContextSubscriptionObservation
 from perdura.abi.deferred_model import DeferredBoundaryModel
 from perdura.abi.execution.reference_input import StepReferenceInput
 from perdura.abi.execution.syscall import OperationOutcome
-from perdura.abi.notice.message_transform import AgentVisibleMessage
 from perdura.abi.notice.retained_turn_window import (
     RetainedTurnWindow,
     RetainedTurnWindowMode,
@@ -20,7 +18,6 @@ from perdura.abi.tool.specification import (
     HandleLifecycleKind,
     HandleStateResult,
 )
-from perdura.abi.tool.taught_passage import TaughtPassage
 from perdura.primitive.identities import ContextId, StepId, StepSeq
 from pydantic import (
     ConfigDict,
@@ -166,76 +163,13 @@ class AgentCapability(DeferredBoundaryModel):
     from a dotted name it may not receive."""
 
 
-class AgentDefinition(DeferredBoundaryModel):
-    """Validated base instructions and one rendered static tool prompt."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    base_instructions: tuple[str, ...]
-    capability_instruction: str = ""
-    capabilities: tuple[AgentCapability, ...] = ()
-    # CAP-004: the declared module order this prompt's own file states, read
-    # by `task_supervision_projection.load_job_agent_definition` and passed
-    # through to `project_callable_capabilities` at
-    # `project_agent_definition`. Carried here (rather than only as a loose
-    # argument) so a caller that already holds one `AgentDefinition` -- the
-    # loaded prompt file -- has the order beside the instructions it came
-    # from. Empty reproduces the alphabetical, flat module ordering the
-    # projection produces with no order given.
-    module_order: tuple[str, ...] = ()
-    # Passages of `base_instructions` that teach one tool module, carried
-    # beside the instructions for the same reason `module_order` is:
-    # `project_agent_definition` drops those whose module the run withdrew.
-    taught_passages: tuple[TaughtPassage, ...] = ()
-
-    @field_validator(
-        "base_instructions",
-        "capabilities",
-        "module_order",
-        "taught_passages",
-        mode="before",
-    )
-    @classmethod
-    def _require_ordered_tuples(
-        cls,
-        value: object,
-        info: ValidationInfo,
-    ) -> object:
-        return _require_tuple(
-            value,
-            location=f"AgentDefinition.{info.field_name or 'ordered_field'}",
-        )
-
-    @field_validator("capability_instruction")
-    @classmethod
-    def _validate_capability_instruction(cls, value: str) -> str:
-        if value and not value.strip():
-            raise ValueError("AgentDefinition.capability_instruction cannot be blank")
-        return value
-
-    @field_validator("base_instructions")
-    @classmethod
-    def _validate_instructions(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        for index, instruction in enumerate(value):
-            if not instruction.strip():
-                raise ValueError(
-                    "AgentDefinition.base_instructions: blank instruction entry; "
-                    f"index={index} value={instruction!r}"
-                )
-        return value
-
-
 class AgentDataPlaneContext(DeferredBoundaryModel):
     """Canonical Job identity visible to the current Agent Step."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     context_id: ContextId
-    goal: str
-    arguments_excerpt: str | None = None
-    # The declared return contract as text, or None when none is declared.
-    return_shape_excerpt: str | None = None
-    goal_status: ContextGoalStatus = ContextGoalStatus.PENDING
+    instructions: str
     reference_inputs: tuple[StepReferenceInput, ...] = ()
 
 
@@ -300,7 +234,7 @@ class AgentDataPlaneHandleOperation(DeferredBoundaryModel):
     """What the Job records of the Operation one observed Handle names.
 
     ``outcome`` is absent while the Operation has not ended. ``elapsed_seconds``
-    runs from the request to the observing Step's start while it runs and to
+    runs from the request to the observation clock while it runs and to
     the ending once it ended. ``deadline_seconds`` is the budget the request
     declared, absent when it declared none. ``read`` is whether the observing
     Task has a recorded read of the result that returned the ending.
@@ -472,11 +406,11 @@ def normalize_data_plane_section_kind(value: object) -> object:
 class SectionPlacement(StrEnum):
     """Which of the prompt's two Data Plane segments a section travels in.
 
-    The criterion is whether the section's body changes with the Step. A
-    definition section is byte-identical across the Steps of one Task, so it
+    The criterion is whether the section's body changes between requests. A
+    definition section is byte-identical across the requests of one Task, so it
     rides with the oldest retained turn and stays inside the cached leading
-    text; a state section is re-derived every Step, so it rides with the
-    current mailbox, immediately before the Step it describes.
+    text; a state section is re-derived for every request, so it rides with the
+    current mailbox, immediately before the request it describes.
     """
 
     DEFINITION = "definition"
@@ -486,7 +420,7 @@ class SectionPlacement(StrEnum):
 class AgentDataPlaneSection(DeferredBoundaryModel):
     """One ordered semantic section rendered for Provider and Dashboard.
 
-    Identity within one Step is position in the ordered section tuple, not
+    Identity within one prompt is position in the ordered section tuple, not
     `kind`: a kind states what a section is, and two declarations may both
     contribute one.
     """
@@ -813,9 +747,8 @@ class TranscriptPresentation(StrEnum):
     ``STATE_PROJECTING`` renders the automatic directory: variable values,
     function and Handle inventories, subscription and memory indexes, Code
     History, and namespace-recovery notices. ``ORDINARY_TRANSCRIPT`` withholds
-    that directory. It is derived from the closed ablation configuration, not
-    a second user setting, and a record that does not state it keeps the
-    projecting presentation it was written under.
+    that directory. A record that does not state it keeps the projecting
+    presentation it was written under.
     """
 
     STATE_PROJECTING = "state_projecting"
@@ -900,26 +833,10 @@ class AgentPromptWindowPolicy(DeferredBoundaryModel):
         )
 
 
-class AgentContext(DeferredBoundaryModel):
-    """Frozen agent input containing static definition and visible Messages only."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    definition: AgentDefinition
-    data_plane: AgentDataPlane
-    visible_messages: tuple[AgentVisibleMessage, ...]
-
-    @field_validator("visible_messages", mode="before")
-    @classmethod
-    def _require_ordered_visible_messages(cls, value: object) -> object:
-        return _require_tuple(value, location="AgentContext.visible_messages")
-
-
 __all__ = [
     "AgentCapability",
     "AgentCapabilityMember",
     "AgentCapabilityMemberKind",
-    "AgentContext",
     "AgentDataPlane",
     "AgentDataPlaneBufferOverLimitOmission",
     "AgentDataPlaneCheckpointOmission",
@@ -939,7 +856,6 @@ __all__ = [
     "AgentDataPlaneSkill",
     "AgentDataPlaneUnserializableOmission",
     "AgentDataPlaneVariable",
-    "AgentDefinition",
     "AgentHandleRecoveryOutcome",
     "AgentInterruptedCall",
     "AgentInterruptedCallOutcome",

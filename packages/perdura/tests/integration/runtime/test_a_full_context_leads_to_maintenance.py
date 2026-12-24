@@ -1,0 +1,334 @@
+"""An inference whose context is full ends, Maintenance runs, the work goes on.
+
+The scripted provider answers by what a request asks, as a model would: it
+maintains when asked to, and otherwise takes the next step of one job whose
+every step posts a message and prints a large output.
+"""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+
+import anyio
+import pytest
+from helpers.conversation_runs import (
+    answered,
+    personal_context_id,
+    post_directed_message,
+)
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import open_lane_host
+from helpers.queued_inference import (
+    SCRIPTED_PROVIDER_API_KEY,
+    ProviderRefusal,
+    ProviderRequest,
+    QueuedInferenceServer,
+    ScriptedModel,
+    ScriptedTurn,
+    code_tool_turn,
+    write_scripted_models,
+)
+from perdura.abi.execution.run_phase import RunPhase
+from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.communication.models import TextMessageContent
+from perdura.kernel.context.inference_reading import (
+    InferenceReadFacts,
+    inference_read_facts,
+)
+from perdura.kernel.context.state import ContextState
+from perdura.primitive.identities import ContextId
+
+pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+
+_OVERFLOW = ProviderRefusal(
+    status=400,
+    body={
+        "error": {
+            "message": "This model's maximum context length was exceeded",
+            "type": "invalid_request_error",
+            "code": "context_length_exceeded",
+        }
+    },
+)
+_MAINTENANCE = "This inference is Maintenance"
+_JOB = "Write the eight chapters"
+# Tokens that hold the prompt and several chapters, and never all eight.
+_WINDOW = 15_000
+# The characters the Runtime counts for one token of the window.
+_CHARS_PER_TOKEN = 3
+
+
+def _texts(payload: object) -> list[str]:
+    assert isinstance(payload, dict)
+    sent = payload["messages"]
+    assert isinstance(sent, list)
+    return [str(message["content"]) for message in sent]
+
+
+def _input(payload: object) -> str:
+    """What the request says its inference answers."""
+
+    volatile = _texts(payload)[2]
+    return volatile[volatile.rindex("[Input]") :]
+
+
+def _size(payload: object) -> int:
+    assert isinstance(payload, dict)
+    calls = sum(
+        len(call["function"]["arguments"])
+        for message in payload["messages"]
+        for call in message.get("tool_calls") or ()
+    )
+    return calls + sum(len(text) for text in _texts(payload))
+
+
+class _Writer(QueuedInferenceServer):
+    """A model that writes chapters one by one and maintains when asked to."""
+
+    def __init__(self, *, chapters: int, output: int) -> None:
+        super().__init__(())
+        self.chapters = chapters
+        self.output = output
+        self.written = 0
+        self.refuse_after: int | None = None
+        self.refusals = 0
+        self.refuse_maintenance = False
+        self.finished = False
+        self.job_id = ""
+        self.channel = ""
+        self.pause_at: int | None = None
+        self.paused_at_kind = ""
+        self.paused = threading.Event()
+        self.released = threading.Event()
+        self.kinds: list[str] = []
+        self._lock = threading.Lock()
+
+    def _answer_outside_the_script(self, request: ProviderRequest) -> ScriptedTurn:
+        with self._lock:
+            return self._answer(request.payload)
+
+    def _answer(self, payload: object) -> ScriptedTurn:
+        looped = len(_texts(payload)) > 3
+        if _MAINTENANCE in _input(payload):
+            self.kinds.append("maintenance")
+            if self.refuse_maintenance:
+                return _OVERFLOW
+            if looped:
+                return "Maintained."
+            return code_tool_turn(
+                "Keep the count.",
+                "me.context.history.append(\n"
+                f"    {{'kind': 'history', 'text': 'Chapters written: {self.written}'}}\n"
+                ")\n"
+                "me.context.tail[:] = [\n"
+                "    entry for entry in me.context.tail\n"
+                "    if entry['kind'] == 'message' and 'Chapter' not in entry['text']\n"
+                "]\nNone",
+            )
+        if "Thank you" in _texts(payload)[2] and not self._asks_for_chapters(payload):
+            self.kinds.append("message")
+            return "Noted."
+        self.kinds.append("chapter" if looped else "first chapter")
+        if self.refuse_after == self.written and self.refusals:
+            self.refusals -= 1
+            return _OVERFLOW
+        if self.written == self.chapters:
+            self.finished = True
+            return "All chapters are written."
+        if self.written == self.pause_at:
+            self.paused_at_kind = self.kinds[-1]
+            self.paused.set()
+            assert self.released.wait(60.0)
+        self.written += 1
+        return code_tool_turn(
+            f"Chapter {self.written}.",
+            "from perdura.abi.tool.communication_message import send_to_channel\n"
+            f"await send_to_channel({self.channel!r}, 'Chapter {self.written}')\n"
+            f"print(str({self.written}) * {self.output})",
+        )
+
+    def _asks_for_chapters(self, payload: object) -> bool:
+        return self.job_id in _input(payload)
+
+
+def _chapters(state: ContextState) -> list[str]:
+    return [
+        message.content.text
+        for message in state.communication.all_messages()
+        if isinstance(message.content, TextMessageContent)
+        and message.content.text.startswith("Chapter ")
+    ]
+
+
+def _is_maintenance(state: ContextState, fact: InferenceReadFacts) -> bool:
+    admission = state.code_runs.inference_for_public_id(fact.inference_id)
+    return admission is not None and admission.maintenance
+
+
+def _work_ended(server: _Writer, state: ContextState) -> bool:
+    return (
+        state.code_runs.active_inference() is None
+        and not state.code_runs.pending
+        and (
+            server.finished
+            or any(
+                fact.phase is RunPhase.FAILED and not _is_maintenance(state, fact)
+                for fact in inference_read_facts(state)
+            )
+        )
+        and not any(request.urgent for request in state.context_sections.head.requests)
+    )
+
+
+@pytest.fixture(autouse=True)
+def scripted_provider_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
+
+
+async def _write_chapters(
+    root: Path, server: _Writer, *, window: int, late: str | None = None
+) -> ContextState:
+    await write_scripted_models(
+        root, server.port, (ScriptedModel(context_window=window),)
+    )
+    async with open_lane_host(root) as host:
+        context = await personal_context_id(host)
+        server.channel = str(operator_channel_id(ContextId(context)))
+        server.job_id = "Unknown until posted"
+        server.job_id = await post_directed_message(host, context, _JOB)
+        late_id: str | None = None
+        if late is not None:
+            try:
+                assert await anyio.to_thread.run_sync(server.paused.wait, 60.0)
+                late_id = await post_directed_message(host, context, late)
+            finally:
+                server.released.set()
+        return await wait_for_context_state(
+            host_server_state(host.app),
+            context_id=context,
+            predicate=lambda state: _work_ended(server, state)
+            and (late_id is None or answered(state, late_id)),
+            what="the chapters to be written",
+        )
+
+
+def _maintenance_runs(state: ContextState) -> list[RunPhase]:
+    return [
+        fact.phase
+        for fact in inference_read_facts(state)
+        if _is_maintenance(state, fact)
+    ]
+
+
+def _phases(state: ContextState) -> set[RunPhase]:
+    return {fact.phase for fact in inference_read_facts(state)}
+
+
+async def test_large_outputs_lead_to_maintenance_and_the_work_goes_on(
+    tmp_path: Path,
+) -> None:
+    with _Writer(chapters=8, output=3900) as server:
+        state = await _write_chapters(tmp_path, server, window=_WINDOW)
+        assert _phases(state) == {RunPhase.SUCCEEDED}, inference_read_facts(state)
+        assert _chapters(state) == [f"Chapter {n}" for n in range(1, 9)]
+        assert RunPhase.SUCCEEDED in _maintenance_runs(state)
+        # Maintenance ran before the work went on, and the work's own input is
+        # what the continuing inference answers.
+        resumed = [
+            index
+            for index, kind in enumerate(server.kinds)
+            if kind == "first chapter" and index
+        ]
+        assert resumed
+        for index in resumed:
+            assert server.kinds[index - 1] == "maintenance"
+            assert server.job_id in _input(server.received_payloads[index])
+            assert "Chapters written" in _texts(server.received_payloads[index])[1]
+            # It has the whole prompt: the protocol, the calls and the Agent.
+            system, stable = _texts(server.received_payloads[index])[:2]
+            first_system, first_stable = _texts(server.received_payloads[0])[:2]
+            assert system == first_system
+            assert stable.split("\n\n[")[:3] == first_stable.split("\n\n[")[:3]
+        # Room for several chapters, so a full context is what work fills.
+        assert server.kinds[:3] == ["first chapter", "chapter", "chapter"]
+        sizes = [_size(payload) for payload in server.received_payloads]
+        assert max(sizes) <= _WINDOW * _CHARS_PER_TOKEN
+
+
+async def test_a_request_refused_for_its_size_leads_to_maintenance(
+    tmp_path: Path,
+) -> None:
+    with _Writer(chapters=4, output=100) as server:
+        server.refuse_after = 2
+        server.refusals = 1
+        state = await _write_chapters(tmp_path, server, window=200_000)
+        assert _phases(state) == {RunPhase.SUCCEEDED}, inference_read_facts(state)
+        assert _chapters(state) == [f"Chapter {n}" for n in range(1, 5)]
+        assert _maintenance_runs(state) == [RunPhase.SUCCEEDED]
+        refused = [
+            turn for turn in state.code_runs.turns if turn.finish_reason == "error"
+        ]
+        assert len(refused) == 1
+
+
+async def test_work_still_refused_after_maintenance_fails_with_the_provider_error(
+    tmp_path: Path,
+) -> None:
+    with _Writer(chapters=4, output=100) as server:
+        server.refuse_after = 2
+        server.refusals = 100
+        state = await _write_chapters(tmp_path, server, window=200_000)
+        assert _chapters(state) == ["Chapter 1", "Chapter 2"]
+        failed = [
+            fact
+            for fact in inference_read_facts(state)
+            if fact.phase is RunPhase.FAILED
+        ]
+        assert len(failed) == 1
+        assert failed[0].error is not None
+        assert failed[0].error.model_failure is not None
+        assert failed[0].error.model_failure.code.value == "context_overflow"
+
+
+async def test_the_work_goes_on_when_maintenance_itself_is_refused(
+    tmp_path: Path,
+) -> None:
+    with _Writer(chapters=4, output=100) as server:
+        server.refuse_after = 2
+        server.refusals = 1
+        server.refuse_maintenance = True
+        state = await _write_chapters(tmp_path, server, window=200_000)
+        assert _chapters(state) == [f"Chapter {n}" for n in range(1, 5)]
+        assert _maintenance_runs(state) == [RunPhase.FAILED]
+        assert state.context_sections.standing == ()
+        assert state.context_sections.head.published_version == 0
+
+
+async def test_a_message_sent_while_the_context_fills_is_answered(
+    tmp_path: Path,
+) -> None:
+    with _Writer(chapters=8, output=3900) as server:
+        server.pause_at = 2
+        state = await _write_chapters(
+            tmp_path, server, window=_WINDOW, late="Thank you so far"
+        )
+        assert _phases(state) == {RunPhase.SUCCEEDED}, inference_read_facts(state)
+        assert _chapters(state) == [f"Chapter {n}" for n in range(1, 9)]
+        assert server.kinds.count("message") == 1
+        # It arrived while the inference that ran full was still writing.
+        assert server.paused_at_kind == "chapter"
+        assert server.kinds.index("maintenance") > 2
+
+
+async def test_a_message_waiting_behind_a_full_context_is_read_with_its_text(
+    tmp_path: Path,
+) -> None:
+    # Maintenance never trims, so the tail stays over budget and the message
+    # is older than the chapters written after it arrived.
+    with _Writer(chapters=8, output=3900) as server:
+        server.pause_at = 2
+        server.refuse_maintenance = True
+        await _write_chapters(tmp_path, server, window=_WINDOW, late="Thank you so far")
+        assert server.kinds.count("message") == 1, server.kinds

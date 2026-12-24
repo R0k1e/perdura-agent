@@ -21,14 +21,15 @@ from perdura.infra.runtime.execution.run_communication_operations import (
 from perdura.infra.runtime.execution.run_interaction_operations import (
     RunInteractionOperations,
 )
-from perdura.kernel.communication.queries import ChannelHistoryResolution
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt, PositionedMessage
+from perdura.kernel.run.commands import RecordStepExit
 from perdura.primitive.identities import (
     CommandId,
     InstanceId,
@@ -39,7 +40,8 @@ from perdura.primitive.identities import (
     SchemaVersion,
 )
 
-from helpers.context_definitions import context_commands
+from helpers.context_definitions import context_commands, historical_context_commands
+from helpers.historical_step_commands import StartRun, StartStep
 from helpers.long_context_history import long_context
 from helpers.requester_approval import UnexpectedRequesterApprovalTargets
 
@@ -103,8 +105,13 @@ class FamilyContext:
         return CommandId(f"{self.operation_id}:{discriminator}")
 
     async def submit(self, command: Command):
-        definitions = context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=30)
+        command_definitions = (
+            historical_context_commands
+            if isinstance(command.data, (StartRun, StartStep, RecordStepExit))
+            else context_commands
+        )
+        definitions = command_definitions(
+            ExecutionConfig(runtime_operation_timeout_seconds=30)
         )
         definition = next(item for item in definitions if item.name == command.name)
         assert definition.authorizer(command.data, self.state)
@@ -195,7 +202,7 @@ def families(tmp_path: Path):
     )
     context.state = context.state.model_copy(update={"record": record})
     context.state = context.state.with_execution(
-        context.state.run(context.run_id).model_copy(
+        run_by_id(context.state, context.run_id).model_copy(
             update={"configuration": resolve_context(ContextLineage(nodes=(record,)))}
         )
     )
@@ -209,9 +216,7 @@ def families(tmp_path: Path):
         workspace_namespace=FilesystemNamespace.HOST,
         user_namespace=FilesystemNamespace.HOST,
     )
-    communication = RunCommunicationOperations(
-        context, projection, (), ChannelHistoryResolution.RETRIEVED, NoIMSessions()
-    )
+    communication = RunCommunicationOperations(context, projection, (), NoIMSessions())
     interactions = RunInteractionOperations(
         context,
         communication,

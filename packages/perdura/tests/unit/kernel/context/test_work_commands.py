@@ -7,12 +7,10 @@ from pathlib import Path
 import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_definitions import context_commands
-from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.current_state import plan_initial_context_state
 from perdura.kernel.context.definitions import context_message_definitions
@@ -22,7 +20,6 @@ from perdura.kernel.context.work.commands import CREATE_WORK, UPDATE_WORK
 from perdura.kernel.context.work.models import (
     CompleteWorkItem,
     CreateWorkItem,
-    StartWorkItem,
     UpdateWorkItem,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
@@ -31,8 +28,7 @@ from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.command_refusal import CommandDecisionRefused
 from perdura.kernel.messaging.definition_installation import (
-    ValidatedMessageDefinitionPublication,
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.primitive.identities import (
@@ -48,13 +44,7 @@ from pydantic import BaseModel, ValidationError
 
 
 def _apply(state: ContextState, name: str, data: BaseModel) -> ContextState:
-    command = next(
-        item
-        for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-        if str(item.name) == name
-    )
+    command = next(item for item in context_commands() if str(item.name) == name)
     for message in command.decision(data, state):
         definition = next(
             item
@@ -76,7 +66,7 @@ def test_context_work_completion_does_not_settle_run_or_submit_result() -> None:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Work",
-            goal="Durable goal",
+            instructions="Durable goal",
         ),
     )
     created = _apply(
@@ -93,17 +83,8 @@ def test_context_work_completion_does_not_settle_run_or_submit_result() -> None:
             occurred_at=OccurredAt(1),
         ),
     )
-    started = _apply(
-        created,
-        "work.start",
-        StartWorkItem(
-            work_item_id=WorkItemId("plan"),
-            message_id=MessageId("started"),
-            occurred_at=OccurredAt(2),
-        ),
-    )
     completed = _apply(
-        started,
+        created,
         "work.complete",
         CompleteWorkItem(
             work_item_id=WorkItemId("plan"),
@@ -137,13 +118,6 @@ def test_work_creation_requires_explicit_references() -> None:
     assert [row["loc"] for row in error.value.errors()] == [("initial_refs",)]
 
 
-class _NoDefinitionPublications:
-    async def load(
-        self, message: Message, state: BaseModel
-    ) -> ValidatedMessageDefinitionPublication:
-        raise AssertionError(message.meta.name)
-
-
 @pytest.mark.anyio
 async def test_work_update_keeps_unrelated_partitions_and_refuses_foreign_provenance(
     tmp_path: Path,
@@ -155,18 +129,16 @@ async def test_work_update_keeps_unrelated_partitions_and_refuses_foreign_proven
             context_id=context_id,
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
-            goal="Investigate",
+            instructions="Investigate",
         )
     )
     bootstrap = MessageDefinitionRegistry()
     for definition in context_message_definitions():
         bootstrap.register(definition)
     bootstrap.close()
-    definitions, installer = compose_effective_message_definition_registry(bootstrap)
+    definitions = EffectiveMessageDefinitionRegistry(bootstrap)
     commands = CommandDefinitionRegistry()
-    for command in context_commands(
-        StepExecutionConfig(runtime_operation_timeout_seconds=5)
-    ):
+    for command in context_commands():
         commands.register(command)
     commands.close()
     log = await SQLiteMessageLog.create_exclusive(
@@ -182,8 +154,6 @@ async def test_work_update_keeps_unrelated_partitions_and_refuses_foreign_proven
         initial_state=initial,
         commands=commands,
         message_definitions=definitions,
-        publication_loader=_NoDefinitionPublications(),
-        publication_installer=installer,
         observer=LogAdvanceHub(location="Work command test"),
         on_fault=faults.append,
         mailbox_capacity=8,

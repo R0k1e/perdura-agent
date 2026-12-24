@@ -5,6 +5,7 @@ from __future__ import annotations
 from enum import StrEnum, unique
 from typing import Annotated, Literal
 
+from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import OperationOutcome, SyscallError, SyscallResult
 from perdura.abi.execution.web_transfer_admission import WebTransferAdmission
 from perdura.primitive.identities import (
@@ -30,6 +31,8 @@ class HandleIdentityKind(StrEnum):
     EMAIL_CONNECT = "email_connect"
     IM_SETUP = "im_setup"
     IM_ACTIVATION = "im_activation"
+    # Readiness recorded for a creator's goal result before Contexts lost
+    # their goal; no Handle produces it now, and recorded facts still decode.
     CONTEXT_GOAL = "context_goal"
     BROWSER_WAIT = "browser_wait"
 
@@ -201,6 +204,8 @@ class CodeHandleIdentity(BaseModel):
 
 
 class ContextGoalIdentity(BaseModel):
+    """A creator's goal-result readiness recorded before Contexts lost their goal."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     kind: Literal[HandleIdentityKind.CONTEXT_GOAL] = HandleIdentityKind.CONTEXT_GOAL
@@ -280,6 +285,10 @@ class HandleCompletionWithResult(BaseModel):
     operation: str = Field(min_length=1)
     status: Literal[OperationOutcome.SUCCEEDED] = OperationOutcome.SUCCEEDED
     result: SyscallResult
+    # The external sources the work read, each with the version it read.
+    sources: tuple[SourceRead, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
 
 
 class HandleCompletionWithError(BaseModel):

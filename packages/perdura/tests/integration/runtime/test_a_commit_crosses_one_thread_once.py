@@ -48,7 +48,6 @@ from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.message_log import AppendReceipt
@@ -93,7 +92,7 @@ def _registry() -> EffectiveMessageDefinitionRegistry:
         )
     )
     registry.close()
-    resolver, _installer = compose_effective_message_definition_registry(registry)
+    resolver = EffectiveMessageDefinitionRegistry(registry)
     return resolver
 
 
@@ -213,7 +212,7 @@ async def log(tmp_path: Path) -> AsyncIterator[SQLiteMessageLog]:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Commit crossings",
-            goal="Commit Messages and records atomically",
+            instructions="Commit Messages and records atomically",
         ),
     )
     message_log = await SQLiteMessageLog.create_exclusive(

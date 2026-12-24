@@ -1,8 +1,9 @@
 """Cheap in-memory Host startup phase clock and one-shot span emitter.
 
 One epoch origin anchors monotonic elapsed time for every phase and CLI cut.
-Export uses the process tracer already installed by ``open_trace_capture``;
-diagnostics read the in-memory snapshot and never open traces.db for startup.
+Each phase duration is written to the Host log once startup completes, and
+spans go to the process tracer ``open_trace_capture`` installed, if any.
+Diagnostics read the in-memory snapshot.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from contextvars import ContextVar
 from threading import Lock
 from time import monotonic_ns, time_ns
 
+from loguru import logger
 from opentelemetry import trace
 from perdura.abi.observability import (
     RuntimeStartupPhaseName,
@@ -123,6 +125,20 @@ class StartupTrace:
             self._host_emitted = True
         if not phases:
             return
+        logger.debug(
+            "Host startup completed: total_ms={} phases=[{}]",
+            round(
+                (
+                    max(item.end_ns for item in phases)
+                    - min(item.start_ns for item in phases)
+                )
+                / 1e6,
+                1,
+            ),
+            ", ".join(
+                f"{item.name.value}={item.duration_ns / 1e6:.1f}ms" for item in phases
+            ),
+        )
         _emit_tree(
             root_name=_HOST_STARTUP_SPAN,
             root_start=min(item.start_ns for item in phases),

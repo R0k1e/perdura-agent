@@ -2,20 +2,12 @@
 
 from __future__ import annotations
 
-from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
-from perdura.abi.notice.message_transform import MessagePresentationRegistration
 from perdura.abi.plugin.context import PluginContext
 from perdura.abi.plugin.declaration_document import kernel_registrar_document
-from perdura.abi.plugin.manifest import plugin_name
 from perdura.abi.plugin.module_reference import PluginCallableReference
-from perdura.abi.plugin.tool_result import (
-    build_plugin_tool_result_definition,
-    build_plugin_tool_result_presentation_registration,
-)
 from perdura.abi.tool.specification import ModuleTier
 from perdura.plugins.builtin.events.docs import (
     EVENTS_TAUGHT_PASSAGES,
-    get_action_module_docs,
     get_file_module_docs,
     get_module_docs,
     get_module_shape_docs,
@@ -29,17 +21,16 @@ from perdura.plugins.builtin.events.events import (
     FileWatchSourceTool,
     ListSubscriptionsTool,
     ListWebhookEndpointsTool,
-    MsgActionBuilderTool,
+    MessageSourceTool,
     RegisterWebhookEndpointTool,
     RemoveWebhookEndpointTool,
-    SpawnActionBuilderTool,
     SubscribeTool,
     TimerAfterSourceTool,
     TimerAtSourceTool,
     TimerCronSourceTool,
     TimerEverySourceTool,
-    UnsubscribeTool,
     WebhookSourceTool,
+    WorkItemSourceTool,
 )
 from perdura.plugins.builtin.events.execution_provider import EventExecutionProvider
 from perdura.plugins.tool._module_plugin import (
@@ -51,7 +42,7 @@ def register(ctx: PluginContext) -> None:
     register_builtin_tool_module(
         ctx,
         "events",
-        tools=(ListSubscriptionsTool, SubscribeTool, UnsubscribeTool),
+        tools=(ListSubscriptionsTool, SubscribeTool),
         handles=(EventSubscriptionHandle,),
         module_docs=get_module_docs(),
         taught_passages=EVENTS_TAUGHT_PASSAGES,
@@ -80,15 +71,8 @@ def register(ctx: PluginContext) -> None:
     )
     register_builtin_tool_module(
         ctx,
-        "events.action",
-        tools=(MsgActionBuilderTool, SpawnActionBuilderTool),
-        module_docs=get_action_module_docs(),
-        parent_module_name="events",
-    )
-    register_builtin_tool_module(
-        ctx,
         "events.source",
-        tools=(WebhookSourceTool,),
+        tools=(WebhookSourceTool, WorkItemSourceTool, MessageSourceTool),
         module_docs=get_source_module_docs(),
         parent_module_name="events",
     )
@@ -115,25 +99,4 @@ def register(ctx: PluginContext) -> None:
     )
 
 
-_MESSAGE_DEFINITION_0 = build_plugin_tool_result_definition(
-    plugin_name("tool-events"), scope=MessageScope.CONTEXT
-)
-
-
-def message_definitions(*, scope: MessageScope) -> tuple[MessageDefinition, ...]:
-    return tuple(
-        definition.model_copy(update={"scope": scope})
-        for definition in (_MESSAGE_DEFINITION_0,)
-    )
-
-
-_MESSAGE_PRESENTATION_0 = build_plugin_tool_result_presentation_registration(
-    plugin_name("tool-events")
-)
-
-
-def message_presentations() -> tuple[MessagePresentationRegistration, ...]:
-    return (_MESSAGE_PRESENTATION_0,)
-
-
-__all__ = ["message_definitions", "message_presentations", "register"]
+__all__ = ["register"]

@@ -27,15 +27,16 @@ from perdura.app.plugin_host.runtime_config_binding import ProjectedRuntimeConfi
 from perdura.infra.runtime.gateway.im_adapter_coordinator import (
     RuntimeGatewaySessionProjection,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.instance.settings_models import InstanceSettingsState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.identities import ContextId, OccurredAt, OperationId
 
 from helpers.actor_deadline import actor_test_deadline
+from helpers.instance_rows import instance_rows
 from helpers.native_run_operation_boundary import (
     NativeProviderContext,
     NativeRunOperationBoundary,
@@ -85,8 +86,8 @@ class SetupIngressRuntime:
     boundary: NativeRunOperationBoundary
 
     @property
-    def state(self) -> InstanceState:
-        return InstanceState(settings=InstanceSettingsState())
+    def state(self) -> InstanceRows:
+        return instance_rows(settings=InstanceSettingsState())
 
     async def read_instance_command_receipt(self, command_id):
         return None
@@ -182,7 +183,7 @@ async def waiting_setup(tmp_path: Path):
     )
     ingress = CommunicationIngressService(
         SetupIngressRuntime(boundary),
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         sessions=sessions,
         owner_context_id=executor.context_id,
     )

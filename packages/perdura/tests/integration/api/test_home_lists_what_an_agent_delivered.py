@@ -12,9 +12,15 @@ import time
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    wait_for_store_completion,
+)
 from helpers.http_sdk_lane_app import LaneHost
-from helpers.queued_inference import QueuedInferenceServer, execute_python_turn
+from helpers.queued_inference import (
+    QueuedInferenceServer,
+    execute_python_turn,
+    return_expression,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.contracts.dashboard.deliveries import (
     DashboardDeliveryPage,
@@ -42,7 +48,7 @@ pytestmark = [
 )
 def _sends(*texts: str) -> object:
     lines = "".join(f"await me.dashboard.send({text!r})\n" for text in texts)
-    return execute_python_turn("Tell the person.", f"{lines}return")
+    return execute_python_turn("Tell the person.", lines + return_expression())
 
 
 async def _deliveries(host: LaneHost, **params: object) -> DashboardDeliveryPage:
@@ -57,12 +63,14 @@ async def _workspace(
     inference.load((_sends(*texts),))
     created = await host.http.post(
         "/ui-api/v1/contexts",
-        json={"name": key, "goal": f"Handle {key}"},
+        json={"name": key, "instructions": f"Handle {key}"},
         headers={"Idempotency-Key": key},
     )
     assert created.status_code == 200, created.text
     context_id = str(created.json()["context_id"])
-    completed = await wait_for_context_completion(host.sdk, SdkContextId(context_id))
+    completed = await wait_for_store_completion(
+        host.store_root, SdkContextId(context_id)
+    )
     assert isinstance(completed, Success), completed
     return ContextId(context_id)
 
@@ -133,14 +141,11 @@ async def test_agent_messages_are_listed_unread_first_and_keep_their_workspace_o
     newer = await _workspace(
         host, lane_inference, "deliveries-newer", "First note.", "Second note."
     )
-    witness = await _workspace(host, lane_inference, "deliveries-witness")
-    # The witness settled after both, so its reclaim shows the rule was asked of them.
-    await _closed(host, witness, "the quiet workspace was reclaimed")
     assert (await _lifecycle(host, older))[0] == "open"
     assert (await _lifecycle(host, newer))[0] == "open"
 
     page = await _all(host)
-    assert _mine(page, older, newer, witness) == [
+    assert _mine(page, older, newer) == [
         (newer, "Second note.", True),
         (newer, "First note.", True),
         (older, "Older news.", True),
@@ -154,11 +159,11 @@ async def test_agent_messages_are_listed_unread_first_and_keep_their_workspace_o
     )
 
     # Reading the newer workspace through its newest message reads both of its
-    # messages; its returned workspace is then reclaimed and stays listed.
+    # messages; both workspaces stay open.
     newest = next(item for item in page.items if item.context_id == newer)
     await _read_through(host, newest, "deliveries-read-newer")
-    await _closed(host, newer, "the read workspace was reclaimed")
     assert (await _lifecycle(host, older))[0] == "open"
+    assert (await _lifecycle(host, newer))[0] == "open"
 
     after = await _all(host)
     assert _mine(after, older, newer) == [

@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import contextlib
 import inspect
-import time
 import types as _types
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager
@@ -45,15 +44,13 @@ from perdura.abi.execution.tool_outcome import (
     ToolRaised,
     ToolReturned,
 )
-from perdura.abi.execution.verification import CheckFailed
 from perdura.abi.json import JsonValue
 from perdura.abi.plugin.security import secret_parameter_names
-from perdura.abi.tool.async_result import HandleNotReady
+from perdura.abi.tool.based_on import based_on_scope, source_references
 from perdura.abi.tool.catalog import reachable_handle_specs
 from perdura.abi.tool.definition import ToolCallOutcome, ToolGistContractError
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.results import (
-    mark_failure_reported,
     strip_implementation_traceback,
 )
 from perdura.abi.tool.specification import (
@@ -65,7 +62,10 @@ from perdura.abi.tool.specification import (
     ToolReturnKind,
     ToolSpec,
 )
-from perdura.abi.tool.unawaited_call import UnawaitedCallGuard
+from perdura.abi.tool.submitted_handle import (
+    resolve_submitted,
+    submitting_or_awaitable,
+)
 from perdura.infra.runtime.sandbox.syscall_bus import (
     SandboxCtxBus,
     call_label_scope,
@@ -101,16 +101,6 @@ class ToolInvocationContext(Protocol):
         tool_name: str,
         effect: ToolEffect | None,
     ) -> AbstractContextManager[_ToolInvocation]: ...
-
-    def append_tool_call(
-        self,
-        *,
-        invocation: _ToolInvocation,
-        args: object,
-        result: JsonValue,
-        duration_ms: float,
-        error: str | None,
-    ) -> None: ...
 
     async def report_tool_outcome(self, report: ToolOutcomeReport) -> None: ...
 
@@ -151,12 +141,6 @@ class _RaisedOutcome:
             expected=self.expected,
         )
 
-    @property
-    def states_the_failure(self) -> bool:
-        """Whether the tool result row this outcome mints states the failure itself."""
-
-        return self.expected
-
 
 def _raised_outcome(error: BaseException) -> _RaisedOutcome:
     """Describe a raised call the way the Agent's own exception describes it.
@@ -188,7 +172,7 @@ def _raised_outcome(error: BaseException) -> _RaisedOutcome:
 
 @dataclass(frozen=True)
 class _PublishedOutcome:
-    """One call's outcome, projected and redacted once for every plane."""
+    """One call's outcome, projected and redacted once."""
 
     gist: JsonValue
     raised: _RaisedOutcome | None
@@ -236,48 +220,23 @@ def _masked_call_label(
     return call_label(tool_name, masked) or tool_name
 
 
-def _record_visible_tool_call(
-    ctx: ToolInvocationContext,
+def _published_outcome(
     *,
-    invocation: _ToolInvocation,
     fn: Callable[..., object],
     call_args: tuple[object, ...],
     call_kwargs: dict[str, object],
-    contract_payload: dict[str, str],
     gist: object,
-    receipt: object,
-    duration_ms: float,
     raised: _RaisedOutcome | None,
 ) -> _PublishedOutcome:
-    """Record one visible Tool call in the Step's audit, and return its planes.
+    """Project and redact one visible Tool call's outcome for the Host."""
 
-    Every plane is projected and redacted exactly once here, by one function, so
-    a call that returns a plain value reaches the audit and the Host with the
-    identical projection rather than two derivations of one object.
-    """
-
-    raw_args = {
-        "args": list(call_args),
-        "kwargs": call_kwargs,
-        "contract": contract_payload,
-    }
     projected_gist = project_agent_json(gist)
-    projected_receipt = project_agent_json(receipt)
-    named_arguments = _named_arguments(fn, call_args, call_kwargs)
     replacements = secret_argument_replacements(
-        named_arguments, secret_parameter_names(fn)
-    )
-    redacted_raise = None if raised is None else raised.redacted(replacements)
-    ctx.append_tool_call(
-        invocation=invocation,
-        args=redact_exact_object(raw_args, replacements),
-        result=redact_exact_json(projected_receipt, replacements),
-        duration_ms=duration_ms,
-        error=(None if redacted_raise is None else redacted_raise.message),
+        _named_arguments(fn, call_args, call_kwargs), secret_parameter_names(fn)
     )
     return _PublishedOutcome(
         gist=redact_exact_json(projected_gist, replacements),
-        raised=redacted_raise,
+        raised=None if raised is None else raised.redacted(replacements),
     )
 
 
@@ -285,11 +244,7 @@ async def _report_visible_tool_call(
     ctx: ToolInvocationContext,
     published: _PublishedOutcome,
 ) -> None:
-    """Carry one call's outcome across to the Host as its own single fact.
-
-    This runs after the local record because it is the only step that can fail,
-    and losing the crossing must not also lose the Step's own audit.
-    """
+    """Carry one call's outcome across to the Host as its own single fact."""
 
     raised = published.raised
     if raised is None:
@@ -334,10 +289,10 @@ def require_synchronous_tool_performs_nothing(tool_name: str, spec: ToolSpec) ->
 def _split_tool_outcome(
     result: object, *, tool_name: str, contract_payload: dict[str, str]
 ) -> ToolCallOutcome[object]:
-    """Separate what one call returned into the planes its callable declared.
+    """Separate one call's return value from the gist its callable declared.
 
     A callable that declared ``value`` said its return value is its gist, so
-    its plain result is all three planes; if it names the planes itself, its
+    its plain result is both; if it names the two itself, its
     gist must be that same value. A callable that declared ``digest`` names
     its gist in a ToolCallOutcome, and a plain result from one is a contract
     violation: nothing here makes a value a gist its callable did not
@@ -352,11 +307,7 @@ def _split_tool_outcome(
                 f"not its return value; tool={tool_name!r}; declare gist "
                 "'digest' for a callable that writes its own gist"
             )
-        return ToolCallOutcome(
-            return_value=result.return_value,
-            gist=result.gist,
-            receipt_payload=result.receipt_payload,
-        )
+        return ToolCallOutcome(return_value=result.return_value, gist=result.gist)
     if declared == ToolGist.DIGEST.value:
         raise ToolGistContractError(
             "visible tool declared gist 'digest' but returned a plain value; "
@@ -364,9 +315,9 @@ def _split_tool_outcome(
             "perdura.abi.tool.gist.digest_outcome(value, digest)"
         )
     if declared == ToolGist.VALUE.value:
-        return ToolCallOutcome(return_value=result, gist=result, receipt_payload=result)
+        return ToolCallOutcome(return_value=result, gist=result)
     if contract_payload.get("result_emission") == ToolResultEmission.SUPPRESS.value:
-        return ToolCallOutcome(return_value=result, gist=None, receipt_payload=result)
+        return ToolCallOutcome(return_value=result, gist=None)
     raise ToolGistContractError(
         "visible tool declares no gist form for the row it emits; "
         f"tool={tool_name!r} declared={declared!r}; declare ToolGist.VALUE or "
@@ -530,7 +481,7 @@ def _agent_facing_exception(
 def _public_exception(error: Exception) -> Exception:
     """Retain recorded diagnostics while the caller catches a public type."""
 
-    if isinstance(error, CheckFailed) or type(error).__module__ == "builtins":
+    if type(error).__module__ == "builtins":
         return error
     sentence = expected_failure_sentence(error) or str(error)
     if isinstance(error, OperationFailed):
@@ -542,15 +493,12 @@ def _public_exception(error: Exception) -> Exception:
         return error
     if isinstance(error, TypeError):
         return TypeError(sentence)
+    if isinstance(error, PermissionError):
+        # A refused authority stays a refusal the code can catch as one.
+        return PermissionError(sentence)
     if isinstance(error, ValueError):
         return ValueError(sentence.removeprefix("ValueError: "))
-    if expected_failure_sentence(error) is not None and not isinstance(
-        error, HandleNotReady
-    ):
-        return ValueError(sentence)
-    if not isinstance(error, HandleNotReady):
-        return ValueError(sentence)
-    return error
+    return ValueError(sentence)
 
 
 async def invoke_visible_tool_async(
@@ -566,11 +514,8 @@ async def invoke_visible_tool_async(
     doc_name: str | None = None,
 ) -> object:
     invocation_ctx = _require_tool_invocation_context(ctx)
-    started_at = time.monotonic()
     raised: _RaisedOutcome | None = None
-    raised_exception: Exception | None = None
     gist: object = None
-    receipt_payload: object = None
     signal_exit = False
     with (
         invocation_ctx.tool_scope(
@@ -579,11 +524,20 @@ async def invoke_visible_tool_async(
         call_label_scope(_masked_call_label(tool_name, fn, call_args, call_kwargs)),
     ):
         try:
-            result = fn(*call_args, **call_kwargs)
-            if inspect.isawaitable(result):
-                raw_result = await result
-            else:
-                raw_result = result
+            call_args = tuple([await resolve_submitted(arg) for arg in call_args])
+            call_kwargs = {
+                key: await resolve_submitted(value)
+                for key, value in call_kwargs.items()
+            }
+            references: tuple[str, ...] = ()
+            if invocation is not None and invocation.effect is ToolEffect.MUTATE:
+                references = source_references(call_kwargs.pop("based_on", None))
+            with based_on_scope(references):
+                result = fn(*call_args, **call_kwargs)
+                if inspect.isawaitable(result):
+                    raw_result = await result
+                else:
+                    raw_result = result
             outcome = _split_tool_outcome(
                 raw_result, tool_name=tool_name, contract_payload=contract_payload
             )
@@ -593,7 +547,6 @@ async def invoke_visible_tool_async(
                 result=outcome.return_value,
             )
             gist = outcome.gist
-            receipt_payload = outcome.receipt_payload
             return outcome.return_value
         except Exception as exc:
             stated = _agent_facing_exception(
@@ -608,9 +561,7 @@ async def invoke_visible_tool_async(
             raised = _raised_outcome(stated)
             public = _public_exception(stated)
             if public is not exc:
-                raised_exception = public
                 raise public from stated
-            raised_exception = exc
             strip_implementation_traceback(exc)
             raise
         except BaseException:
@@ -622,28 +573,14 @@ async def invoke_visible_tool_async(
             if not signal_exit:
                 await _report_visible_tool_call(
                     invocation_ctx,
-                    _record_visible_tool_call(
-                        invocation_ctx,
-                        invocation=invocation,
+                    _published_outcome(
                         fn=fn,
                         call_args=call_args,
                         call_kwargs=call_kwargs,
-                        contract_payload=contract_payload,
                         gist=gist,
-                        receipt=receipt_payload,
-                        duration_ms=(time.monotonic() - started_at) * 1000,
                         raised=raised,
                     ),
                 )
-                # The row that states an expected failure is minted now, so this
-                # exact exception object may be left to it: the Step's report
-                # reads the mark instead of repeating the sentence.
-                if (
-                    raised is not None
-                    and raised.states_the_failure
-                    and raised_exception is not None
-                ):
-                    mark_failure_reported(raised_exception)
 
 
 def invoke_visible_tool_sync(
@@ -662,18 +599,11 @@ def invoke_visible_tool_sync(
 
     A pure constructor hands the Agent's namespace a value without touching
     host state, so there is no outcome for the Host to learn and no crossing to
-    await. It is still a visible call, so the Step's audit still records it.
+    await.
     """
 
     invocation_ctx = _require_tool_invocation_context(ctx)
-    started_at = time.monotonic()
-    raised: _RaisedOutcome | None = None
-    gist: object = None
-    receipt_payload: object = None
-    signal_exit = False
-    with invocation_ctx.tool_scope(
-        tool_name, _declared_effect(contract_payload)
-    ) as invocation:
+    with invocation_ctx.tool_scope(tool_name, _declared_effect(contract_payload)):
         try:
             outcome = _split_tool_outcome(
                 fn(*call_args, **call_kwargs),
@@ -685,8 +615,6 @@ def invoke_visible_tool_sync(
                 contract_payload=contract_payload,
                 result=outcome.return_value,
             )
-            gist = outcome.gist
-            receipt_payload = outcome.receipt_payload
             return outcome.return_value
         except Exception as exc:
             stated = _agent_facing_exception(
@@ -698,29 +626,11 @@ def invoke_visible_tool_sync(
                 call_args=call_args,
                 call_kwargs=call_kwargs,
             )
-            raised = _raised_outcome(stated)
             public = _public_exception(stated)
             if public is not exc:
                 raise public from stated
             strip_implementation_traceback(exc)
             raise
-        except BaseException:
-            signal_exit = True
-            raise
-        finally:
-            if not signal_exit:
-                _record_visible_tool_call(
-                    invocation_ctx,
-                    invocation=invocation,
-                    fn=fn,
-                    call_args=call_args,
-                    call_kwargs=call_kwargs,
-                    contract_payload=contract_payload,
-                    gist=gist,
-                    receipt=receipt_payload,
-                    duration_ms=(time.monotonic() - started_at) * 1000,
-                    raised=raised,
-                )
 
 
 def _declared_effect(contract_payload: dict[str, str]) -> ToolEffect | None:
@@ -777,11 +687,8 @@ class BoundToolMethod(KernelBoundIdentity):
         if check_failed is not None:
             self.CheckFailed = check_failed
 
-    def __call__(self, *args: object, **kwargs: object) -> UnawaitedCallGuard:
-        return UnawaitedCallGuard(
-            self._fn(*args, **kwargs),
-            callee=".".join(self.kernel_binding_path),
-        )
+    def __call__(self, *args: object, **kwargs: object) -> Awaitable[object]:
+        return self._fn(*args, **kwargs)
 
 
 class BoundSyncToolMethod(KernelBoundIdentity):
@@ -1086,16 +993,20 @@ class Module(_types.ModuleType):
         visible_tool_name = f"{self._short_name}.{tool_name}"
         contract_payload = tool_contract_payload(spec)
 
-        async def _bound(*args: object, **kwargs: object) -> object:
-            return await invoke_visible_tool_async(
-                self._ctx,
-                tool_name=visible_tool_name,
-                signature=sig_str,
-                description=full_doc,
-                contract_payload=contract_payload,
-                fn=tool_invoker,
-                call_args=args,
-                call_kwargs=kwargs,
+        def _bound(*args: object, **kwargs: object) -> Awaitable[object]:
+            return submitting_or_awaitable(
+                lambda: invoke_visible_tool_async(
+                    self._ctx,
+                    tool_name=visible_tool_name,
+                    signature=sig_str,
+                    description=full_doc,
+                    contract_payload=contract_payload,
+                    fn=tool_invoker,
+                    call_args=args,
+                    call_kwargs=kwargs,
+                ),
+                return_kind=contract_payload["return_kind"],
+                handle_type=contract_payload["handle_type"],
             )
 
         _bound.__name__ = tool_name

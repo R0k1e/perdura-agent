@@ -416,7 +416,7 @@ def test_health_startup_profile_reports_a_faulted_control_plane(
 
     `runtime_state` alone cannot tell a faulted control plane apart from a
     healthy one with no committed state yet: both are ordinary
-    ``InstanceState`` values. This proves the health item actually reads a
+    ``InstanceRows`` values. This proves the health item actually reads a
     distinct fault-observing source, and that a fault there overrides an
     otherwise-successful ``runtime_state()`` read rather than being ignored.
     """
@@ -500,7 +500,7 @@ def test_health_accepts_a_legal_overlay(tmp_path: Path) -> None:
     service, config_path = _health_service(tmp_path)
     config_path.write_text(
         "runtime:\n"
-        "  step_execution:\n"
+        "  execution:\n"
         "    runtime_operation_timeout_seconds: 30\n"
         "  security:\n"
         "    max_var_value_len: 45\n",

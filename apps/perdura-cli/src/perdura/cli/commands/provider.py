@@ -31,7 +31,6 @@ provider_app = typer.Typer(
     add_completion=False,
 )
 
-PROTOCOL_OPTION = typer.Option(..., "--protocol", help="Protocol adapter name.")
 PROTOCOL_UPDATE_OPTION = typer.Option(None, "--protocol", help="Protocol adapter name.")
 
 
@@ -42,11 +41,9 @@ def declare_protocol_names(names: tuple[str, ...]) -> None:
     composition root hands its names in before the CLI runs.
     """
     help_text = "Protocol adapter name: " + ", ".join(names) + "."
-    PROTOCOL_OPTION.help = help_text
     PROTOCOL_UPDATE_OPTION.help = help_text
 
 
-MODEL_OPTION = typer.Option(..., "--model", help="Provider model name.")
 MODEL_UPDATE_OPTION = typer.Option(None, "--model", help="Provider model name.")
 MODEL_ID_OPTION = typer.Option(
     "default", "--model-id", help="Local model ID written to config."
@@ -321,10 +318,14 @@ def run_provider_set(
 
 
 async def _run_provider_test(
-    request: ProviderTestRequest,
+    request: ProviderTestRequest | None,
     dependencies: CliProviderDependencies,
 ) -> int:
-    response = await dependencies.smoke_tester.test_provider(request)
+    response = (
+        await dependencies.test_default_model()
+        if request is None
+        else await dependencies.smoke_tester.test_provider(request)
+    )
     print(
         json.dumps(response.model_dump(mode="json"), indent=2),
         file=protocol_stdout(),
@@ -334,8 +335,8 @@ async def _run_provider_test(
 
 def run_provider_test(
     *,
-    protocol: str,
-    model: str,
+    protocol: str | None,
+    model: str | None,
     api_base: str,
     api_key_env: str | None,
     api_key_stdin: bool,
@@ -346,6 +347,16 @@ def run_provider_test(
     model_id: str,
     dependencies: CliProviderDependencies,
 ) -> int:
+    if protocol is None and model is None:
+        # No model named: test the configured default with its saved credential.
+        return anyio.run(_run_provider_test, None, dependencies)
+    if protocol is None or model is None:
+        return _print_error(
+            ValueError(
+                "provider test: name both --protocol and --model, or neither "
+                "to test the configured default model"
+            )
+        )
     try:
         api_key = _read_api_key(api_key_env, api_key_stdin)
     except ValueError as exc:
@@ -422,8 +433,8 @@ def provider_set_command(
 @provider_app.command("test")
 def provider_test_command(
     context: typer.Context,
-    protocol: str = PROTOCOL_OPTION,
-    model: str = MODEL_OPTION,
+    protocol: str | None = PROTOCOL_UPDATE_OPTION,
+    model: str | None = MODEL_UPDATE_OPTION,
     api_base: str = API_BASE_OPTION,
     api_key_env: str | None = API_KEY_ENV_OPTION,
     api_key_stdin: bool = API_KEY_STDIN_OPTION,
@@ -433,7 +444,10 @@ def provider_test_command(
     effort: str | None = EFFORT_OPTION,
     args: str | None = ARGS_OPTION,
 ) -> int:
-    """Validate provider credentials and model connectivity."""
+    """Validate provider credentials and model connectivity.
+
+    With neither --protocol nor --model, test the configured default model.
+    """
     with _dependencies(context).build_provider_dependencies() as dependencies:
         return run_provider_test(
             protocol=protocol,

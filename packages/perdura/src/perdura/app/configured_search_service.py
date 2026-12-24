@@ -16,12 +16,12 @@ from perdura.app.plugin_host.runtime_config_binding import (
     effective_context_plugin_configuration,
     plugin_config_value_source,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.context.resolution import (
     ContextLineage,
     ResolvedContext,
     resolve_context,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.instance.settings import instance_execution_settings_with_origin
 from perdura.primitive.identities import PluginName
 
@@ -30,7 +30,7 @@ def select_configured_search_service(
     configuration: ResolvedContext,
     *,
     lineage: ContextLineage,
-    instance: InstanceState,
+    instance: InstanceRows,
     inheritance_units: tuple[PluginConfigInheritanceUnit, ...],
 ) -> PreparedWebSearchService | None:
     """Return None only for the separate active-model route, never a ready-key fallback."""

@@ -85,6 +85,7 @@ class RunOperation(StrEnum):
 
 class OperationOperation(StrEnum):
     RESULT_READ = "operation.result.read"
+    STATE_READ = "operation.state.read"
 
 
 class WorkOperation(StrEnum):
@@ -94,8 +95,6 @@ class WorkOperation(StrEnum):
     UPDATE = "work.update"
     COMPLETE = "work.complete"
     CANCEL = "work.cancel"
-    REGISTER_WAIT = "work.register_wait"
-    WITHDRAW_WAIT = "work.withdraw_wait"
     VIEW = "work.view"
 
 
@@ -127,7 +126,6 @@ class EventOperation(StrEnum):
     CANCEL = "event.cancel_subscription"
     RESUME = "event.resume_subscription"
     LIST = "event.list_subscriptions"
-    HISTORY = "event.subscription_history"
     WEBHOOK_REGISTER = "webhook.register"
     WEBHOOK_LIST = "webhook.list"
     WEBHOOK_REMOVE = "webhook.remove"
@@ -163,9 +161,40 @@ class SkillOperation(StrEnum):
     DEACTIVATE = "skill_deactivate"
 
 
-class RunOwnedOperationPort(Protocol):
-    async def require_subscription_spawn(self, operation_id: OperationId) -> None: ...
+class HandleCompletionPort(Protocol):
+    """Commit and observe the terminal of a recorded Handle operation."""
 
+    async def complete_handle_operation(self, completion: HandleCompletion) -> None: ...
+
+    def handle_operation_record(
+        self, operation_id: OperationId
+    ) -> OperationRecord | None:
+        """Read a recorded Handle operation of the current Context across executions."""
+        ...
+
+
+class WebTransferHandlePort(HandleCompletionPort, Protocol):
+    """Admit and settle an exact Web transfer under its recorded owner."""
+
+    async def prepare_web_transfer_admission(
+        self,
+        *,
+        directory: PermissionRequirement,
+        endpoint: PermissionRequirement,
+        bindings: tuple[SecretBindingMetadata, ...],
+        refusal_aliases: FilesystemRefusalAliases = (),
+    ) -> WebTransferGrant: ...
+
+    def web_transfer_operation(
+        self, operation_id: OperationId, grant: WebTransferGrant
+    ) -> WebTransferOperationPort: ...
+
+    async def submit_handle_operation(
+        self, submission: HandleOperationSubmission
+    ) -> None: ...
+
+
+class RunOwnedOperationPort(WebTransferHandlePort, Protocol):
     """Run-bound implementation with one closed entrypoint per domain family."""
 
     async def require_callable_availability(
@@ -175,6 +204,10 @@ class RunOwnedOperationPort(Protocol):
         ...
 
     async def python_value_fingerprint(self, reference: PythonValueRef) -> str: ...
+
+    def code_author(self) -> str:
+        """The Agent and the CodeRun a call of code acts for, for a person to read."""
+        ...
 
     def permission_revision(self) -> object:
         """What the Context permission decision reads, compared for equality.
@@ -385,23 +418,6 @@ class RunOwnedOperationPort(Protocol):
 
     async def publish_observation_shown(self, fact: ObservationShownFact) -> None: ...
 
-    async def prepare_web_transfer_admission(
-        self,
-        *,
-        directory: PermissionRequirement,
-        endpoint: PermissionRequirement,
-        bindings: tuple[SecretBindingMetadata, ...],
-        refusal_aliases: FilesystemRefusalAliases = (),
-    ) -> WebTransferGrant: ...
-
-    def web_transfer_operation(
-        self, operation_id: OperationId, grant: WebTransferGrant
-    ) -> WebTransferOperationPort: ...
-
-    async def submit_handle_operation(
-        self, submission: HandleOperationSubmission
-    ) -> None: ...
-
     async def submit_im_setup_lifecycle(
         self, submission: IMSetupLifecycleSubmission
     ) -> None: ...
@@ -414,7 +430,13 @@ class RunOwnedOperationPort(Protocol):
         error: SyscallError,
     ) -> bool: ...
 
-    async def complete_handle_operation(self, completion: HandleCompletion) -> None: ...
+    async def im_setup_outlives_release(self) -> bool:
+        """Whether a setup this caller started stays open when its Host lets go.
+
+        A setup code started waits for its person past the Host that started
+        it while its Context stays open; the next start of the Context ends it.
+        """
+        ...
 
     async def record_handle_operation_started(self, operation_id: OperationId) -> None:
         """Record that a deferred Handle operation has begun sending."""
@@ -434,12 +456,6 @@ class RunOwnedOperationPort(Protocol):
         self,
         arguments: JsonObject,
     ) -> tuple[tuple[str, str], ...]: ...
-
-    def handle_operation_record(
-        self, operation_id: OperationId
-    ) -> OperationRecord | None:
-        """Read a recorded Handle operation of the current Context across executions."""
-        ...
 
     def handle_operation_records(self) -> tuple[OperationRecord, ...]: ...
 
@@ -461,6 +477,7 @@ def require_run_owned_operations(context: object) -> RunOwnedOperationPort:
 
 __all__ = [
     "EventOperation",
+    "HandleCompletionPort",
     "IMSetupLifecycleSubmission",
     "InteractionOperation",
     "OperationOperation",
@@ -469,13 +486,8 @@ __all__ = [
     "RunOwnedOperationContext",
     "RunOwnedOperationPort",
     "SkillOperation",
+    "WebTransferHandlePort",
     "WorkCancellationOutcome",
     "WorkOperation",
     "require_run_owned_operations",
 ]
-
-
-class WorkWaitKind(StrEnum):
-    DEADLINE = "deadline"
-    MESSAGE = "message"
-    OPERATION = "operation"

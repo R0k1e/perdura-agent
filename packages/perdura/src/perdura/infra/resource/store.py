@@ -44,9 +44,14 @@ class ContentAddressedResourceStore:
         self,
         records: tuple[ResourceRecord, ...],
         *,
-        history_digests: tuple[ResourceDigest, ...] = (),
+        indexed_digests: frozenset[ResourceDigest] = frozenset(),
     ) -> None:
-        """Discard interrupted preparation before this owner accepts writes."""
+        """Discard interrupted preparation before this owner accepts writes.
+
+        Bytes are committed when a Resource record or the Context value index
+        names them; any other content file was put by a write whose fact never
+        committed.
+        """
 
         if any(
             path.is_symlink()
@@ -54,7 +59,7 @@ class ContentAddressedResourceStore:
         ):
             return
         retained = frozenset(str(record.locator) for record in records) | frozenset(
-            str(canonical_resource_locator(digest)) for digest in history_digests
+            str(canonical_resource_locator(digest)) for digest in indexed_digests
         )
         content = self._root / "sha256"
         if content.is_symlink() or not content.is_dir():
@@ -153,6 +158,34 @@ class ContentAddressedResourceStore:
             ) from error
         self._verify_bytes(data, digest=digest, size=size, location=locator)
         return data
+
+    def read_content(self, digest: ResourceDigest) -> bytes | None:
+        """The verified bytes of one digest, or None when the store lacks them."""
+
+        locator = canonical_resource_locator(digest)
+        target = self.resolve_content_path(locator)
+        try:
+            data = target.read_bytes()
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            raise ResourceCorrupt(
+                f"Cannot read stored content; locator={locator!r}"
+            ) from error
+        self._verify_bytes(
+            data, digest=digest, size=ByteCount(len(data)), location=locator
+        )
+        return data
+
+    def remove(self, digest: ResourceDigest) -> bool:
+        """Delete one digest's bytes; False when the store did not hold them."""
+
+        target = self.resolve_content_path(canonical_resource_locator(digest))
+        try:
+            target.unlink()
+        except FileNotFoundError:
+            return False
+        return True
 
     def resolve_content_path(self, locator: ResourceStoreLocator) -> Path:
         validate_resource_locator(locator)

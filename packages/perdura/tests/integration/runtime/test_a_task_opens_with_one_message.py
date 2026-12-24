@@ -14,7 +14,11 @@ from pathlib import Path
 
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcome,
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.http_app import (
     create_test_http_app,
     http_app_token,
@@ -27,16 +31,12 @@ from helpers.queued_inference import (
     scripted_inference,
     written_report_return,
 )
+from helpers.recorded_step import RecordedStepPrompt
 from perdura.abi.json import JsonObject
-from perdura.contracts.dashboard.steps import (
-    DashboardStepFullContextView,
-)
 from perdura.sdk import (
     Client,
-    ContextCompletionReport,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     ContextId,
     IdempotencyKey,
 )
@@ -82,7 +82,6 @@ cited = await work.create(
     refs=[opening],
     done_when=["the workspace listed in the opening message was inspected"],
 )
-await cited.start()
 await cited.cancel()
 report = {
     "skills": sorted(item["name"] for item in listed_skills),
@@ -96,12 +95,13 @@ report = {
 
 async def _execute(
     client: Client,
+    store_root: Path,
     task: str,
     *,
     plugins: Sequence[Path] = (),
     mcp_servers: Sequence[MCPServerConfig] = (),
     skill_eager_activation: Sequence[str] = (),
-) -> ContextCompletionReport:
+) -> RunOutcome:
     spec = ContextCreateSpec(
         model_id=SCRIPTED_MODEL_ID,
         mcp_servers=tuple(mcp_servers),
@@ -109,16 +109,16 @@ async def _execute(
         skill_eager_activation=tuple(skill_eager_activation),
     )
     result_created = await client.contexts.create(
-        ContextCreateRequest(goal=task, spec=spec),
+        ContextCreateRequest(instructions=task, spec=spec),
         idempotency_key=IdempotencyKey(f"run:{task}"),
     )
     assert isinstance(result_created, Success), result_created
-    result = await wait_for_context_completion(
-        client, SDKContextIdentity(result_created.unwrap().context_id)
+    result = await wait_for_store_completion(
+        store_root, SDKContextIdentity(result_created.unwrap().context_id)
     )
     assert isinstance(result, Success), result
     run = result.unwrap()
-    if run.status is not ContextGoalStatus.RETURNED:
+    if run.status is not RunOutcomeStatus.RETURNED:
         raise AssertionError(
             f"location=a-task-opens-with-one-message task={task!r} "
             f"status={run.status.value!r} error={run.error!r}"
@@ -126,22 +126,20 @@ async def _execute(
     return run
 
 
-async def _first_step(
-    store_root: Path, run: ContextCompletionReport
-) -> DashboardStepFullContextView:
+async def _first_step(store_root: Path, run: RunOutcome) -> RecordedStepPrompt:
     steps = await read_test_context_steps(store_root, ContextId(run.context_id))
     return await read_test_context_step_context(
         store_root, ContextId(run.context_id), steps[0].step_id
     )
 
 
-def _mailbox_names(context: DashboardStepFullContextView) -> list[str]:
+def _mailbox_names(context: RecordedStepPrompt) -> list[str]:
     assert context.mailbox_items is not None
     return [str(item.message.meta.name) for item in context.mailbox_items]
 
 
 def _opening_statements(
-    context: DashboardStepFullContextView,
+    context: RecordedStepPrompt,
 ) -> dict[str, JsonObject]:
     assert context.mailbox_items is not None
     items = [
@@ -218,7 +216,7 @@ async def test_a_server_whose_secret_is_unbound_is_refused_before_run_admission(
             ) as client:
                 result_created = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="refuse an unbound secret",
+                        instructions="refuse an unbound secret",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID,
                             mcp_servers=(_secret_server("vault", "UNBOUND_TOKEN"),),
@@ -240,7 +238,7 @@ async def test_a_server_whose_secret_is_unbound_is_refused_before_run_admission(
                 assert directory.status_code == 200, directory.text
                 for item in directory.json()["items"]:
                     runs = await dashboard.get(
-                        f"/ui-api/v1/contexts/{item['context_id']}/runs"
+                        f"/ui-api/v1/contexts/{item['context_id']}/inferences"
                     )
                     assert runs.status_code == 200, runs.text
                     assert runs.json()["items"] == []

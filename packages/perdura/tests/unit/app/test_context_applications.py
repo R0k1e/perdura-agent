@@ -18,10 +18,10 @@ from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     MessageId,
     PluginName,
     PluginVersion,
-    RunId,
 )
 
 
@@ -66,7 +66,7 @@ async def test_inherited_ui_grant_names_the_viewed_context_and_exact_run(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Root",
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(plugin_bindings=(binding,)),
     )
     child = ContextRecord(
@@ -74,7 +74,7 @@ async def test_inherited_ui_grant_names_the_viewed_context_and_exact_run(
         parent_context_id=root.context_id,
         layer=AgentRole.WORKSPACE,
         title="Research",
-        goal="Read",
+        instructions="Read",
     )
     configuration = resolve_context(ContextLineage(nodes=(root, child)))
     (application,) = project_context_applications(
@@ -82,15 +82,15 @@ async def test_inherited_ui_grant_names_the_viewed_context_and_exact_run(
         bindings=registry,
         context_id=child.context_id,
         configuration=configuration,
-        run_id=RunId("run-1"),
+        inference_id=InferenceAddress("run-1"),
     )
     assert application.context_id == child.context_id
-    assert application.run_id == RunId("run-1")
+    assert application.inference_id == InferenceAddress("run-1")
     assert application.bridge is not None
     grant = registry.resolve_plugin_port_binding(application.bridge.token)
     assert grant is not None
     assert grant.context_id == child.context_id
-    assert grant.run_id == RunId("run-1")
+    assert grant.inference_id == InferenceAddress("run-1")
     assert grant.instance_key.owner_id == "root"
     assert grant.activation_message_id == binding.binding_message_id
     assert application.content_revision == int(str(package.content_digest)[:12], 16)

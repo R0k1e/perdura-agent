@@ -1,4 +1,8 @@
-"""Runtime admission leaves the provider's own syscall ceiling intact."""
+"""Runtime admission leaves the provider's own syscall ceiling intact.
+
+A Command other than a delivery's is admitted without reading its Context's
+state at all.
+"""
 
 from unittest.mock import AsyncMock, Mock
 
@@ -46,7 +50,7 @@ _RECORD_SECONDS = 0.2
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("record_wait", ("receipt", "snapshot"))
+@pytest.mark.parametrize("record_wait", ("receipt",))
 async def test_runtime_admission_wait_does_not_spend_the_provider_ceiling(
     record_wait: str,
 ) -> None:
@@ -56,7 +60,7 @@ async def test_runtime_admission_wait_does_not_spend_the_provider_ceiling(
             context_id=owner,
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
-            goal="test",
+            instructions="test",
         ),
     )
     receipt = AppendReceipt(
@@ -128,3 +132,4 @@ async def test_runtime_admission_wait_does_not_spend_the_provider_ceiling(
     )
     assert scope.cancelled_caught
     assert not provider_finished
+    actors.snapshot.assert_not_awaited()

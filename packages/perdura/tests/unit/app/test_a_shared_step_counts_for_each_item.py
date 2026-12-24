@@ -11,9 +11,9 @@ import pytest
 from perdura.abi.plugin.provider import CostBasis, UsageMetrics
 from perdura.app.context_receipt_period import ReceiptMeasures
 from perdura.app.receipt_buckets import BUCKET_SECONDS, ReceiptBuckets
-from perdura.app.receipt_step_facts import ReceiptCharge, ReceiptStepFact
-from perdura.kernel.execution.usage import ModelPrices
-from perdura.primitive.identities import RunId, StepId, StepSeq, WorkItemId
+from perdura.app.receipt_code_run_facts import ReceiptCharge, ReceiptCodeRunFact
+from perdura.kernel.execution.usage import ModelCall, ModelPrices
+from perdura.primitive.identities import InferenceAddress, WorkItemId
 
 FIRST = WorkItemId("work-first")
 SECOND = WorkItemId("work-second")
@@ -30,11 +30,11 @@ def _step(
     *,
     tokens: int,
     cost: float,
-) -> ReceiptStepFact:
-    return ReceiptStepFact(
-        step_id=StepId(f"step-{seq}"),
-        seq=StepSeq(seq),
-        run_id=RunId("run-1"),
+) -> ReceiptCodeRunFact:
+    return ReceiptCodeRunFact(
+        code_run_id=f"step-{seq}",
+        number=seq,
+        inference_id=InferenceAddress("run-1"),
         work_item_ids=scope,
         started_at=ORIGIN + start,
         terminal_at=ORIGIN + end,
@@ -43,13 +43,15 @@ def _step(
         charges=(
             ReceiptCharge(
                 terminal_at=ORIGIN + end,
-                model_id="scripted-model",
                 calls=(
-                    UsageMetrics(
-                        input_tokens=tokens,
-                        output_tokens=tokens // 10,
-                        total_cost=cost,
-                        cost_basis=CostBasis.PRICE_TABLE,
+                    ModelCall(
+                        model_id="scripted-model",
+                        usage=UsageMetrics(
+                            input_tokens=tokens,
+                            output_tokens=tokens // 10,
+                            total_cost=cost,
+                            cost_basis=CostBasis.PRICE_TABLE,
+                        ),
                     ),
                 ),
             ),
@@ -81,7 +83,7 @@ def _one_by_one() -> ReceiptBuckets:
 def _measures(
     buckets: ReceiptBuckets, scope: tuple[WorkItemId, ...] | None
 ) -> ReceiptMeasures:
-    return ReceiptMeasures(buckets, scope, None, ())
+    return ReceiptMeasures(buckets, scope, (), ())
 
 
 def _figures(
@@ -93,7 +95,7 @@ def _figures(
     measures = _measures(buckets, scope)
     spend = measures.spend(PRICES, since, until)
     return (
-        measures.step_count(since, until),
+        measures.code_run_count(since, until),
         measures.seconds(since, min(until, ORIGIN + 10_000)),
         measures.elapsed(since, until),
         spend.usage.input_tokens,

@@ -16,13 +16,18 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
+from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from helpers.subprocess_environment import host_subprocess_environment
@@ -46,13 +51,8 @@ from perdura.contracts.dashboard.context_permissions import (
     DashboardContextPermissionsView,
 )
 from perdura.infra.runtime.context_activity_reads import LocalContextActivityReads
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.sdk import (
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
@@ -65,16 +65,6 @@ pytestmark = pytest.mark.contract_family("public.api")
 
 _READ_HOST = "context-activity-read-host"
 _RUN_HOST = "context-activity-run-host"
-
-_WORK_TURN = execute_python_turn(
-    "Create, start and complete the review.",
-    'tracked = await work.create(goal="Review evidence", refs=[me.context], '
-    'done_when=["The evidence has been reviewed."])\n'
-    'await tracked.start()\nawait tracked.complete()\nreturn {"done": True}',
-)
-_RECORD_TURN = execute_python_turn(
-    "Record one real execution.", 'return {"done": True}'
-)
 
 
 async def _attempt(facet: Callable[[], Awaitable[JsonObject]]) -> JsonObject:
@@ -207,7 +197,7 @@ async def _global_activity(
     later_owner = created.json()["context_id"]
     mismatched = await host.http.post(
         "/ui-api/v1/activity/query",
-        json={"filter": "steps", "cursor": continuation},
+        json={"filter": "code_runs", "cursor": continuation},
     )
     assert mismatched.status_code == 400, mismatched.text
     earlier = await host.http.post(
@@ -318,7 +308,7 @@ async def _read_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObject:
 async def _work_changes(host: LaneHost) -> JsonObject:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Review evidence",
+            instructions="Review evidence",
             spec=ContextCreateSpec(
                 model_id=SCRIPTED_MODEL_ID,
                 mcp_servers=(),
@@ -327,20 +317,23 @@ async def _work_changes(host: LaneHost) -> JsonObject:
         idempotency_key=IdempotencyKey("activity-work-changes"),
     )
     assert isinstance(created, Success), created
-    result = await wait_for_context_completion(
-        host.sdk, SdkContextId(created.unwrap().context_id)
+    result = await wait_for_store_completion(
+        host.store_root, SdkContextId(created.unwrap().context_id)
     )
     assert isinstance(result, Success), result
     completed = result.unwrap()
-    assert completed.status is ContextGoalStatus.RETURNED, completed
-    # Perdura reclaims the returned workspace; its activity is read once the
-    # reclaim has landed, so a later read after restart sees the same log.
-    await wait_for_context_state(
-        host_server_state(host.app),
-        context_id=str(completed.context_id),
-        predicate=lambda state: state.record.lifecycle is ContextLifecycle.CLOSED,
-        what="Perdura reclaimed the returned workspace",
-    )
+    assert completed.status is RunOutcomeStatus.RETURNED, completed
+    if native_execution():
+        # The native inference stopped but its continuing Agent remains open.
+        assert completed.state.record.lifecycle is ContextLifecycle.OPEN
+    else:
+        # The old executor reclaims a returned workspace before the frozen read.
+        await wait_for_context_state(
+            host_server_state(host.app),
+            context_id=str(completed.context_id),
+            predicate=lambda state: state.record.lifecycle is ContextLifecycle.CLOSED,
+            what="Perdura reclaimed the returned workspace",
+        )
     path = f"/ui-api/v1/contexts/{completed.context_id}/activity"
     response = await host.http.get(path, params={"filter": "all"})
     assert response.status_code == 200, response.text
@@ -348,20 +341,17 @@ async def _work_changes(host: LaneHost) -> JsonObject:
     changes = [row for row in rows if row["kind"] == "work_change"]
     assert [row["message_name"] for row in changes] == [
         "work.completed",
-        "work.started",
         "work.created",
     ]
-    step = next(row for row in rows if row["kind"] == "step")
-    # The Step that returned settled the goal: the job finished, and says so.
-    returned = [row for row in rows if row["kind"] == "goal_returned"]
-    assert [(row["run_id"], row["step_id"]) for row in returned] == [
-        (step["run_id"], step["step_id"])
-    ]
+    step = next(row for row in rows if row["kind"] == "code_run")
+    # The Step that returned ended the Run: the job finished, and says so.
+    returned = [row for row in rows if row["kind"] == "inference_returned"]
+    assert [row["inference_id"] for row in returned] == [step["inference_id"]]
     identities = {identity for row in changes for identity in row["work_item_ids"]}
     assert len(identities) == 1
     for row in changes:
-        assert row["execution"]["run_id"] == step["run_id"]
-        assert row["execution"]["step_id"] == step["step_id"]
+        assert row["execution"]["inference_id"] == step["inference_id"]
+        assert row["execution"]["code_run_id"] == step["code_run_id"]
         assert row["detail"]["message_id"] == row["message_id"]
         assert {
             reference["work_item_id"]
@@ -371,8 +361,7 @@ async def _work_changes(host: LaneHost) -> JsonObject:
     dynamics = await host.http.get(path, params={"filter": "work"})
     assert dynamics.status_code == 200, dynamics.text
     assert [row["kind"] for row in dynamics.json()["items"]] == [
-        "goal_returned",
-        "work_change",
+        "inference_returned",
         "work_change",
         "work_change",
         "creation",
@@ -395,10 +384,12 @@ async def _work_changes(host: LaneHost) -> JsonObject:
     )
     assert changed_scope.status_code == 400, changed_scope.text
     steps = await host.http.get(
-        path, params={"filter": "steps", "work_item_id": identity}
+        path, params={"filter": "code_runs", "work_item_id": identity}
     )
     assert steps.status_code == 200, steps.text
-    assert [row["step_id"] for row in steps.json()["items"]] == [step["step_id"]]
+    assert [row["code_run_id"] for row in steps.json()["items"]] == [
+        step["code_run_id"]
+    ]
     unrelated = await host.http.get(
         path, params={"filter": "work", "work_item_id": "unrelated"}
     )
@@ -428,31 +419,37 @@ async def _work_changes_after_restart(restarted: LaneHost, live: JsonObject) -> 
 async def _frozen_cursor(host: LaneHost) -> JsonObject:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Record one execution",
+            instructions="Record one execution",
             spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey("activity-run"),
     )
     assert isinstance(created, Success), created
-    result = await wait_for_context_completion(
-        host.sdk, SdkContextId(created.unwrap().context_id)
+    result = await wait_for_store_completion(
+        host.store_root, SdkContextId(created.unwrap().context_id)
     )
     assert isinstance(result, Success), result
     completed = result.unwrap()
-    assert completed.status is ContextGoalStatus.RETURNED, completed
-    # Perdura reclaims the returned workspace; its activity is read once the
-    # reclaim has landed, so a later read after restart sees the same log.
-    await wait_for_context_state(
-        host_server_state(host.app),
-        context_id=str(completed.context_id),
-        predicate=lambda state: state.record.lifecycle is ContextLifecycle.CLOSED,
-        what="Perdura reclaimed the returned workspace",
-    )
+    assert completed.status is RunOutcomeStatus.RETURNED, completed
+    if native_execution():
+        # The native inference stopped but its continuing Agent remains open.
+        assert completed.state.record.lifecycle is ContextLifecycle.OPEN
+    else:
+        # The old executor reclaims a returned workspace before the frozen read.
+        await wait_for_context_state(
+            host_server_state(host.app),
+            context_id=str(completed.context_id),
+            predicate=lambda state: state.record.lifecycle is ContextLifecycle.CLOSED,
+            what="Perdura reclaimed the returned workspace",
+        )
     path = f"/ui-api/v1/contexts/{completed.context_id}/activity"
     first_response = await host.http.get(path, params={"filter": "all", "limit": 2})
     assert first_response.status_code == 200, first_response.text
     first = first_response.json()
-    assert [item["kind"] for item in first["items"]] == ["goal_returned", "step"]
+    assert [item["kind"] for item in first["items"]] == [
+        "inference_returned",
+        "code_run",
+    ]
     continuation = first["next_cursor"]
     assert continuation is not None
     personal = await host.http.get("/ui-api/v1/personal-context")
@@ -489,8 +486,8 @@ async def _frozen_cursor(host: LaneHost) -> JsonObject:
     assert newest.status_code == 200, newest.text
     assert newest.json()["source_high_water"] > first["source_high_water"]
     assert [item["kind"] for item in newest.json()["items"]] == [
-        "goal_returned",
-        "step",
+        "inference_returned",
+        "code_run",
         "creation",
     ]
     return {"path": path}
@@ -540,10 +537,24 @@ async def _time_window(host: LaneHost, live: JsonObject) -> JsonObject:
     return {}
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed shared Host scripts create and settle a WorkItem and record a literal result before reading activity; no process or dependency acquisition is scripted.",
+)
 async def _run_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObject:
+    work_turn = execute_python_turn(
+        "Create, start and complete the review.",
+        'tracked = await work.create(goal="Review evidence", refs=[opening_request], '
+        'done_when=["The evidence has been reviewed."])\n'
+        "await tracked.complete()\n" + return_expression('{"done": True}'),
+        opening_reference=True,
+    )
+    record_turn = execute_python_turn(
+        "Record one real execution.", return_expression('{"done": True}')
+    )
     root.mkdir(parents=True, exist_ok=True)
     store_root = root / "instance"
-    async with scripted_inference(store_root, monkeypatch, (_WORK_TURN, _RECORD_TURN)):
+    async with scripted_inference(store_root, monkeypatch, (work_turn, record_turn)):
         async with open_lane_host(store_root) as host:
             work_live = await _attempt(lambda: _work_changes(host))
             cursor = await _attempt(lambda: _frozen_cursor(host))
@@ -605,17 +616,17 @@ async def test_briefing_pages_completed_work_results_and_returns_before_step_noi
     turns = (
         execute_python_turn(
             "Complete the review and submit its report.",
-            'tracked = await work.create(goal="Review evidence", refs=[me.context], '
+            'tracked = await work.create(goal="Review evidence", refs=[opening_request], '
             'done_when=["The review report is ready."])\n'
-            "await tracked.start()\n"
             '(me.agentdir / "report.md").write_text("Reviewed evidence")\n'
             'submitted = await tracked.complete(title="Review report", '
             'files=[str(me.agentdir / "report.md")])\n'
             "observation_index = 0",
+            opening_reference=True,
         ),
         execute_python_turn(
             "Publish the revised report as a separate immutable version.",
-            "await tracked.start()\n"
+            "await tracked.reopen()\n"
             '(me.agentdir / "report.md").write_text("Revised evidence")\n'
             'submitted = await tracked.complete(title="Revised review report", '
             'files=[str(me.agentdir / "report.md")])',
@@ -627,13 +638,15 @@ async def test_briefing_pages_completed_work_results_and_returns_before_step_noi
             )
             for _ in range(52)
         ),
-        execute_python_turn("Return the completed review.", 'return {"done": True}'),
+        execute_python_turn(
+            "Return the completed review.", return_expression('{"done": True}')
+        ),
     )
     async with scripted_inference(store_root, monkeypatch, turns):
         async with open_lane_host(store_root) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Review evidence and keep later observations until finished",
+                    instructions="Review evidence and keep later observations until finished",
                     spec=ContextCreateSpec(
                         model_id=SCRIPTED_MODEL_ID,
                         mcp_servers=(),
@@ -642,11 +655,11 @@ async def test_briefing_pages_completed_work_results_and_returns_before_step_noi
                 idempotency_key=IdempotencyKey("briefing-noisy-review"),
             )
             assert isinstance(created, Success), created
-            completed = await wait_for_context_completion(
-                host.sdk, SdkContextId(created.unwrap().context_id)
+            completed = await wait_for_store_completion(
+                host.store_root, SdkContextId(created.unwrap().context_id)
             )
             assert isinstance(completed, Success), completed
-            assert completed.unwrap().status is ContextGoalStatus.RETURNED
+            assert completed.unwrap().status is RunOutcomeStatus.RETURNED
             owner = completed.unwrap().context_id
             ordinary = await host.http.get(
                 f"/ui-api/v1/contexts/{owner}/activity",
@@ -654,7 +667,7 @@ async def test_briefing_pages_completed_work_results_and_returns_before_step_noi
             )
             assert ordinary.status_code == 200, ordinary.text
             ordinary_rows = ordinary.json()["items"]
-            assert sum(row["kind"] == "step" for row in ordinary_rows) > 1
+            assert sum(row["kind"] == "code_run" for row in ordinary_rows) > 1
             first = await host.http.post(
                 "/ui-api/v1/activity/query", json={"filter": "briefing", "limit": 1}
             )
@@ -694,13 +707,13 @@ async def test_briefing_pages_completed_work_results_and_returns_before_step_noi
                 rows.extend(page["items"])
                 continuation = page["next_cursor"]
             assert {(row["kind"], row.get("message_name")) for row in rows} == {
-                ("goal_returned", None),
+                ("inference_returned", None),
                 ("result_submission", None),
                 ("work_change", "work.completed"),
             }
-            assert all(row["kind"] != "step" for row in rows)
-            returned = next(row for row in rows if row["kind"] == "goal_returned")
-            assert returned["run_title"]
+            assert all(row["kind"] != "code_run" for row in rows)
+            returned = next(row for row in rows if row["kind"] == "inference_returned")
+            assert returned["inference_title"]
             assert returned["produced"] is True
             assert returned["result_count"] == 2
             submissions = sorted(
@@ -743,7 +756,9 @@ async def test_briefing_pages_completed_work_results_and_returns_before_step_noi
             assert {row["context_id"] for row in rows} == {str(owner)}
             assert len({row["message_id"] for row in rows}) == len(rows)
             returned_at = next(
-                row["recorded_at"] for row in rows if row["kind"] == "goal_returned"
+                row["recorded_at"]
+                for row in rows
+                if row["kind"] == "inference_returned"
             )
             bounded = await host.http.post(
                 "/ui-api/v1/activity/query",
@@ -822,7 +837,7 @@ async def test_activity_results_preserve_each_submission_version(
                 "settings",
                 "set",
                 "--no-trace-enabled",
-                "--retention-max-traces",
+                "--retention-max-diagnostics",
                 "800",
                 "--no-evaluation-preset",
             ],
@@ -832,13 +847,16 @@ async def test_activity_results_preserve_each_submission_version(
     turns = (
         execute_python_turn(
             "Submit the first version.",
-            'tracked = await work.create("Publish result", refs=[me.context], done_when="The content is published.")\nawait tracked.start()\n(me.agentdir / "first.md").write_text("First recorded content")\ninitial = await tracked.complete(title="First version", files=[str(me.agentdir / "first.md")])',
+            'tracked = await work.create("Publish result", refs=[opening_request], done_when="The content is published.")\n(me.agentdir / "first.md").write_text("First recorded content")\ninitial = await tracked.complete(title="First version", files=[str(me.agentdir / "first.md")])',
+            opening_reference=True,
         ),
         execute_python_turn(
             "Replace the submission.",
-            '(me.agentdir / "second.md").write_text("Second recorded content")\nawait tracked.start()\nreplacement = await tracked.complete(title="Second version", files=[str(me.agentdir / "second.md")])',
+            '(me.agentdir / "second.md").write_text("Second recorded content")\nawait tracked.reopen()\nreplacement = await tracked.complete(title="Second version", files=[str(me.agentdir / "second.md")])',
         ),
-        execute_python_turn("Return the replacement.", "return replacement"),
+        execute_python_turn(
+            "Return the replacement.", return_expression("replacement")
+        ),
     )
     if export_root is not None:
         turns = (
@@ -846,30 +864,30 @@ async def test_activity_results_preserve_each_submission_version(
                 "Record the evidence review plan and submit its first result.",
                 """tracked = await work.create(
     goal="Review the recorded evidence.",
-    refs=[me.context],
+    refs=[opening_request],
     done_when=["The evidence has been reviewed."],
 )
-await tracked.start()
 follow_up = await work.create(
     goal="Review the next set of observations.",
-    refs=[me.context],
+    refs=[opening_request],
     done_when=["The next observations have been reviewed."],
 )
-await follow_up.start()
 subscription = await events.subscribe(
     source=events.source.timer.every(3600.0, max_fires=2),
-    action=events.action.msg(text="Review the recorded evidence."),
 )
 (me.agentdir / "first.md").write_text("First recorded content")
 initial = await tracked.complete(
     title="First version", files=[str(me.agentdir / "first.md")]
 )""",
+                opening_reference=True,
             ),
             execute_python_turn(
                 "Replace the submitted evidence review.",
-                '(me.agentdir / "second.md").write_text("Second recorded content")\nawait tracked.start()\nreplacement = await tracked.complete(title="Second version", files=[str(me.agentdir / "second.md")])',
+                '(me.agentdir / "second.md").write_text("Second recorded content")\nawait tracked.reopen()\nreplacement = await tracked.complete(title="Second version", files=[str(me.agentdir / "second.md")])',
             ),
-            execute_python_turn("Return the replacement.", "return replacement"),
+            execute_python_turn(
+                "Return the replacement.", return_expression("replacement")
+            ),
         )
 
     inference_responses = (
@@ -912,7 +930,7 @@ initial = await tracked.complete(
                 assert setup_status.json() == {"phase": "complete"}
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Review the recorded evidence and prepare the next observations."
+                    instructions="Review the recorded evidence and prepare the next observations."
                     if export_root is not None
                     else "Submit and replace a user result",
                     spec=ContextCreateSpec(
@@ -923,12 +941,12 @@ initial = await tracked.complete(
                 idempotency_key=IdempotencyKey("activity-result-versions"),
             )
             assert isinstance(created, Success), created
-            result = await wait_for_context_completion(
-                host.sdk, SdkContextId(created.unwrap().context_id)
+            result = await wait_for_store_completion(
+                host.store_root, SdkContextId(created.unwrap().context_id)
             )
             assert isinstance(result, Success), result
             completed = result.unwrap()
-            assert completed.status is ContextGoalStatus.RETURNED, completed
+            assert completed.status is RunOutcomeStatus.RETURNED, completed
             path = f"/ui-api/v1/contexts/{completed.context_id}/activity"
             latest = await host.http.get(path, params={"filter": "results", "limit": 1})
             assert latest.status_code == 200, latest.text
@@ -974,7 +992,7 @@ initial = await tracked.complete(
                         "activity-fixture-stress", "activity-fixture-stress"
                     ),
                     json={
-                        "goal": "Review the complete evidence trail, preserve every original observation, and explain the remaining decisions. "
+                        "instructions": "Review the complete evidence trail, preserve every original observation, and explain the remaining decisions. "
                         * 8,
                     },
                 )
@@ -1040,7 +1058,7 @@ initial = await tracked.complete(
                 event_response = await host.http.get(f"{context_path}/events")
                 assert event_response.status_code == 200, event_response.text
                 executions = await host.http.get(
-                    f"/ui-api/v1/contexts/{completed.context_id}/runs"
+                    f"/ui-api/v1/contexts/{completed.context_id}/inferences"
                 )
                 assert executions.status_code == 200, executions.text
                 (execution,) = executions.json()["items"]
@@ -1049,7 +1067,7 @@ initial = await tracked.complete(
                     "normal_context_id": str(completed.context_id),
                     "stress_context_id": stress.json()["context_id"],
                     "personal_context_id": personal.json()["context_id"],
-                    "run_id": execution["run_id"],
+                    "inference_id": execution["inference_id"],
                     "work_item_ids": [
                         item["work_item_id"] for item in plan.json()["work_items"]
                     ],

@@ -34,7 +34,7 @@ export const zhCNSettings = {
     },
     "fields": {
       "diagnosticsTraceEnabled": {"title": "记录执行追踪", "description": ""},
-      "diagnosticsRetentionMaxTraces": {"title": "保留追踪数量", "description": ""},
+      "diagnosticsRetentionMaxDiagnostics": {"title": "保留诊断记录数量", "description": ""},
       "diagnosticsEvaluationPreset": {"title": "评估记录", "description": "为评估采集额外的诊断记录。"},
       "userTimezone": {
         "title": "时区",
@@ -276,7 +276,6 @@ export const zhCNSettings = {
     "alertThresholdHelp": "当用量达到套餐配额的这个百分比时，侧栏的状态行会变为警示状态。",
 
     "saveRegistryFailed": "无法保存模型清单。",
-    "saveDefaultModelFailed": "无法保存默认模型。",
     "duplicateModelIds": "模型 ID 必须是唯一的。",
     "defaultsUnavailable": "默认模型元数据不可用。",
     "scopedUnavailable": "作用域模型设置不可用。",
@@ -335,6 +334,7 @@ export const zhCNSettings = {
   "scopedSection": {
     "retrySave": "重试保存",
     "reloadSettings": "重新加载设置并放弃草稿",
+    "reloadStoredSettings": "重新加载设置",
     "restartRequired": "新值会在下次启动 Perdura 时生效。",
     "restartTag": "重启后生效",
     "saveFailed": "无法保存{label}。",

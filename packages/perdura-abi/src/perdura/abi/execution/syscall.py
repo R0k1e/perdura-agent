@@ -7,6 +7,7 @@ from enum import StrEnum, unique
 from typing import Annotated, Generic, Literal, NewType, Self, TypeVar
 
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
+from perdura.abi.execution.source_version import BASED_ON_LIMIT, SourceVersion
 from perdura.abi.notice.message import (
     ExternalProtocolData,
     MessageAuthority,
@@ -28,12 +29,10 @@ from perdura.primitive.identities import (
     RequestId,
     RunId,
     StepId,
-    SubscriptionId,
 )
 from perdura.primitive.identity_span import IdentitySpan
 from perdura.primitive.operation_identity import (
-    DECISION_OPERATION_ORDINAL,
-    derive_operation_id,
+    decision_operation_ids,
 )
 from perdura.primitive.text_redaction import redact_exact_json, redact_exact_text
 from pydantic import (
@@ -58,6 +57,9 @@ SyscallErrorCode = NewType(
 # because the Step that made it must end first. The call did not run and its
 # card stays pending.
 AUTHORIZATION_WAIT_DEFERRED = SyscallErrorCode("authorization_wait_deferred")
+# The code a call settles on when a source it rests on changed before it
+# committed. The call did not run.
+STALE_SOURCE = SyscallErrorCode("stale_source")
 
 
 @unique
@@ -105,7 +107,7 @@ class OperationOutcome(StrEnum):
 class OperationOriginKind(StrEnum):
     STEP = "step"
     CODE = "code"
-    EVENT = "event"
+    CODE_RUN = "code_run"
     APP_PORT = "app_port"
 
 
@@ -123,12 +125,11 @@ class CodeOperationOrigin(BaseModel):
     code_operation_id: OperationId
 
 
-class EventOperationOrigin(BaseModel):
+class CodeRunOperationOrigin(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    kind: Literal[OperationOriginKind.EVENT] = OperationOriginKind.EVENT
-    subscription_id: SubscriptionId
-    fired_message_id: MessageId
+    kind: Literal[OperationOriginKind.CODE_RUN] = OperationOriginKind.CODE_RUN
+    claim_message_id: MessageId
 
 
 class AppPortOperationOrigin(BaseModel):
@@ -148,7 +149,7 @@ class AppPortOperationOrigin(BaseModel):
 OperationOrigin = Annotated[
     StepOperationOrigin
     | CodeOperationOrigin
-    | EventOperationOrigin
+    | CodeRunOperationOrigin
     | AppPortOperationOrigin,
     Field(discriminator="kind"),
 ]
@@ -159,7 +160,7 @@ def validate_operation_run_owner(origin: OperationOrigin, run_id: RunId | None) 
     if isinstance(origin, StepOperationOrigin) and run_id is None:
         raise ValueError("Step operation requires its exact Run owner")
     if (
-        isinstance(origin, (EventOperationOrigin, AppPortOperationOrigin))
+        isinstance(origin, (AppPortOperationOrigin, CodeRunOperationOrigin))
         and run_id is not None
     ):
         raise ValueError("A Context-owned operation cannot claim a Run owner")
@@ -217,6 +218,11 @@ class SyscallRequest(BaseModel):
     """The standing its raising callable declared for what it returns, captured
     when the call was dispatched; ``RUNTIME`` when no registered callable raised
     it. Every visible record of this Operation resolves to it."""
+    # What the call rests on: paths, URLs and object ids. The Host compares
+    # each one's version before the effect commits.
+    based_on: tuple[str, ...] = Field(
+        default=(), max_length=BASED_ON_LIMIT, exclude_if=lambda value: not value
+    )
 
     @field_validator("result_authority")
     @classmethod
@@ -398,6 +404,16 @@ one.
 """
 
 
+class StaleSourceDetails(BaseModel):
+    """The fields a ``stale_source`` error carries in its details."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    reference: str = Field(min_length=1)
+    read: SourceVersion
+    current: SourceVersion | None = None
+
+
 class OperationFailure(KernelError):
     """An operation the Agent asked for ended without a value.
 
@@ -427,12 +443,31 @@ class OperationFailed(OperationFailure):
     """The operation ran and refused; the external effect did not apply."""
 
 
+class StaleSource(OperationFailed):
+    """A source the call rests on changed, so the call did nothing.
+
+    ``reference`` names the source, ``read`` the version the code relied on
+    and ``current`` the version it has now, None when it no longer exists.
+    """
+
+    def __init__(self, error: SyscallError) -> None:
+        super().__init__(error)
+        details = StaleSourceDetails.model_validate(error.details)
+        self.reference = details.reference
+        self.read = details.read
+        self.current = details.current
+
+
 class OperationCancelled(OperationFailure):
     """The operation was cancelled before it produced a value."""
 
 
-class OperationTimedOut(OperationFailure):
-    """The operation exceeded its deadline before producing a value."""
+class OperationTimedOut(OperationFailure, TimeoutError):
+    """The operation reached its limit before it started, so nothing ran.
+
+    It is the standard ``TimeoutError`` too, so code that catches a timeout
+    catches it. One stopped while it ran is ``OperationOutcomeUnknown``.
+    """
 
 
 class OperationOutcomeUnknown(OperationFailure):
@@ -473,6 +508,7 @@ if frozenset(OPERATION_FAILURE_BY_OUTCOME) | {OperationOutcome.SUCCEEDED} != fro
 
 AGENT_OPERATION_FAILURES: tuple[type[OperationFailure], ...] = (
     OperationFailure,
+    StaleSource,
     *sorted(
         frozenset(
             failure_type for _, failure_type in OPERATION_FAILURE_BY_OUTCOME.values()
@@ -515,6 +551,8 @@ def operation_failure(
             f"value rather than a failure; outcome={outcome.value!r} "
             f"code={error.code!r}"
         )
+    if outcome is OperationOutcome.FAILED and error.code == STALE_SOURCE:
+        return StaleSource(error)
     _, failure_type = entry
     return failure_type(error)
 
@@ -524,7 +562,10 @@ class SandboxSyscallRequest(BaseModel):
 
     operation_id: OperationId
     step_id: StepId
-    deadline_at: OccurredAt
+    code_run_origin: CodeRunOperationOrigin | None = None
+    # None for a CodeRun call that states no timeout of its own: it runs until
+    # it ends or the code stops awaiting it.
+    deadline_at: OccurredAt | None
     name: SyscallName
     tool_name: str | None = None
     invocation_key: str | None = None
@@ -533,6 +574,7 @@ class SandboxSyscallRequest(BaseModel):
         JsonValue,
         ExternalProtocolData(protocol="sandbox.syscall.request.arguments"),
     ]
+    based_on: tuple[str, ...] = Field(default=(), max_length=BASED_ON_LIMIT)
 
     @field_validator("tool_name", "invocation_key")
     @classmethod
@@ -678,6 +720,7 @@ class _OperationIndex:
     __slots__ = (
         "_by_id",
         "_invoked",
+        "_of_claim",
         "_of_context",
         "_of_run",
         "_operations",
@@ -694,6 +737,7 @@ class _OperationIndex:
         submitted: dict[StepId, tuple[int, ...]] | None = None,
         originated: dict[StepId, tuple[int, ...]] | None = None,
         of_run: dict[RunId, tuple[int, ...]] | None = None,
+        of_claim: dict[MessageId, tuple[int, ...]] | None = None,
         of_context: dict[ContextId, tuple[int, ...]] | None = None,
         invoked: dict[tuple[RunId, str], tuple[int, ...]] | None = None,
         referring: dict[str, tuple[int, ...]] | None = None,
@@ -703,6 +747,7 @@ class _OperationIndex:
         self._submitted = submitted
         self._originated = originated
         self._of_run = of_run
+        self._of_claim = of_claim
         self._of_context = of_context
         self._invoked = invoked
         self._referring = referring
@@ -741,6 +786,17 @@ class _OperationIndex:
                 step_id: tuple(positions) for step_id, positions in grouped.items()
             }
         return self._originated
+
+    @property
+    def of_claim(self) -> dict[MessageId, tuple[int, ...]]:
+        if self._of_claim is None:
+            grouped: dict[MessageId, list[int]] = {}
+            for position, operation in enumerate(self._operations):
+                origin = operation.origin
+                if isinstance(origin, CodeRunOperationOrigin):
+                    grouped.setdefault(origin.claim_message_id, []).append(position)
+            self._of_claim = {key: tuple(value) for key, value in grouped.items()}
+        return self._of_claim
 
     @property
     def of_context(self) -> dict[ContextId, tuple[int, ...]]:
@@ -810,6 +866,7 @@ class _OperationIndex:
         submitted: dict[StepId, list[int]] = {}
         originated: dict[StepId, list[int]] = {}
         of_run: dict[RunId, list[int]] = {}
+        of_claim: dict[MessageId, list[int]] = {}
         of_context: dict[ContextId, list[int]] = {}
         invoked: dict[tuple[RunId, str], list[int]] = {}
         referring: dict[str, list[int]] = {}
@@ -821,6 +878,8 @@ class _OperationIndex:
             origin = record.origin
             if isinstance(origin, StepOperationOrigin):
                 _arrive(submitted, origin.step_id, position)
+            if isinstance(origin, CodeRunOperationOrigin):
+                _arrive(of_claim, origin.claim_message_id, position)
             _arrive(of_run, record.run_id, position)
             _arrive(of_context, record.context_id, position)
             _arrive(invoked, _invocation_key(record), position)
@@ -828,6 +887,7 @@ class _OperationIndex:
         extended._submitted = _joined(self._submitted, submitted)
         extended._originated = _joined(self._originated, originated)
         extended._of_run = _joined(self._of_run, of_run)
+        extended._of_claim = _joined(self._of_claim, of_claim)
         extended._of_context = _joined(self._of_context, of_context)
         extended._invoked = _joined(self._invoked, invoked)
         extended._referring = _joined(self._referring, referring)
@@ -854,6 +914,7 @@ class _OperationIndex:
             submitted=self._submitted,
             originated=self._originated,
             of_run=self._of_run,
+            of_claim=self._of_claim,
             of_context=self._of_context,
             invoked=self._invoked if request_kept else None,
             referring=self._referring if request_kept else None,
@@ -862,14 +923,14 @@ class _OperationIndex:
     def origin_step_id(self, operation: OperationRecord) -> StepId | None:
         """The Step an operation was submitted from, directly or through Code.
 
-        An event-dispatched Code action has no running Step behind it, which is
-        an answer rather than a failure.
+        An App port or CodeRun operation has no running Step behind it, which
+        is an answer rather than a failure.
         """
 
         origin = operation.origin
         if isinstance(origin, StepOperationOrigin):
             return origin.step_id
-        if isinstance(origin, (EventOperationOrigin, AppPortOperationOrigin)):
+        if isinstance(origin, (AppPortOperationOrigin, CodeRunOperationOrigin)):
             return None
         if not isinstance(origin, CodeOperationOrigin):
             raise TypeError(
@@ -887,7 +948,7 @@ class _OperationIndex:
         if not isinstance(parent.origin, StepOperationOrigin):
             raise ValueError(
                 "OperationState index: a Code Operation parent must originate "
-                "from one Task Step; "
+                "from a Task Step; "
                 f"operation_id={operation.operation_id!r} "
                 f"parent_operation_id={parent.operation_id!r} "
                 f"parent_origin={parent.origin!r}"
@@ -934,7 +995,7 @@ def _referred_operation_key(operation: OperationRecord) -> str | None:
     """
 
     arguments = operation.request.arguments
-    if operation.run_id is None or not isinstance(arguments, dict):
+    if not isinstance(arguments, dict):
         return None
     referred = arguments.get("operation_id")
     if not isinstance(referred, str):
@@ -1071,6 +1132,20 @@ class OperationState(BaseModel, Generic[Record]):
             )
         return operation
 
+    def of_code_run(self, claim_id: MessageId) -> tuple[OperationRecord, ...]:
+        """Recorded operations from this exact CodeRun claim."""
+        index = _index_of(self)
+        return index.records(index.of_claim.get(claim_id, ()))
+
+    def recent_of_code_run(
+        self, claim_id: MessageId, *, limit: int
+    ) -> tuple[OperationRecord, ...]:
+        """Return the latest recorded operations from this exact CodeRun claim."""
+        if limit <= 0:
+            raise ValueError("Recent operation limit must be positive")
+        index = _index_of(self)
+        return index.records(index.of_claim.get(claim_id, ())[-limit:])
+
     def submitted_by_step(self, step_id: StepId) -> tuple[OperationRecord, ...]:
         """Every operation this Step submitted itself, in recorded order."""
 
@@ -1150,13 +1225,13 @@ class OperationState(BaseModel, Generic[Record]):
         `model.infer` for a Step, so this lookup is the whole answer.
         """
 
-        return self.get(
-            OperationId(
-                derive_operation_id(
-                    step_id=str(step_id),
-                    operation_ordinal=DECISION_OPERATION_ORDINAL,
-                )
-            )
+        return next(
+            (
+                decision
+                for identity in decision_operation_ids(str(step_id))
+                if (decision := self.get(OperationId(identity))) is not None
+            ),
+            None,
         )
 
     def append(self, record: OperationRecord) -> Self:
@@ -1259,7 +1334,9 @@ __all__ = [
     "AGENT_OPERATION_FAILURES",
     "AUTHORIZATION_WAIT_DEFERRED",
     "OPERATION_FAILURE_BY_OUTCOME",
+    "STALE_SOURCE",
     "CodeOperationOrigin",
+    "CodeRunOperationOrigin",
     "OperationCancelled",
     "OperationFailed",
     "OperationFailure",
@@ -1281,6 +1358,8 @@ __all__ = [
     "RecordedSyscallTimedOut",
     "SandboxSyscallReply",
     "SandboxSyscallRequest",
+    "StaleSource",
+    "StaleSourceDetails",
     "StepOperationOrigin",
     "SyscallError",
     "SyscallErrorCategory",

@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "pending-messages-are-claimed-together"
+
+[change.source]
+kind = "human_direction"
+summary = "Behaviour fix within the architecture consolidation batch approved 2026-12-23/24: two Dashboard messages that arrive while an inference runs each woke an inference of their own afterwards, against the settled rule that an inference claims every pending input when it starts."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized making an admitted inference claim every pending input that may be claimed, other pending messages included, keeping work resumed after a context-full stop on its own inference, as a member of the architecture consolidation batch."
+
+[change.contract]
+version = 1
+approved_base = "16bd3f3d398a3cff0a78ae681a649cc577c6aedb" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "When a message's inference is admitted, it claims every other pending input that may be claimed: the other pending messages, whatever they reply to, and the pending event inputs, except work that goes on after an inference ran full, which keeps its own inference. Messages routed to another Context are not pending here."
+acceptance = ["With a real Host and a scripted model, two messages posted while an inference is held open lead to exactly two admissions in total; the second claims both messages and one scripted turn stays unserved.", "The neighbouring conversation dispatch, admission, Maintenance and settlement tests pass."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "An inference's prompt names each input it claimed beside its own, each message with its own id and channel, so the reply to each can be anchored to it."
+acceptance = ["With a real Host, the inference that claimed two messages shows both in its input, and the replies its code sends are each anchored to their own message."]
+
+[change.contract.autonomy]
+allowed = ["Choose how the dispatcher selects the claimable inputs and how the prompt lists them", "Update the architecture page", "Add integration tests for the Host scenario"]
+requires_confirmation = ["Any change of a persisted shape, digest, partition or upgrade result", "Claiming work that goes on after an inference ran full"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Let a message's admission claim the other claimable pending inputs, list claimed inputs in the prompt, update the architecture page, add the Host tests and run the neighbouring tests and static checks."

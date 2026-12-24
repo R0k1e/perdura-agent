@@ -1,25 +1,18 @@
 from __future__ import annotations
 
 import pytest
+from helpers.instance_rows import InstanceDesk, instance_rows, run_command
 from helpers.instance_state import build_empty_instance_settings
 from perdura.abi.execution.context import ExecutionContextSettingsPatch
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
 from perdura.abi.execution.settings_fields import SETTINGS_FIELDS
+from perdura.abi.notice.message import Message
 from perdura.abi.plugin.ownership import OwnerScopeKind
-from perdura.kernel.actor.instance_state_contracts import INSTANCE_SETTINGS_MODEL
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.instance.settings import (
     apply_instance_settings_patch,
-    build_instance_secret_binding_removed_message,
-    build_instance_secret_binding_set_message,
-    build_instance_settings_changed_message,
-    decide_instance_secret_binding_removal,
-    decide_instance_secret_binding_set,
-    decide_instance_settings_change,
     instance_execution_settings,
-    reduce_instance_secret_binding_removed,
-    reduce_instance_secret_binding_set,
-    reduce_instance_settings_changed,
 )
 from perdura.kernel.instance.settings_models import (
     ChangeInstanceSettings,
@@ -41,7 +34,18 @@ from perdura.primitive.identities import (
     SecretName,
     SecretRevision,
 )
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
+
+
+def _run(
+    state: InstanceSettingsState, data: BaseModel
+) -> tuple[InstanceSettingsState, tuple[Message, ...]]:
+    rows, facts = run_command(instance_rows(settings=state), data)
+    return rows.settings, facts
+
+
+def _after(state: InstanceSettingsState, data: BaseModel) -> InstanceSettingsState:
+    return _run(state, data)[0]
 
 
 def _change(patch: InstanceSettingsPatch) -> ChangeInstanceSettings:
@@ -138,7 +142,7 @@ def test_settings_patch_accepts_only_instance_settings_fields() -> None:
         interaction_sound_enabled=True,
         subagents_enabled=False,
         trace_enabled=False,
-        retention_max_traces=250,
+        retention_max_diagnostics=250,
         evaluation_preset=True,
         sandbox=SandboxMode.READ_ONLY,
         retry={
@@ -149,15 +153,7 @@ def test_settings_patch_accepts_only_instance_settings_fields() -> None:
         },
     )
 
-    changed = decide_instance_settings_change(
-        _change(patch),
-        build_empty_instance_settings(),
-    )
-    reduced = reduce_instance_settings_changed(
-        build_empty_instance_settings(),
-        changed,
-        message_id=_change(patch).message_id,
-    )
+    reduced = _after(build_empty_instance_settings(), _change(patch))
 
     assert reduced.default_model_id == "primary"
     assert reduced.models[0].model_id == "primary"
@@ -168,7 +164,7 @@ def test_settings_patch_accepts_only_instance_settings_fields() -> None:
     assert reduced.interaction_sound_enabled is True
     assert reduced.subagents_enabled is False
     assert reduced.trace_enabled is False
-    assert reduced.retention_max_traces == 250
+    assert reduced.retention_max_diagnostics == 250
     assert reduced.evaluation_preset is True
     assert reduced.sandbox is SandboxMode.READ_ONLY
     instance_fields = {
@@ -256,7 +252,7 @@ def test_any_setting_a_scope_owns_can_be_given_up() -> None:
     assert reduced.seed == 7
 
 
-def test_timezone_reset_and_other_assignment_are_one_replayable_patch() -> None:
+def test_timezone_reset_and_other_assignment_are_one_patch() -> None:
     initial = InstanceSettingsState(
         temperature=0.0,
         user_timezone="Asia/Shanghai",
@@ -268,38 +264,21 @@ def test_timezone_reset_and_other_assignment_are_one_replayable_patch() -> None:
             reset_fields=(InstanceSettingField.USER_TIMEZONE,),
         )
     )
-    payload = decide_instance_settings_change(change, initial)
-    message = build_instance_settings_changed_message(change, payload)
 
-    live = reduce_instance_settings_changed(initial, payload)
-    replayed = reduce_instance_settings_changed(
-        initial,
-        InstanceSettingsChanged.model_validate(
-            message.data.model_dump(mode="python", round_trip=True)
-        ),
-    )
+    live = _after(initial, change)
 
-    assert live == replayed
     assert live.temperature == 0.5
     assert live.user_timezone is None
     assert set(live.explicit_fields) == {InstanceSettingField.TEMPERATURE}
 
 
-def test_settings_message_build_and_replay_match_live_reduction() -> None:
+def test_a_settings_change_states_its_patch_in_one_fact() -> None:
     initial = InstanceSettingsState(seed=1)
     change = _change(InstanceSettingsPatch(seed=99, observation_window=25))
-    payload = decide_instance_settings_change(change, initial)
-    message = build_instance_settings_changed_message(change, payload)
 
-    live = reduce_instance_settings_changed(initial, payload)
-    replayed = reduce_instance_settings_changed(
-        initial,
-        InstanceSettingsChanged.model_validate(
-            message.data.model_dump(mode="python", round_trip=True)
-        ),
-    )
+    live, (message,) = _run(initial, change)
 
-    assert live == replayed
+    assert message.data == InstanceSettingsChanged(patch=change.patch)
     assert live.observation_window == 25
     assert message.meta.id == change.message_id
     assert str(message.meta.name) == "instance.settings_changed"
@@ -367,8 +346,7 @@ def test_a_patch_naming_only_the_ceiling_against_an_existing_window_is_refused()
 def test_change_instance_settings_refuses_a_ceiling_below_window_before_commit() -> (
     None
 ):
-    """`decide_instance_settings_change` validates before accepting the
-    Command, so a `ChangeInstanceSettings` that would produce a bad
+    """The Command validates before it writes, so a `ChangeInstanceSettings` that would produce a bad
     ceiling/window pair never reaches `InstanceSettingsChanged`."""
 
     state = InstanceSettingsState(
@@ -378,7 +356,7 @@ def test_change_instance_settings_refuses_a_ceiling_below_window_before_commit()
     change = _change(InstanceSettingsPatch(observation_window_ceiling=5))
 
     with pytest.raises(ValidationError, match="observation_window_ceiling"):
-        decide_instance_settings_change(change, state)
+        _after(state, change)
 
 
 def test_interaction_notification_settings_reset_to_builtin_values() -> None:
@@ -409,11 +387,9 @@ def test_interaction_notification_settings_reset_to_builtin_values() -> None:
 def test_secret_set_is_revision_idempotent_and_contains_no_plaintext_field() -> None:
     initial = build_empty_instance_settings()
     command = _set("MODEL_API_KEY", "revision-opaque-1")
-    payload = decide_instance_secret_binding_set(command, initial)
-    first = reduce_instance_secret_binding_set(initial, payload)
-    second_payload = decide_instance_secret_binding_set(command, first)
-    second = reduce_instance_secret_binding_set(first, second_payload)
-    build_instance_secret_binding_set_message(command, payload)
+    first, (message,) = _run(initial, command)
+    payload = InstanceSecretBindingSet.model_validate(message.data)
+    second = _after(first, command)
 
     assert first == second
     assert first.secret_bindings[0].name == SecretName("MODEL_API_KEY")
@@ -432,18 +408,9 @@ def test_secret_set_is_revision_idempotent_and_contains_no_plaintext_field() -> 
 
 def test_secret_set_replaces_revision_and_keeps_bindings_sorted() -> None:
     state = build_empty_instance_settings()
-    beta = reduce_instance_secret_binding_set(
-        state,
-        decide_instance_secret_binding_set(_set("BETA", "r1"), state),
-    )
-    alpha = reduce_instance_secret_binding_set(
-        beta,
-        decide_instance_secret_binding_set(_set("ALPHA", "r2"), beta),
-    )
-    updated = reduce_instance_secret_binding_set(
-        alpha,
-        decide_instance_secret_binding_set(_set("BETA", "r3"), alpha),
-    )
+    beta = _after(state, _set("BETA", "r1"))
+    alpha = _after(beta, _set("ALPHA", "r2"))
+    updated = _after(alpha, _set("BETA", "r3"))
 
     assert [binding.name for binding in updated.secret_bindings] == ["ALPHA", "BETA"]
     assert updated.secret_bindings[1].revision == SecretRevision("r3")
@@ -453,18 +420,13 @@ def test_secret_remove_requires_an_existing_binding() -> None:
     initial = build_empty_instance_settings()
     command = _remove("MODEL_API_KEY")
     with pytest.raises(ValueError, match="binding does not exist"):
-        decide_instance_secret_binding_removal(command, initial)
+        _after(initial, command)
 
     set_command = _set("MODEL_API_KEY", "revision-1")
-    bound = reduce_instance_secret_binding_set(
-        initial,
-        decide_instance_secret_binding_set(set_command, initial),
-    )
-    payload = decide_instance_secret_binding_removal(command, bound)
-    message = build_instance_secret_binding_removed_message(command, payload)
-    removed = reduce_instance_secret_binding_removed(bound, payload)
+    bound = _after(initial, set_command)
+    removed, (message,) = _run(bound, command)
 
-    assert isinstance(payload, InstanceSecretBindingRemoved)
+    assert isinstance(message.data, InstanceSecretBindingRemoved)
     assert removed.secret_bindings == ()
     assert str(message.meta.name) == "instance.secret_binding_removed"
 
@@ -539,50 +501,32 @@ def test_execution_context_settings_patch_rejects_deadline_fields() -> None:
 def test_an_instance_mode_is_committed_and_reset_without_changing_other_settings() -> (
     None
 ):
-    initial = build_empty_instance_settings()
-    selected = reduce_instance_settings_changed(
-        initial,
-        decide_instance_settings_change(
-            _change(InstanceSettingsPatch(sandbox=SandboxMode.FULL_ACCESS)),
-            initial,
-        ),
+    initial = InstanceSettingsState()
+    selected = _after(
+        initial, _change(InstanceSettingsPatch(sandbox=SandboxMode.FULL_ACCESS))
     )
     assert selected.sandbox is SandboxMode.FULL_ACCESS
     # full-access does not select approval never.
     assert selected.approval is ApprovalPolicy.ON_REQUEST
     assert instance_execution_settings(selected).sandbox is SandboxMode.FULL_ACCESS
-    released = reduce_instance_settings_changed(
+    released = _after(
         selected,
-        decide_instance_settings_change(
-            _change(
-                InstanceSettingsPatch(reset_fields=(InstanceSettingField.SANDBOX,))
-            ),
-            selected,
-        ),
+        _change(InstanceSettingsPatch(reset_fields=(InstanceSettingField.SANDBOX,))),
     )
     assert released == initial
 
 
 def test_resetting_subagents_enabled_restores_the_default() -> None:
-    initial = build_empty_instance_settings()
-    hidden = reduce_instance_settings_changed(
-        initial,
-        decide_instance_settings_change(
-            _change(InstanceSettingsPatch(subagents_enabled=False)),
-            initial,
-        ),
-    )
+    initial = InstanceSettingsState()
+    hidden = _after(initial, _change(InstanceSettingsPatch(subagents_enabled=False)))
     assert hidden.subagents_enabled is False
     assert InstanceSettingField.SUBAGENTS_ENABLED in hidden.explicit_fields
-    released = reduce_instance_settings_changed(
+    released = _after(
         hidden,
-        decide_instance_settings_change(
-            _change(
-                InstanceSettingsPatch(
-                    reset_fields=(InstanceSettingField.SUBAGENTS_ENABLED,)
-                )
-            ),
-            hidden,
+        _change(
+            InstanceSettingsPatch(
+                reset_fields=(InstanceSettingField.SUBAGENTS_ENABLED,)
+            )
         ),
     )
     assert released.subagents_enabled is True
@@ -590,7 +534,7 @@ def test_resetting_subagents_enabled_restores_the_default() -> None:
     assert released == initial
 
 
-def test_native_model_definition_survives_current_partition_codec() -> None:
+def test_a_model_keeps_its_definition_identity_until_it_is_redefined() -> None:
     initial = InstanceSettingsState()
     definition = InstanceModelSettings(
         model_id="search",
@@ -599,71 +543,67 @@ def test_native_model_definition_survives_current_partition_codec() -> None:
         api_key_ref=SecretName("SEARCH_API_KEY"),
     )
     change = _change(InstanceSettingsPatch(models=(definition,)))
-    fact = build_instance_settings_changed_message(
-        change, decide_instance_settings_change(change, initial)
-    )
-    live = reduce_instance_settings_changed(initial, fact.data, message_id=fact.meta.id)
+    live = _after(initial, change)
     record = live.models[0]
-    assert record.definition_message_id == fact.meta.id
-    restored = INSTANCE_SETTINGS_MODEL.payload_adapter.validate_json(
-        record.model_dump_json()
-    )
-    assert restored == record
-    assert restored.definition_message_id == fact.meta.id
+    assert record.definition_message_id == change.message_id
 
-    # A new native settings fact with the same definition retains its lifetime.
-    replay = change.model_copy(update={"message_id": MessageId("same-definition")})
-    unchanged = reduce_instance_settings_changed(
-        live,
-        decide_instance_settings_change(replay, live),
-        message_id=replay.message_id,
+    # A new settings change with the same definition retains its lifetime.
+    unchanged = _after(
+        live, change.model_copy(update={"message_id": MessageId("same-definition")})
     )
-    assert unchanged.models[0].definition_message_id == fact.meta.id
-    bound = reduce_instance_secret_binding_set(
-        unchanged,
-        decide_instance_secret_binding_set(
-            _set("SEARCH_API_KEY", "revision-1"), unchanged
-        ),
-    )
-    rotated = reduce_instance_secret_binding_set(
-        bound,
-        decide_instance_secret_binding_set(_set("SEARCH_API_KEY", "revision-2"), bound),
-    )
+    assert unchanged.models[0].definition_message_id == change.message_id
+    bound = _after(unchanged, _set("SEARCH_API_KEY", "revision-1"))
+    rotated = _after(bound, _set("SEARCH_API_KEY", "revision-2"))
     assert (
         rotated.secret_bindings[0].binding_identity
         == bound.secret_bindings[0].binding_identity
     )
     assert rotated.secret_bindings[0].revision != bound.secret_bindings[0].revision
-    assert rotated.models[0].definition_message_id == fact.meta.id
+    assert rotated.models[0].definition_message_id == change.message_id
 
     redefine = _change(
         InstanceSettingsPatch(
             models=(definition.model_copy(update={"model_name": "provider/new"}),)
         )
     ).model_copy(update={"message_id": MessageId("new-definition")})
-    changed = reduce_instance_settings_changed(
-        rotated,
-        decide_instance_settings_change(redefine, rotated),
-        message_id=redefine.message_id,
-    )
+    changed = _after(rotated, redefine)
     assert changed.models[0].definition_message_id == redefine.message_id
-    removed = reduce_instance_settings_changed(
+    removed = _after(
         changed,
-        InstanceSettingsChanged(patch=InstanceSettingsPatch(models=())),
-        message_id=MessageId("remove-model"),
+        _change(InstanceSettingsPatch(models=())).model_copy(
+            update={"message_id": MessageId("remove-model")}
+        ),
     )
-    recreated = reduce_instance_settings_changed(
-        removed,
-        decide_instance_settings_change(change, removed),
-        message_id=MessageId("recreate-model"),
+    assert removed.models == ()
+    recreated = _after(
+        removed, change.model_copy(update={"message_id": MessageId("recreate-model")})
     )
     assert recreated.models[0].definition_message_id == MessageId("recreate-model")
-    assert recreated.models[0].definition_message_id != record.definition_message_id
     with pytest.raises(ValidationError):
         InstanceSettingsPatch.model_validate(
             {"models": [record.model_dump(mode="json")]}
         )
-    with pytest.raises(ValidationError):
-        INSTANCE_SETTINGS_MODEL.payload_adapter.validate_json(
-            definition.model_dump_json()
-        )
+
+
+def test_a_stored_retention_key_under_its_earlier_name_still_loads() -> None:
+    stored = build_empty_instance_settings().model_dump(mode="json")
+    stored["retention_max_traces"] = stored.pop("retention_max_diagnostics")
+    stored["retention_max_traces"] = 250
+    stored["explicit_fields"] = ["retention_max_traces"]
+
+    loaded = InstanceSettingsState.model_validate(stored)
+
+    assert loaded.retention_max_diagnostics == 250
+    assert loaded.explicit_fields == (InstanceSettingField.RETENTION_MAX_DIAGNOSTICS,)
+
+
+def test_the_host_zone_is_read_but_never_stored() -> None:
+    """A zone is stored only when it was set, so the Instance follows its Host."""
+
+    desk = InstanceDesk(InstanceRows(host_timezone="Asia/Shanghai"))
+    desk.run(_change(InstanceSettingsPatch(seed=7)))
+    assert desk.rows.settings.user_timezone == "Asia/Shanghai"
+    assert InstanceRows(desk.held).settings.user_timezone is None
+
+    desk.run(_change(InstanceSettingsPatch(user_timezone="Europe/London")))
+    assert InstanceRows(desk.held).settings.user_timezone == "Europe/London"

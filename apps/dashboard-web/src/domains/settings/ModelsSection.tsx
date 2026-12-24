@@ -81,7 +81,7 @@ import {
   type ModelsFieldMetadataView,
 } from "./scopedFieldMetadata";
 import { useAutoSave } from "./useAutoSave";
-import { SettingsDraftRecovery, useSettingsDraftRecovery } from "./SettingsDraftRecovery";
+import { SettingsDraftRecovery, useImmediateSettingsSave, useSettingsDraftRecovery } from "./SettingsDraftRecovery";
 import { settingsFieldAnchorId } from "./settingsSearch";
 import { CapacityMeter } from "@/primitives/CapacityMeter";
 import { settingsGroupAnchorId } from "./settingsSearch";
@@ -178,6 +178,7 @@ export function ModelsSection({
   const latestCanonical = useRef({ document: scopedSettingsDocument, defaultModelId: effectiveDefaultModelId, models: registrySourceModels });
   latestCanonical.current = { document: scopedSettingsDocument, defaultModelId: effectiveDefaultModelId, models: registrySourceModels };
   const recovery = useSettingsDraftRecovery();
+  const scopedModelSave = useImmediateSettingsSave(onSaveScopedSettings);
   const [saveFailure, setSaveFailure] = useState<unknown>(null);
   const saveIntent = useRef(onSaveScopedSettings);
   const modelEdits = useRef({ version: 0, saved: 0 });
@@ -389,12 +390,10 @@ export function ModelsSection({
       bumpModelsCommit();
       return;
     }
-    void onSaveScopedSettings({
+    scopedModelSave.save({
       models: {
         default_model_id: nextValue.length === 0 ? null : nextValue,
       },
-    }).catch((caught: unknown) => {
-      pushFailureNotice(t("settings.modelsSection.saveDefaultModelFailed"), caught);
     });
   }
 
@@ -447,6 +446,7 @@ export function ModelsSection({
           setSaveFailure(null);
         } catch (failure) { setSaveFailure(failure); }
       }} />
+      {scopedModelSave.note}
       {localError ? (
         <p className="status-error">{localError}</p>
       ) : duplicateModelIds.size > 0 ? (

@@ -6,11 +6,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
+from helpers.communication_state import with_messages
 from helpers.context_definitions import fixture_delivery_policy
 from helpers.direct_tool_invoker import direct_tool_invoker
 from helpers.native_run_communication import FamilyContext
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from helpers.prepared_communication import prepared_native_channel
+from helpers.secret_resolver import secret_resolver_from_mapping
 from perdura.abi.execution.current_context import set_sandbox_ctx
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.tool_invocation import set_tool_invoker
@@ -24,7 +26,6 @@ from perdura.app.delivery_executor import (
 )
 from perdura.app.plugin_host.secret_resolver import (
     SecretResolver,
-    secret_resolver_from_mapping,
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.messages import ProviderTarget
@@ -41,7 +42,7 @@ from perdura.plugins.builtin.browser.locator_chain import (
     dump_wire_arguments,
 )
 from perdura.plugins.builtin.browser.locator_replay import call_member
-from perdura.plugins.builtin.browser.locator_surface_generated import LOCATOR_MEMBERS
+from perdura.plugins.builtin.browser.locator_surface import LOCATOR_MEMBERS
 from perdura.primitive.identities import ContextId, RunId, StepId
 
 STORED = "provider-sees-this"  # pragma: allowlist secret
@@ -217,13 +218,12 @@ async def test_delivery_refuses_foreign_provenance_before_resolving_credentials(
 
     context.state = context.state.model_copy(
         update={
-            "communication": context.state.communication.model_copy(
-                update={
-                    "messages": tuple(
-                        posted if item.message_id == posted.message_id else item
-                        for item in context.state.communication.messages
-                    )
-                }
+            "communication": with_messages(
+                context.state.communication,
+                tuple(
+                    posted if item.message_id == posted.message_id else item
+                    for item in context.state.communication.all_messages()
+                ),
             )
         }
     )

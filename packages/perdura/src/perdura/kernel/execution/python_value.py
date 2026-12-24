@@ -10,7 +10,7 @@ from perdura.abi.execution.python_value import (
     PythonValueId,
     PythonValueRef,
 )
-from perdura.abi.json import JsonObject
+from perdura.abi.plugin.resource import ResourceDigest
 from perdura.primitive.identities import OccurredAt, OperationId
 from pydantic import (
     BaseModel,
@@ -40,15 +40,6 @@ class PythonValueGraph(BaseModel):
     payload: Annotated[bytes, Field(min_length=1)]
 
 
-class EventActionArguments(BaseModel):
-    """Opaque static input paired with non-executable firing facts."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    static_arguments: PythonValueGraph
-    event: JsonObject
-
-
 class ReturnedHandleTransfer(BaseModel):
     """Host-validated identity reconstructed by the importing sandbox."""
 
@@ -66,7 +57,7 @@ class PythonValueEncoding(StrEnum):
     a cloudpickle value-graph store and gained a second encoding so a durable
     body too large to inline can live here rather than in a Message row and a
     state row at once. The store keeps its name and, more importantly, its
-    `PYTHON_VALUE_FORMAT_ID`: that string is material to `_python_value_id`
+    `PYTHON_VALUE_FORMAT_ID`: that string is material to `python_value_id`
     and is written into every manifest, so renaming it would re-identify every
     object an existing Job already holds. A rename of the Python symbols alone
     would leave the durable name saying one thing and the code another, which
@@ -84,10 +75,13 @@ class PythonValueProducerKind(StrEnum):
     EVENT = "event"
     STEP = "step"
     TEXT_CONTENT = "text_content"
+    CODE_RUN = "code_run"
 
 
 @unique
 class PythonValueSlot(StrEnum):
+    # CONTEXT_ARGUMENTS, CONTEXT_RETURN_CONTRACT and CONTEXT_RETURN_VALUE name
+    # values stores wrote while a Context had a goal; nothing writes them now.
     CONTEXT_ARGUMENTS = "context_arguments"
     CONTEXT_CREATION_INPUT = "context_creation_input"
     CONTEXT_RETURN_CONTRACT = "context_return_contract"
@@ -123,7 +117,11 @@ class PythonValueProducer(BaseModel):
 
 
 class PythonValueManifest(BaseModel):
-    """Integrity metadata for one immutable repository object."""
+    """Integrity metadata of one value in the retired per-value directories.
+
+    Values now live in the Context's content-addressed store; a manifest is
+    read only to adopt a directory written before that.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -163,12 +161,8 @@ class PythonValueCorrupt(PythonValueError):
     """A referenced value graph fails integrity validation."""
 
 
-class PythonValueIdentityConflict(PythonValueError):
-    """One immutable producer slot was assigned different bytes."""
-
-
 class PythonValueRepository(Protocol):
-    """Job-scoped authority for immutable Python value graphs."""
+    """Context-scoped authority for immutable Python value graphs and text."""
 
     def write(
         self,
@@ -192,22 +186,19 @@ class PythonValueRepository(Protocol):
 
     def read_text(self, reference: PythonValueRef) -> str: ...
 
-    def prune(
-        self,
-        retained: frozenset[PythonValueRef],
-    ) -> tuple[PythonValueId, ...]: ...
+    def discard(
+        self, digests: frozenset[ResourceDigest]
+    ) -> tuple[ResourceDigest, ...]: ...
 
 
 __all__ = [
     "PYTHON_VALUE_FORMAT_ID",
     "PYTHON_VALUE_FORMAT_REVISION",
-    "EventActionArguments",
     "PythonValueChecksum",
     "PythonValueCorrupt",
     "PythonValueEncoding",
     "PythonValueError",
     "PythonValueGraph",
-    "PythonValueIdentityConflict",
     "PythonValueManifest",
     "PythonValueNotTransferable",
     "PythonValueProducer",

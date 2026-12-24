@@ -30,8 +30,8 @@ from perdura.abi.tool.handle_ready import (
 )
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt, PositionedMessage
 from perdura.kernel.operation.deadline import create_local_deadline
@@ -519,3 +519,35 @@ async def test_a_deferred_handle_submission_stays_unstarted_until_its_start_is_r
     )
     with pytest.raises(ContextAccessDenied):
         await executor.record_handle_operation_started(OperationId("queued-handle"))
+
+
+@pytest.mark.anyio
+async def test_a_context_handle_completion_settles_an_operation_no_run_recorded(
+    tmp_path,
+):
+    """A native CodeRun records no Run; cancelling its Handle still settles it."""
+
+    executor, ports, target, identity = await fixture(tmp_path)
+    unowned = target.model_copy(update={"run_id": None})
+    ports.state = ports.state.model_copy(
+        update={
+            "operations": ports.state.operations.model_copy(
+                update={
+                    "operations": tuple(
+                        unowned if item.operation_id == target.operation_id else item
+                        for item in ports.state.operations.operations
+                    )
+                }
+            )
+        }
+    )
+    completion = HandleCompletionWithResult(
+        operation_id=target.operation_id,
+        identity=identity,
+        operation="shell.invocation",
+        status=OperationOutcome.SUCCEEDED,
+        result=SyscallResult(value="done"),
+    )
+    await executor.complete_context_handle_operation(completion)
+    (command,) = ports.commands
+    assert command.data.operation_id == target.operation_id

@@ -26,24 +26,15 @@ from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.data_plane import (
     DataPlaneContentRoot,
-    DataPlanePathsSource,
-)
-from perdura.abi.plugin.data_plane_binding import (
-    OwnedDataPlaneSurfaceBinding,
 )
 from perdura.abi.plugin.events import (
     RECORD_EXTERNAL_EVENT_FIRE,
-    REGISTER_EVENT_SUBSCRIPTION,
     RUNTIME_INSTRUCTION_WATCH_ID_PREFIX,
-    EventSubscription,
     EventSubscriptionOrigin,
     FileChangeKind,
     FileEventSource,
     FileEventValue,
-    FilesystemWatchSource,
-    MsgActionSpec,
     RecordExternalEventFire,
-    RegisterEventSubscription,
     SubscriptionId,
     WebhookEventSource,
 )
@@ -66,6 +57,7 @@ from perdura.infra.runtime.native_notification import (
     NativeNotificationRoot,
     NativeNotifications,
 )
+from perdura.kernel.context.code_run_state import CodeRunRecord
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.events.messages import EVENT_SUBSCRIPTION_REGISTERED
 from perdura.kernel.context.events.models import EventSubscriptionRecord
@@ -88,7 +80,6 @@ from perdura.kernel.instance.webhooks import (
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.kernel.messaging.message_log import MessageLogPage
-from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
 from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF
 from perdura.primitive.identities import (
     CommandId,
@@ -150,58 +141,14 @@ _CHANGE_KINDS: Final[Mapping[Change, FileChangeKind]] = {
 }
 
 
-# A Run's declared resident content is watched by default: an Agent whose
-# instructions change while it works is told, rather than silently reading
-# different instructions at its next Step. These are Context Events, listed
-# beside Agent Events and stated as the runtime's by their origin, so an Agent
-# cannot cancel one. They are registered once per Context root; only a live
-# execution holds the corresponding file watcher.
-_DEFAULT_INSTRUCTION_MESSAGE: Final = (
-    "Resident content you were given has changed on disk. The next Step reads "
-    "it again; nothing else is required of you."
-)
-
-
-def default_watch_id(
-    root: DataPlaneContentRoot, source: FilesystemWatchSource
-) -> SubscriptionId:
-    """Reuse one resident-content subscription for the same canonical source."""
-    identity = derive_intent_digest(
-        "resident-content-source", root.value, source.model_dump_json()
-    )
-    return SubscriptionId(
-        f"{RUNTIME_INSTRUCTION_WATCH_ID_PREFIX}{root.value}:{identity}"
-    )
-
-
-def _declared_watch_paths(
-    declarations: tuple[OwnedDataPlaneSurfaceBinding, ...],
-) -> Mapping[DataPlaneContentRoot, tuple[str, ...]]:
-    """Group every declared resident path by the root it resolves against.
-
-    Derived from the declarations themselves rather than from a filename this
-    module knows, so a path the host or a Plugin adds is watched without an
-    edit here and cannot drift from what is read into a Step.
-    """
-
-    by_root: dict[DataPlaneContentRoot, set[str]] = {}
-    for owned in declarations:
-        source = owned.declaration.source
-        if not isinstance(source, DataPlanePathsSource):
-            continue
-        for declared in source.paths:
-            by_root.setdefault(declared.root, set()).add(declared.relative_path)
-    return {root: tuple(sorted(paths)) for root, paths in sorted(by_root.items())}
-
-
 @dataclass(frozen=True)
 class _Absent:
-    """A declared path with nothing at it."""
+    """A path with nothing at it."""
 
 
 @dataclass(frozen=True)
 class _Present:
-    """What a declared path's own entry looked like when it was last read."""
+    """What a file entry looked like when it was last read."""
 
     size: int
     mtime_ns: int
@@ -211,39 +158,12 @@ type _Observation = _Absent | _Present
 
 
 def _observe(source: AuthorizedFileWatchSource, relative: str) -> _Observation:
-    """Read one declared path's own entry, without descending into it."""
+    """Read one path's own entry, without descending into it."""
 
     observed = source.observe(relative)
     if observed is None:
         return _Absent()
     return _Present(size=observed.size, mtime_ns=observed.mtime_ns)
-
-
-def _change_between(
-    previous: _Observation, current: _Observation
-) -> FileChangeKind | None:
-    """The change kind a declared watch reports, or `None` when there is none."""
-
-    if previous == current or isinstance(current, _Absent):
-        return None
-    if isinstance(previous, _Absent):
-        return FileChangeKind.CREATED
-    return FileChangeKind.MODIFIED
-
-
-def _names_a_declared_entry(relative: str, declared: str) -> bool:
-    """Whether a change at `relative` can alter `declared`'s own entry.
-
-    The entry is its own metadata: it changes when the path itself, an
-    ancestor that holds it, or (for a directory) one of its direct entries
-    changes. The root itself is an ancestor of every path.
-    """
-
-    return (
-        relative in ("", declared)
-        or declared.startswith(f"{relative}/")
-        or relative.rpartition("/")[0] == declared
-    )
 
 
 # What one comparison of one directory may read. Listing and reading 1,000
@@ -455,16 +375,6 @@ class _AgentTarget:
     record: EventSubscriptionRecord
     key: _RootKey
     directories: tuple[_ComparedDirectory, ...]
-    changes: frozenset[FileChangeKind]
-
-
-@dataclass(frozen=True)
-class _DeclaredTarget:
-    """One live Run's active default watch over one declared root."""
-
-    record: EventSubscriptionRecord
-    key: _RootKey
-    paths: tuple[str, ...]
     changes: frozenset[FileChangeKind]
 
 
@@ -729,14 +639,6 @@ else:
             raise NotImplementedError
 
 
-class DataPlaneDeclarationsPort(Protocol):
-    """The registered resident-content declarations, read at reconcile time."""
-
-    async def __call__(
-        self, run: RunRecord
-    ) -> tuple[OwnedDataPlaneSurfaceBinding, ...]: ...
-
-
 @dataclass
 class _Settling:
     """A created or modified file waiting for its entry to stop changing.
@@ -962,21 +864,19 @@ class _FileNotification:
 
 
 # What a Context log advance must differ in for a filesystem change to have
-# had a moment to originate, or for what is watched to differ: each live Run's
-# identity, phase and last transition (a Run starting, a Step exiting after
-# Agent code ran, a Run settling), the active subscriptions (a registration or
-# withdrawal), and the current file policy of the Context and its ancestors
-# (any grant, rule or goal epoch). `None` for a Context with nothing to watch.
-type _FilesystemMoment = tuple[
-    tuple[object, ...], frozenset[SubscriptionId], CurrentFilePolicy | None
-]
+# had a moment to originate, or for what is watched to differ: how many of the
+# Context's CodeRuns have settled (Agent code ran), the active subscriptions (a
+# registration or withdrawal), and the current file policy of the Context and
+# its ancestors (any grant, rule or goal epoch). `None` for a Context with
+# nothing to watch.
+type _FilesystemMoment = tuple[int, frozenset[SubscriptionId], CurrentFilePolicy | None]
 
 
-# The facts a file source's root depends on: which root it names, whose Run it
-# resolves for, and the directory it names instead of a root. None changes for a
+# The facts a file source's root depends on: which root it names and the
+# directory it names instead of a root. None changes for a
 # subscription's lifetime, so a root resolved once for this key is the root for
 # every later advance.
-_RootKey = tuple[DataPlaneContentRoot, RunId | None, str | None]
+_RootKey = tuple[DataPlaneContentRoot, str | None]
 
 
 def _root_key(record: EventSubscriptionRecord) -> _RootKey | None:
@@ -985,7 +885,13 @@ def _root_key(record: EventSubscriptionRecord) -> _RootKey | None:
     source = record.subscription.source
     if record.status.value != "active" or not isinstance(source, FileEventSource):
         return None
-    return (source.root, record.subscription.registered_by_run_id, source.directory)
+    # Runtime-generated instruction watches survive as historical records only.
+    # An Agent may still explicitly subscribe to the same path.
+    if record.subscription.origin is EventSubscriptionOrigin.RUNTIME and str(
+        record.subscription.subscription_id
+    ).startswith(RUNTIME_INSTRUCTION_WATCH_ID_PREFIX):
+        return None
+    return (source.root, source.directory)
 
 
 class _Binding:
@@ -994,7 +900,6 @@ class _Binding:
         *,
         context_id: ContextId,
         runtime: EventSourceBindingRuntimePort,
-        declarations: DataPlaneDeclarationsPort,
         entry_budget: _EntryBudget,
         file_sources: FileWatchAuthority,
         settle_seconds: float,
@@ -1002,7 +907,6 @@ class _Binding:
     ) -> None:
         self.context_id = context_id
         self.runtime = runtime
-        self.declarations = declarations
         self._entry_budget = entry_budget
         self._file_sources = file_sources
         self._settle_seconds = settle_seconds
@@ -1040,7 +944,6 @@ class _Binding:
             tuple[frozenset[str], frozenset[str], tuple[str, ...]],
         ] = {}
         self._source_subscription_ids: frozenset[SubscriptionId] = frozenset()
-        self._runtime_source_runs: dict[SubscriptionId, frozenset[RunId]] = {}
         self._cancel_scope: anyio.CancelScope | None = None
         self._task_group: TaskGroup | None = None
         self._roots: frozenset[NativeNotificationRoot] = frozenset()
@@ -1058,36 +961,6 @@ class _Binding:
         self._kernel: _KernelWatches | None = None
         # Resolved roots of keys whose directory existed when first asked.
         self._resolved_roots: dict[SubscriptionId, NativeNotificationRoot] = {}
-        # The subscription records the key set below was derived from, compared
-        # by identity: frozen state is replaced, never edited, on a change.
-        self._indexed_state: (
-            tuple[
-                tuple[RunRecord, ...],
-                tuple[EventSubscriptionRecord, ...],
-                tuple[_DeclaredTarget, ...],
-            ]
-            | None
-        ) = None
-        self._active_keys: frozenset[_RootKey] = frozenset()
-        # The Run and subscription records, and the declared paths, the last
-        # default-subscription pass saw; an advance that changed none of them
-        # has no Run left to give a default watch.
-        # The last observation of each (default subscription, declared path)
-        # the comparison made. A slot it has not read yet is absent from the
-        # map, and its first observation is not a change.
-        self._observed: dict[tuple[SubscriptionId, _RootKey, str], _Observation] = {}
-        # The live Runs' active default watches, with the Run records,
-        # subscription records and declared paths they were derived from.
-        self._declared_targets: tuple[_DeclaredTarget, ...] = ()
-        self._declared_targets_seen: (
-            tuple[
-                tuple[RunRecord, ...],
-                tuple[EventSubscriptionRecord, ...],
-                Mapping[RunId, Mapping[DataPlaneContentRoot, tuple[str, ...]]],
-                Mapping[RunId, Mapping[DataPlaneContentRoot, FilesystemWatchSource]],
-            ]
-            | None
-        ) = None
         # The active file subscriptions Agents registered, by id, with the
         # subscription records they were derived from. Run identity is
         # provenance: an Agent subscription remains active after its Run ends.
@@ -1126,50 +999,14 @@ class _Binding:
             tuple[SubscriptionId, str], _DirectoryObservation
         ] = {}
         # The last filesystem moment a reconcile acted on, and whether the work
-        # it started is still owed: a watcher with no nursery yet, a default
-        # watch not yet registered, or a subscription whose root is not there.
+        # it started is still owed: a watcher with no nursery yet or a
+        # subscription whose root is not there.
         self._moment: _FilesystemMoment | None = None
-        self._moment_runs: tuple[tuple[RunRecord, ...], tuple[object, ...]] | None = (
-            None
-        )
+        self._moment_code_runs: tuple[tuple[CodeRunRecord, ...], int] | None = None
         self._moment_subscriptions: (
             tuple[tuple[EventSubscriptionRecord, ...], frozenset[SubscriptionId]] | None
         ) = None
         self._reconcile_owed = False
-        self._defaults_seen: (
-            tuple[
-                tuple[RunRecord, ...],
-                tuple[EventSubscriptionRecord, ...],
-                Mapping[RunId, Mapping[DataPlaneContentRoot, tuple[str, ...]]],
-                Mapping[RunId, Mapping[DataPlaneContentRoot, FilesystemWatchSource]],
-            ]
-            | None
-        ) = None
-
-    def _index(
-        self,
-        state: ContextState,
-        declared_targets: tuple[_DeclaredTarget, ...],
-    ) -> None:
-        """Re-derive watcher roots when Runs or Event records change."""
-
-        signature = (state.runs, state.events.subscriptions, declared_targets)
-        if (
-            self._indexed_state is not None
-            and self._indexed_state[0] is signature[0]
-            and self._indexed_state[1] is signature[1]
-            and self._indexed_state[2] is signature[2]
-        ):
-            return
-        keys = {
-            key
-            for record in state.events.subscriptions
-            if not self._is_runtime_instruction_watch(record)
-            and (key := _root_key(record)) is not None
-        }
-        keys.update(target.key for target in declared_targets)
-        self._indexed_state = signature
-        self._active_keys = frozenset(keys)
 
     async def _desired_roots(self) -> frozenset[NativeNotificationRoot] | None:
         """The roots this Context's active file Events asked about.
@@ -1179,46 +1016,21 @@ class _Binding:
         matched root cannot disagree. Deriving the key set from current state
         keeps a root whose subscription is gone from surviving in an
         accumulated set. Agent Events are Context-owned and keep their roots
-        after the registering Run settles. Runtime instruction Events are held
-        only by their live Run and cannot keep a root after it settles. `None`
-        means neither the Run nor Event records changed and every asked root
-        already exists.
+        after the registering Run settles.
         """
 
         state = await self.runtime.current(self.context_id)
-        declared_targets = await self._targets(state)
-        self._index(state, declared_targets)
         candidates = {
             record.subscription.subscription_id: record
             for record in state.events.subscriptions
             if _root_key(record) is not None
-            and not self._is_runtime_instruction_watch(record)
         }
-        candidates.update(
-            (target.record.subscription.subscription_id, target.record)
-            for target in declared_targets
-        )
         active_ids = frozenset(
             record.subscription.subscription_id for record in candidates.values()
         )
         for subscription_id in self._source_subscription_ids - active_ids:
             self._file_sources.release(self.context_id, subscription_id)
-        runtime_runs: dict[SubscriptionId, set[RunId]] = {}
-        for target in declared_targets:
-            run_id = target.key[1]
-            if run_id is not None:
-                runtime_runs.setdefault(
-                    target.record.subscription.subscription_id, set()
-                ).add(run_id)
-        next_runtime_runs = {
-            subscription_id: frozenset(run_ids)
-            for subscription_id, run_ids in runtime_runs.items()
-        }
-        for subscription_id, run_ids in self._runtime_source_runs.items():
-            if next_runtime_runs.get(subscription_id) != run_ids:
-                self._file_sources.release(self.context_id, subscription_id)
         self._source_subscription_ids = active_ids
-        self._runtime_source_runs = next_runtime_runs
         resolved: dict[SubscriptionId, NativeNotificationRoot] = {}
         async with self._file_sources.hold_many(
             state, tuple(candidates.values())
@@ -1235,41 +1047,27 @@ class _Binding:
             self._reconcile_owed = True
         return frozenset(resolved.values())
 
-    async def _runtime_sources(
-        self,
-        declared: Mapping[RunId, Mapping[DataPlaneContentRoot, tuple[str, ...]]],
-    ) -> dict[RunId, dict[DataPlaneContentRoot, FilesystemWatchSource]]:
-        sources: dict[RunId, dict[DataPlaneContentRoot, FilesystemWatchSource]] = {}
-        for run_id, paths in declared.items():
-            sources[run_id] = await self._file_sources.runtime_sources(
-                self.context_id, run_id, tuple(paths)
-            )
-        return sources
-
     async def filesystem_moment(self) -> bool:
         """Whether this advance is a moment a watched file can have changed at.
 
-        A Run starting, a Step exiting after Agent code ran, a Run settling, a
-        file subscription registered or withdrawn, and a change of the file
-        policy of this Context or an ancestor are such moments; the
+        A CodeRun settling after Agent code ran, a file subscription
+        registered or withdrawn, and a change of the file policy of this
+        Context or an ancestor are such moments; the
         bookkeeping advances between them are not, and reconcile nothing.
         Notifications and watcher starts run the comparison themselves. Work a
         previous moment started and could not finish -- a watcher with no
-        nursery yet, a default watch not yet registered, a subscription whose
-        root does not exist yet -- is retried at every advance until it is
+        nursery yet or a subscription whose root does not exist yet -- is retried at every advance until it is
         done, as before.
         """
 
         state = await self.runtime.current(self.context_id)
-        runs = self._moment_runs
-        if runs is None or runs[0] is not state.runs:
-            live = tuple(
-                (run.invocation.run_id, run.phase, run.transition_message_id)
-                for run in state.runs
-                if run.phase not in SETTLED_RUN_PHASES
+        code_runs = self._moment_code_runs
+        if code_runs is None or code_runs[0] is not state.code_runs.records:
+            settled = sum(
+                1 for record in state.code_runs.records if record.settled_at is not None
             )
-            runs = (state.runs, live)
-            self._moment_runs = runs
+            code_runs = (state.code_runs.records, settled)
+            self._moment_code_runs = code_runs
         subscriptions = self._moment_subscriptions
         if subscriptions is None or subscriptions[0] is not state.events.subscriptions:
             active = frozenset(
@@ -1280,7 +1078,7 @@ class _Binding:
             subscriptions = (state.events.subscriptions, active)
             self._moment_subscriptions = subscriptions
         policy: CurrentFilePolicy | None = None
-        if runs[1] or subscriptions[1]:
+        if subscriptions[1]:
             try:
                 policy = await self._file_sources.current_policy(state)
             except ContextCommandRefused:
@@ -1288,182 +1086,16 @@ class _Binding:
                 # the full reconcile reports it as it always has.
                 self._moment = None
                 return True
-        moment: _FilesystemMoment = (runs[1], subscriptions[1], policy)
+        moment: _FilesystemMoment = (
+            code_runs[1] if subscriptions[1] else 0,
+            subscriptions[1],
+            policy,
+        )
         if moment == self._moment and not self._reconcile_owed:
             return False
         self._moment = moment
         self._reconcile_owed = False
         return True
-
-    async def reconcile_default_subscriptions(self) -> None:
-        """Give every live Run the resident-content watches it starts with.
-
-        The Context owns one subscription per root. Each live execution binds
-        that subscription to its current paths, so a later execution reuses
-        the record without retaining the preceding execution's workspace.
-        """
-
-        state = await self.runtime.current(self.context_id)
-        declared = {
-            run.invocation.run_id: _declared_watch_paths(await self.declarations(run))
-            for run in state.runs
-            if run.phase not in SETTLED_RUN_PHASES
-        }
-        sources = await self._runtime_sources(declared)
-        seen = (
-            state.runs,
-            state.events.subscriptions,
-            declared,
-            sources,
-        )
-        previous = self._defaults_seen
-        if (
-            previous is not None
-            and previous[0] is seen[0]
-            and previous[1] is seen[1]
-            and previous[2] == declared
-            and previous[3] == sources
-        ):
-            return
-        self._defaults_seen = seen
-        known = {
-            record.subscription.subscription_id for record in state.events.subscriptions
-        }
-        for run in state.runs:
-            if run.phase in SETTLED_RUN_PHASES:
-                continue
-            run_id = run.invocation.run_id
-            for root, paths in declared[run.invocation.run_id].items():
-                filesystem_source = sources[run_id].get(root)
-                if filesystem_source is None:
-                    self._defaults_seen = None
-                    continue
-                subscription_id = default_watch_id(root, filesystem_source)
-                if subscription_id in known:
-                    continue
-                registered = await self._register_default_subscription(
-                    subscription_id=subscription_id,
-                    registered_by_run_id=run_id,
-                    root=root,
-                    paths=paths,
-                    filesystem_source=filesystem_source,
-                )
-                if not registered:
-                    self._defaults_seen = None
-                    self._reconcile_owed = True
-                else:
-                    known.add(subscription_id)
-
-    async def _register_default_subscription(
-        self,
-        *,
-        subscription_id: SubscriptionId,
-        registered_by_run_id: RunId,
-        root: DataPlaneContentRoot,
-        paths: tuple[str, ...],
-        filesystem_source: FilesystemWatchSource,
-    ) -> bool:
-        occurred_at = self.runtime.command_time()
-        command_id = CommandId(
-            derive_intent_digest(
-                "default-instruction-watch",
-                str(self.context_id),
-                str(subscription_id),
-            )
-        )
-        command = Command(
-            command_id=command_id,
-            name=REGISTER_EVENT_SUBSCRIPTION,
-            data=RegisterEventSubscription(
-                subscription=EventSubscription(
-                    subscription_id=subscription_id,
-                    owner_context_id=self.context_id,
-                    registered_by_run_id=registered_by_run_id,
-                    source=FileEventSource(
-                        root=root,
-                        paths=paths,
-                        changes=(FileChangeKind.MODIFIED, FileChangeKind.CREATED),
-                        recursive=False,
-                    ),
-                    action=MsgActionSpec(text=_DEFAULT_INSTRUCTION_MESSAGE),
-                    origin=EventSubscriptionOrigin.RUNTIME,
-                    filesystem_source=filesystem_source,
-                ),
-                event_message_id=derive_message_id(command_id, 0),
-                schedule_message_id=None,
-                occurred_at=occurred_at,
-            ),
-        )
-        await self.runtime.submit(
-            self.context_id, command, deadline=self.runtime.new_deadline()
-        )
-        return True
-
-    async def _targets(self, state: ContextState) -> tuple[_DeclaredTarget, ...]:
-        """The live Runs' active default watches, re-derived only on a change.
-
-        Compared by identity, as the default-subscription pass compares: an
-        advance that replaced neither the Run nor the subscription records
-        nor the declarations reuses the targets it already has, so an
-        unchanged advance costs the live Runs' paths and nothing per ended
-        Run.
-        """
-
-        declared = {
-            run.invocation.run_id: _declared_watch_paths(await self.declarations(run))
-            for run in state.runs
-            if run.phase not in SETTLED_RUN_PHASES
-        }
-        sources = await self._runtime_sources(declared)
-        seen = (state.runs, state.events.subscriptions, declared, sources)
-        previous = self._declared_targets_seen
-        if (
-            previous is not None
-            and previous[0] is seen[0]
-            and previous[1] is seen[1]
-            and previous[2] == declared
-            and previous[3] == sources
-        ):
-            return self._declared_targets
-        self._declared_targets_seen = seen
-        by_id = {
-            record.subscription.subscription_id: record
-            for record in state.events.subscriptions
-        }
-        targets: list[_DeclaredTarget] = []
-        for run in state.runs:
-            if run.phase in SETTLED_RUN_PHASES:
-                continue
-            for root, paths in declared[run.invocation.run_id].items():
-                filesystem_source = sources[run.invocation.run_id].get(root)
-                if filesystem_source is None:
-                    continue
-                record = by_id.get(default_watch_id(root, filesystem_source))
-                if record is None or _root_key(record) is None:
-                    continue
-                if record.subscription.filesystem_source != filesystem_source:
-                    continue
-                source = record.subscription.source
-                if not isinstance(source, FileEventSource):
-                    continue
-                targets.append(
-                    _DeclaredTarget(
-                        record=record,
-                        key=(source.root, run.invocation.run_id, None),
-                        paths=paths,
-                        changes=frozenset(source.changes),
-                    )
-                )
-        self._declared_targets = tuple(targets)
-        return self._declared_targets
-
-    @staticmethod
-    def _is_runtime_instruction_watch(record: EventSubscriptionRecord) -> bool:
-        """Whether the runtime, rather than an Agent, registered this watch."""
-
-        return record.subscription.origin is EventSubscriptionOrigin.RUNTIME and str(
-            record.subscription.subscription_id
-        ).startswith(RUNTIME_INSTRUCTION_WATCH_ID_PREFIX)
 
     def _agent_subscriptions(
         self, state: ContextState
@@ -1471,8 +1103,8 @@ class _Binding:
         """The Agent's active file Events, re-derived on a change.
 
         Agent Event ownership lasts for the Context, even after the Run that
-        registered one settles. Runtime instruction watches are excluded here
-        and are evaluated only for their live Run by `_targets`.
+        registered one settles. Historical default instruction watches are
+        excluded by the active-source key.
         """
 
         seen = state.events.subscriptions
@@ -1484,11 +1116,7 @@ class _Binding:
         for record in state.events.subscriptions:
             key = _root_key(record)
             source = record.subscription.source
-            if (
-                key is None
-                or not isinstance(source, FileEventSource)
-                or self._is_runtime_instruction_watch(record)
-            ):
+            if key is None or not isinstance(source, FileEventSource):
                 continue
             subscription_id = record.subscription.subscription_id
             targets[subscription_id] = _AgentTarget(
@@ -1554,32 +1182,6 @@ class _Binding:
                 self._registration_times[message.meta.id] = int(
                     float(message.meta.at) * 1_000_000_000
                 )
-
-    async def _declared_changes(
-        self, state: ContextState
-    ) -> list[tuple[EventSubscriptionRecord, str, FileChangeKind]]:
-        fires: list[tuple[EventSubscriptionRecord, str, FileChangeKind]] = []
-        observed: dict[tuple[SubscriptionId, _RootKey, str], _Observation] = {}
-        for target in await self._targets(state):
-            async with self._file_sources.hold(state, target.record) as source:
-                if source is None:
-                    continue
-                for relative_path in target.paths:
-                    current = _observe(source, relative_path)
-                    slot = (
-                        target.record.subscription.subscription_id,
-                        target.key,
-                        relative_path,
-                    )
-                    previous = self._observed.get(slot)
-                    observed[slot] = current
-                    if previous is None:
-                        continue
-                    change = _change_between(previous, current)
-                    if change is not None and change in target.changes:
-                        fires.append((target.record, relative_path, change))
-        self._observed = observed
-        return fires
 
     async def _agent_changes(
         self, state: ContextState
@@ -1689,8 +1291,8 @@ class _Binding:
         """Fire every compared path that changed since it was last read.
 
         A notification can be lost -- macOS FSEvents drops them under load and
-        says nothing -- so for declared resident content, and for a pattern
-        that names one directory's own entries, the comparison is what fires
+        says nothing -- so for a pattern that names one directory's own
+        entries, the comparison is what fires
         and a notification is only one of the moments that run it. Every
         observation is recorded before the first submission awaits, so a
         trigger that runs meanwhile finds the change already taken and one
@@ -1708,23 +1310,14 @@ class _Binding:
             if self._closing:
                 return
             state = await self.runtime.current(self.context_id)
-            await self._targets(state)
             self._agent_subscriptions(state)
             if self._awaiting_registration:
                 await self._read_registration_times()
                 if self._closing:
                     return
                 state = await self.runtime.current(self.context_id)
-            # A resident-content watch lasts only while its execution is live,
-            # and an execution that parks right after writing its instructions
-            # would end the watch inside the settle window. Its fire only tells
-            # the Agent that the next Step reads them again, so it fires when
-            # the comparison sees the change; an Agent's file fires settle.
-            declared = await self._declared_changes(state)
             fires = await self._agent_changes(state)
             rearmed = await self._rewatch_kernel()
-        for record, relative_path, change in declared:
-            await self._submit(record, relative_path, change)
         for record, relative_path, change in fires:
             await self._offer(record, relative_path, change)
         if rearmed:
@@ -2043,8 +1636,6 @@ class _Binding:
                         try:
                             while True:
                                 hints = await notifier.receive()
-                                if not self._hints_may_change_a_watch(hints):
-                                    continue
                                 async with self._census_lock:
                                     frame.previous = await self._follow_hints(
                                         roots,
@@ -2145,35 +1736,6 @@ class _Binding:
             await self._rewatch_kernel()
         return self._census_owed
 
-    def _hints_may_change_a_watch(
-        self, hints: tuple[NativeNotificationHint, ...]
-    ) -> bool:
-        """Whether one of these hints can name something a watch reads.
-
-        A resident-content watch compares only its declared paths' own
-        entries, and only the comparison fires it, so a name below such a
-        root that is neither a declared path, its ancestor nor its direct
-        entry changes nothing it reads: the Run's own writes into its working
-        directory are such names. An unnamed hint, a hint from a root another
-        subscription watches, and the root itself always run the census and
-        the comparison, as every hint did before.
-        """
-
-        declared: dict[str, set[str]] = {}
-        for target in self._declared_targets:
-            if not self._is_runtime_instruction_watch(target.record):
-                continue
-            root = self._resolved_roots.get(target.record.subscription.subscription_id)
-            if root is not None:
-                declared.setdefault(root.token, set()).update(target.paths)
-        for hint in hints:
-            token, relative = hint.source_token, hint.relative
-            if token is None or relative is None or token not in declared:
-                return True
-            if any(_names_a_declared_entry(relative, path) for path in declared[token]):
-                return True
-        return False
-
     async def _follow_hints(
         self,
         roots: tuple[NativeNotificationRoot, ...],
@@ -2270,15 +1832,6 @@ class _Binding:
             for record in state.events.subscriptions
             if _root_key(record) is not None
         }
-        records.update(
-            (target.record.subscription.subscription_id, target.record)
-            for target in await self._targets(state)
-        )
-        instruction_watches = frozenset(
-            subscription_id
-            for subscription_id, record in records.items()
-            if self._is_runtime_instruction_watch(record)
-        )
         kept = (
             self._census_tree.subscriptions
             if scope is not None
@@ -2287,7 +1840,6 @@ class _Binding:
             else {}
         )
         trees: dict[SubscriptionId, _TreeReading] = {}
-        armed: dict[SubscriptionId, str] = {}
         # Each directory is read under acquisitions of its own, one page each.
         work: deque[tuple[SubscriptionId, str, bool]] = deque()
         async with self._file_sources.hold_many(state, tuple(records.values())) as held:
@@ -2296,23 +1848,6 @@ class _Binding:
                 if source is None or source.notification_root not in roots:
                     continue
                 token = source.notification_root.token
-                if subscription_id in instruction_watches:
-                    # A resident-content watch serves the fixed files its
-                    # declarations name at the top of its root, and the
-                    # comparison alone fires it. A notification only runs that
-                    # comparison, so its census arms the root itself and reads
-                    # none of the tree below it.
-                    try:
-                        with source.notification_directory() as held_root:
-                            notifier.watch_directory(token, "", held_root)
-                    except PermissionError:
-                        continue
-                    except OSError as error:
-                        if error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
-                            continue
-                        raise
-                    armed[subscription_id] = token
-                    continue
                 inputs = source.decision_inputs
                 previous = kept.get(subscription_id)
                 plan = (
@@ -2371,8 +1906,6 @@ class _Binding:
                     watched.update((tree.token, listed) for listed in tree.directories)
                     if source.decision_inputs == tree.decision_inputs:
                         kept_next[subscription_id] = tree
-                elif subscription_id in armed:
-                    watched.add((armed[subscription_id], ""))
         notifier.retain_directories(frozenset(watched))
         self._census_tree = _CensusTree(notifier, kept_next)
         directories = {
@@ -2380,9 +1913,6 @@ class _Binding:
             for subscription_id, tree in trees.items()
             if tree.directories
         }
-        directories.update(
-            (subscription_id, frozenset(("",))) for subscription_id in armed
-        )
         self._census_directories = directories
         self._judge_first_census(
             {
@@ -2703,7 +2233,6 @@ class _Binding:
             await self.announce_compared_changes()
             if notifications:
                 state = await self.runtime.current(self.context_id)
-                await self._targets(state)
                 self._agent_subscriptions(state)
                 by_root = self._subscriptions_by_root(state.events.subscriptions)
                 for notification in notifications:
@@ -2722,7 +2251,7 @@ class _Binding:
         by_root: dict[str, list[tuple[int, EventSubscriptionRecord]]] = {}
         for position, record in enumerate(subscriptions):
             key = _root_key(record)
-            if key is None or self._is_runtime_instruction_watch(record):
+            if key is None:
                 continue
             root = self._resolved_roots.get(record.subscription.subscription_id)
             if root is None:
@@ -2969,13 +2498,11 @@ class EventSourceBindingRuntime:
         self,
         *,
         runtime: EventSourceBindingRuntimePort,
-        declarations: DataPlaneDeclarationsPort,
         file_sources: FileWatchAuthority,
         settle_seconds: float = FILE_SETTLE_SECONDS,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._runtime = runtime
-        self._declarations = declarations
         self._file_sources = file_sources
         self._settle_seconds = settle_seconds
         self._clock = clock
@@ -2993,7 +2520,6 @@ class EventSourceBindingRuntime:
         binding = _Binding(
             context_id=context_id,
             runtime=self._runtime,
-            declarations=self._declarations,
             entry_budget=self._entry_budget,
             file_sources=self._file_sources,
             settle_seconds=self._settle_seconds,
@@ -3006,17 +2532,10 @@ class EventSourceBindingRuntime:
         binding = self._bindings.get(context_id)
         if binding is None:
             return
-        # Default subscriptions, file watching and webhook targets reconcile
-        # from the same trigger for the same reason: each makes the external
-        # runtime match current state, and this edge already fires when that
-        # state changes. Registering runs first so each Run's default watch
-        # is in the set the watcher is then built over. File work runs only at
-        # an advance that is a filesystem moment; every other advance is
-        # bookkeeping that can neither change a watched file nor what is
-        # watched.
+        # File watching and webhook targets both reconcile from committed
+        # state advances. Only a filesystem moment requires file work.
         with self._file_sources.compilation_pass():
             if await binding.filesystem_moment():
-                await binding.reconcile_default_subscriptions()
                 await binding.reconcile_watches()
                 await binding.reconcile_kernel_watches()
                 await binding.announce_compared_changes()
@@ -3102,13 +2621,11 @@ class EventSourceBindingRuntime:
         binding = self._bindings.get(context_id)
         if binding is None:
             self._file_sources.close_context(context_id)
-            await self._file_sources.settle_context(context_id)
             return
         await binding.aclose()
         if self._bindings.get(context_id) is binding:
             del self._bindings[context_id]
         self._file_sources.close_context(context_id)
-        await self._file_sources.settle_context(context_id)
 
     async def close(self) -> None:
         for context_id in tuple(self._bindings):
@@ -3126,13 +2643,11 @@ class EventSourceBindingRuntime:
             if self._bindings.get(binding.context_id) is binding:
                 del self._bindings[binding.context_id]
                 self._file_sources.close_context(binding.context_id)
-                await self._file_sources.settle_context(binding.context_id)
 
 
 __all__ = [
     "FILE_SETTLE_SECONDS",
     "SETTLING_FILE_LIMIT",
-    "DataPlaneDeclarationsPort",
     "EventSourceBindingRuntime",
     "EventSourceBindingRuntimePort",
 ]

@@ -23,6 +23,7 @@ only edge it can wait on. That signal must survive a turn being enqueued after
 the wait was already satisfied, or such a test reads a Run that is still going.
 """
 
+import ast
 import json
 import socket
 import threading
@@ -90,11 +91,7 @@ def test_the_scripted_inference_server_closes_with_a_client_still_attached() -> 
 def _post_turn(
     port: int, content: str, *, tools: tuple[object, ...] = (_STEP_TOOL,)
 ) -> tuple[int, bytes]:
-    """One inference request. A served one is an SSE stream, a refusal is JSON.
-
-    An Agent Step offers its `execute_python` tool; a request that offers none
-    is a naming request.
-    """
+    """One inference request. A served one is an SSE stream, a refusal is JSON."""
     payload: dict[str, object] = {
         "messages": [{"role": "user", "content": content}],
         "model": "fake",
@@ -107,25 +104,6 @@ def _post_turn(
         timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS,
     )
     return response.status_code, response.content
-
-
-def test_a_naming_request_is_answered_from_its_own_queue() -> None:
-    with QueuedInferenceServer(("only turn",)) as server:
-        server.naming_answers.append(
-            queued_inference.NamingAnswer("A name", context_title="A title")
-        )
-        named_status, named = _post_turn(server.port, "name this", tools=())
-        refused_status, _refused = _post_turn(server.port, "name again", tools=())
-        step_status, _served = _post_turn(server.port, "start")
-
-    assert (named_status, refused_status, step_status) == (200, 400, 200)
-    first_chunk = json.loads(named.decode().split("\n", 1)[0].removeprefix("data: "))
-    assert json.loads(first_chunk["choices"][0]["delta"]["content"]) == {
-        "name": "A name",
-        "title": "A title",
-    }
-    assert server.request_count == 1
-    assert len(server.naming_payloads) == 2
 
 
 def test_an_exhausted_queue_names_what_the_agent_last_saw() -> None:
@@ -244,6 +222,23 @@ def test_the_script_reports_when_it_has_been_consumed() -> None:
     assert server.exhausted_requests == 0
 
 
+@pytest.mark.parametrize(
+    "refused_turn", [400, queued_inference.ProviderRefusal(400, {"error": {}})]
+)
+def test_a_script_that_ends_in_a_refusal_is_consumed(
+    refused_turn: int | queued_inference.ProviderRefusal,
+) -> None:
+    """A refusal spends its turn, so a driver must not wait for another."""
+    with QueuedInferenceServer(("first", refused_turn)) as server:
+        assert _post_turn(server.port, "start")[0] == 200
+        assert not server.all_scripted_responses_sent.is_set()
+
+        assert _post_turn(server.port, "again")[0] == 400
+        assert server.all_scripted_responses_sent.wait(
+            RUNTIME_OBSERVATION_BUDGET_SECONDS
+        )
+
+
 @pytest.mark.anyio
 async def test_awaiting_the_consumed_script_returns_once_the_last_turn_is_served() -> (
     None
@@ -294,3 +289,72 @@ def test_stalled_server_keeps_ownership_while_the_os_selects_its_port(
                     b"Host: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}"
                 )
                 assert server.request_started.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS)
+
+
+_CODE_TOOL: dict[str, object] = {
+    "type": "function",
+    "function": {"name": "code", "parameters": {"type": "object"}},
+}
+
+
+def _post_call_result(port: int, code: str) -> tuple[int, bytes]:
+    """The request a native inference sends once its code call has a result."""
+
+    payload: dict[str, object] = {
+        "messages": [
+            {"role": "user", "content": "start"},
+            {
+                "role": "assistant",
+                "content": "Writing the report.",
+                "tool_calls": [
+                    {
+                        "id": "call-1",
+                        "type": "function",
+                        "function": {
+                            "name": "code",
+                            "arguments": json.dumps({"code": code}),
+                        },
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call-1", "content": "succeeded"},
+        ],
+        "model": "fake",
+        "tools": [_CODE_TOOL],
+    }
+    response = httpx.post(
+        f"http://127.0.0.1:{port}/v1/chat/completions",
+        json=payload,
+        timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS,
+    )
+    return response.status_code, response.content
+
+
+def test_a_native_report_ends_with_its_value_not_a_return() -> None:
+    """A CodeRun has no `me.step` and compiles no top-level `return`."""
+
+    native_code = queued_inference.written_report_return()
+
+    assert "me.step" not in native_code
+    assert queued_inference.NATIVE_REPORT_FILE_NAME in native_code
+    module = ast.parse(native_code)
+    assert not any(isinstance(node, ast.Return) for node in ast.walk(module))
+    last = module.body[-1]
+    assert isinstance(last, ast.Expr)
+    assert isinstance(last.value, ast.Constant)
+    assert last.value.value is True
+
+
+def test_the_result_of_a_native_report_ends_the_inference_off_the_script() -> None:
+    """Where a Step's `return` ended its Run, a reply without a call ends it."""
+
+    report = queued_inference.written_report_return()
+    with QueuedInferenceServer(()) as server:
+        status, body = _post_call_result(server.port, report)
+
+    assert status == 200
+    first = json.loads(body.split(b"\n", 1)[0].removeprefix(b"data: "))
+    delta = first["choices"][0]["delta"]
+    assert delta["content"] == queued_inference.NATIVE_REPORT_RETURN_REPLY
+    assert not delta.get("tool_calls")
+    assert server.exhausted_requests == 0

@@ -1,8 +1,7 @@
-"""Search canonical retained Context Step records without a second index."""
+"""Search canonical retained Context records without a second index."""
 
 from __future__ import annotations
 
-import json
 from typing import Protocol
 
 from perdura.abi.execution.context_operations import ContextCaller
@@ -12,21 +11,23 @@ from perdura.abi.tool.search_plane import (
     OBSERVATION_MAX_EXCERPTS_PER_STEP,
     SearchPlane,
 )
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.admitted_history import (
-    admitted_step_floor,
-    history_reading_step,
-    step_is_inside,
+from perdura.app.archived_code_runs import archived_code_run, archived_text
+from perdura.app.context_execution_port import ContextExecutionMessages
+from perdura.app.context_history_records import (
+    code_run_history_item,
+    read_code_run_submission,
 )
-from perdura.kernel.execution.step_prompt_record import StepPromptRecord
-from perdura.kernel.run.projections import StepProjection
+from perdura.kernel.context.archived_code_run import ArchivedCodeRun
+from perdura.kernel.context.code_run_state import CodeRunRecord, CodeRunSettlement
+from perdura.kernel.context.context_tail import message_entry, settlement_text
+from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 from pydantic import TypeAdapter
 
 _JSON_VALUE = TypeAdapter(JsonValue)
 
 
-class ContextSearchReadPort(Protocol):
+class ContextSearchReadPort(ContextExecutionMessages, Protocol):
     async def search_snapshot(
         self,
         caller: ContextCaller,
@@ -38,11 +39,8 @@ class ContextHistorySearch:
     def __init__(
         self,
         history: ContextSearchReadPort,
-        *,
-        past_is_retrievable: bool = True,
     ) -> None:
         self._history = history
-        self._past_is_retrievable = past_is_retrievable
 
     async def search(
         self,
@@ -52,7 +50,6 @@ class ContextHistorySearch:
         query: str,
         plane: SearchPlane,
         limit: int | None,
-        caller_state: ContextState | None = None,
     ) -> JsonObject:
         if not query.strip() or (limit is not None and limit < 1):
             raise ValueError("Search requires a query and a positive optional limit")
@@ -61,95 +58,109 @@ class ContextHistorySearch:
             raise ValueError("Search snapshot belongs to another Context")
         needle = query.casefold()
         items: list[JsonValue] = []
-        steps = state.steps
-        reading = history_reading_step(
-            caller_state,
-            caller,
-            target_context_id=context_id,
-            past_is_retrievable=self._past_is_retrievable,
-        )
-        floor = (
-            None
-            if reading is None
-            else admitted_step_floor(
-                reading, past_is_retrievable=self._past_is_retrievable
-            )
-        )
-        for step in steps:
-            if reading is not None and not step_is_inside(
-                step, reading=reading, floor=floor
-            ):
-                continue
-            prompt = state.step_prompts.get(step.step_id)
-            record = _step_record(step, prompt)
-            if plane is SearchPlane.OBSERVATION:
-                item = _observation_item(record, prompt, needle=needle)
+        if plane is not SearchPlane.MESSAGES:
+            for record in state.code_runs.records:
+                item = await self._code_run_item(
+                    state, record, plane=plane, needle=needle
+                )
                 if item is None:
                     continue
                 items.append(item)
-            else:
-                haystack = _plane_text(record, plane=plane)
-                if needle not in haystack.casefold():
+                if limit is not None and len(items) >= limit:
+                    break
+        else:
+            for posted in state.communication.all_messages():
+                if needle not in message_entry(state, posted).text.casefold():
                     continue
-                items.append(record)
-            if limit is not None and len(items) >= limit:
-                break
-        step_indices = [
-            item["step"] for item in items if isinstance(item, dict) and "step" in item
-        ]
+                items.append(
+                    {
+                        "context_id": str(context_id),
+                        "message_id": str(posted.message_id),
+                        "message": _JSON_VALUE.validate_python(
+                            posted.model_dump(mode="json")
+                        ),
+                    }
+                )
+                if limit is not None and len(items) >= limit:
+                    break
         return {
             "query": query,
             "plane": plane.value,
             "n": len(items),
-            "steps": step_indices,
+            "steps": [],
             "items": items,
         }
 
-
-def _step_record(step: StepProjection, prompt: StepPromptRecord | None) -> JsonObject:
-    execution = step.execution
-    visible = None if prompt is None else prompt.recorded_visible_messages
-    mailbox: list[JsonValue] = []
-    if visible is not None:
-        mailbox.extend(
-            _JSON_VALUE.validate_python(message.model_dump(mode="json"))
-            for message in visible
+    async def _code_run_item(
+        self,
+        state: ContextState,
+        record: CodeRunRecord,
+        *,
+        plane: SearchPlane,
+        needle: str,
+    ) -> JsonObject | None:
+        outcome = state.code_runs.settlement(record.code_run_id)
+        if outcome is None or record.settled_message_id is None:
+            return None
+        archived = archived_code_run(state, str(record.code_run_id))
+        if archived is not None:
+            return _archived_item(
+                state, record, archived, outcome, plane=plane, needle=needle
+            )
+        excerpts = (
+            _observation_excerpts(settlement_text(outcome), needle=needle)
+            if plane is SearchPlane.RESULTS
+            else []
         )
-    return {
-        "context_id": str(step.context_id),
-        "step_id": str(step.step_id),
-        "step": int(step.seq),
-        "intent": None if execution is None else execution.intent_summary,
-        "code": "" if execution is None else execution.canonical_code,
-        "mailbox": mailbox,
-    }
+        if plane is SearchPlane.RESULTS and not excerpts:
+            return None
+        source = await read_code_run_submission(
+            self._history,
+            state.record.context_id,
+            record.code_run_id,
+            record.submitted_message_id,
+        )
+        item = code_run_history_item(
+            source, outcome, record.submitted_message_id, record.settled_message_id
+        )
+        item.update(context_id=str(state.record.context_id), intent=source.title)
+        if plane is SearchPlane.RESULTS:
+            item["observation"] = excerpts
+        elif needle not in _code_text(item).casefold():
+            return None
+        return item
 
 
-def _plane_text(record: JsonObject, *, plane: SearchPlane) -> str:
-    if plane is SearchPlane.CODE:
-        intent = record.get("intent") or ""
-        code = record.get("code") or ""
-        return f"{intent}\n{code}"
-    return json.dumps(record.get("mailbox") or [], ensure_ascii=False, sort_keys=True)
-
-
-def _observation_item(
-    record: JsonObject,
-    prompt: StepPromptRecord | None,
+def _archived_item(
+    state: ContextState,
+    record: CodeRunRecord,
+    archived: ArchivedCodeRun,
+    outcome: CodeRunSettlement,
     *,
+    plane: SearchPlane,
     needle: str,
 ) -> JsonObject | None:
-    """This Step's record plus bounded excerpts, or None with no match.
+    """A CodeRun a released build ran, read from its archive."""
 
-    A Step with no recorded prompt contributes nothing.
-    """
+    item: JsonObject = {
+        "context_id": str(state.record.context_id),
+        "code_run_id": str(record.code_run_id),
+        "source_message_id": str(record.submitted_message_id),
+        "terminal_message_id": str(record.settled_message_id),
+        "intent": record.title,
+        "code": archived.code or "",
+        "result": archived.value,
+        "error": outcome.detail or None,
+        "status": outcome.outcome.value,
+    }
+    if plane is SearchPlane.RESULTS:
+        excerpts = _observation_excerpts(archived_text(archived), needle=needle)
+        return {**item, "observation": excerpts} if excerpts else None
+    return item if needle in _code_text(item).casefold() else None
 
-    if prompt is None:
-        return None
-    excerpts = _observation_excerpts(prompt.turn.observations_content, needle=needle)
-    if not excerpts:
-        return None
-    return {**record, "observation": excerpts}
+
+def _code_text(item: JsonObject) -> str:
+    return f"{item.get('intent') or ''}\n{item.get('code') or ''}"
 
 
 def _observation_excerpts(body: str, *, needle: str) -> list[JsonValue]:

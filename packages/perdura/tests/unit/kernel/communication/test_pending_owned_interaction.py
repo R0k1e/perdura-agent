@@ -5,6 +5,7 @@ from helpers.communication_state import (
     context_endpoint,
     merge_communication_states,
     operator_channel_state,
+    with_messages,
 )
 from perdura.abi.plugin.channel import CommunicationOrigin
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
@@ -19,7 +20,6 @@ from perdura.abi.plugin.permission import (
     PermissionRequest,
     PermissionRequirement,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.attention_queries import (
     pending_attention,
     pending_owned_interaction,
@@ -29,6 +29,7 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     PostedCommunicationMessage,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -85,18 +86,17 @@ def test_pending_owned_interaction_finds_a_mailbox_confirmation_dashboard_attent
         title="Confirm booking",
         body="Book the selected room.",
     )
-    state = merge_communication_states(operator, mailbox).model_copy(
-        update={
-            "messages": (
-                _request_message(
-                    channel_id=mailbox_id,
-                    context_id=context_id,
-                    run_id=run_id,
-                    request=confirmation,
-                    message_id="mailbox-confirm",
-                ),
-            )
-        }
+    state = with_messages(
+        merge_communication_states(operator, mailbox),
+        (
+            _request_message(
+                channel_id=mailbox_id,
+                context_id=context_id,
+                run_id=run_id,
+                request=confirmation,
+                message_id="mailbox-confirm",
+            ),
+        ),
     )
     dashboard = dashboard_endpoint_id(str(context_id))
 
@@ -138,18 +138,17 @@ def test_pending_owned_interaction_still_surfaces_an_approval_for_the_run_wait()
             ),
         ),
     )
-    state = merge_communication_states(operator, mailbox).model_copy(
-        update={
-            "messages": (
-                _request_message(
-                    channel_id=mailbox_id,
-                    context_id=context_id,
-                    run_id=run_id,
-                    request=approval,
-                    message_id="mailbox-approval",
-                ),
-            )
-        }
+    state = with_messages(
+        merge_communication_states(operator, mailbox),
+        (
+            _request_message(
+                channel_id=mailbox_id,
+                context_id=context_id,
+                run_id=run_id,
+                request=approval,
+                message_id="mailbox-approval",
+            ),
+        ),
     )
 
     owned = pending_owned_interaction(state, context_id, run_id)

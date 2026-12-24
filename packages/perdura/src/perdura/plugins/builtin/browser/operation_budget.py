@@ -8,28 +8,32 @@ the Agent wrote it; this module is the one place that admits it. A durable
 wait's Operation deadline is perdura's own clock, in seconds, and is converted
 here too.
 
-A call that occupies the Step is ``SETTLE``: at most ``IN_STEP_BOUND_MS``, with
-no Agent-visible ``timeout``. A wait that must last longer returns a Handle
-immediately and runs on the Host for Playwright's own default timeout when none
-is named -- the pinned release's, which the surface generator records -- or until
-its condition holds; ``timeout=0`` is Playwright's no-limit. The Agent parks on
-that Handle with ``suspend()``; a bound on how long it stays parked is a
-WorkItem's own ``wait(handle, timeout=...)``, in seconds. A
+In native CodeRun execution every browser call, a durable wait included, is
+bounded by the shared operation limit: its own ``timeout`` in Playwright
+milliseconds, else the Context's ``operation_timeout`` in seconds, else
+``IN_STEP_BOUND_MS``; a limit under ``NATIVE_MIN_TIMEOUT_MS``, 0 included, is
+raised to it. A durable wait returns a Handle immediately and runs on the Host
+until its condition holds or that limit passes; the Agent awaits the Handle. A
 page condition wait also checks at a cadence, which has a default and a floor.
 """
 
 import math
 from dataclasses import dataclass
 
-from perdura.abi.execution.syscall_budget import SyscallBudget, SyscallCeiling
+from perdura.abi.execution.syscall_budget import (
+    MIN_SECONDS,
+    SyscallBudget,
+    SyscallCeiling,
+    operation_limit_seconds,
+)
 from perdura.plugins.builtin.browser.locator_members import (
     LOCATOR_TOOL_MODULE,
     LocatorMember,
     LocatorMemberKind,
 )
-from perdura.plugins.builtin.browser.locator_surface_generated import (
-    PLAYWRIGHT_DEFAULT_TIMEOUT_MS,
-)
+
+PLAYWRIGHT_DEFAULT_TIMEOUT_MS = 30000
+"""The timeout Playwright gives a call that names none, in milliseconds."""
 
 _IN_STEP_CEILING = SyscallCeiling.SETTLE
 _IN_STEP_CEILING_SECONDS = _IN_STEP_CEILING.seconds
@@ -37,7 +41,10 @@ if _IN_STEP_CEILING_SECONDS is None:
     raise RuntimeError("the in-Step browser ceiling must be a bounded class")
 
 IN_STEP_BOUND_MS = int(_IN_STEP_CEILING_SECONDS * 1000)
-"""The longest an in-Step browser call may wait, in Playwright milliseconds."""
+"""How long a browser call waits when neither it nor its Context names a limit."""
+
+NATIVE_MIN_TIMEOUT_MS = int(MIN_SECONDS * 1000)
+"""The shortest limit a native browser call runs with; a shorter one is raised."""
 
 CLOSE_BOUND_MS = PLAYWRIGHT_DEFAULT_TIMEOUT_MS
 """The longest closing a session waits for Playwright before ending its processes.
@@ -53,24 +60,26 @@ PAGE_CONDITION_POLLING_MS = 1000
 PAGE_CONDITION_MIN_POLLING_MS = 100
 """The shortest polling a page condition wait accepts, besides 'raf'."""
 
-_IN_STEP_TIMEOUT_SENTENCE = f"This call waits at most {IN_STEP_BOUND_MS} milliseconds."
-_DURABLE_TIMEOUT_SENTENCE = (
-    "timeout is milliseconds, as in Playwright: omitted, the wait runs until it "
-    f"is met or {PLAYWRIGHT_DEFAULT_TIMEOUT_MS} ms pass, and timeout=0 has no "
-    "limit. Whether or not the returned Handle is kept, the wait's outcome -- "
-    "its result, or its timeout failure -- arrives in the Mailbox as that "
-    "Handle's result."
+_NATIVE_TIMEOUT_SENTENCE = (
+    "The timeout argument is milliseconds, as in Playwright, and overrides the "
+    "Context's "
+    "operation_timeout (seconds); with neither, the call waits at most "
+    f"{IN_STEP_BOUND_MS} ms. A timeout under {NATIVE_MIN_TIMEOUT_MS} ms, 0 "
+    f"included, is raised to {NATIVE_MIN_TIMEOUT_MS} ms, so a long watch names "
+    "a long timeout."
+)
+_DURABLE_OUTCOME_SENTENCE = (
+    " Await the returned Handle for the wait's result, or its timeout failure."
 )
 
 
 def timeout_sentence(*, durable: bool) -> str:
     """The one statement of how long a browser call waits that the Agent reads.
 
-    A durable wait's also says the unit, the omitted default, and how its
-    outcome arrives. An in-Step call has no timeout parameter.
+    A durable wait's also says how its outcome is read.
     """
 
-    return _DURABLE_TIMEOUT_SENTENCE if durable else _IN_STEP_TIMEOUT_SENTENCE
+    return _NATIVE_TIMEOUT_SENTENCE + (_DURABLE_OUTCOME_SENTENCE if durable else "")
 
 
 def member_ceiling(member: LocatorMember) -> SyscallCeiling:
@@ -153,6 +162,20 @@ def durable_timeout(raw: object, *, call: str) -> DurableTimeout:
     )
 
 
+def native_timeout(raw: object, *, call: str, setting: float | None) -> DurableTimeout:
+    """Select the native operation limit once, keeping Playwright's milliseconds."""
+
+    named_ms = requested_timeout_ms(raw, call=call)
+    seconds = operation_limit_seconds(
+        _IN_STEP_CEILING,
+        stated=None if named_ms is None else named_ms / 1000,
+        setting=setting,
+    )
+    if seconds is None:
+        raise RuntimeError("the native browser ceiling must be bounded")
+    return DurableTimeout(playwright_ms=seconds * 1000, operation_seconds=seconds)
+
+
 class BrowserCallNotFinished(Exception):
     """An in-Step browser call Playwright stopped at its timeout.
 
@@ -191,7 +214,7 @@ def not_finished(
         what = f"{matched} {noun} matched the locator and none became actionable"
     return BrowserCallNotFinished(
         f"{member.operation}: did not finish within its {budget_ms:g} ms "
-        f"in-Step budget: {what}. Start {durable_counterpart(member)}, which "
+        f"call budget: {what}. Start {durable_counterpart(member)}, which "
         "returns a BrowserWaitHandle; or re-read the page with "
         f"page.aria_snapshot(mode='ai').\nPlaywright: {playwright_message}"
     )
@@ -200,6 +223,7 @@ def not_finished(
 __all__ = [
     "CLOSE_BOUND_MS",
     "IN_STEP_BOUND_MS",
+    "NATIVE_MIN_TIMEOUT_MS",
     "PAGE_CONDITION_MIN_POLLING_MS",
     "PAGE_CONDITION_POLLING_MS",
     "BrowserCallNotFinished",
@@ -208,6 +232,7 @@ __all__ = [
     "durable_counterpart",
     "durable_timeout",
     "member_ceiling",
+    "native_timeout",
     "not_finished",
     "requested_timeout_ms",
     "timeout_sentence",

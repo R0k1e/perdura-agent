@@ -39,10 +39,15 @@ from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     namespace_generation_path,
 )
-from perdura.infra.telemetry.capture import resolve_trace_database_path
-from perdura.infra.telemetry.runtime_diagnostics import SQLiteRuntimeDiagnosticStore
-from perdura.infra.telemetry.sqlite_span_exporter import SQLiteSpanExporter
-from perdura.primitive.identities import ContextId, RunId
+from perdura.infra.telemetry.runtime_diagnostics import (
+    RuntimeDiagnosticFileStore,
+    resolve_runtime_diagnostic_file_path,
+)
+from perdura.infra.telemetry.span_file import JsonlSpanExporter, resolve_span_file_path
+from perdura.primitive.identities import (
+    ContextId,
+    InferenceAddress,
+)
 from unit.host.diagnostics.diagnostic_bundle_fixtures import (
     seed_canonical_context_tree,
     seed_message_log,
@@ -105,9 +110,10 @@ def _seed_runtime_diagnostic(
 ) -> None:
     """Persist one retry/degradation record through the real store writer."""
 
-    database_path = resolve_trace_database_path(store_root)
+    diagnostic_path = resolve_runtime_diagnostic_file_path(store_root)
+    diagnostic_path.parent.mkdir(parents=True, exist_ok=True)
     with closing(
-        SQLiteRuntimeDiagnosticStore(database_path, retention_max_records=500)
+        RuntimeDiagnosticFileStore(diagnostic_path, retention_max_records=500)
     ) as store:
         store.publish(
             RuntimeDiagnosticDraft(
@@ -116,7 +122,7 @@ def _seed_runtime_diagnostic(
                 occurred_at=1.0,
                 summary=summary,
                 context_id=ContextId(context_id),
-                run_id=None if run_id is None else RunId(run_id),
+                inference_id=None if run_id is None else InferenceAddress(run_id),
                 attempt=attempt,
                 provider=provider,
             )
@@ -129,7 +135,7 @@ def _seed_spans(
     context_id: str,
     run_id: str,
     span_names: tuple[str, ...],
-    retention_max_traces: int = 500,
+    max_bytes: int = 1_000_000,
     child_contexts: tuple[tuple[str, str, str], ...] = (),
 ) -> None:
     """Emit retained spans through the real OTel capture exporter.
@@ -141,9 +147,9 @@ def _seed_spans(
     child span, so one trace can cross two Contexts.
     """
 
-    database_path = resolve_trace_database_path(store_root)
-    exporter = SQLiteSpanExporter(
-        database_path, retention_max_traces=retention_max_traces
+    (store_root / "_instance").mkdir(parents=True, exist_ok=True)
+    exporter = JsonlSpanExporter(
+        resolve_span_file_path(store_root), max_bytes=max_bytes
     )
     provider = TracerProvider(resource=Resource.create({SERVICE_NAME: "perdura"}))
     provider.add_span_processor(SimpleSpanProcessor(exporter))
@@ -226,7 +232,7 @@ def test_run_diagnosis_manifest_identifies_the_run_and_every_section_state(
     # every unavailable section is named rather than silently dropped.
     assert {str(item["code"]) for item in unavailable} >= {
         "namespace_generation_missing",
-        "sandbox_boot_state_missing",
+        "sandbox_boot_not_started",
     }
     for item in unavailable:
         assert str(item["message"]) != ""
@@ -282,7 +288,7 @@ def test_degraded_diagnosis_inputs_yield_contextual_evidence_not_an_opaque_crash
             description="collector_diagnostics",
         )
     }
-    assert "sandbox_boot_state_missing" in absent_codes
+    assert "sandbox_boot_not_started" in absent_codes
 
     non_git_store = tmp_path / "non-git-instance"
     seed_message_log(non_git_store, context_id=CONTEXT_ID, run_ids=(RUN_ID,))
@@ -445,7 +451,7 @@ def test_run_diagnosis_scopes_retry_and_span_evidence_to_the_selected_run(
 
     diagnostics = _member_jsonl(output, "diagnostics.jsonl")
     assert len(diagnostics) == 1
-    assert diagnostics[0]["run_id"] == RUN_ID
+    assert diagnostics[0]["inference_id"] == RUN_ID
     assert diagnostics[0]["summary"] == "selected retry"
 
     spans = _member_jsonl(output, "spans.jsonl")
@@ -454,7 +460,7 @@ def test_run_diagnosis_scopes_retry_and_span_evidence_to_the_selected_run(
         "inference.generate",
         "inference.generate.attempt",
     }
-    assert any(span["run_id"] == RUN_ID for span in spans)
+    assert any(span["inference_id"] == RUN_ID for span in spans)
 
     manifest = _member_json(output, "manifest.json")
     recorded = {
@@ -467,7 +473,7 @@ def test_run_diagnosis_scopes_retry_and_span_evidence_to_the_selected_run(
     assert recorded == archived - {"manifest.json"}
 
 
-def test_run_diagnosis_reports_trace_retention_pruning_in_manifest(
+def test_run_diagnosis_reports_span_file_rotation_in_manifest(
     tmp_path: Path,
 ) -> None:
     store_root = tmp_path / "instance"
@@ -478,7 +484,7 @@ def test_run_diagnosis_reports_trace_retention_pruning_in_manifest(
             context_id=CONTEXT_ID,
             run_id=RUN_ID,
             span_names=(f"step-{index}",),
-            retention_max_traces=2,
+            max_bytes=1,
         )
     output = tmp_path / "diagnosis.zip"
 
@@ -680,7 +686,7 @@ def test_subtree_diagnosis_scopes_trace_evidence_to_selected_contexts(
     context_level = [
         item for item in diagnostics if item["summary"] == "context-level retry"
     ]
-    assert [item["run_id"] for item in context_level] == [None]
+    assert [item["inference_id"] for item in context_level] == [None]
     assert [item["context_id"] for item in context_level] == [tree.root]
     spans = _member_jsonl(output, "spans.jsonl")
     assert {span["name"] for span in spans} == {
@@ -692,7 +698,7 @@ def test_subtree_diagnosis_scopes_trace_evidence_to_selected_contexts(
         "shared.grandchild",
         "buried.under-sibling",
     }
-    assert {span["run_id"] for span in spans} == {
+    assert {span["inference_id"] for span in spans} == {
         tree.failed_run_id,
         tree.grandchild_run_id,
         "missing-run",
@@ -706,7 +712,7 @@ def test_subtree_diagnosis_scopes_trace_evidence_to_selected_contexts(
     assert by_name["corrupt-child.root"]["context_id"] == tree.corrupt_child
     buried = by_name["buried.under-sibling"]
     assert buried["context_id"] == tree.failed_child
-    assert buried["run_id"] == tree.failed_run_id
+    assert buried["inference_id"] == tree.failed_run_id
     assert buried["parent_span_id"] is not None
     assert all(span["span_id"] != buried["parent_span_id"] for span in spans)
     manifest = _member_json(output, "manifest.json")

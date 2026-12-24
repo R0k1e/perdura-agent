@@ -20,7 +20,6 @@ from perdura.abi.notice.message_definition import (
 )
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.tool.handle_ready import (
-    ContextGoalIdentity,
     HandleReady,
     ShellInvocationExecutionBoundary,
     ShellInvocationExecutionKind,
@@ -28,7 +27,7 @@ from perdura.abi.tool.handle_ready import (
 )
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.operation.handle_ready import handle_ready_message_definition
@@ -122,7 +121,7 @@ def _message_definitions():
         )
     )
     registry.close()
-    effective, _installer = compose_effective_message_definition_registry(registry)
+    effective = EffectiveMessageDefinitionRegistry(registry)
     return effective
 
 
@@ -150,8 +149,6 @@ def test_command_definitions_close_and_emit_one_exact_fact_each() -> None:
             active_origin_validator=_active_step,
             visible_plugin_validator=lambda name, run_id, state: True,
             message_definitions=_message_definitions(),
-            terminal_settlement_planner=lambda state, batch: (),
-            terminal_settlement_message_names=frozenset(),
         )
     )
     registry = CommandDefinitionRegistry()
@@ -190,8 +187,6 @@ def test_terminal_command_atomically_emits_internal_and_registered_visible() -> 
         active_origin_validator=_active_step,
         visible_plugin_validator=lambda name, run_id, state: True,
         message_definitions=_message_definitions(),
-        terminal_settlement_planner=lambda state, batch: (),
-        terminal_settlement_message_names=frozenset(),
     )
     registry = CommandDefinitionRegistry()
     for definition in syscall_command_definitions(dependencies):
@@ -328,8 +323,6 @@ def test_every_non_success_terminal_atomically_emits_matching_handle_ready(
         active_origin_validator=_active_step,
         visible_plugin_validator=lambda name, run_id, state: True,
         message_definitions=_message_definitions(),
-        terminal_settlement_planner=lambda state, batch: (),
-        terminal_settlement_message_names=frozenset(),
     )
     registry = CommandDefinitionRegistry()
     for definition in syscall_command_definitions(dependencies):
@@ -398,89 +391,6 @@ def test_every_non_success_terminal_atomically_emits_matching_handle_ready(
     internal, visible = observations(batch)
     assert internal.meta.name == internal_name
     assert visible.meta.caused_by == internal.meta.id
-    assert visible.data == ready
-
-
-def test_context_goal_readiness_carries_the_identity_created_by_admission() -> None:
-    """The target Run identity does not exist in agents.create's request args."""
-
-    dependencies = SyscallCommandDependencies(
-        state_selector=_select_state,
-        active_origin_validator=_active_step,
-        visible_plugin_validator=lambda name, run_id, state: True,
-        message_definitions=_message_definitions(),
-        terminal_settlement_planner=lambda state, batch: (),
-        terminal_settlement_message_names=frozenset(),
-    )
-    registry = CommandDefinitionRegistry()
-    for definition in syscall_command_definitions(dependencies):
-        registry.register(definition)
-    registry.close()
-
-    request = RecordSyscallRequest(
-        host_handle_source_operation_id=None,
-        operation_id=OperationId("context-run-operation"),
-        context_id=ContextId("source-context"),
-        run_id=RunId("source-run"),
-        origin=StepOperationOrigin(step_id=StepId("source-step")),
-        request=SyscallRequest(
-            name=SyscallName("agents.create"),
-            result_authority=MessageAuthority.RUNTIME,
-            arguments={"goal": "Return a result"},
-        ),
-        message_id=MessageId("context-run-requested"),
-        occurred_at=OccurredAt(1.0),
-        deadline_at=OccurredAt(30.0),
-    )
-    requested = reduce_syscall_message(
-        OperationState(),
-        decide_record_request(request, origin_is_active=True)[0],
-    )
-    executing = reduce_syscall_message(
-        requested,
-        registry.decide(
-            Command(
-                command_id=CommandId("context-run-started"),
-                name=RECORD_SYSCALL_EXECUTION_STARTED,
-                data=RecordSyscallExecutionStarted(
-                    operation_id=request.operation_id,
-                    message_id=MessageId("context-run-execution-started"),
-                    occurred_at=OccurredAt(1.5),
-                ),
-            ),
-            requested,
-        )[0],
-    )
-    ready = HandleReady(
-        operation_id=request.operation_id,
-        context_id=request.context_id,
-        owner_run_id=request.run_id,
-        identity=ContextGoalIdentity(
-            context_id=ContextId("child-context"),
-        ),
-        operation="agents.create",
-        status=OperationOutcome.SUCCEEDED,
-    )
-
-    internal, visible = registry.decide(
-        Command(
-            command_id=CommandId("context-run-terminal"),
-            name=RECORD_SYSCALL_SUCCESS,
-            data=RecordSyscallSuccess(
-                operation_id=request.operation_id,
-                result=SyscallResult(value={"output": "done"}),
-                message_id=MessageId("context-run-succeeded"),
-                occurred_at=OccurredAt(2.0),
-                visible_name=parse_message_name("handle.ready"),
-                visible_schema_version=SchemaVersion(1),
-                visible_message_id=MessageId("context-run-ready"),
-                visible_payload=ready.model_dump(mode="json"),
-            ),
-        ),
-        executing,
-    )
-
-    assert internal.meta.name == SYSCALL_SUCCEEDED
     assert visible.data == ready
 
 

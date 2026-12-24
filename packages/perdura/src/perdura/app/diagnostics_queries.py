@@ -7,7 +7,9 @@ from typing import Protocol
 from perdura.abi.observability import (
     AttentionGroupView,
     ContextObservabilityView,
-    RunObservabilityView,
+    InferenceObservabilityView,
+    InstanceUsageReportView,
+    ResourceReportView,
     RuntimeStatsView,
     SpanRecord,
     TraceSummary,
@@ -25,79 +27,73 @@ from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.contracts.dashboard.attention import DashboardAttentionListResponse
 from perdura.contracts.dashboard.diagnostics import (
     DashboardContextObservabilityView,
-    DashboardRunObservabilityView,
+    DashboardInferenceObservabilityView,
     DashboardSystemDiagnosticsView,
     DashboardUsageView,
 )
 from perdura.contracts.dashboard.observability import (
+    DashboardInstanceUsageView,
+    DashboardResourceReportView,
     DashboardTraceSpanListResponse,
     DashboardTraceSummaryListResponse,
 )
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress
 from returns.result import Failure, Result
+
+
+def _recorded_span_name(name: str) -> str:
+    """A span a released build recorded for a Step, named as its CodeRun's."""
+
+    if name == "step" or name.startswith("step."):
+        return f"code_run{name.removeprefix('step')}"
+    return name
+
+
+def _recorded_span(span: SpanRecord) -> SpanRecord:
+    return span.model_copy(
+        update={
+            "name": _recorded_span_name(span.name),
+            "attributes": {
+                name.replace("perdura.step_", "perdura.code_run_"): value
+                for name, value in span.attributes.items()
+            },
+        }
+    )
 
 
 class DiagnosticsReadPort(Protocol):
     async def system_stats(self) -> RuntimeStatsView: ...
     async def usage(
-        self, *, context_id: ContextId | None, run_id: RunId | None
+        self, *, context_id: ContextId | None, inference_id: InferenceAddress | None
     ) -> UsageView: ...
     async def attention(
-        self, *, context_id: ContextId | None, run_id: RunId | None, limit: int
+        self,
+        *,
+        context_id: ContextId | None,
+        inference_id: InferenceAddress | None,
+        limit: int,
     ) -> tuple[AttentionGroupView, ...]: ...
     async def traces(
-        self, *, context_id: ContextId | None, run_id: RunId | None, limit: int
+        self,
+        *,
+        context_id: ContextId | None,
+        inference_id: InferenceAddress | None,
+        limit: int,
     ) -> tuple[TraceSummary, ...]: ...
     async def trace_detail(self, trace_id: str) -> tuple[SpanRecord, ...]: ...
     async def context_summary(
         self, context_id: ContextId
     ) -> ContextObservabilityView: ...
-    async def run_series(
-        self, context_id: ContextId, run_id: RunId
-    ) -> RunObservabilityView: ...
+    async def inference_series(
+        self, context_id: ContextId, inference_id: InferenceAddress
+    ) -> InferenceObservabilityView: ...
 
 
-class DiagnosticsApplicationService(Protocol):
-    async def system(
-        self, call: BoundaryCallContext
-    ) -> Result[DashboardSystemDiagnosticsView, BoundaryError]: ...
-    async def usage(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId | None,
-        run_id: RunId | None,
-    ) -> Result[DashboardUsageView, BoundaryError]: ...
-    async def attention(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId | None,
-        run_id: RunId | None,
-        limit: int,
-    ) -> Result[DashboardAttentionListResponse, BoundaryError]: ...
-    async def traces(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId | None,
-        run_id: RunId | None,
-        limit: int,
-    ) -> Result[DashboardTraceSummaryListResponse, BoundaryError]: ...
-    async def trace(
-        self, call: BoundaryCallContext, trace_id: str
-    ) -> Result[DashboardTraceSpanListResponse, BoundaryError]: ...
-    async def context(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> Result[DashboardContextObservabilityView, BoundaryError]: ...
-    async def run(
-        self, call: BoundaryCallContext, context_id: ContextId, run_id: RunId
-    ) -> Result[DashboardRunObservabilityView, BoundaryError]: ...
-
-    async def export_run(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        run_id: RunId,
-        output: Path,
-    ) -> Result[None, BoundaryError]: ...
+class InstanceReportPort(Protocol):
+    async def instance_usage(
+        self, *, context_id: ContextId | None, since: float | None
+    ) -> InstanceUsageReportView: ...
+    async def resources(self, *, since: float | None) -> ResourceReportView: ...
 
 
 class DiagnosticsQueries:
@@ -105,11 +101,20 @@ class DiagnosticsQueries:
         self,
         reads: DiagnosticsReadPort,
         *,
-        write_run_archive: Callable[[ContextId, RunId, Path], Awaitable[None]]
+        instance_reports: InstanceReportPort | None = None,
+        write_inference_archive: Callable[
+            [ContextId, InferenceAddress, Path], Awaitable[None]
+        ]
         | None = None,
     ) -> None:
         self._reads = reads
-        self._write_run_archive = write_run_archive
+        self._instance_reports = instance_reports
+        self._write_inference_archive = write_inference_archive
+
+    def _reports(self) -> InstanceReportPort:
+        if self._instance_reports is None:
+            raise ContextAccessDenied("This ingress reads no Instance reports")
+        return self._instance_reports
 
     async def _read[T](
         self, call: BoundaryCallContext, operation: Callable[[], Awaitable[T]]
@@ -148,13 +153,15 @@ class DiagnosticsQueries:
         self,
         call: BoundaryCallContext,
         context_id: ContextId | None,
-        run_id: RunId | None,
+        inference_id: InferenceAddress | None,
     ) -> Result[DashboardUsageView, BoundaryError]:
         async def read():
-            if run_id is not None and context_id is None:
-                raise ValueError("A Run filter requires its exact Context")
+            if inference_id is not None and context_id is None:
+                raise ValueError("An Inference filter requires its exact Context")
             return DashboardUsageView(
-                root=await self._reads.usage(context_id=context_id, run_id=run_id)
+                root=await self._reads.usage(
+                    context_id=context_id, inference_id=inference_id
+                )
             )
 
         return await self._read(call, read)
@@ -163,15 +170,15 @@ class DiagnosticsQueries:
         self,
         call: BoundaryCallContext,
         context_id: ContextId | None,
-        run_id: RunId | None,
+        inference_id: InferenceAddress | None,
         limit: int,
     ) -> Result[DashboardAttentionListResponse, BoundaryError]:
         async def read():
-            if run_id is not None and context_id is None:
-                raise ValueError("A Run filter requires its exact Context")
+            if inference_id is not None and context_id is None:
+                raise ValueError("An Inference filter requires its exact Context")
             return DashboardAttentionListResponse(
                 root=await self._reads.attention(
-                    context_id=context_id, run_id=run_id, limit=limit
+                    context_id=context_id, inference_id=inference_id, limit=limit
                 )
             )
 
@@ -181,15 +188,20 @@ class DiagnosticsQueries:
         self,
         call: BoundaryCallContext,
         context_id: ContextId | None,
-        run_id: RunId | None,
+        inference_id: InferenceAddress | None,
         limit: int,
     ) -> Result[DashboardTraceSummaryListResponse, BoundaryError]:
         async def read():
-            if run_id is not None and context_id is None:
-                raise ValueError("A Run filter requires its exact Context")
+            if inference_id is not None and context_id is None:
+                raise ValueError("An Inference filter requires its exact Context")
             return DashboardTraceSummaryListResponse(
-                root=await self._reads.traces(
-                    context_id=context_id, run_id=run_id, limit=limit
+                root=tuple(
+                    trace.model_copy(
+                        update={"root_name": _recorded_span_name(trace.root_name)}
+                    )
+                    for trace in await self._reads.traces(
+                        context_id=context_id, inference_id=inference_id, limit=limit
+                    )
                 )
             )
 
@@ -200,7 +212,10 @@ class DiagnosticsQueries:
     ) -> Result[DashboardTraceSpanListResponse, BoundaryError]:
         async def read():
             return DashboardTraceSpanListResponse(
-                root=await self._reads.trace_detail(trace_id)
+                root=tuple(
+                    _recorded_span(span)
+                    for span in await self._reads.trace_detail(trace_id)
+                )
             )
 
         return await self._read(call, read)
@@ -215,28 +230,56 @@ class DiagnosticsQueries:
 
         return await self._read(call, read)
 
-    async def run(
-        self, call: BoundaryCallContext, context_id: ContextId, run_id: RunId
-    ) -> Result[DashboardRunObservabilityView, BoundaryError]:
+    async def inference(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        inference_id: InferenceAddress,
+    ) -> Result[DashboardInferenceObservabilityView, BoundaryError]:
         async def read():
-            return DashboardRunObservabilityView(
-                root=await self._reads.run_series(context_id, run_id)
+            return DashboardInferenceObservabilityView(
+                root=await self._reads.inference_series(context_id, inference_id)
             )
 
         return await self._read(call, read)
 
-    async def export_run(
+    async def export_inference(
         self,
         call: BoundaryCallContext,
         context_id: ContextId,
-        run_id: RunId,
+        inference_id: InferenceAddress,
         output: Path,
     ) -> Result[None, BoundaryError]:
         async def write() -> None:
-            if self._write_run_archive is None:
+            if self._write_inference_archive is None:
                 raise ContextAccessDenied(
-                    "Run diagnosis export requires the resident Host"
+                    "Inference diagnosis export requires the resident Host"
                 )
-            await self._write_run_archive(context_id, run_id, output)
+            await self._write_inference_archive(context_id, inference_id, output)
 
         return await self._read(call, write)
+
+    async def instance_usage(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId | None,
+        since: float | None,
+    ) -> Result[DashboardInstanceUsageView, BoundaryError]:
+        async def read():
+            return DashboardInstanceUsageView(
+                root=await self._reports().instance_usage(
+                    context_id=context_id, since=since
+                )
+            )
+
+        return await self._read(call, read)
+
+    async def resources(
+        self, call: BoundaryCallContext, since: float | None
+    ) -> Result[DashboardResourceReportView, BoundaryError]:
+        async def read():
+            return DashboardResourceReportView(
+                root=await self._reports().resources(since=since)
+            )
+
+        return await self._read(call, read)

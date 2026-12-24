@@ -1,0 +1,202 @@
+"""Delegate a task to a Context through the Public API and read its result.
+
+A delegated task is one message plus the WorkItem the Context owns, created
+in the transaction that receives it. Its result is what the Context passes to
+``complete(result=...)``; a failed or abandoned WorkItem carries its note.
+"""
+
+from __future__ import annotations
+
+from contextlib import AbstractAsyncContextManager
+from time import monotonic
+from typing import Protocol
+
+import anyio
+from perdura.abi.execution.deadline import LocalDeadline
+from perdura.app.application_boundary import (
+    BoundaryCallContext,
+    BoundaryError,
+    BoundaryProblem,
+    MutationCallContext,
+    TimeoutBoundaryError,
+    boundary_result,
+)
+from perdura.app.context_actor_access import ContextLogAdvanceSubscription
+from perdura.app.context_delegation import delegation_result, operator_delegation
+from perdura.app.reclaimed_workspace_reopening import (
+    OperatorWorkspaceSenders,
+    deliver_to_workspace,
+)
+from perdura.contracts.public.work_items import (
+    WorkItemDelegated,
+    WorkItemDelegateRequest,
+    WorkItemResultView,
+)
+from perdura.kernel.context.delegation import ReceiveDelegation
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.work.records import WorkItemRecord
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.message_log import AppendReceipt
+from perdura.primitive.identities import ContextId, OccurredAt, WorkItemId
+from returns.result import Failure, Result
+
+
+class WorkItemRuntime(Protocol):
+    def hold(self) -> AbstractAsyncContextManager[None]: ...
+    def new_deadline(self) -> LocalDeadline: ...
+    def command_time(self) -> OccurredAt: ...
+    def subscribe(self, context_id: ContextId) -> ContextLogAdvanceSubscription: ...
+    async def snapshot(
+        self, call_context: BoundaryCallContext, context_id: ContextId
+    ) -> ContextState: ...
+    async def submit(
+        self,
+        call_context: MutationCallContext,
+        context_id: ContextId,
+        command: Command,
+    ) -> AppendReceipt: ...
+
+
+class WorkItemApplicationService(Protocol):
+    async def delegate(
+        self,
+        call: MutationCallContext,
+        context_id: ContextId,
+        request: WorkItemDelegateRequest,
+    ) -> Result[WorkItemDelegated, BoundaryError]: ...
+
+    async def get(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        work_item_id: WorkItemId,
+        *,
+        wait: bool = False,
+    ) -> Result[WorkItemResultView, BoundaryError]: ...
+
+
+def _view(item: WorkItemRecord) -> WorkItemResultView:
+    ended = delegation_result(item)
+    returned = ended["returned"]
+    return WorkItemResultView(
+        context_id=item.context_id,
+        work_item_id=item.work_item_id,
+        task=item.goal,
+        phase=item.phase.value,
+        outcome=None if ended["outcome"] is None else str(ended["outcome"]),
+        result=returned.get("value") if isinstance(returned, dict) else None,
+        note=item.cancellation_note,
+        progress=item.progress,
+        files=() if not item.results else item.results[-1].files,
+    )
+
+
+class WorkItemUseCases:
+    def __init__(
+        self,
+        *,
+        runtime: WorkItemRuntime,
+        reopen_reclaimed: OperatorWorkspaceSenders | None = None,
+    ) -> None:
+        self._runtime = runtime
+        self._reopen_reclaimed = reopen_reclaimed
+
+    async def delegate(
+        self,
+        call: MutationCallContext,
+        context_id: ContextId,
+        request: WorkItemDelegateRequest,
+    ) -> Result[WorkItemDelegated, BoundaryError]:
+        async def write() -> WorkItemDelegated:
+            command = operator_delegation(
+                context_id,
+                task=request.task,
+                done_when=request.done_when,
+                returns=request.returns,
+                inputs=request.inputs,
+                idempotency_key=call.idempotency_key,
+                occurred_at=self._runtime.command_time(),
+            )
+            if not isinstance(command.data, ReceiveDelegation):
+                raise TypeError("Operator delegation builds a receive command")
+            work_item_id = command.data.work_item_id
+
+            async def admit() -> tuple[ContextState, ContextId | None]:
+                state = await self._runtime.snapshot(call.call, context_id)
+                # A repeated request reopens nothing.
+                held = state.work.get(work_item_id) is not None
+                return state, None if held else context_id
+
+            async def deliver(
+                state: ContextState, _restored: ContextState | None
+            ) -> WorkItemDelegated:
+                if state.work.get(work_item_id) is None:
+                    await self._runtime.submit(call, context_id, command)
+                return WorkItemDelegated(
+                    context_id=context_id, work_item_id=work_item_id
+                )
+
+            return await deliver_to_workspace(
+                self._runtime.hold,
+                None
+                if self._reopen_reclaimed is None
+                else self._reopen_reclaimed.sender(call),
+                admit,
+                deliver,
+            )
+
+        return await boundary_result(write)
+
+    async def get(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        work_item_id: WorkItemId,
+        *,
+        wait: bool = False,
+    ) -> Result[WorkItemResultView, BoundaryError]:
+        async def read() -> WorkItemRecord:
+            async with self._runtime.hold():
+                state = await self._runtime.snapshot(call, context_id)
+            item = state.work.get(work_item_id)
+            if item is None:
+                raise LookupError("No such WorkItem in this Context")
+            return item
+
+        async def current() -> WorkItemResultView:
+            return _view(await read())
+
+        if not wait:
+            return await boundary_result(current)
+
+        async def observe() -> WorkItemResultView:
+            # Authenticate before subscribing; subscribe before reading so an
+            # end committed in between cannot be missed.
+            await read()
+            subscription = self._runtime.subscribe(context_id)
+            try:
+                while True:
+                    item = await read()
+                    if item.phase.is_terminal:
+                        return _view(item)
+                    await subscription.receive()
+            finally:
+                with anyio.CancelScope(shield=True):
+                    await subscription.aclose()
+
+        waited: Result[WorkItemResultView, BoundaryError] | None = None
+        deadline = self._runtime.new_deadline()
+        with anyio.move_on_after(deadline.remaining_seconds(monotonic())):
+            waited = await boundary_result(observe)
+        if waited is None:
+            return Failure(
+                TimeoutBoundaryError(
+                    problem=BoundaryProblem(
+                        message="The WorkItem has not ended within the wait deadline"
+                    )
+                )
+            )
+        return waited
+
+
+__all__ = ["WorkItemApplicationService", "WorkItemUseCases"]

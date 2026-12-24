@@ -33,6 +33,7 @@ from perdura.app.context_applications import project_context_applications
 from perdura.app.context_capabilities import ContextCapabilitiesQuery
 from perdura.app.context_permission_rules import materialize_permission_rules
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.context_secrets import ConfiguredContextSecretResolvers
 from perdura.app.plugin_host.registry import PluginRegistry
@@ -44,14 +45,12 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 )
 from perdura.infra.plugin.context_package_materialization import ContextPluginRuntime
 from perdura.infra.plugin.package_archive import (
-    CanonicalPluginPackage,
     build_canonical_source_package,
     read_plugin_package_contents,
 )
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.runtime.instance_cache import InstanceCache
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.agent.plugin_driver_registry import PluginDriverRegistry
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.models import (
@@ -62,6 +61,7 @@ from perdura.kernel.context.models import (
 )
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
@@ -110,8 +110,13 @@ class VersionedCallable(Protocol):
     def __call__(self) -> str: ...
 
 
+def _versioned_tool_class(registry: PluginRegistry) -> type:
+    (module, _) = registry.sandbox_modules(registry.iter_tool_specs())
+    return resolve_tool_class(module.tools[0])
+
+
 def _invoke_versioned_tool(registry: PluginRegistry) -> str:
-    tool = resolve_tool_class(registry.discover_modules()["versioned"][0])()
+    tool = _versioned_tool_class(registry)()
     if not isinstance(tool, VersionedCallable):
         raise TypeError("Package did not provide its callable Tool")
     return tool()
@@ -205,7 +210,7 @@ async def test_runtime_refuses_invalid_pinned_bytes_before_registration(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Refuse invalid package",
-        goal="Refuse",
+        instructions="Refuse",
         declarations=ContextDeclarations(
             plugin_bindings=(
                 PluginBinding(
@@ -243,7 +248,6 @@ async def test_runtime_refuses_invalid_pinned_bytes_before_registration(
         secret_resolvers=lambda resolved: ConfiguredContextSecretResolvers(
             resolved,
             SecretOperationBackend(
-                tmp_path / "operations.json",
                 LocalSecretBackend(tmp_path / "secrets.json"),
             ),
         ),
@@ -337,7 +341,6 @@ def register(ctx):
         secret_resolvers=lambda configuration: ConfiguredContextSecretResolvers(
             configuration,
             SecretOperationBackend(
-                tmp_path / "secret-operations.json",
                 LocalSecretBackend(tmp_path / "secrets.json"),
             ),
         ),
@@ -352,7 +355,7 @@ def register(ctx):
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title=name,
-                goal="Count",
+                instructions="Count",
                 declarations=ContextDeclarations(
                     plugin_bindings=(
                         PluginBinding(
@@ -367,10 +370,7 @@ def register(ctx):
             configuration = resolve_context(ContextLineage(nodes=(record,)))
             await runtime.ensure(configuration)
             views.append(runtime.runtime_for(configuration))
-        tool_classes = [
-            resolve_tool_class(view.registry.discover_modules()["versioned"][0])
-            for view in views
-        ]
+        tool_classes = [_versioned_tool_class(view.registry) for view in views]
         assert tool_classes[0] is tool_classes[1]
 
         async def count(registry: PluginRegistry, context_id: str) -> int:
@@ -401,15 +401,12 @@ def register(ctx):
         changed_configuration = resolve_context(ContextLineage(nodes=(changed_record,)))
         await runtime.ensure(changed_configuration)
         replacement = runtime.runtime_for(changed_configuration)
-        assert (
-            resolve_tool_class(replacement.registry.discover_modules()["versioned"][0])
-            is tool_classes[0]
-        )
+        assert _versioned_tool_class(replacement.registry) is tool_classes[0]
         assert replacement.driver_registry is views[-1].driver_registry
         assert await count(replacement.registry, "second") == 3
         assert await count(views[1].registry, "second") == 4
         assert await count(views[0].registry, "first") == 3
-        roots = {view.package_roots[0][1] for view in (*views, replacement)}
+        roots = {view.packages[0][1].root for view in (*views, replacement)}
         # One verified Instance cache entry serves every view of the digest;
         # each view owns its factory instances while sharing imported code.
         assert roots == {
@@ -482,7 +479,7 @@ def register(ctx):
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title=version,
-            goal="Inspect",
+            instructions="Inspect",
             declarations=ContextDeclarations(
                 plugin_bindings=(
                     PluginBinding(
@@ -520,7 +517,6 @@ def register(ctx):
         secret_resolvers=lambda configuration: ConfiguredContextSecretResolvers(
             configuration,
             SecretOperationBackend(
-                tmp_path / "secret-operations.json",
                 LocalSecretBackend(tmp_path / "secrets.json"),
             ),
         ),
@@ -542,10 +538,10 @@ def register(ctx):
             "1.0.0",
             "2.0.0",
         ]
-        assert [
-            view.registry.contract_registry.get_tool("versioned.inspect").description
-            for view in views
-        ] == ["Version 1.0.0", "Version 2.0.0"]
+        assert [view.registry.iter_tool_specs()[0].description for view in views] == [
+            "Version 1.0.0",
+            "Version 2.0.0",
+        ]
         assert [
             view.registry.handle_classes.resolve("VersionHandle").contract.description
             for view in views
@@ -580,10 +576,8 @@ def register(ctx):
         await runtime.ensure(denied_configuration)
         denied_docs = runtime.runtime_for(
             denied_configuration
-        ).registry.build_context_tool_docs_snapshot(denied_configuration)
-        assert denied_docs == views[0].registry.build_context_tool_docs_snapshot(
-            configurations[0]
-        )
+        ).registry.context_tool_docs(denied_configuration)
+        assert denied_docs == views[0].registry.context_tool_docs(configurations[0])
         original, replacement = records
         invocation = RunInvocation(
             context_id=original.context_id,
@@ -723,13 +717,21 @@ def register(ctx):
             )
         )
     package = build_canonical_source_package(tmp_path)
+    store = plugin_package_root_store_for_tests()
+    if ui_source == "runtime-root":
+        with pytest.raises(ValueError, match="runtime package roots"):
+            store.open(package, holds=None, trusted_builtin=True)
+        return
+    shipped = store.open(package, holds=None, trusted_builtin=True)
     registry = PluginRegistry()
     registry.record_plugin_package(
         PluginPackageRegistration(
-            manifest=manifest,
-            root=tmp_path,
-            content=package.content,
-            content_digest=package.content_digest,
+            manifest=shipped.manifest,
+            root=shipped.root,
+            content=shipped.content,
+            content_digest=shipped.content_digest,
+            declarations=shipped.declarations,
+            lease_lock=shipped.lease_lock,
             provided_surfaces=frozenset(),
         )
     )
@@ -753,13 +755,12 @@ def register(ctx):
         )
 
     runtime = ContextPluginRuntime(
-        package_roots=plugin_package_root_store_for_tests(),
+        package_roots=store,
         dispatcher_factory=VFSDispatcher,
         cleanup_timeout_seconds=5,
         secret_resolvers=lambda configuration: ConfiguredContextSecretResolvers(
             configuration,
             SecretOperationBackend(
-                tmp_path / "secret-operations.json",
                 LocalSecretBackend(tmp_path / "secrets.json"),
             ),
         ),
@@ -778,7 +779,7 @@ def register(ctx):
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Research",
-        goal="Read",
+        instructions="Read",
         declarations=ContextDeclarations(
             plugin_bindings=(binding,),
             plugin_configurations=(
@@ -803,12 +804,6 @@ def register(ctx):
     (tmp_path / "dev.perdura" / "plugin.py").write_text(
         "raise RuntimeError('uncommitted edit')"
     )
-    if ui_source == "runtime-root":
-        async with runtime:
-            with pytest.raises(ValueError, match="runtime package roots"):
-                await runtime.ensure(configuration)
-            assert registry.list_plugin_ui_contributions() == ()
-        return
     async with runtime:
         async with anyio.create_task_group() as concurrent:
             for _ in range(8):
@@ -906,13 +901,12 @@ def register(ctx):
             is not original_view.driver_registry
         )
         backend = SecretOperationBackend(
-            tmp_path / "secret-operations.json",
             LocalSecretBackend(tmp_path / "secrets.json"),
         )
         secret_views = []
         for ordinal in range(2):
             command_id = CommandId(f"rotate-view-secret-{ordinal}")
-            receipt = backend.set(
+            revision = backend.set(
                 command_id,
                 SecretBindingKey(
                     owner_kind=SecretBindingOwnerKind.CONTEXT,
@@ -921,8 +915,6 @@ def register(ctx):
                 ),
                 f"fixture-value-{ordinal}",
             )
-            backend.mark_committed(command_id)
-            assert receipt.revision is not None
             secret_record = root.model_copy(
                 update={
                     "declarations": root.declarations.model_copy(
@@ -936,7 +928,7 @@ def register(ctx):
                                         SecretName("private"),
                                     ),
                                     name=SecretName("private"),
-                                    revision=receipt.revision,
+                                    revision=revision,
                                 ),
                             ),
                         }
@@ -955,7 +947,7 @@ def register(ctx):
         assert registrations[0].plugin_root is not None
         assert registrations[0].plugin_root != tmp_path
         materialized = registrations[0].plugin_root
-        assert runtime.runtime_for(configuration).package_root(binding) == materialized
+        assert runtime.runtime_for(configuration).package(binding).root == materialized
         registered = selected_registry.plugin_package(binding.name, binding.version)
         assert registered is not None
         assert registered.root == materialized
@@ -971,7 +963,7 @@ def register(ctx):
             parent_context_id=root.context_id,
             layer=AgentRole.WORKSPACE,
             title="Child",
-            goal="Read",
+            instructions="Read",
             declarations=ContextDeclarations(
                 plugin_configurations=(
                     ContextPluginConfiguration(
@@ -1044,7 +1036,6 @@ def register(ctx):
         secret_resolvers=lambda configuration: ConfiguredContextSecretResolvers(
             configuration,
             SecretOperationBackend(
-                tmp_path / "secret-operations.json",
                 LocalSecretBackend(tmp_path / "secrets.json"),
             ),
         ),
@@ -1130,7 +1121,7 @@ async def test_a_closed_context_releases_the_package_roots_only_it_held(
                         parent_context_id=None,
                         layer=AgentRole.PERSONAL,
                         title=owner,
-                        goal="Hold",
+                        instructions="Hold",
                         declarations=ContextDeclarations(
                             plugin_bindings=tuple(
                                 PluginBinding(
@@ -1156,7 +1147,6 @@ async def test_a_closed_context_releases_the_package_roots_only_it_held(
             secret_resolvers=lambda resolved: ConfiguredContextSecretResolvers(
                 resolved,
                 SecretOperationBackend(
-                    tmp_path / "secret-operations.json",
                     LocalSecretBackend(tmp_path / "secrets.json"),
                 ),
             ),
@@ -1178,4 +1168,4 @@ async def test_a_closed_context_releases_the_package_roots_only_it_held(
             assert not entries["closing-only"].exists()
             assert entries["shared"].is_dir()
             open_view = runtime.runtime_for(configuration("open", ("shared",)))
-            assert open_view.package_roots[0][1] == entries["shared"]
+            assert open_view.packages[0][1].root == entries["shared"]

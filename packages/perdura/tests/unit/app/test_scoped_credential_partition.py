@@ -294,7 +294,6 @@ async def _write_instance_profile(
         plugin_bindings=(binding,),
     )
     backend = SecretOperationBackend(
-        tmp_path / "instance-secret-operations.json",
         LocalSecretBackend(tmp_path / "instance-secrets.json"),
     )
     config = build_test_config_service(

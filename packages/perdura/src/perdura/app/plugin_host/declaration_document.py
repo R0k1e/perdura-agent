@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection, Iterator
 from types import ModuleType
 
 from perdura.abi.notice.message_declaration import (
@@ -37,12 +38,48 @@ from perdura.abi.plugin.sandbox_bindings import (
     ToolClassSpec,
 )
 from perdura.abi.tool.documentation_snapshot import fill_snapshot_bounds
-from perdura.app.plugin_host.tool_contract_binder import (
+from perdura.abi.tool.specification import HandleSpec
+from perdura.abi.tool.taught_passage import require_passages_occur
+from perdura.app.plugin_host.tool_admission import (
     handle_class_spec,
     validated_tool_class_spec,
 )
-from perdura.app.plugin_host.tool_docs_binder import _primary_handle_module
 from perdura.primitive.identities import PluginContentDigest
+
+
+def _primary_handle_module(spec: HandleSpec, declaring_modules: Collection[str]) -> str:
+    """The module whose docs declare this Handle's bound placeholders."""
+
+    modules = {module for module in declaring_modules if module}
+    for module in sorted(modules):
+        if spec.visible_prefix == module or spec.visible_prefix.startswith(
+            f"{module}."
+        ):
+            return module
+    return min(modules) if modules else ""
+
+
+def _declared_texts(surface: PluginToolSurfaceDocument) -> Iterator[str]:
+    """Every Agent-facing text one tool surface carries."""
+
+    for page in surface.module_docs:
+        yield page.docs.prompt_summary
+        yield page.docs.info_doc
+    for group in (*surface.module_shape_docs, *surface.top_level_shape_docs):
+        for shape in group.shapes:
+            yield shape.summary
+            yield from (field.description for field in shape.fields)
+    for tool in surface.tools:
+        yield tool.contract.description
+        yield tool.contract.signature
+    for handle in surface.handles:
+        yield handle.contract.description
+        for method in handle.contract.methods:
+            yield method.description
+            yield method.signature
+        yield from (
+            description for _, description in handle.contract.state.field_descriptions
+        )
 
 
 class PluginDeclarationCollector:
@@ -340,9 +377,16 @@ class PluginDeclarationCollector:
         message_definitions: tuple[StoredMessageDefinition, ...] = (),
         message_presentations: tuple[StoredMessagePresentation, ...] = (),
     ) -> PluginDeclarationDocument:
+        tools = self._filled_tool_surfaces()
+        for surface in tools:
+            require_passages_occur(
+                surface.taught_passages,
+                _declared_texts(surface),
+                owner=f"declare_tool_surface[{self._plugin_name}]",
+            )
         return PluginDeclarationDocument(
             content_digest=self._content_digest,
-            tools=self._filled_tool_surfaces(),
+            tools=tools,
             gateways=tuple(self._gateways),
             providers=tuple(self._providers),
             memory=tuple(self._memory),

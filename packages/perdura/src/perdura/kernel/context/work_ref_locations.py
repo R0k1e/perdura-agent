@@ -22,7 +22,8 @@ from collections.abc import Iterable, Mapping
 
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.step_prompt_state import StepPromptState
+from perdura.kernel.legacy import steps as legacy_steps
+from perdura.kernel.legacy.steps import StepPromptState
 from perdura.primitive.identities import ChannelId, MessageId, StepId
 from perdura.primitive.text import clip_cell
 from pydantic import BaseModel, ConfigDict
@@ -56,16 +57,16 @@ def work_ref_locations(
         located[opened_message_id] = WorkRefLocation(
             coordinate="me.context",
             name="context.opened",
-            excerpt=_excerpt(state.record.goal),
+            excerpt=_excerpt(state.record.instructions),
         )
         wanted.discard(opened_message_id)
-    for step_id in (step.step_id for step in state.steps):
-        step = state.step(step_id)
+    for step_id in (step.step_id for step in legacy_steps.retained_steps(state)):
+        step = legacy_steps.step_by_id(state, step_id)
         carried = wanted.intersection(step.inbox_message_ids)
         if not carried:
             continue
         for index, visible in enumerate(
-            _recorded_visible_messages(state.step_prompts, step_id)
+            _recorded_visible_messages(legacy_steps.step_prompts(state), step_id)
         ):
             message_id = _visible_message_id(visible)
             if message_id is None or message_id not in carried:

@@ -16,11 +16,19 @@ from unittest.mock import MagicMock
 import pytest
 from helpers.process_scratch import process_scratch_for_tests
 from perdura.abi.notice.message_definition import MessageScope
-from perdura.abi.plugin.declaration_document import PluginDeclarationDocument
+from perdura.abi.notice.message_name import parse_message_name
+from perdura.abi.plugin.declaration_document import (
+    PluginDeclarationDocument,
+    PluginMessageGuideDocument,
+    PluginMessageGuideSurfaceDocument,
+)
 from perdura.abi.plugin.manifest import (
     PluginManifest,
 )
-from perdura.abi.plugin.module_reference import PluginModulePackage
+from perdura.abi.plugin.module_reference import (
+    PluginCallableReference,
+    PluginModulePackage,
+)
 from perdura.app.config.service import ConfigService
 from perdura.app.plugin.activation import PluginRuntimeLifecycle
 from perdura.app.plugin.use_cases import PluginUseCases
@@ -30,17 +38,16 @@ from perdura.app.plugin_host.status import PluginLoadStatus
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.app.setup_dashboard_service import SetupDashboardPort
 from perdura.infra.plugin.asset_grants import SignedPluginAssetGrantAuthority
-from perdura.infra.plugin.manager import PluginManager, PluginPackage
-from perdura.infra.plugin.message_definition_package import (
+from perdura.infra.plugin.manager import PluginPackage, load_plugins
+from perdura.infra.plugin.message_declarations import (
     capture_message_declarations,
-    materialize_message_declarations,
 )
 from perdura.infra.plugin.package_archive import (
     CanonicalPluginArchiveAdapter,
     build_canonical_source_package,
 )
 from perdura.infra.plugin.validation_rules import EnvironmentPluginDependencyValidator
-from perdura.infra.plugin.validator import validate_plugin_declaration_shape
+from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.primitive.identities import PluginName
 
@@ -57,7 +64,6 @@ from perdura.abi.notice.message_transform import (
     MessagePresentationRegistration,
 )
 from perdura.abi.notice.message_visibility import (
-    ContextBroadcastAudience,
     MessageVisibility,
     WakeAlways,
 )
@@ -121,7 +127,7 @@ def message_presentations():
             target=MESSAGE_NAME,
             presentation=MessagePresentation(projector=PRESENTER),
             visibility=MessageVisibility(
-                audience=ContextBroadcastAudience(), wake=WakeAlways()
+                inbox=True, wake=WakeAlways()
             ),
         ),
     )
@@ -176,6 +182,22 @@ def _admitted_package(root: Path, manifest: PluginManifest) -> PluginPackage:
         content_digest=canonical.content_digest,
         message_definitions=definitions,
         message_presentations=presentations,
+        message_guides=(
+            PluginMessageGuideSurfaceDocument(
+                contributions=(
+                    PluginMessageGuideDocument(
+                        target=parse_message_name(_MESSAGE_NAME),
+                        contributor_id="revised-forecast",
+                        contributor=PluginCallableReference(
+                            module="dev.perdura/plugin.py", attribute="guide"
+                        ),
+                        injection_rule="A revised forecast names its revision.",
+                    ),
+                )
+            ),
+        )
+        if manifest.definitions
+        else (),
     )
     return PluginPackage(
         manifest=manifest,
@@ -190,14 +212,14 @@ def _load(tmp_path: Path) -> PluginRegistry:
     manifest = _manifest()
     root = _write_package(tmp_path, manifest)
     registry = PluginRegistry()
-    statuses = PluginManager(
+    statuses = load_plugins(
         PluginContext(
             plugin_name="host",
             egress=host_configured_egress,
             registry=registry,
         ),
-        package_loader=lambda: (_admitted_package(root, manifest),),
-    ).load_plugins()
+        (_admitted_package(root, manifest),),
+    )
 
     assert statuses[0].status is PluginLoadStatus.LOADED, statuses[0].diagnostics
     return registry
@@ -254,7 +276,7 @@ def test_the_detail_response_carries_the_catalog_payload_shape(
         MagicMock(spec=PluginRuntimeLifecycle),
         CanonicalPluginArchiveAdapter(
             process_scratch_for_tests(),
-            validate_declarations=validate_plugin_declaration_shape,
+            validate_declarations=run_sandbox_checks,
         ),
         SignedPluginAssetGrantAuthority.create(),
         EnvironmentPluginDependencyValidator(),
@@ -272,34 +294,10 @@ def test_the_detail_response_carries_the_catalog_payload_shape(
         "revised",
     }
     assert [model["name"] for model in published["nested_models"]] == ["Station"]
-
-
-def test_exact_package_models_are_shared_across_definition_scopes(
-    tmp_path: Path,
-) -> None:
-    manifest = _manifest()
-    root = _write_package(tmp_path, manifest)
-    canonical = build_canonical_source_package(root)
-    package = PluginModulePackage(
-        name=PluginName(manifest.name),
-        content_digest=canonical.content_digest,
-        root=root,
-    )
-    definitions, presentations = capture_message_declarations(
-        package, module="dev.perdura/plugin.py", scope=MessageScope.CONTEXT
-    )
-    context = materialize_message_declarations(
-        definitions, presentations, package=package, scope=MessageScope.CONTEXT
-    )
-    instance = materialize_message_declarations(
-        definitions, presentations, package=package, scope=MessageScope.INSTANCE
-    )
-    assert context.definitions[0].scope is MessageScope.CONTEXT
-    assert instance.definitions[0].scope is MessageScope.INSTANCE
-    assert (
-        context.definitions[0].payload_model()
-        is instance.definitions[0].payload_model()
-    )
+    assert [
+        (guide.target, guide.contributor_id, guide.injection_rule)
+        for guide in detail.message_guides
+    ] == [(_MESSAGE_NAME, "revised-forecast", "A revised forecast names its revision.")]
 
 
 def test_a_package_declaring_no_message_carries_no_schema(tmp_path: Path) -> None:
@@ -328,14 +326,14 @@ def test_a_package_declaring_no_message_carries_no_schema(tmp_path: Path) -> Non
         "def register(ctx):\n    return None\n", encoding="utf-8"
     )
     registry = PluginRegistry()
-    PluginManager(
+    load_plugins(
         PluginContext(
             plugin_name="host",
             egress=host_configured_egress,
             registry=registry,
         ),
-        package_loader=lambda: (_admitted_package(root, manifest),),
-    ).load_plugins()
+        (_admitted_package(root, manifest),),
+    )
 
     registration = registry.plugin_package("silent-catalog", "1.0.0")
     assert registration is not None

@@ -2,15 +2,15 @@ import { authenticateDashboard } from "./dashboardAuthentication.mjs";
 import { chromium } from "playwright";
 import { underObservationBackstop } from "./observationBackstop.mjs";
 
-const [baseUrl, contextId, runId] = process.argv.slice(2);
+const [baseUrl, contextId, inferenceId] = process.argv.slice(2);
 
 if (
   baseUrl === undefined ||
   contextId === undefined ||
-  runId === undefined
+  inferenceId === undefined
 ) {
   throw new Error(
-    "chatProjectionLifecycleFlow: expected baseUrl, contextId, and runId",
+    "chatProjectionLifecycleFlow: expected baseUrl, contextId, and inferenceId",
   );
 }
 
@@ -78,9 +78,10 @@ try {
   }
 
   const phase = shown(".personal-conversation");
-  await shown('.personal-conversation[data-run-phase="running"]').waitFor({ state: "visible" });
+  const working = shown('.personal-conversation[data-run-phase="running"], .personal-conversation[data-run-phase="queued"]');
+  await working.waitFor({ state: "visible" });
   const phases = [await phase.getAttribute("data-run-phase")];
-  await shown('.personal-conversation[data-run-phase="waiting"]').waitFor({ state: "visible" });
+  await shown('.personal-conversation[data-run-phase="succeeded"]').waitFor({ state: "visible" });
   phases.push(await phase.getAttribute("data-run-phase"));
   const bodyUrlPreserved = page.url() === bodyUrl;
   const terminalResponse = await page.evaluate(async ({ requestedContextId, requestedChannelId }) => {
@@ -91,6 +92,8 @@ try {
     return response.status;
   }, { requestedContextId: contextId, requestedChannelId: defaultChannel.channel_id });
   if (terminalResponse !== 200) throw new Error(`terminal message delivery returned ${terminalResponse}`);
+  await working.waitFor({ state: "visible" });
+  phases.push(await phase.getAttribute("data-run-phase"));
   await shown('.personal-conversation[data-run-phase="succeeded"]').waitFor({ state: "visible" });
   phases.push(await phase.getAttribute("data-run-phase"));
   const input = shown(".task-chat-textarea");
@@ -104,23 +107,23 @@ try {
     if (!response.ok) throw new Error(`message evidence lookup returned ${response.status}`);
     return response.json();
   }, { requestedContextId: contextId, requestedChannelId: defaultChannel.channel_id });
-  const receiving = messages.messages.find((message) => message.message_id === messageId)?.run_inbox_deliveries.find((delivery) => delivery.phase === "consumed");
-  if (receiving === undefined || receiving.run_id === runId) throw new Error("The Chat input must have an exact receiving Step in a fresh execution");
-  const receivingStep = receivingRow.getByRole("button", { name: "Jump to receiving step", exact: true });
-  await receivingStep.waitFor({ state: "visible" });
+  const receiving = messages.messages.find((message) => message.message_id === messageId)?.inference_inbox_deliveries.find((delivery) => delivery.phase === "consumed");
+  if (receiving === undefined || receiving.inference_id === inferenceId) throw new Error("The Chat input must have an exact receiving Inference in a fresh execution");
+  const receivingInference = receivingRow.getByRole("button", { name: "Open the inference that read it", exact: true });
+  await receivingInference.waitFor({ state: "visible" });
   await receivingRow.hover();
-  await receivingStep.click();
+  await receivingInference.click();
   await page.waitForFunction(() => {
     const url = new URL(location.href);
-    return JSON.parse(url.searchParams.get("preview") ?? "null")?.focus.kind === "step";
+    return JSON.parse(url.searchParams.get("preview") ?? "null")?.focus.kind === "inference";
   });
-  await page.locator(".step-detail").waitFor({ state: "visible" });
+  await page.locator(".work-run").waitFor({ state: "visible" });
   const destination = new URL(page.url());
   const selectedPreview = JSON.parse(destination.searchParams.get("preview") ?? "null");
-  const exactStepOpen = selectedPreview?.target.connectionId === "local" && selectedPreview.target.contextId === receiving.context_id && selectedPreview.target.runId === receiving.run_id && selectedPreview.focus.kind === "step" && selectedPreview.focus.stepId === receiving.step_id;
+  const exactInferenceOpen = selectedPreview?.target.connectionId === "local" && selectedPreview.target.contextId === receiving.context_id && selectedPreview.target.inferenceId === receiving.inference_id && selectedPreview.focus.kind === "inference";
   destination.searchParams.delete("preview");
-  if (destination.href !== bodyUrl) throw new Error("Opening the receiving Step replaced the mounted conversation owner");
-  process.stdout.write(`${JSON.stringify({ phases, chat_open: await chat.isVisible(), body_url_preserved: bodyUrlPreserved, exact_step_open: exactStepOpen, draft_retained: await input.inputValue() === "A retained draft after execution settled", no_reload: await page.evaluate(() => performance.timeOrigin) === timeOrigin, message_statuses: [messageResponse.status, terminalResponse] })}\n`);
+  if (destination.href !== bodyUrl) throw new Error("Opening the receiving Inference replaced the mounted conversation owner");
+  process.stdout.write(`${JSON.stringify({ phases, chat_open: await chat.isVisible(), body_url_preserved: bodyUrlPreserved, exact_inference_open: exactInferenceOpen, draft_retained: await input.inputValue() === "A retained draft after execution settled", no_reload: await page.evaluate(() => performance.timeOrigin) === timeOrigin, message_statuses: [messageResponse.status, terminalResponse] })}\n`);
 } finally {
   await browser.close();
 }

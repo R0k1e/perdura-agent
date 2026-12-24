@@ -11,7 +11,7 @@ from pathlib import Path
 import anyio
 import httpx
 import pytest
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
@@ -33,8 +33,8 @@ from perdura.abi.plugin.package_runtime import (
 from perdura.abi.tool.handle_ready import RuntimePackageIdentity
 from perdura.abi.tool.results import ShellResult
 from perdura.infra.runtime.sandbox.shell_runtime_ports import ManagedPackageCommands
+from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
 from perdura.primitive.identities import ContextId, OperationId, RunId
 from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from pydantic import BaseModel, ConfigDict, TypeAdapter
@@ -49,21 +49,23 @@ with zipfile.ZipFile(wheel, "w") as archive:
     archive.writestr("runtime_probe-1.0.dist-info/METADATA", "Metadata-Version: 2.1\nName: runtime-probe\nVersion: 1.0\n")
     archive.writestr("runtime_probe-1.0.dist-info/WHEEL", "Wheel-Version: 1.0\nGenerator: probe\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
     archive.writestr("runtime_probe-1.0.dist-info/RECORD", "")
-installed = await me.packages.install(wheel)
-receipt = await installed.get()
+installed = me.packages.install(wheel)
+receipt = await installed
 import runtime_probe
-listed = await me.packages.list()
-packages = await listed.get()
+listed = me.packages.list()
+packages = await listed
 import json
 before = next(row for row in json.loads(packages["stdout"]) if row["name"] == "runtime-probe")
-removed = await me.packages.remove("runtime-probe")
-removal = await removed.get()
-after_handle = await me.packages.list()
-after = await after_handle.get()
+removed = me.packages.remove("runtime-probe")
+removal = await removed
+after_handle = me.packages.list()
+after = await after_handle
 answer = {"value": runtime_probe.VALUE, "before": before, "present_after": any(row["name"] == "runtime-probe" for row in json.loads(after["stdout"]))}
 """,
 )
-_RETURN_INSTALLED = execute_python_turn("Return the package report.", "return answer")
+_RETURN_INSTALLED = execute_python_turn(
+    "Return the package report.", "answer  # perdura-test: report returned"
+)
 
 
 @pytest.mark.anyio
@@ -101,15 +103,17 @@ class _PackageCrashEvidence(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     context_id: ContextId
-    run_id: RunId
+    run_id: RunId | None
     operation_id: OperationId
     identity: RuntimePackageIdentity
 
 
 class _PackageCrashFailure(BaseModel):
+    """The Context stopped working before any package command was held."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    run: RunRecord
+    code_runs: tuple[CodeRunSettlement, ...]
 
 
 _PACKAGE_CRASH_RESULT = TypeAdapter(_PackageCrashEvidence | _PackageCrashFailure)
@@ -172,7 +176,7 @@ def _package_host_before_acknowledgement(
                 ) as client:
                     result = await client.contexts.create(
                         ContextCreateRequest(
-                            goal="install a local wheel across a Host crash",
+                            instructions="install a local wheel across a Host crash",
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=[],
@@ -182,23 +186,15 @@ def _package_host_before_acknowledgement(
                     )
                     assert isinstance(result, Success), result
                     admitted = result.unwrap()
-                    started = await wait_for_context_state(
-                        host_server_state(app),
-                        context_id=admitted.context_id,
-                        predicate=lambda snapshot: bool(snapshot.runs),
-                        what="the Context's initial execution to be admitted",
-                    )
-                    run_id = started.runs[0].invocation.run_id
                     terminal = await wait_for_context_state(
                         host_server_state(app),
                         context_id=admitted.context_id,
-                        predicate=lambda snapshot: snapshot.run(run_id).phase
-                        in SETTLED_RUN_PHASES,
-                        what="package evidence or the child Run's terminal state",
-                        run_id=run_id,
+                        predicate=lambda snapshot: parked(snapshot)
+                        and bool(snapshot.code_runs.settled),
+                        what="package evidence or the Context's work to stop",
                     )
                     connection.send_bytes(
-                        _PackageCrashFailure(run=terminal.run(run_id))
+                        _PackageCrashFailure(code_runs=terminal.code_runs.settled)
                         .model_dump_json()
                         .encode("utf-8")
                     )
@@ -225,7 +221,7 @@ async def test_restarted_package_operation_keeps_its_identity_without_replaying(
     # Reuse the real local-wheel construction, stopping at the first Handle read.
     install = execute_python_turn(
         "Install the local wheel before the Host loses its acknowledgement.",
-        _INSTALL.code.split("receipt =", 1)[0] + "await installed.get()",
+        _INSTALL.code.split("receipt =", 1)[0] + "await installed",
     )
     async with scripted_inference(store_root, monkeypatch, (install,)):
         context = multiprocessing.get_context("spawn")
@@ -254,7 +250,7 @@ async def test_restarted_package_operation_keeps_its_identity_without_replaying(
                     ) from error
             admitted = _PACKAGE_CRASH_RESULT.validate_json(payload)
             if isinstance(admitted, _PackageCrashFailure):
-                pytest.fail(admitted.run.model_dump_json())
+                pytest.fail(admitted.model_dump_json())
             context_id = admitted.context_id
             run_id = admitted.run_id
             operation_id = admitted.operation_id
@@ -304,11 +300,10 @@ async def test_restarted_package_operation_keeps_its_identity_without_replaying(
                 context_id=context_id,
                 predicate=recovered_settled,
                 what="the original package operation to settle after Host loss",
-                run_id=RunId(run_id),
             )
             operation = recovered.operations.require(OperationId(operation_id))
             assert operation.context_id == recovered.record.context_id
-            assert operation.run_id == RunId(run_id)
+            assert operation.run_id == run_id
             assert operation.outcome is OperationOutcome.OUTCOME_UNKNOWN
             assert (
                 RuntimePackageIdentity.model_validate(
@@ -331,9 +326,10 @@ async def test_package_crash_wait_observes_child_run_failure(
     counter = tmp_path / "command-count"
     failure = execute_python_turn(
         "Fail before starting the package operation.",
-        "raise RunFailed('controlled package failure')",
+        "raise RuntimeError('controlled package failure')",
     )
-    async with scripted_inference(root, monkeypatch, (failure,)):
+    turns = (failure, "The package operation never started.")
+    async with scripted_inference(root, monkeypatch, turns):
         context = multiprocessing.get_context("spawn")
         receiving, sending = context.Pipe(duplex=False)
         process = context.Process(
@@ -349,8 +345,8 @@ async def test_package_crash_wait_observes_child_run_failure(
                 )
             result = _PACKAGE_CRASH_RESULT.validate_json(payload)
             assert isinstance(result, _PackageCrashFailure)
-            assert result.run.phase in SETTLED_RUN_PHASES
-            assert result.run.error is not None
+            (failed,) = result.code_runs
+            assert failed.outcome is CodeRunOutcome.FAILED, failed
             assert counter.exists() is False
         finally:
             if process.is_alive():
@@ -368,12 +364,15 @@ async def test_permissions_off_lists_packages_without_an_extra_grant(
         execute_python_turn(
             "List packages in this environment.",
             """import json
-listed = await me.packages.list()
-packages = await listed.get()
+listed = me.packages.list()
+packages = await listed
 report = {"rows": json.loads(packages["stdout"])}
 """,
         ),
-        execute_python_turn("Return the observed package list.", "return report"),
+        execute_python_turn(
+            "Return the observed package list.",
+            "report  # perdura-test: report returned",
+        ),
     )
     async with scripted_agent_host(
         store_root=tmp_path / "instance", monkeypatch=monkeypatch, responses=turns

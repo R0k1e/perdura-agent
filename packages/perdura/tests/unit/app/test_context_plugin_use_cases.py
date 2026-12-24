@@ -16,13 +16,11 @@ from perdura.abi.plugin.security import OpaqueSecretRef, secret_placeholder
 from perdura.api.http.dashboard.context_plugins import router
 from perdura.api.http.deps import get_application_services
 from perdura.app.application_boundary import NotFoundBoundaryError
+from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.contracts.dashboard.context_plugins import (
     ContextPluginBindingDecision,
     ContextPluginBindingRequest,
     ContextPluginConfigPatchRequest,
-)
-from perdura.infra.persistence.security.secrets.operation_backend import (
-    SecretCommandIdReuseDetected,
 )
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.plugin_commands import ConfigureContextPlugin
@@ -35,6 +33,7 @@ from perdura.plugins.builtin.im.config_provider import IMPluginConfigProvider
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     OperationId,
     PluginName,
     PluginVersion,
@@ -277,7 +276,7 @@ async def test_context_plugin_http_routes_preserve_revision_and_atomic_credentia
         assert changed.status_code == 200, changed.text
         assert changed.json()["revision"] == 1
         assert changed.json()["context_id"] == "leaf"
-        assert changed.json()["run_id"] is None
+        assert changed.json()["inference_id"] is None
         assert len(runtime.commands) == 1
         replay = await client.patch(
             "/ui-api/v1/contexts/leaf/plugins/sample/config",
@@ -336,36 +335,38 @@ async def test_run_document_retains_frozen_plugin_values_and_exact_lineage(tmp_p
         }
     )
     live = await service.read(_call().call, leaf, PluginName("sample"))
-    frozen = await service.read(_call().call, leaf, PluginName("sample"), run_id)
+    frozen = await service.read(
+        _call().call, leaf, PluginName("sample"), InferenceAddress(str(run_id))
+    )
     assert isinstance(live, Success)
     assert isinstance(frozen, Success), frozen
     assert live.unwrap().config.values["region"] == "new-parent"
     assert live.unwrap().config.read_only
     assert frozen.unwrap().config.values["region"] == "parent-region"
     assert frozen.unwrap().config.read_only
-    assert frozen.unwrap().run_id == run_id
+    assert frozen.unwrap().inference_id == InferenceAddress(str(run_id))
     assert frozen.unwrap().lineage[0].revision == 3
-    listing = await service.list(_call().call, leaf, run_id)
+    listing = await service.list(_call().call, leaf, InferenceAddress(str(run_id)))
     assert isinstance(listing, Success)
     assert listing.unwrap().read_only
     assert listing.unwrap().bindings[0].origin.revision == 3
 
 
 @pytest.mark.anyio
-async def test_retry_finalizes_the_same_prepared_credentials_after_committed_receipt(
+async def test_a_retry_after_an_interrupted_deletion_keeps_the_committed_credentials(
     tmp_path, monkeypatch
 ):
     service, runtime, backend, materializer = _harness(tmp_path)
-    original = backend.mark_committed
+    original = SettingsUseCases.finalize_secret_batch
     attempts = []
 
-    def unavailable_once(command_id):
-        attempts.append(command_id)
+    async def unavailable_once(self, prepared, *, before, after):
+        attempts.append(prepared)
         if len(attempts) == 1:
-            raise OSError("Secret journal temporarily unavailable")
-        return original(command_id)
+            raise OSError("Secret store temporarily unavailable")
+        await original(self, prepared, before=before, after=after)
 
-    monkeypatch.setattr(backend, "mark_committed", unavailable_once)
+    monkeypatch.setattr(SettingsUseCases, "finalize_secret_batch", unavailable_once)
     body = ContextPluginConfigPatchRequest(
         expected_revision=0, values={"token": "credential"}
     )
@@ -428,7 +429,7 @@ async def test_agent_secret_arguments_share_atomic_plugin_secret_preparation(tmp
     )
     assert repeated.revision == first.revision
     assert len(runtime.commands) == 1
-    with pytest.raises(SecretCommandIdReuseDetected):
+    with pytest.raises(ValueError, match="Command identity was reused"):
         await service.configure_agent(
             caller,
             ContextId("leaf"),

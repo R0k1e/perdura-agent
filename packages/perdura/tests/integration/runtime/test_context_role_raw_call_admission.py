@@ -8,18 +8,25 @@ from helpers.conversation_runs import (
     permitted_personal_context,
     permitted_workspace_context,
 )
+from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
+    OperationRecord,
     SyscallErrorCode,
 )
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import RunId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -28,6 +35,23 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 )
 
 pytestmark = pytest.mark.contract_family("runtime.context")
+
+
+def _calls_of_request(
+    state: ContextState, run_id: RunId, operation: str
+) -> tuple[OperationRecord, ...]:
+    if native_execution():
+        records = tuple(
+            call
+            for code_run in state.code_runs.records_of(run_id)
+            if code_run.claim_id is not None
+            for call in state.operations.of_code_run(code_run.claim_id)
+        )
+    else:
+        records = tuple(
+            record for record in state.operations.operations if record.run_id == run_id
+        )
+    return tuple(record for record in records if str(record.request.name) == operation)
 
 
 @pytest.mark.anyio
@@ -53,8 +77,8 @@ async def test_raw_context_creation_refuses_unavailable_role_without_provisionin
     # Prefer the actual Agent namespace wrapper. If role filtering omitted
     # that callable, still exercise Host admission through the real raw channel.
     setup = (
-        "from perdura.abi.execution.context_operations import ContextCreateRequest\n"
-        "request = ContextCreateRequest(goal='Must not provision', arguments_transfer=native.export_python_value({}))\n"
+        "from perdura.abi.execution.context_operations import ContextCreateOptions\n"
+        "request = ContextCreateOptions(instructions='Must not provision')\n"
     )
     raw_call = f"await native.sys_call({operation!r}, request.model_dump(mode='json'))"
     if entrypoint == "raw":
@@ -77,7 +101,7 @@ async def test_raw_context_creation_refuses_unavailable_role_without_provisionin
         + call
         + "except OperationFailure as failure:\n"
         + "    assert failure.error.code == 'kernel_operation_refused'\n"
-        + "return\n"
+        + return_expression()
     )
     async with scripted_inference(
         tmp_path,
@@ -105,13 +129,10 @@ async def test_raw_context_creation_refuses_unavailable_role_without_provisionin
                 )
                 != before
                 or any(
-                    record.run_id == RunId(run_id)
-                    and str(record.request.name) == operation
-                    and record.phase is OperationPhase.SETTLED
-                    for record in snapshot.operations.operations
+                    record.phase is OperationPhase.SETTLED
+                    for record in _calls_of_request(snapshot, RunId(run_id), operation)
                 ),
                 what="native creation effect or settlement of the role-restricted Operation",
-                run_id=RunId(run_id),
             )
             assert (
                 tuple(
@@ -119,12 +140,7 @@ async def test_raw_context_creation_refuses_unavailable_role_without_provisionin
                 )
                 == before
             )
-            calls = tuple(
-                record
-                for record in state.operations.operations
-                if record.run_id == RunId(run_id)
-                and str(record.request.name) == operation
-            )
+            calls = _calls_of_request(state, RunId(run_id), operation)
             assert len(calls) == 1
             assert calls[0].outcome is OperationOutcome.FAILED
             assert calls[0].error is not None
@@ -133,5 +149,5 @@ async def test_raw_context_creation_refuses_unavailable_role_without_provisionin
             assert not any(
                 isinstance(posted.content, InteractionRequestContent)
                 and isinstance(posted.content.request, ApprovalRequest)
-                for posted in state.communication.messages
+                for posted in state.communication.all_messages()
             )

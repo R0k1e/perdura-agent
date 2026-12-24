@@ -1,40 +1,42 @@
 """Earlier reasoning is stripped from actual requests, except required native fields.
 
-Each test runs two consecutive Steps through the Step port
-(`RegistryStepLlm.complete`) into a real `LiteLLMService` whose endpoint is a
-local HTTP server, and reads what that server received.
+Each test sends two consecutive requests the way a native Inference does
+(`to_llm_message`, `snapshot_request_kwargs`) into a real `LiteLLMService`
+whose endpoint is a local HTTP server, and reads what that server received.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
-from contextlib import nullcontext
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from unittest.mock import patch
 
 import anyio
+import httpx
 import pytest
 from helpers.config_service import build_test_runtime_config
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from litellm.llms.custom_httpx.aiohttp_transport import LiteLLMAiohttpTransport
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneNamespaceObservation,
     AgentPromptWindowPolicy,
     TimezonePolicy,
 )
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
-from perdura.abi.plugin.ownership import (
-    INSTANCE_CONFIGURATION_CHAIN,
-    ContributionOwnerChain,
-)
 from perdura.abi.plugin.provider import (
     ModelCompletion,
     ProviderError,
 )
+from perdura.app.code_tool_contract import code_tool_request_kwargs
 from perdura.app.config.experiment import ExperimentConfig
-from perdura.infra.runtime.execution.step_decision_provider import RegistryStepLlm
+from perdura.infra.runtime.execution.model_request import (
+    snapshot_request_kwargs,
+    to_llm_message,
+)
 from perdura.infra.runtime.inference.registry import project_provider_config
 from perdura.kernel.execution.agent_prompt import (
     AGENT_PROMPT_CONTRACT_VERSION,
@@ -47,17 +49,18 @@ from perdura.kernel.execution.agent_prompt_segments import (
     FullStateReason,
     StateSegmentForm,
 )
-from perdura.kernel.execution.profile_config import ModelConfig
+from perdura.kernel.execution.profile_config import ModelConfig, RetryConfig
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.plugins.builtin.litellm.sdk import bind as _litellm_bind
 from perdura.plugins.builtin.litellm.service import LiteLLMService
-from perdura.primitive.identities import ContextId, RunId, SecretName, StepId, StepSeq
+from perdura.primitive.identities import ContextId, SecretName, StepId, StepSeq
 from perdura.primitive.secrets import EnvRef
 from returns.result import Failure, Result
 
 litellm = _litellm_bind("litellm")
 
 _MODEL_ID = "configured-model"
+_CONTEXT_ID = ContextId("context-a")
 _API_MODEL = "reasoner-x1"
 _ENCRYPTED = "enc-of-step-0"
 _CALL_ID = "call_step_0"
@@ -69,7 +72,7 @@ _FUNCTION_CALL_ITEM: dict[str, object] = {
     "type": "function_call",
     "id": "fc_step_0",
     "call_id": _CALL_ID,
-    "name": "execute_python",
+    "name": "code",
     "arguments": json.dumps({"code": "answer = 1"}),
     "status": "completed",
 }
@@ -259,7 +262,7 @@ def _chat_answer() -> dict[str, object]:
                             "id": _CALL_ID,
                             "type": "function",
                             "function": {
-                                "name": "execute_python",
+                                "name": "code",
                                 "arguments": json.dumps({"code": "answer = 1"}),
                             },
                         }
@@ -285,18 +288,24 @@ def isolated_litellm_model_table(monkeypatch: pytest.MonkeyPatch) -> Iterator[No
     yield
 
 
-@dataclass(frozen=True)
-class _Registry:
-    async def prepare(self, model_name, *, chain):
-        return self.get(model_name, chain=chain)
+async def _complete(
+    service: LiteLLMService, snapshot: AgentPromptSnapshot
+) -> Result[ModelCompletion, ProviderError]:
+    """Send one snapshot the way a native Inference sends its first request."""
 
-    service: LiteLLMService
-
-    def get(
-        self, model_name: str | None, *, chain: ContributionOwnerChain
-    ) -> LiteLLMService:
-        del model_name, chain
-        return self.service
+    return await service.complete(
+        [to_llm_message(message) for message in snapshot.provider_messages],
+        deadline=create_local_deadline(60.0),
+        stream_idle_timeout_seconds=RetryConfig().stream_idle_timeout_seconds,
+        model_name=_MODEL_ID,
+        request_kwargs=snapshot_request_kwargs(
+            snapshot,
+            context_id=_CONTEXT_ID,
+            model_id=_MODEL_ID,
+            tool_options={**code_tool_request_kwargs()},
+        ),
+        context_id=_CONTEXT_ID,
+    )
 
     def invalidate(self) -> None:
         return None
@@ -394,6 +403,36 @@ class _TwoSteps:
     bodies: tuple[dict[str, object], ...]
 
 
+@contextmanager
+def _deepseek_answered_by(local_base: str) -> Iterator[None]:
+    """Keep DeepSeek the configured endpoint; only the connection is local."""
+
+    def locally[T: httpx.AsyncBaseTransport](
+        send: Callable[[T, httpx.Request], Awaitable[httpx.Response]],
+    ) -> Callable[[T, httpx.Request], Awaitable[httpx.Response]]:
+        async def handle(transport: T, request: httpx.Request) -> httpx.Response:
+            assert request.url.host == "api.deepseek.com"
+            local = httpx.URL(local_base)
+            request.url = local.copy_with(path=f"/v1{request.url.path}")
+            return await send(transport, request)
+
+        return handle
+
+    with (
+        patch.object(
+            httpx.AsyncHTTPTransport,
+            "handle_async_request",
+            locally(httpx.AsyncHTTPTransport.handle_async_request),
+        ),
+        patch.object(
+            LiteLLMAiohttpTransport,
+            "handle_async_request",
+            locally(LiteLLMAiohttpTransport.handle_async_request),
+        ),
+    ):
+        yield
+
+
 async def _run_two_steps(
     upstream: _Upstream,
     *,
@@ -407,14 +446,6 @@ async def _run_two_steps(
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     local_base = f"http://127.0.0.1:{server.server_address[1]}/v1"
-    original_completion = litellm.acompletion
-
-    async def local_transport(**kwargs):
-        # Keep the real configured endpoint for policy; redirect only transport
-        # to the owned local provider stub. Never contact the external service.
-        assert kwargs["api_base"] == "https://api.deepseek.com"
-        return await original_completion(**{**kwargs, "api_base": local_base})
-
     try:
         config = ExperimentConfig(
             observation_window_ceiling=40,
@@ -433,43 +464,20 @@ async def _run_two_steps(
                 )
             },
         )
-        llm = RegistryStepLlm(
-            _Registry(
-                LiteLLMService(
-                    project_provider_config(config, {_KEY_NAME: "local-endpoint"}),
-                    _MODEL_ID,
-                )
-            ),
-            context_id=ContextId("context-a"),
-            run_id=RunId("run-a"),
-            chain=INSTANCE_CONFIGURATION_CHAIN,
+        service = LiteLLMService(
+            project_provider_config(config, {_KEY_NAME: "local-endpoint"}),
+            _MODEL_ID,
         )
         transport = (
-            patch.object(litellm, "acompletion", local_transport)
-            if deepseek_endpoint
-            else nullcontext()
+            _deepseek_answered_by(local_base) if deepseek_endpoint else nullcontext()
         )
         with transport:
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                first = await llm.complete(
-                    deadline=create_local_deadline(60.0),
-                    model_id=_MODEL_ID,
-                    snapshot=_first_step(),
-                    context_id=ContextId("context-a"),
-                    run_id=RunId("run-a"),
-                    step_id=StepId("first"),
-                )
+                first = await _complete(service, _first_step())
                 second = (
                     None
                     if isinstance(first, Failure)
-                    else await llm.complete(
-                        deadline=create_local_deadline(60.0),
-                        model_id=_MODEL_ID,
-                        snapshot=_second_step(first.unwrap()),
-                        context_id=ContextId("context-a"),
-                        run_id=RunId("run-a"),
-                        step_id=StepId("second"),
-                    )
+                    else await _complete(service, _second_step(first.unwrap()))
                 )
     finally:
         server.shutdown()

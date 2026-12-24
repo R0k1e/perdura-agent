@@ -56,7 +56,7 @@ async def _owner(root: Path, *, run_id: RunId = _RUN):
         context_id=_CONTEXT,
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
-        goal="Read the retained file",
+        instructions="Read the retained file",
     )
     # The files lie in the Context's workspace, which workspace-write writes.
     policy = CurrentFilePolicy(
@@ -179,7 +179,7 @@ async def test_host_backed_python_writes_ground_raw_versions_and_refuse_unknown_
         run_id=_RUN,
         runtime_identity="test-file-io",
     )
-    ctx.configure_grounded_write_grants(())
+    ctx.extend_grounded_write_grants(())
     ctx.in_agent_exec = True
     ctx.begin_step_identity(
         step_id=StepId("file-io-step"),

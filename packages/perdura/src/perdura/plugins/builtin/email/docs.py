@@ -28,7 +28,7 @@ def get_module_docs() -> ModuleDocs:
     """Return module-owned email prose."""
     prompt_summary = "Read, send and organize email through configured mailboxes."
     info_doc = (
-        "Start with await comms.email.setup.begin(name='inbox', scope='context', "
+        "Start with await comms.email.setup.begin(name='inbox', "
         "email_address='you@example.test'). Use a short profile name and the mailbox address. "
         "For common password-based providers, the address supplies the server settings. "
         "A Microsoft mailbox signs in with a browser code and may ask for a second code to confirm sending. "
@@ -37,7 +37,7 @@ def get_module_docs() -> ModuleDocs:
         "For an unrecognized provider, supply its server settings and username.\n\n"
         "Once setup reports status='completed', call await comms.email.connect(name=state['name']) "
         "with the profile name from the completed setup state. "
-        "Await get() on the returned connection handle. "
+        "Await the returned connection handle. "
         "Use account.attach() for incoming mail, account.list() to find messages, and account.send() to send a new message."
     )
     return ModuleDocs(prompt_summary=prompt_summary, info_doc=info_doc)
@@ -58,7 +58,7 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
     email_message_detail = shape_doc_from_model(
         EmailMessageDetail,
         name="EmailMessageDetailDict",
-        summary="Headers, bodies and attachment metadata returned by await message.get().",
+        summary="Headers, bodies and attachment metadata returned by await message.",
         descriptions={
             "imap_uid": "IMAP uid locator for this message.",
             "rfc_message_id": "RFC Message-ID when present.",
@@ -116,7 +116,7 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
         shape_doc_from_model(
             EmailAttachmentMeta,
             name="EmailAttachmentMetaDict",
-            summary="One attachment listed by await message.get(); its bytes stay on the server.",
+            summary="One attachment listed by await message; its bytes stay on the server.",
             descriptions={
                 "index": "Zero-based position; pass it to message.download_attachment(index).",
                 "name": "Attachment filename; empty when the part names none.",

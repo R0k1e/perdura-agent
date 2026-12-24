@@ -1,5 +1,6 @@
 """Work measurements belong to the operation's execution context."""
 
+import gc
 from threading import Condition, Event, Thread
 
 import anyio
@@ -59,3 +60,43 @@ async def _other_task_work(iterations: int) -> int:
 @pytest.mark.anyio
 async def test_work_count_excludes_another_task() -> None:
     assert await _other_task_work(10) == await _other_task_work(10000)
+
+
+class _CyclicGarbage:
+    """An unreachable cycle whose finalizer is Python code."""
+
+    def __init__(self, finalized: list[str]) -> None:
+        self.itself = self
+        self._finalized = finalized
+
+    def __del__(self) -> None:
+        self._finalized.append("finalized")
+
+
+def test_a_collection_does_not_run_finalizers_inside_the_count() -> None:
+    """A collection would add the finalizers of earlier garbage to the count.
+
+    Whether one falls inside depends on what earlier tests allocated. The low
+    threshold makes the allocations here always reach it.
+    """
+
+    finalized: list[str] = []
+    during: list[str] = []
+
+    def operation() -> None:
+        _CyclicGarbage(finalized)
+        kept = []
+        for _ in range(5000):
+            kept.append([])
+        during.extend(finalized)
+
+    thresholds = gc.get_threshold()
+    gc.set_threshold(1)
+    try:
+        with counting_executed_lines():
+            operation()
+        assert gc.isenabled()
+    finally:
+        gc.set_threshold(*thresholds)
+
+    assert during == []

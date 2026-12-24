@@ -19,7 +19,6 @@ from helpers.conversation_runs import (
     converse,
     permitted_workspace_context,
     post_directed_message,
-    run_steps,
 )
 from helpers.host_context_observation import PARK_PROGRAM, wait_for_parked
 from helpers.host_state import host_server_state
@@ -32,8 +31,10 @@ from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.mcp_endpoint import prepare_mcp_http_endpoint
 from perdura.abi.plugin.permission import AuthorizationBlock
 from perdura.api.http.deps import HostServerState
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from starlette.responses import StreamingResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -45,8 +46,8 @@ _CONNECT_AND_CALL = execute_python_turn(
     "Connect to the server and call it.",
     f"""
 server = await mcp.connect({_SERVER_NAME!r})
-handle = await server.call("add_one", value=41)
-blocks = await handle.get()
+handle = server.call("add_one", value=41)
+blocks = await handle
 assert {{"type": "text", "text": "42"}} in blocks["content"], blocks
 """,
 )
@@ -157,11 +158,16 @@ async def _blocking_approvals(
     snapshot = await state.services.runtime.snapshot(context_id)
     return [
         message.content.request.blocks
-        for message in snapshot.communication.messages
+        for message in snapshot.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
         and message.content.request.blocks
     ]
+
+
+def _assert_first_code_run_succeeded(parked: ContextState) -> None:
+    first = parked.code_runs.settled[0]
+    assert first.outcome is CodeRunOutcome.SUCCEEDED, first
 
 
 async def _wait_for_streams(streams: list[float], count: int) -> None:
@@ -186,9 +192,7 @@ async def test_revoking_the_server_grant_stops_its_background_reconnects(
                 state = host_server_state(host.app)
                 await post_directed_message(host, workspace, "Use the server.")
                 parked = await wait_for_parked(state, context_id=workspace)
-                run_id = str(parked.runs[-1].invocation.run_id)
-                first = await run_steps(host, workspace, run_id)
-                assert first[0]["error"] is None, first[0]
+                _assert_first_code_run_succeeded(parked)
 
                 # The Agent is parked; the connection reconnects on its own.
                 await _wait_for_streams(streams, 3)
@@ -225,10 +229,7 @@ async def test_without_a_stored_rule_the_connection_keeps_its_traffic_unprompted
                 state = host_server_state(host.app)
                 await post_directed_message(host, workspace, "Use the server.")
                 parked = await wait_for_parked(state, context_id=workspace)
-                steps = await run_steps(
-                    host, workspace, str(parked.runs[-1].invocation.run_id)
-                )
-                assert steps[0]["error"] is None, steps[0]
+                _assert_first_code_run_succeeded(parked)
 
                 await _wait_for_streams(streams, 3)
                 reached = len(streams)
@@ -237,7 +238,7 @@ async def test_without_a_stored_rule_the_connection_keeps_its_traffic_unprompted
                 snapshot = await state.services.runtime.snapshot(workspace)
                 assert not [
                     message
-                    for message in snapshot.communication.messages
+                    for message in snapshot.communication.all_messages()
                     if isinstance(message.content, InteractionRequestContent)
                     and isinstance(message.content.request, ApprovalRequest)
                 ]
@@ -246,8 +247,8 @@ async def test_without_a_stored_rule_the_connection_keeps_its_traffic_unprompted
 _CALL_AGAIN = execute_python_turn(
     "Call the server whose grant was revoked.",
     """
-handle = await server.call("add_one", value=1)
-await handle.get()
+handle = server.call("add_one", value=1)
+await handle
 """,
 )
 
@@ -300,10 +301,7 @@ async def test_a_call_on_a_held_server_does_not_reach_it_after_its_grant_is_revo
                 state = host_server_state(host.app)
                 await post_directed_message(host, workspace, "Use the server.")
                 parked = await wait_for_parked(state, context_id=workspace)
-                first = await run_steps(
-                    host, workspace, str(parked.runs[-1].invocation.run_id)
-                )
-                assert first[0]["error"] is None, first[0]
+                _assert_first_code_run_succeeded(parked)
                 assert calls == [41]
 
                 # Keep the GET open so a reconnect cannot close the handle
@@ -312,9 +310,11 @@ async def test_a_call_on_a_held_server_does_not_reach_it_after_its_grant_is_revo
                     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                         await stream_started.wait()
                     await _set_server_level(host, workspace, url, "none")
-                    denied_run = await converse(host, workspace, "Call again.")
+                    await converse(host, workspace, "Call again.")
                     blocks = await _blocking_approvals(state, workspace)
-                    assert blocks, await run_steps(host, workspace, denied_run)
+                    assert blocks, (
+                        await state.services.runtime.snapshot(workspace)
+                    ).code_runs.settled
                 finally:
                     release_stream.set()
                 assert {block.object.kind for block in blocks[0]} == {"mcp_server"}

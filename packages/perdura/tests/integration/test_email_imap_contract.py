@@ -86,7 +86,7 @@ from perdura.infra.runtime.gateway.email_operation_port import (
     StandardEmailOperationPort,
 )
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.plugins.builtin.email.adapter import StandardEmailAdapter
 from perdura.plugins.gateway.common.attachments import MAX_INGRESS_BYTES
@@ -99,9 +99,7 @@ class _MailAcquisition:
     """Retain exact configured credentials while the real adapter owns its sockets."""
 
     def __init__(self, root: Path, *, smtp_port: int, imap_port: int):
-        self.backend = SecretOperationBackend(
-            root / "operations.json", LocalSecretBackend(root / "secrets.json")
-        )
+        self.backend = SecretOperationBackend(LocalSecretBackend(root / "secrets.json"))
         self.bindings = {}
         self.revisions = {}
         for name, value in (
@@ -114,10 +112,7 @@ class _MailAcquisition:
                 owner_id="instance",
                 name=name,
             )
-            self.backend.set(command, key, value)
-            receipt = self.backend.mark_committed(command)
-            assert receipt.revision is not None
-            self.revisions[name] = (key, receipt.revision)
+            self.revisions[name] = (key, self.backend.set(command, key, value))
             self.bindings[name] = SecretBindingMetadata(
                 name=name,
                 owner=IMProfileOwner.instance(),

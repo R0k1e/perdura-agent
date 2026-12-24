@@ -77,6 +77,7 @@ from perdura.contracts.dashboard.plugins import (
     PluginFamilyRemovalBlockedRefusal,
     PluginFamilyRemovalBlockedVersion,
     PluginFamilyRemovalResultView,
+    PluginInferenceReference,
     PluginOwnerReference,
     PluginPackageReference,
     PluginRemovalAbsentRefusal,
@@ -86,10 +87,14 @@ from perdura.contracts.dashboard.plugins import (
     PluginRemovalRefusal,
     PluginRemovalResultView,
     PluginRemovalSkillPinnedRefusal,
-    PluginRunReference,
     PluginSkillReference,
 )
+from perdura.kernel.context.code_run_state import (
+    InferenceAdmission,
+    inference_public_id,
+)
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.inference_reading import active_execution_configurations
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
@@ -107,6 +112,7 @@ from perdura.kernel.messaging.idempotency import (
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     PluginContentDigest,
     PluginName,
     PluginVersion,
@@ -164,7 +170,7 @@ def _removal_refusal_message(
         execution_owners = ", ".join(
             f"context:{context_id}"
             for context_id in dict.fromkeys(
-                reference.context_id for reference in refusal.runs
+                reference.context_id for reference in refusal.inferences
             )
         )
         references = ", ".join(value for value in (owners, execution_owners) if value)
@@ -481,94 +487,6 @@ async def prepare_agent_authoring(
     )
 
 
-def agent_checkout(
-    self: PluginUseCases,
-    runtime: PluginCatalogRuntime,
-    *,
-    filesystem_projection: ContextFilesystemProjection,
-    name: PluginName,
-    version: PluginVersion,
-) -> JsonObject:
-    package = _catalog_package(self, runtime, name, version)
-    if package is None:
-        raise ValueError(
-            "workspace.plugins.dev.checkout requires an exact Catalog package; "
-            f"name={name!r} version={version!r}"
-        )
-    return self._package_archive.checkout(
-        package=package,
-        private_root=filesystem_projection.shared_root,
-    )
-
-
-def agent_new(
-    self: PluginUseCases,
-    runtime: PluginCatalogRuntime,
-    *,
-    filesystem_projection: ContextFilesystemProjection,
-    name: PluginName,
-    version: PluginVersion,
-) -> JsonObject:
-    del runtime
-    if self._registry.plugin_package(str(name), str(version)) is not None:
-        raise ValueError(
-            "workspace.plugins.dev.new Catalog identity already exists; "
-            f"name={name!r} version={version!r}"
-        )
-    scaffold = render_plugin_scaffold(
-        PluginScaffoldRequest(
-            name=name,
-            version=version,
-            capabilities=(PluginScaffoldCapability.DASHBOARD,),
-        )
-    )
-    return self._package_archive.initialize(
-        private_root=filesystem_projection.shared_root,
-        scaffold=scaffold,
-    )
-
-
-def agent_pack(
-    self: PluginUseCases,
-    *,
-    filesystem_projection: ContextFilesystemProjection,
-    path: str,
-) -> JsonObject:
-    package = self._package_archive.build_task_draft(
-        filesystem_projection=filesystem_projection,
-        raw_path=path,
-    )
-    package_path = self._package_archive.write_task_package(
-        package,
-        private_root=filesystem_projection.shared_root,
-    )
-    return {
-        "name": package.manifest.name,
-        "version": package.manifest.version,
-        "path": package_path,
-        "content_digest": package.content_digest,
-        "components": [component.value for component in _components(self, package)],
-    }
-
-
-def agent_prepare_install(
-    self: PluginUseCases,
-    *,
-    filesystem_projection: ContextFilesystemProjection,
-    path: str,
-) -> JsonObject:
-    package = self._package_archive.read_task_install_source(
-        filesystem_projection=filesystem_projection,
-        raw_path=path,
-    )
-    return {
-        "name": package.manifest.name,
-        "version": package.manifest.version,
-        "content_digest": package.content_digest,
-        "facts": install_facts(package).model_dump(mode="json"),
-    }
-
-
 def install_facts(package: PortablePluginPackage) -> PluginInstallFacts:
     """What the package asks for, as its manifest states it."""
 
@@ -609,36 +527,6 @@ def plugin_request_facts(
         version=manifest.version,
         source=source,
         content_digest=package.content_digest,
-    )
-
-
-async def agent_install(
-    self: PluginUseCases,
-    runtime: PluginCatalogRuntime,
-    *,
-    filesystem_projection: ContextFilesystemProjection,
-    context_id: ContextId,
-    path: str,
-    expected_name: PluginName,
-    expected_version: PluginVersion,
-    expected_content_digest: PluginContentDigest,
-    expected_facts: PluginInstallFacts,
-    idempotency_key: IdempotencyKey,
-) -> JsonObject:
-    portable = self._package_archive.read_task_install_source(
-        filesystem_projection=filesystem_projection,
-        raw_path=path,
-    )
-    return await agent_install_captured(
-        self,
-        runtime,
-        package=portable,
-        context_id=context_id,
-        expected_name=expected_name,
-        expected_version=expected_version,
-        expected_content_digest=expected_content_digest,
-        expected_facts=expected_facts,
-        idempotency_key=idempotency_key,
     )
 
 
@@ -925,20 +813,6 @@ async def agent_remove_prepared(
     }
 
 
-async def agent_remove(
-    self: PluginUseCases,
-    runtime: PluginLibraryRuntime,
-    *,
-    name: PluginName,
-    version: PluginVersion,
-    idempotency_key: IdempotencyKey,
-) -> JsonObject:
-    target = prepare_plugin_removal(self, runtime, name=name, version=version)
-    return await agent_remove_prepared(
-        self, runtime, target=target, idempotency_key=idempotency_key
-    )
-
-
 async def _submit_removal(
     self: PluginUseCases,
     runtime: PluginCatalogRuntime,
@@ -1001,31 +875,43 @@ async def _removal_refusal(
         None,
     )
     if package is None:
-        refused = runtime.state.plugins.refused_package(name, version)
-        if refused is None:
-            return PluginRemovalAbsentRefusal()
+        # A refused package, or a stored one whose content cannot be read.
         # Nothing depends on a refused package; only live pins keep it.
-        binding_references, run_references = await _binding_references(
-            runtime, name, version, refused.content_digest
+        unreadable = runtime.state.plugins.package(name, version)
+        stored = unreadable or runtime.state.plugins.refused_package(name, version)
+        if stored is None:
+            return PluginRemovalAbsentRefusal()
+        binding_references, inference_references = await _binding_references(
+            runtime, name, version, stored.content_digest
         )
-        if binding_references or run_references:
+        if binding_references or inference_references:
             return PluginRemovalBoundRefusal(
-                references=binding_references, runs=run_references
+                references=binding_references, inferences=inference_references
             )
-        return None
+        if unreadable is None:
+            return None
+        return _dependency_refusal(catalog, name, version)
     if package.artifact_location is PluginArtifactLocation.BUILTIN:
         return PluginRemovalBuiltinRefusal()
-    binding_references, run_references = await _binding_references(
+    binding_references, inference_references = await _binding_references(
         runtime,
         name,
         version,
         package.content_digest,
     )
-    if binding_references or run_references:
+    if binding_references or inference_references:
         return PluginRemovalBoundRefusal(
             references=binding_references,
-            runs=run_references,
+            inferences=inference_references,
         )
+    return _dependency_refusal(catalog, name, version)
+
+
+def _dependency_refusal(
+    catalog: tuple[ResolvedCatalogPackage, ...],
+    name: PluginName,
+    version: PluginVersion,
+) -> PluginRemovalRefusal | None:
     dependents = tuple(
         PluginPackageReference(name=candidate.name, version=candidate.version)
         for candidate in catalog
@@ -1045,9 +931,9 @@ async def _binding_references(
     name: PluginName,
     version: PluginVersion,
     content_digest: PluginContentDigest,
-) -> tuple[tuple[PluginOwnerReference, ...], tuple[PluginRunReference, ...]]:
+) -> tuple[tuple[PluginOwnerReference, ...], tuple[PluginInferenceReference, ...]]:
     references: list[PluginOwnerReference] = []
-    run_references: list[PluginRunReference] = []
+    inference_references: list[PluginInferenceReference] = []
     binding = runtime.state.plugins.binding(name)
     if (
         binding is not None
@@ -1102,23 +988,23 @@ async def _binding_references(
                     context_id=state.record.context_id,
                 )
             )
-        for run in state.runs:
-            if run.settled_at is not None:
-                continue
+        for execution, configuration in active_execution_configurations(state):
             if any(
                 plugin.name == name
                 and plugin.binding is not None
                 and plugin.binding.version == version
                 and plugin.binding.content_digest == content_digest
-                for plugin in run.configuration.plugins
+                for plugin in configuration.plugins
             ):
-                run_references.append(
-                    PluginRunReference(
+                inference_references.append(
+                    PluginInferenceReference(
                         context_id=state.record.context_id,
-                        run_id=run.invocation.run_id,
+                        inference_id=inference_public_id(execution.origin)
+                        if isinstance(execution, InferenceAdmission)
+                        else InferenceAddress(str(execution.invocation.run_id)),
                     )
                 )
-    return tuple(references), tuple(run_references)
+    return tuple(references), tuple(inference_references)
 
 
 async def _invalid_plugin_source_refusal(

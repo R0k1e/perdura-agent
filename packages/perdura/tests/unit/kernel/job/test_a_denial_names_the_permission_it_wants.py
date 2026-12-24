@@ -40,7 +40,6 @@ from perdura.app.interaction_use_cases import interaction_request_lifecycle
 from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     normalize_vfs_error,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.attention_queries import (
     attention_summary,
     pending_attention,
@@ -48,6 +47,7 @@ from perdura.kernel.communication.attention_queries import (
     pending_requests_for_reader,
 )
 from perdura.kernel.communication.queries import channel_dashboard_reader_endpoint
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import OperationId
 
 _OUTSIDE = "/srv/perdura-outside/notes.txt"
@@ -180,9 +180,9 @@ async def test_a_stored_none_does_not_refuse_an_in_sandbox_read(tmp_path: Path):
     )
     operation_id = OperationId("allowed-read")
     executor = boundary.executor("prepared.effect", {}, operation_id=operation_id)
-    before = boundary.state.communication.messages
+    before = boundary.state.communication.all_messages()
     await _require(boundary, executor, requirement, "Read the held file")
-    assert boundary.state.communication.messages == before
+    assert boundary.state.communication.all_messages() == before
 
 
 async def test_approval_never_refuses_a_leaving_without_waiting_for_an_answer(
@@ -193,7 +193,7 @@ async def test_approval_never_refuses_a_leaving_without_waiting_for_an_answer(
     requirement = _leaving("network")
     operation_id = OperationId("refused-effect")
     executor = boundary.executor("prepared.effect", {}, operation_id=operation_id)
-    before = boundary.state.communication.messages
+    before = boundary.state.communication.all_messages()
     with pytest.raises(PermissionDeniedError) as captured:
         await _require(boundary, executor, requirement, "Contact the selected API")
     wire = normalize_vfs_error(
@@ -205,7 +205,7 @@ async def test_approval_never_refuses_a_leaving_without_waiting_for_an_answer(
     assert "pending_approvals" not in wire.details
     added = [
         message
-        for message in boundary.state.communication.messages
+        for message in boundary.state.communication.all_messages()
         if message not in before
     ]
     assert len(added) == 1
@@ -225,12 +225,12 @@ async def test_approval_never_is_not_pending_attention_or_a_waiting_operation(
     requirement = _leaving("network")
     operation_id = OperationId("refused-effect")
     executor = boundary.executor("prepared.effect", {}, operation_id=operation_id)
-    before = boundary.state.communication.messages
+    before = boundary.state.communication.all_messages()
     with pytest.raises(PermissionDeniedError):
         await _require(boundary, executor, requirement, "Contact the selected API")
     added = [
         message
-        for message in boundary.state.communication.messages
+        for message in boundary.state.communication.all_messages()
         if message not in before
     ]
     assert len(added) == 1

@@ -84,7 +84,7 @@ from perdura.infra.setup.gateway_sessions import (
     GatewaySetupCoordinator,
     GatewaySetupSessionRegistry,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.email.provider import (
     build_provider_declaration as email_declaration,
 )
@@ -141,6 +141,9 @@ class _RecordingHandleOperations(UnexpectedRunOwnedOperations):
         if self.refuse is not None:
             raise self.refuse
         self.lifecycle_submissions[submission.operation_id] = submission
+
+    async def im_setup_outlives_release(self) -> bool:
+        return False
 
     async def settle_im_setup_lifecycle(
         self,

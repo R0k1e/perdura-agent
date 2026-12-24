@@ -7,14 +7,12 @@ from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from helpers.prepared_run_interaction import prepared_run_interaction
 from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.run_owned_operations import InteractionOperation
-from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.actor.domain_command import ObserverPublishFailure
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.current_state import plan_initial_context_state
 from perdura.kernel.context.definitions import context_message_definitions
@@ -22,21 +20,12 @@ from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
-    ValidatedMessageDefinitionPublication,
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.primitive.identities import LogPosition, OperationId
-from pydantic import BaseModel
 from returns.result import Result, Success
-
-
-class NoPublications:
-    async def load(
-        self, message: Message, state: BaseModel
-    ) -> ValidatedMessageDefinitionPublication:
-        raise AssertionError("An interaction cannot publish definitions")
 
 
 class Observer:
@@ -108,11 +97,9 @@ async def test_reconciled_interaction_replays_the_real_sqlite_receipt(tmp_path):
     for definition in context_message_definitions():
         registry.register(definition)
     registry.close()
-    definitions, installer = compose_effective_message_definition_registry(registry)
+    definitions = EffectiveMessageDefinitionRegistry(registry)
     commands = CommandDefinitionRegistry()
-    for definition in context_commands(
-        StepExecutionConfig(runtime_operation_timeout_seconds=5)
-    ):
+    for definition in context_commands():
         commands.register(definition)
     commands.close()
     log = await SQLiteMessageLog.create_exclusive(
@@ -128,8 +115,6 @@ async def test_reconciled_interaction_replays_the_real_sqlite_receipt(tmp_path):
         initial_state=initial,
         commands=commands,
         message_definitions=definitions,
-        publication_loader=NoPublications(),
-        publication_installer=installer,
         observer=Observer(),
         on_fault=faults.append,
         mailbox_capacity=4,
@@ -159,8 +144,8 @@ async def test_reconciled_interaction_replays_the_real_sqlite_receipt(tmp_path):
             assert actor.state.log_position == before
             assert executor.committed_message_ids == (first["request_message_id"],)
             assert (
-                len(actor.state.communication.messages)
-                == len(initial.communication.messages) + 1
+                len(actor.state.communication.all_messages())
+                == len(initial.communication.all_messages()) + 1
             )
         assert faults == []
     finally:

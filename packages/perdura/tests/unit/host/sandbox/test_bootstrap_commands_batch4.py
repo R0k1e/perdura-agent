@@ -1,23 +1,19 @@
 from __future__ import annotations
 
-import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 from perdura.infra.runtime.sandbox.bootstrap_commands import (
     check_undefined_name_details,
-    dispatch_command,
     handle_check_code,
     handle_exec_module,
 )
-from perdura.infra.runtime.sandbox.exec_flow import ToolMaps
+from perdura.infra.runtime.sandbox.function_provenance import ToolMaps
 
 
 def _ctx() -> SimpleNamespace:
     return SimpleNamespace(
         pending_syscalls={},
-        exec_task=None,
         context_id="context-1",
         run_id="run-1",
     )
@@ -37,7 +33,7 @@ def test_check_undefined_names_recurses_into_function_body() -> None:
     [
         pytest.param(
             "runtime",
-            "msg = me.mailbox[1][0]\nvalue = me.args.get('vendor_id')\n",
+            "msg = me.mailbox[1][0]\nvalue = me.instructions\n",
             "me",
             id="handle_check_code_accepts_agent_definition_names",
         ),
@@ -231,48 +227,6 @@ def test_handle_check_code_returns_syntax_warnings(
     assert warning.startswith("SyntaxWarning at line 1:")
     assert "escape sequence" in warning
     assert "\\|" in warning
-
-
-@pytest.mark.asyncio
-async def test_dispatch_command_schedules_one_owned_exec_handler(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    loop = asyncio.get_running_loop()
-    ctx = _ctx()
-    ns = {}
-    tool_maps = ToolMaps()
-    release = asyncio.Event()
-
-    async def _exec(*args: object) -> None:
-        del args
-        await release.wait()
-
-    monkeypatch.setattr(
-        "perdura.infra.runtime.sandbox.bootstrap_commands.exec_step_flow",
-        AsyncMock(side_effect=_exec),
-    )
-
-    dispatch_command(
-        {"type": "exec", "step_id": "step-1", "seq": 0, "code": "x = 1"},
-        ctx,
-        ns,
-        tool_maps,
-        loop,
-    )
-
-    assert ctx.exec_task is not None
-    with pytest.raises(RuntimeError, match="overlapping exec commands"):
-        dispatch_command(
-            {"type": "exec", "step_id": "step-2", "seq": 1, "code": "x = 2"},
-            ctx,
-            ns,
-            tool_maps,
-            loop,
-        )
-    release.set()
-    await ctx.exec_task
-    await asyncio.sleep(0)
-    assert ctx.exec_task is None
 
 
 def test_exec_module_updates_namespace_and_reports_success(

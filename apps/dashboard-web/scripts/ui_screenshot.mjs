@@ -44,7 +44,7 @@ for (const [name, path] of routes) {
   if (settingsGroup !== undefined) await page.locator(`#settings-group-${settingsGroup}`).scrollIntoViewIfNeeded();
   if (editGoal) {
     await page.getByRole("button", { name: locale === "zh-CN" ? "工作操作" : "Work actions" }).click();
-    await page.getByRole("menuitem", { name: locale === "zh-CN" ? "编辑目标" : "Edit goal" }).click();
+    await page.getByRole("menuitem", { name: locale === "zh-CN" ? "编辑指令" : "Edit instructions" }).click();
   }
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await page.evaluate(async () => {

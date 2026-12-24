@@ -16,7 +16,7 @@ Migration map from the retired Task/Step fold:
   duplicate-message no-op assertion is retired; native command receipt replay
   remains asserted in
   ``test_context_run_execution.test_native_run_return_and_queued_cancel_recover_exact_step``.
-- Public usage still compares ContextCompletionReport totals with its exact Run's Steps, now
+- Public usage still compares RunOutcome totals with its exact Run's Steps, now
   addressed by ``context_id`` and ``run_id``.
 """
 
@@ -26,8 +26,20 @@ import functools
 from dataclasses import dataclass
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcome, wait_for_context_completion
 from helpers.context_execution import bind_responsible, read_responsible
+from helpers.historical_step_commands import (
+    RECORD_STEP_EXIT,
+    START_RUN,
+    START_STEP,
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
+)
+from helpers.historical_step_commands import (
+    historical_run_command_definitions as run_command_definitions,
+)
 from helpers.http_app import read_test_context_steps
 from helpers.http_sdk_lane_app import LaneHost
 from helpers.python_values import python_value_ref
@@ -35,6 +47,7 @@ from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     QueuedInferenceServer,
     execute_python_turn,
+    return_expression,
 )
 from helpers.runtime_context import runtime_context
 from hypothesis import given
@@ -51,15 +64,15 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_definition import MessageReducer
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.presentation_catalog import (
-    install_context_message_presentations,
-)
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.visibility_catalog import (
+    install_context_message_visibility,
+)
 from perdura.kernel.execution.models import (
     StepExecutionRecord,
     StepOutput,
@@ -67,37 +80,15 @@ from perdura.kernel.execution.models import (
     StepTerminalKind,
     StepTextOutput,
 )
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
+from perdura.kernel.execution.usage import job_spend
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import CommandDefinition
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
-from perdura.kernel.run.commands import (
-    RecordStepExit,
-    RunContinue,
-    RunReturn,
-    RunWait,
-    StartRun,
-    StartStep,
-)
-from perdura.kernel.run.definitions import (
-    RECORD_STEP_EXIT,
-    START_RUN,
-    START_STEP,
-    run_command_definitions,
-    run_message_definitions,
-)
-from perdura.kernel.run.inbox_lane import (
-    next_step_wake_message_ids,
-    pending_inbox_ids_for_mode,
-    pending_lane_from,
-)
+from perdura.kernel.run.commands import RecordStepExit, RunContinue, RunReturn, RunWait
+from perdura.kernel.run.definitions import run_message_definitions
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED
 from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.run.reducer import reduce_run_message
@@ -112,13 +103,7 @@ from perdura.primitive.identities import (
     StepId,
     StepSeq,
 )
-from perdura.sdk import (
-    Client,
-    ContextCompletionReport,
-    ContextCreateRequest,
-    ContextCreateSpec,
-    IdempotencyKey,
-)
+from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as RemoteContextId
 from returns.result import Success
 
@@ -130,7 +115,7 @@ _SOURCE = RuntimeMessageSource(
     component_id=RuntimeComponentId("canonical-fold-test"),
 )
 _RUN_PROGRAM = execute_python_turn(
-    "Executing the requested step.", """return {'answer': 42}"""
+    "Executing the requested step.", return_expression("{'answer': 42}")
 )
 
 
@@ -145,22 +130,20 @@ def _run_fold_harness() -> _RunFoldHarness:
     registry = MessageDefinitionRegistry()
     for definition in context_message_definitions():
         registry.register(definition)
-    install_context_message_presentations(
+    install_context_message_visibility(
         registry=registry,
-        guide_registry=MessageGuideContributionRegistry(),
-        additional_presentations=(),
+        additional_registrations=(),
     )
     registry.close()
-    message_definitions, _installer = compose_effective_message_definition_registry(
-        registry
-    )
+    message_definitions = EffectiveMessageDefinitionRegistry(registry)
     commands = {
         str(definition.name): definition
         for definition in run_command_definitions(
             # The generated Steps are identical filler for the fold; the
             # no-progress limit is not what this property is about.
-            StepExecutionConfig(
-                runtime_operation_timeout_seconds=5, max_steps_without_progress=1_000
+            ExecutionConfig(
+                runtime_operation_timeout_seconds=5,
+                max_code_runs_without_progress=1_000,
             ),
             message_definitions=message_definitions,
         )
@@ -183,7 +166,7 @@ def _initial_run_state() -> ContextState:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Canonical fold",
-                goal="Exercise native Run facts",
+                instructions="Exercise native Run facts",
             ),
         )
     )
@@ -253,11 +236,10 @@ def _start_step(
     state: ContextState,
     log: list[Message],
 ) -> ContextState:
-    run = state.run(_RUN_ID)
+    run = run_by_id(state, _RUN_ID)
     if run.attempt is None:
         raise AssertionError("Started Run must have an attempt")
     index = state.next_step_seq()
-    lane = pending_lane_from(harness.message_definitions)
     step_id = StepId(f"canonical-step-{int(index)}")
     return _apply_command(
         harness,
@@ -269,12 +251,8 @@ def _start_step(
             step_id=step_id,
             seq=index,
             attempt=run.attempt,
-            inbox_message_ids=pending_inbox_ids_for_mode(
-                state, run, StepMode.NORMAL, lane
-            ),
-            wake_message_ids=next_step_wake_message_ids(
-                state, run, lane, harness.message_definitions
-            ),
+            inbox_message_ids=(),
+            wake_message_ids=(),
             mode=StepMode.NORMAL,
             message_id=MessageId(f"canonical-step-started-{int(index)}"),
             occurred_at=OccurredAt(10 + 2 * int(index)),
@@ -381,7 +359,7 @@ def test_run_step_accumulation_matches_reference_arithmetic(step_count: int) -> 
         state = _start_step(harness, state, log)
         state = _exit_step(harness, state, log, transition="continue")
 
-    run = state.run(_RUN_ID)
+    run = run_by_id(state, _RUN_ID)
     owned_steps = state.steps_of(_RUN_ID)
     assert len(owned_steps) == step_count
     assert state.next_step_seq() == StepSeq(step_count)
@@ -405,7 +383,7 @@ def test_a_wait_retains_its_committed_reason_at_execution_settlement(
         )
         states.append(state)
     assert states[0] == states[1]
-    stopped = states[0].run(_RUN_ID)
+    stopped = run_by_id(states[0], _RUN_ID)
     assert stopped.phase is RunPhase.WAITING
     assert stopped.settled_at is not None
     assert stopped.wait_reason == RunWaitReason(kind=kind)
@@ -418,19 +396,19 @@ def test_run_lifecycle_follows_committed_transitions(
     harness = _run_fold_harness()
     state = _start_run(harness, _initial_run_state(), [])
     log: list[Message] = []
-    assert state.run(_RUN_ID).phase is RunPhase.RUNNING
+    assert run_by_id(state, _RUN_ID).phase is RunPhase.RUNNING
 
     for index in range(continuing_steps):
         state = _start_step(harness, state, log)
         state = _exit_step(harness, state, log, transition="continue")
-        assert state.run(_RUN_ID).phase is RunPhase.RUNNING
+        assert run_by_id(state, _RUN_ID).phase is RunPhase.RUNNING
         assert state.next_step_seq() == StepSeq(index + 1)
 
     state = _start_step(harness, state, log)
     state = _exit_step(harness, state, log, transition="return")
-    assert state.run(_RUN_ID).phase is RunPhase.SUCCEEDED
+    assert run_by_id(state, _RUN_ID).phase is RunPhase.SUCCEEDED
     assert len(state.steps_of(_RUN_ID)) == continuing_steps + 1
-    assert state.run(_RUN_ID).step_ids == tuple(
+    assert run_by_id(state, _RUN_ID).step_ids == tuple(
         step.step_id for step in state.steps_of(_RUN_ID)
     )
 
@@ -460,7 +438,7 @@ def test_online_command_emission_equals_offline_run_fold() -> None:
     offline = functools.reduce(reduce_run_message, log, initial)
 
     assert offline == online
-    assert online.run(_RUN_ID).phase is RunPhase.SUCCEEDED
+    assert run_by_id(online, _RUN_ID).phase is RunPhase.SUCCEEDED
 
 
 @given(cut=st.integers(min_value=0, max_value=32))
@@ -478,10 +456,10 @@ def test_checkpoint_is_only_a_cache_whose_removal_cannot_change_the_result(
     assert restored == full
 
 
-async def _execute_run(client: Client, task: str) -> ContextCompletionReport:
+async def _execute_run(client: Client, task: str) -> RunOutcome:
     result = await client.contexts.create(
         ContextCreateRequest(
-            goal=task,
+            instructions=task,
             spec=ContextCreateSpec(
                 model_id=SCRIPTED_MODEL_ID,
                 mcp_servers=(),
@@ -506,28 +484,33 @@ async def test_run_usage_accumulation_matches_reference_arithmetic(
     result = await _execute_run(host.sdk, "account model usage")
 
     steps = await host.read(read_test_context_steps, result.context_id)
-
-    reference_input = sum(step.input_tokens for step in steps)
-
-    reference_output = sum(step.output_tokens for step in steps)
+    turns = result.state.code_runs.turns
+    usages = tuple(usage for turn in turns for usage in turn.usages if usage)
+    reference_input = sum(usage.input_tokens or 0 for usage in usages)
+    reference_output = sum(usage.output_tokens or 0 for usage in usages)
+    # Each CodeRun the Dashboard lists carries the usage of the turn that
+    # submitted it; the closing reply submitted no code.
+    coded = tuple(
+        usage for turn in turns if turn.code_run_id for usage in turn.usages if usage
+    )
+    assert sum(step.input_tokens for step in steps) == sum(
+        usage.input_tokens or 0 for usage in coded
+    )
+    assert len(turns) == lane_inference.request_count
 
     assert reference_input > 0
 
     assert reference_output > 0
 
-    assert result.usage.input_tokens.root == reference_input
+    usage = job_spend(result.state).usage
 
-    assert result.usage.output_tokens.root == reference_output
+    assert usage.input_tokens == reference_input
 
-    assert result.usage.total_tokens.root == reference_input + reference_output
+    assert usage.output_tokens == reference_output
 
-    assert (
-        result.usage.total_tokens.root
-        == result.usage.input_tokens.root + result.usage.output_tokens.root
-    )
+    assert usage.total_tokens == reference_input + reference_output
 
-    # Setup precondition: the Run really did consume model tokens, and the
-    # per-Step public read API already accounts for them.
+    assert usage.total_tokens == (usage.input_tokens or 0) + (usage.output_tokens or 0)
 
 
 pytestmark = pytest.mark.contract_family("runtime.storage")

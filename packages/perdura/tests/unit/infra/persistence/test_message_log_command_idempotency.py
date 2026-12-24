@@ -21,19 +21,20 @@ from perdura.abi.notice.message_definition import (
 )
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
+from perdura.kernel.messaging.idempotency import message_id_forms, stored_message_id
 from perdura.kernel.messaging.message_log import (
     CommandIdReuseDetected,
     ConcurrentWriterDetected,
     MessageLogOperationFailed,
 )
+from perdura.primitive.hash import sha256_hex
 from perdura.primitive.identities import (
     CommandId,
     LogPosition,
@@ -70,7 +71,7 @@ def _registry() -> EffectiveMessageDefinitionRegistry:
         )
     )
     registry.close()
-    resolver, _installer = compose_effective_message_definition_registry(registry)
+    resolver = EffectiveMessageDefinitionRegistry(registry)
     return resolver
 
 
@@ -389,3 +390,37 @@ async def test_insert_exception_rolls_back_partial_batch_before_connection_reuse
     )
     assert receipt.first_position == LogPosition(1)
     await log.close()
+
+
+@pytest.mark.anyio
+async def test_a_command_recorded_in_the_long_form_is_the_same_command_when_retried_short(
+    tmp_path: Path,
+) -> None:
+    command_id = CommandId(sha256_hex("a command recorded before the upgrade"))
+    short_id, long_id = message_id_forms(command_id, 0)
+    log = await SQLiteMessageLog.open(
+        tmp_path / "domain.db",
+        definitions=_registry(),
+        scope=MessageScope.INSTANCE,
+        owner_id=ActorStateOwnerId(str(LOCAL_INSTANCE_ID)),
+    )
+    original = await commit_messages(
+        log,
+        command_id=command_id,
+        command_fingerprint=CommandFingerprint("a" * 64),
+        expected_position=LogPosition(0),
+        messages=(_message(str(long_id), 1),),
+    )
+
+    retried = await commit_messages(
+        log,
+        command_id=command_id,
+        command_fingerprint=CommandFingerprint("a" * 64),
+        expected_position=LogPosition(0),
+        messages=(_message(str(short_id), 1),),
+    )
+
+    assert retried == original
+    assert stored_message_id(command_id, retried.message_ids) == long_id
+    assert await log.get(short_id) is None
+    assert await log.high_water() == LogPosition(1)

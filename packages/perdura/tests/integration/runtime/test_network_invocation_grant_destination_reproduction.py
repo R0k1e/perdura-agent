@@ -1,14 +1,19 @@
-"""A real pending network approval covers its target only for the current goal."""
+"""A workspace network approval covers its one target until the Context closes."""
 
 from pathlib import Path
 
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.conversation_runs import post_directed_message
 from helpers.grounded_work_prelude import grounded_programs
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from helpers.tool_sandbox_lane_support import create_agent_context
 from helpers.wire_recording_origin import WireRecordingOrigin
 from perdura.abi.execution.syscall import OperationPhase
@@ -16,6 +21,7 @@ from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.permission import NetworkEndpointPermissionObject
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.communication.queries import interaction_response_for
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -29,7 +35,7 @@ pytestmark = pytest.mark.contract_family("runtime.work")
 def _pending(state: ContextState):
     return tuple(
         message
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
         and interaction_response_for(state.communication, message.message_id) is None
@@ -47,7 +53,7 @@ async def _answer(host, context_id, state, *, decision, origin):
     assert isinstance(objects[0], NetworkEndpointPermissionObject)
     assert objects[0].host == origin.host
     assert objects[0].port == origin.port
-    assert state.steps[-1].terminal is None
+    assert state.code_runs.running
     answered = await host.http.post(
         f"/api/v1/contexts/{context_id}/channels/messages/respond",
         json={
@@ -65,7 +71,7 @@ async def _answer(host, context_id, state, *, decision, origin):
     LaunchEffect.PREPARED_RUNTIME,
     reason="Execute controlled endpoint programs in the prepared Task runtime.",
 )
-async def test_an_approved_network_grant_holds_its_destination_while_its_goal_lives(
+async def test_an_approved_network_grant_holds_its_destination_for_later_work(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -74,32 +80,28 @@ async def test_an_approved_network_grant_holds_its_destination_while_its_goal_li
         turns = grounded_programs(
             execute_python_turn(
                 "Read the requested target through its actual pending approval.",
-                f"first = await web.request('GET', {origin.url('/first')!r})\n"
-                "await scenario_work.wait(first)\nawait suspend()",
+                f"first = web.request('GET', {origin.url('/first')!r})\n"
+                "await suspend()",
             ),
             execute_python_turn(
                 "Reuse the allowed target within the same task.",
-                "await first.get()\n"
-                f"second = await web.request('GET', {origin.url('/second')!r})\n"
-                "await scenario_work.wait(second)\nawait suspend()",
+                "await first\n"
+                f"second = web.request('GET', {origin.url('/second')!r})\n"
+                "await suspend()",
             ),
             execute_python_turn(
                 "A different target still requires its own answer.",
-                "await second.get()\ntry:\n"
+                "await second\ntry:\n"
                 f"    await web.request('GET', {other.url('/different')!r})\n"
                 "except OperationFailed as error:\n"
                 "    assert error.error.code == 'object_permission_denied'\n"
                 "else:\n    raise AssertionError('Another target inherited the approval')\n"
-                "await scenario_work.complete()\nreturn True",
+                "await scenario_work.complete()\n" + return_expression("True"),
             ),
             execute_python_turn(
-                "The completed goal cannot grant its successor network access.",
-                "try:\n"
-                f"    await web.request('GET', {origin.url('/new-goal')!r})\n"
-                "except OperationFailed as error:\n"
-                "    assert error.error.code == 'object_permission_denied'\n"
-                "else:\n    raise AssertionError('A completed goal retained its approval')\n"
-                "return True",
+                "Later work in this workspace uses the same grant.",
+                f"await web.request('GET', {origin.url('/later')!r})\n"
+                + return_expression("True"),
             ),
         )
         async with scripted_inference(root, monkeypatch, turns):
@@ -146,33 +148,22 @@ async def test_an_approved_network_grant_holds_its_destination_while_its_goal_li
                 ended = await wait_for_context_state(
                     state,
                     context_id=created.context_id,
-                    predicate=lambda current: current.record.goal_outcome is not None,
-                    what="the approved goal to finish",
+                    predicate=lambda current: run_outcome(current).status
+                    is not RunOutcomeStatus.PENDING,
+                    what="the approved work to finish",
                 )
                 assert ended.record.declarations.permissions.rules == ()
-                assert all(run.error is None for run in ended.runs)
+                assert all(run.error is None for run in inference_read_facts(ended))
                 await post_directed_message(
-                    host, created.context_id, "Read the same target in a new goal."
-                )
-                successor = await wait_for_context_state(
-                    state,
-                    context_id=created.context_id,
-                    predicate=lambda current: bool(_pending(current)),
-                    what="the successor goal to request its own network approval",
-                )
-                assert (
-                    successor.record.permission_goal_epoch
-                    > first.record.permission_goal_epoch
-                )
-                assert origin.requests_for("/new-goal") == ()
-                await _answer(
-                    host, created.context_id, successor, decision="deny", origin=origin
+                    host, created.context_id, "Read the same target again."
                 )
                 finished = await wait_for_context_state(
                     state,
                     context_id=created.context_id,
-                    predicate=lambda current: current.record.goal_outcome is not None,
-                    what="the successor goal to report its refusal",
+                    predicate=lambda current: run_outcome(current).status
+                    is RunOutcomeStatus.RETURNED
+                    and len(origin.requests_for("/later")) == 1,
+                    what="the later work to use the workspace grant",
                 )
-                assert all(run.error is None for run in finished.runs)
-                assert origin.requests_for("/new-goal") == ()
+                assert _pending(finished) == ()
+                assert all(run.error is None for run in inference_read_facts(finished))

@@ -42,7 +42,7 @@ def _assert_usage_error(result: tuple[int, str, str], diagnostic: str) -> None:
 @pytest.mark.parametrize(
     ("arguments", "diagnostic"),
     [
-        pytest.param(("--args", "{"), "JSON", id="malformed-inline-json"),
+        pytest.param(("--spec", "{"), "JSON", id="malformed-inline-json"),
         pytest.param(("--spec", "[]"), "--spec", id="spec-object"),
         pytest.param(
             ("--initial-messages", "{}"), "--initial-messages", id="message-array"
@@ -93,10 +93,10 @@ def test_json_file_errors_are_usage_errors(tmp_path: Path, file_kind: str) -> No
         "primary",
         "--mcp-servers",
         "[]",
-        "--args",
+        "--spec",
         f"@{source}",
     )
-    _assert_usage_error(result, "--args")
+    _assert_usage_error(result, "--spec")
 
 
 def test_missing_mcp_set_explains_both_explicit_inputs(tmp_path: Path) -> None:

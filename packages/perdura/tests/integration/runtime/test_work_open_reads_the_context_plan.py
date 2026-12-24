@@ -1,6 +1,4 @@
-"""Host bindings reach open WorkItems across fresh minus_n interpreters.
-
-Completion scenarios use the real scripted Host, immutable resource reads and
+"""Completion scenarios use the real scripted Host, immutable resource reads and
 Dashboard version history. Every Host has an isolated home and instance.
 """
 
@@ -12,17 +10,18 @@ import re
 from pathlib import Path
 
 import pytest
-import yaml
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
+from helpers.execution_path import native_execution
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     ExecutePythonTurn,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
-from perdura.infra.config.paths import instance_config_path
-from perdura.kernel.ablation import AblationLevel
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.observation import context_read_observation
 from perdura.kernel.execution.models import StepTerminalKind
 from perdura.primitive.identities import ContextId
@@ -37,7 +36,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = pytest.mark.contract_family("runtime.context")
 
 _GOAL = "Record the WorkItems and finish them."
-_RETURN = execute_python_turn("Returning.", "return 'done'")
+_RETURN = execute_python_turn("Returning.", return_expression("'done'"))
 
 
 def _printed(payload: object, key: str) -> str:
@@ -52,45 +51,50 @@ async def _run_scripted_task(
     root: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
-    level: AblationLevel,
     turns: tuple[ExecutePythonTurn, ...],
     expected_contents: tuple[str, ...] | None = None,
     expected_titles: tuple[str, ...] | None = None,
 ) -> list[object]:
     root.mkdir(parents=True)
-    instance_config_path(root).write_text(
-        yaml.safe_dump({"runtime": {"ablation": {"level": level.value}}}),
-        encoding="utf-8",
-    )
     async with scripted_inference(root, monkeypatch, turns) as inference:
         async with open_lane_host(root) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal=_GOAL,
+                    instructions=_GOAL,
                     spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
                 ),
-                idempotency_key=IdempotencyKey(f"work-open-{level.value}"),
+                idempotency_key=IdempotencyKey(f"work-open-{root.name}"),
             )
             assert isinstance(created, Success), created
             context_id = str(created.unwrap().context_id)
-            response = await host.http.get(
-                f"/api/v1/contexts/{context_id}/completion",
-                params={"wait_for_result": True},
+            completed = await wait_for_context_completion(
+                host.sdk, ContextId(context_id)
             )
-            assert response.status_code == 200, response.text
-            report = response.json()
-            assert report["status"] == "returned", report
-            assert report["output"] == "done"
-            assert inference.request_count == len(turns)
+            report = completed.unwrap()
+            assert report.status is RunOutcomeStatus.RETURNED, report
+            assert report.output == "done"
+            assert inference.request_count == len(turns) + int(native_execution())
             snapshot = host_server_state(host.app).services.runtime.resident_state(
                 ContextId(context_id)
             )
-            assert len(snapshot.steps) == len(turns)
-            assert all(
-                step.terminal is not None
-                and step.terminal.kind is StepTerminalKind.COMPLETED
-                for step in snapshot.steps
-            ), tuple(step.terminal for step in snapshot.steps)
+            if native_execution():
+                assert len(snapshot.code_runs.records) == len(turns)
+                settlements = [
+                    snapshot.code_runs.settlement(code.code_run_id)
+                    for code in snapshot.code_runs.records
+                ]
+                assert all(
+                    settlement is not None
+                    and settlement.outcome is CodeRunOutcome.SUCCEEDED
+                    for settlement in settlements
+                ), settlements
+            else:
+                assert len(snapshot.steps) == len(turns)
+                assert all(
+                    step.terminal is not None
+                    and step.terminal.kind is StepTerminalKind.COMPLETED
+                    for step in snapshot.steps
+                ), tuple(step.terminal for step in snapshot.steps)
             if expected_contents is not None:
                 observed = await context_read_observation(
                     snapshot, host_server_state(host.app).services.runtime
@@ -143,42 +147,6 @@ async def _run_scripted_task(
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="The provider program uses the host-bound WorkItem, print and return only.",
-)
-@pytest.mark.anyio
-async def test_minus_n_host_binding_reaches_open_work(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    turns = (
-        execute_python_turn(
-            "Record a commitment.",
-            "prior = await work.create('Write the summary', "
-            "done_when='The summary exists.')\n"
-            "print(f'created=[{prior.work_item_id}]')\n"
-            "await man('work')\nawait man(prior)",
-        ),
-        execute_python_turn(
-            "Finish through the fresh host binding.",
-            "print(f'seen=[{write_the_summary.work_item_id}/{write_the_summary.phase}]')\n"
-            "await write_the_summary.start()\n"
-            "await write_the_summary.complete()\n"
-            "print(f'finished=[{write_the_summary.phase}]')",
-        ),
-        _RETURN,
-    )
-    payloads = await _run_scripted_task(
-        tmp_path / "host-binding",
-        monkeypatch,
-        level=AblationLevel.MINUS_N,
-        turns=turns,
-    )
-    created = _printed(payloads[1], "created")
-    assert _printed(payloads[2], "seen") == f"{created}/ready"
-    assert _printed(payloads[2], "finished") == "completed"
-
-
-@local_launch_effect(
-    LaunchEffect.DATA_ONLY,
     reason="The fixed provider writes files and drives WorkItem completion without launching processes.",
 )
 @pytest.mark.anyio
@@ -189,7 +157,6 @@ async def test_completion_snapshots_each_reopened_version(
         execute_python_turn(
             "Deliver the first version.",
             "report = await work.create('Write a report', done_when='The report exists.')\n"
-            "await report.start()\n"
             "path = me.agentdir / 'report.md'\n"
             "path.write_text('First conclusion')\n"
             "await report.complete(files=[str(path)])\n"
@@ -198,7 +165,7 @@ async def test_completion_snapshots_each_reopened_version(
         ),
         execute_python_turn(
             "Reopen and deliver another version.",
-            "await report.start()\n"
+            "await report.reopen()\n"
             "await report.update(done_when='The report is revised.')\n"
             "path.write_text('Second conclusion')\n"
             "await report.complete(files=[str(path)], title='Revised report')\n"
@@ -207,14 +174,13 @@ async def test_completion_snapshots_each_reopened_version(
         ),
         execute_python_turn(
             "Cancel later work while retaining its published versions.",
-            "await report.start()\nawait report.cancel()",
+            "await report.reopen()\nawait report.cancel()",
         ),
         _RETURN,
     )
     payloads = await _run_scripted_task(
         tmp_path / "versions",
         monkeypatch,
-        level=AblationLevel.FULL,
         turns=turns,
         expected_contents=("First conclusion", "Second conclusion"),
         expected_titles=("Write a report", "Revised report"),
@@ -234,13 +200,11 @@ async def test_a_draft_and_completion_without_files_record_no_result(
     await _run_scripted_task(
         tmp_path / "no-result",
         monkeypatch,
-        level=AblationLevel.FULL,
         expected_contents=(),
         turns=(
             execute_python_turn(
                 "Record work and write a draft.",
                 "draft = await work.create('Draft notes', done_when='The notes exist.')\n"
-                "await draft.start()\n"
                 "(me.agentdir / 'notes.md').write_text('Ordinary draft')",
             ),
             execute_python_turn(
@@ -264,20 +228,9 @@ path = me.agentdir / 'refusal.md'
 path.write_text('A file is not a result by itself')
 refused = 0
 try:
-    await item.complete(files=[str(path)])
-except OperationFailed:
-    refused += 1
-await item.start()
-try:
     await item.complete(files=[str(me.agentdir / 'missing.md')])
 except OperationFailed:
     refused += 1
-await item.wait(timeout=86400)
-try:
-    await item.complete(files=[str(path)])
-except OperationFailed:
-    refused += 1
-await item.withdraw()
 await item.complete()
 try:
     await item.complete(files=[str(path)])
@@ -287,10 +240,10 @@ try:
     await item.update(goal='Change a completed commitment')
 except OperationFailed:
     refused += 1
-await item.start()
+await item.reopen()
 await item.cancel()
 try:
-    await item.start()
+    await item.reopen()
 except OperationFailed:
     refused += 1
 try:
@@ -302,11 +255,12 @@ print('refused=[' + str(refused) + ']')
     payloads = await _run_scripted_task(
         tmp_path / "refusals",
         monkeypatch,
-        level=AblationLevel.FULL,
         expected_contents=(),
         turns=(
             execute_python_turn("Exercise completion refusals.", code),
             _RETURN,
         ),
     )
-    assert _printed(payloads[1], "refused") == "7"
+    # A WorkItem is active once created, so five calls are refused:
+    # a missing file, then each change to a completed or cancelled item.
+    assert _printed(payloads[1], "refused") == "5"

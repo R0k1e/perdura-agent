@@ -1,0 +1,49 @@
+"""Reviewed persisted shapes of the Context work partitions and Messages."""
+
+from __future__ import annotations
+
+from perdura.abi.notice.message_name import MessageName
+from perdura.infra.persistence.structure_digests.structure import PersistedStructure
+from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
+
+STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
+    ActorStatePartition.CONTEXT_WORK: PersistedStructure(
+        digest="1a2fca6631a1b00eae7706afaf77c7a40f4accb7916668bd1b887e3b63ed8458"  # pragma: allowlist secret
+    ),
+    MessageName("work.delegated"): PersistedStructure(
+        digest="b6eede1fc7b80eb9746932944d3263f3300afe95484eae525f5cd4f300805f91"  # pragma: allowlist secret
+    ),
+    MessageName("work.delegation_settled"): PersistedStructure(
+        digest="3b35701246f8fd8777c62f1bdde131902c61e94ec3592e733813e3e46bf90457"  # pragma: allowlist secret
+    ),
+    MessageName("work.delegation_owner_lost"): PersistedStructure(
+        digest="73289ca5f5868f064671b1c47849a9ba2ac8d206b9a38e7f3d6c5c72fab9500e"  # pragma: allowlist secret
+    ),
+    MessageName("work.cancel_requested"): PersistedStructure(
+        digest="68509364f57f2727276668c6fb22d81fff6554eedc82d34bd143e7c50f8d2f83"  # pragma: allowlist secret
+    ),
+    MessageName("work.idle_reminded"): PersistedStructure(
+        digest="0253a25cd925d9a2c5dc19ca7364b916cd97fb82e593ad73ea1a7072a20ebf77"  # pragma: allowlist secret
+    ),
+    MessageName("result.version_published"): PersistedStructure(
+        digest="572af82f8dad9d0724f63acec7d4ece0aa4c9e8fd270306fe5d661b9da064c7e"  # pragma: allowlist secret
+    ),
+    MessageName("context.result_delivered"): PersistedStructure(
+        digest="6925297d9c54c8caec1bd89ea7d3559cca50b22bdad71a6073c969e3f573739f"  # pragma: allowlist secret
+    ),
+    MessageName("work.cancelled"): PersistedStructure(
+        digest="da4bcf654abd697f179f171322b79ebc1f88a83e64f7555eeb87a7936412bf80"
+    ),
+    MessageName("work.completed"): PersistedStructure(
+        digest="b3c9bd10c659644917af4791568f80625e4e9e44fab4993fb048fae091afc2b5"
+    ),
+    MessageName("work.created"): PersistedStructure(
+        digest="6f8f5df35b83fe266b24ff31df71796a44a166302b1cf5874f02d95ec8236de8"
+    ),
+    MessageName("work.updated"): PersistedStructure(
+        digest="6a9573e95359425e1a888922d0a238aa856a496ccb904931b0eb1e8ef94fadb2"
+    ),
+    MessageName("work.started"): PersistedStructure(
+        digest="5f92bd1b629408218acf1a709e8550b417e808d40065c6614bfe305c8f1b756a"
+    ),
+}

@@ -62,7 +62,6 @@ from perdura.contracts.dashboard.scopes import (
     ConfigValueSource,
     DashboardScopedSettingsDocumentView,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
@@ -85,6 +84,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
@@ -92,6 +92,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
     derive_message_id,
     derive_secret_binding_id,
+    stored_message_id,
 )
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
@@ -102,8 +103,8 @@ from perdura.primitive.identities import (
     CommandId,
     CommandName,
     ContextId,
+    InferenceAddress,
     MessageId,
-    RunId,
     RuntimeComponentId,
     SecretName,
 )
@@ -139,10 +140,10 @@ class ContextSettingsRuntime(InstanceSettingsRuntime, Protocol):
     ) -> PositionedMessage | None: ...
 
     async def read_configuration(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextState, run_id: InferenceAddress | None = None
     ) -> ResolvedContext: ...
     async def read_configuration_held(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextState, run_id: InferenceAddress | None = None
     ) -> ResolvedContext: ...
     async def lineage_for_held(self, state: ContextState) -> ContextLineage: ...
 
@@ -156,7 +157,7 @@ class ContextSettingsApplicationService(Protocol):
         self,
         call: BoundaryCallContext,
         context_id: ContextId,
-        run_id: RunId | None = None,
+        inference_id: InferenceAddress | None = None,
     ) -> Result[DashboardScopedSettingsDocumentView, BoundaryError]: ...
     async def patch(
         self,
@@ -184,7 +185,7 @@ class ContextSettingsApplicationService(Protocol):
         self,
         call: BoundaryCallContext,
         context_id: ContextId,
-        run_id: RunId | None = None,
+        inference_id: InferenceAddress | None = None,
     ) -> Result[DashboardContextPermissionsView, BoundaryError]: ...
     async def patch_permissions(
         self,
@@ -210,16 +211,16 @@ class ContextSettingsUseCases:
         self,
         call: BoundaryCallContext,
         context_id: ContextId,
-        run_id: RunId | None = None,
+        inference_id: InferenceAddress | None = None,
     ) -> Result[DashboardScopedSettingsDocumentView, BoundaryError]:
         async def operation() -> DashboardScopedSettingsDocumentView:
             async with self._runtime.hold():
                 state = await self._runtime.snapshot(call, context_id)
                 configuration = await self._runtime.read_configuration_held(
-                    state, run_id
+                    state, inference_id
                 )
                 lineage = await self._runtime.lineage_for_held(state)
-                read_only = run_id is not None or any(
+                read_only = inference_id is not None or any(
                     node.lifecycle is not ContextLifecycle.OPEN
                     for node in lineage.nodes
                 )
@@ -246,7 +247,7 @@ class ContextSettingsUseCases:
             return build_context_settings_document(
                 configuration=configuration,
                 context_id=context_id,
-                run_id=run_id,
+                inference_id=inference_id,
                 read_only=read_only,
                 provider_options_catalog=self._config.provider_options_catalog(),
                 instance_model_ids=tuple(
@@ -402,7 +403,11 @@ class ContextSettingsUseCases:
                         ),
                     ),
                 )
-                await self._settings.finalize_secret_batch(prepared)
+                if prepared:
+                    settled = await self._runtime.snapshot(call.call, context_id)
+                    await self._settings.finalize_secret_batch(
+                        prepared, before=state.record, after=settled.record
+                    )
             return await self.read(call.call, context_id)
 
         return await boundary_result_passthrough(operation)
@@ -465,28 +470,33 @@ class ContextSettingsUseCases:
         self,
         call: BoundaryCallContext,
         context_id: ContextId,
-        run_id: RunId | None = None,
+        inference_id: InferenceAddress | None = None,
     ) -> Result[DashboardContextPermissionsView, BoundaryError]:
         async def operation() -> DashboardContextPermissionsView:
             async with self._runtime.hold():
                 state = await self._runtime.snapshot(call, context_id)
                 configuration = await self._runtime.read_configuration_held(
-                    state, run_id
+                    state, inference_id
                 )
                 lineage = await self._runtime.lineage_for_held(state)
+                admission = (
+                    None
+                    if inference_id is None
+                    else state.code_runs.inference_for_public_id(inference_id)
+                )
                 goal_epoch = (
                     state.record.permission_goal_epoch
-                    if run_id is None
-                    else state.run(run_id).permission_goal_epoch
+                    if admission is None
+                    else admission.permission_goal_epoch
                 )
-                read_only = run_id is not None or any(
+                read_only = inference_id is not None or any(
                     node.lifecycle is not ContextLifecycle.OPEN
                     for node in lineage.nodes
                 )
             leaf = configuration.permission_scopes[-1]
             return DashboardContextPermissionsView(
                 context_id=context_id,
-                run_id=run_id,
+                inference_id=inference_id,
                 revision=leaf.origin.revision,
                 read_only=read_only,
                 lineage=configuration.lineage,
@@ -600,10 +610,15 @@ class ContextSettingsUseCases:
                     call.call, context_id, command_id
                 )
                 if prior is not None:
+                    stored_id = stored_message_id(command_id, prior.receipt.message_ids)
+                    if stored_id is None:
+                        raise RuntimeError(
+                            "Permission edit receipt does not identify its canonical fact"
+                        )
+                    message_id = stored_id
                     positioned = await self._runtime.get_message(context_id, message_id)
                     if (
-                        message_id not in prior.receipt.message_ids
-                        or positioned is None
+                        positioned is None
                         or positioned[2].meta.id != message_id
                         or not isinstance(positioned[2].data, ContextPermissionsChanged)
                         or positioned[2].data.context_id != context_id

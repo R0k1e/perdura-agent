@@ -1,6 +1,7 @@
 """A receiver's input reference to the sole Message in its Channel owner's store."""
 
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.notice.message import (
     Message,
     MessageMeta,
@@ -23,8 +24,11 @@ from perdura.kernel.communication.reducer import (
     ChannelProjection,
     EndpointProjection,
 )
-from perdura.kernel.context.conversation import ContextConversationInput
+from perdura.kernel.context.message_migrations import context_message_version
+from perdura.kernel.context.routing import DeliveryBasis, DeliveryRouting
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.inbox.frame import RunInboxFrame, inbox_frame
+from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -34,8 +38,6 @@ from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.message_log import FramedMessage
-from perdura.kernel.run.inbox_models import RunInboxFrame
-from perdura.kernel.run.models import RunPhase
 from perdura.primitive.identities import (
     CommandName,
     ContextId,
@@ -45,7 +47,7 @@ from perdura.primitive.identities import (
     OccurredAt,
     SchemaVersion,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 RECEIVE_CONTEXT_MESSAGE = CommandName("context.receive_message")
 CONTEXT_MESSAGE_RECEIVED = parse_message_name("context.message_received")
@@ -62,6 +64,15 @@ class ContextMessageReceived(BaseModel):
     endpoints: tuple[CommunicationEndpoint, ...]
     members: tuple[EndpointId, ...]
     attachments: tuple[ResourceAttachment, ...]
+    # Source, target and basis of this delivery. Absent on receipts recorded
+    # before deliveries stated their basis.
+    routing: DeliveryRouting | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # The flags of the sender's work, absent when they are not known.
+    request_flags: RequestFlags | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     def source_framed_message(
         self, definitions: EffectiveMessageDefinitionRegistry
@@ -133,17 +144,17 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
     ):
         raise ValueError("Received input requires its exact canonical source Message")
     payload = MessagePosted.model_validate(frame.payload)
+    routing = received.routing
+    routed = routing is not None and routing.basis is DeliveryBasis.REPLY_CHAIN
     if (
-        payload.channel_id != received.channel.channel_id
-        or context_endpoint_id(context.record.context_id) not in received.members
-    ):
+        not routed and payload.channel_id != received.channel.channel_id
+    ) or context_endpoint_id(context.record.context_id) not in received.members:
         raise ValueError(
             "Received input requires the receiver's canonical Channel membership"
         )
-    if any(
-        item.source_context_id == received.source_context_id
-        and item.source_message_id == received.source_message_id
-        for item in context.conversation_inputs
+    # A received Message stays known after its input settled.
+    if context.inbox.received_from(
+        received.source_context_id, received.source_message_id
     ):
         raise ValueError("Canonical source Message was already received")
     communication = context.communication
@@ -178,44 +189,44 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
     )
     posted = PostedCommunicationMessage(
         message_id=received.source_message_id,
-        channel_id=payload.channel_id,
+        channel_id=received.channel.channel_id,
         sender_endpoint_id=payload.sender_endpoint_id,
         content=payload.content,
         attachments=received.attachments,
-        reply_to=frame.meta.reply_to,
+        # A routed copy answers the receiver's own delegation message.
+        reply_to=routing.reply_to
+        if routed and routing is not None
+        else frame.meta.reply_to,
         occurred_at=frame.meta.at,
         origin=payload.origin,
         addressing=payload.addressing,
         alert=payload.alert,
+        code_run_id=payload.code_run_id,
+        request_flags=payload.request_flags
+        if received.request_flags is None
+        else received.request_flags,
     )
-    projected = communication.model_copy(
+    if communication.stores_message(posted.message_id):
+        raise ValueError("Canonical source Message was already received")
+    projected = communication.with_posted(posted).model_copy(
         update={
             "endpoints": endpoints,
             "channels": channels,
             "memberships": memberships,
-            "messages": (*communication.messages, posted),
         }
     )
-    owner = next(
-        (
-            run
-            for run in reversed(context.runs)
-            if run.phase in {RunPhase.QUEUED, RunPhase.RUNNING}
-        ),
-        None,
-    )
-    item = ContextConversationInput(
+    item = InboxEntry(
         message_id=message.meta.id,
         source_context_id=received.source_context_id,
         source_message_id=received.source_message_id,
         channel_id=posted.channel_id,
         position=LogPosition(context.log_position + 1),
-        assigned_run_id=None if owner is None else owner.invocation.run_id,
+        frame=inbox_frame(message, context_message_version(message.meta.name)),
     )
     return context.model_copy(
         update={
             "communication": projected,
-            "conversation_inputs": (*context.conversation_inputs, item),
+            "inbox": context.inbox.received(item),
         }
     )
 

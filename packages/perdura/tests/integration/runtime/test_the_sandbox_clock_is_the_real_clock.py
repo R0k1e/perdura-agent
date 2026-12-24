@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.http_app import open_test_http_client
 from helpers.queued_inference import (
     execute_python_turn,
@@ -20,12 +20,7 @@ from helpers.queued_inference import (
 )
 from helpers.tool_sandbox_lane_support import read_written_json_object
 from perdura.primitive.identities import ContextId
-from perdura.sdk import (
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextId
 from returns.result import Success
 
@@ -84,16 +79,11 @@ else:
 # unittest.mock imports and uses the real asyncio through library builtins.
 from unittest.mock import AsyncMock
 library_result = await AsyncMock(return_value=7)()
-try:
-    raise HandleNotReady("pending")
-except HandleNotReady:
-    caught_not_ready = True
 failure_reason = RunFailed("not possible").reason
 report = {
     "refused": refused,
     "prebound": prebound,
     "library_result": library_result,
-    "caught_not_ready": caught_not_ready,
     "interaction_error": issubclass(InteractionDeliveryFailed, Exception),
     "operation_error": issubclass(OperationFailed, Exception),
     "failure_reason": failure_reason,
@@ -132,7 +122,7 @@ async def test_a_step_measures_real_elapsed_time(
             lower = _host_clocks()
             created_result = await client.contexts.create(
                 ContextCreateRequest(
-                    goal="measure elapsed time",
+                    instructions="measure elapsed time",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("run:measure-elapsed-time"),
@@ -146,7 +136,7 @@ async def test_a_step_measures_real_elapsed_time(
 
             run = result.unwrap()
 
-            assert run.status is ContextGoalStatus.RETURNED, run.error
+            assert run.status is RunOutcomeStatus.RETURNED, run.error
 
             upper = _host_clocks()
             readings = await read_written_json_object(
@@ -155,10 +145,10 @@ async def test_a_step_measures_real_elapsed_time(
                 context="elapsed time",
             )
 
-            assert readings.pop("refused") == [True] * 7
+            # Agent code uses the real asyncio; only the blocking sleep is refused.
+            assert readings.pop("refused") == [False] * 5 + [True] * 2
             assert readings.pop("prebound") is False
             assert readings.pop("library_result") == 7
-            assert readings.pop("caught_not_ready") is True
             assert readings.pop("interaction_error") is True
             assert readings.pop("operation_error") is True
             assert readings.pop("failure_reason") == "not possible"

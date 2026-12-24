@@ -19,6 +19,7 @@ import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_execution import bind_responsible, read_responsible
 from helpers.im_delivery import prepared_im_delivery_binding
+from helpers.instance_rows import instance_rows
 from helpers.instance_state import build_empty_instance_settings
 from loguru import logger
 from perdura.abi.execution.deadline import LocalDeadline
@@ -37,7 +38,6 @@ from perdura.abi.plugin.resource import MediaType
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
 from perdura.app.resource_use_cases import ResourceApplicationService
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.communication.message_commands import PostCommunicationMessage
 from perdura.kernel.communication.messages import (
     DeliveryTargetKind,
@@ -55,22 +55,9 @@ from perdura.kernel.communication.reducer import (
 )
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.commands import RECORD_REPLY_REFUSAL
-from perdura.kernel.context.work.models import (
-    WorkItemRecord,
-    WorkPhase,
-    WorkState,
-    WorkWaitRegistration,
-)
-from perdura.kernel.context.work.origin import WorkItemOrigin
-from perdura.kernel.context.work.reply_refusal import (
-    InboundReplyRefusalReason,
-    RecordInboundReplyRefusal,
-)
-from perdura.kernel.context.work.wait import MessageMatch, MessageWorkWait
 from perdura.kernel.delivery.models import (
     DeliveryPhase,
     DeliveryRecord,
@@ -81,6 +68,7 @@ from perdura.kernel.instance.gateways import (
     GatewayProfile,
     InstanceGatewayState,
 )
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.run.models import RunInvocation
@@ -95,7 +83,6 @@ from perdura.primitive.identities import (
     OperationId,
     ResourceId,
     RunId,
-    WorkItemId,
 )
 
 _CONTEXT = ContextId("context-1")
@@ -106,7 +93,7 @@ _ENDPOINT = im_session_endpoint_id("telegram", "main", "chat-1")
 
 @dataclass
 class _Runtime:
-    state: InstanceState
+    state: InstanceRows
     contexts: dict[ContextId, ContextState]
     instance_commands: list[Command] = field(default_factory=list)
     context_commands: list[tuple[ContextId, Command]] = field(default_factory=list)
@@ -194,7 +181,7 @@ def _admitted_context() -> ContextState:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Inbound addressing",
-                goal="Route admitted Messages to a Context",
+                instructions="Route admitted Messages to a Context",
             ),
         )
     )
@@ -216,14 +203,12 @@ def _admitted_context() -> ContextState:
 def _runtime(
     *,
     agent_sent: MessageId | None = None,
-    waiting: bool = False,
 ) -> _Runtime:
     """One Context whose IM Endpoint is a member of the chat's Channel.
 
     ``agent_sent`` records that the Agent already delivered that canonical
     Message into this chat and the provider acknowledged it as
     ``provider-parent-99``, which is what makes a reply to it resolvable.
-    ``waiting`` registers a Message wait on that outbound id.
     """
 
     delivery = DeliveryState()
@@ -255,29 +240,6 @@ def _runtime(
                     phase=DeliveryPhase.SUCCEEDED,
                     completed_attempts=1,
                     provider_receipt=ProviderReceipt(receipt_id="provider-parent-99"),
-                ),
-            )
-        )
-    work = WorkState()
-    if waiting:
-        if agent_sent is None:
-            raise ValueError("_runtime waiting requires agent_sent")
-        work = WorkState(
-            items=(
-                WorkItemRecord(
-                    work_item_id=WorkItemId("work-1"),
-                    context_id=_CONTEXT,
-                    goal="await the operator's reply",
-                    phase=WorkPhase.ACTIVE,
-                    origin=WorkItemOrigin.AGENT,
-                    active_wait=WorkWaitRegistration(
-                        run_id=_RUN,
-                        registration_id=MessageId("wait-1"),
-                        registration_position=LogPosition(1),
-                        wait=MessageWorkWait(
-                            matches=(MessageMatch(reply_to=agent_sent),),
-                        ),
-                    ),
                 ),
             )
         )
@@ -316,11 +278,10 @@ def _runtime(
                 ),
             ),
             "delivery": delivery,
-            "work": work,
         }
     )
     return _Runtime(
-        state=InstanceState(
+        state=instance_rows(
             settings=build_empty_instance_settings(),
             gateways=InstanceGatewayState(profiles=(_profile(),)),
         ),
@@ -353,7 +314,7 @@ def _event(
 
 async def _ingest(runtime: _Runtime, event: IMEvent) -> None:
     await CommunicationIngressService(
-        runtime, goal_grants=GoalApprovalGrants()
+        runtime, approval_grants=HostApprovalGrants()
     ).ingest_provider_event(_profile(), event)
 
 
@@ -453,7 +414,7 @@ async def test_unrouted_ingress_without_canonical_custody_is_explicitly_refused(
     """This routing fixture cannot claim custody without canonical configuration."""
 
     runtime = _Runtime(
-        state=InstanceState(
+        state=instance_rows(
             settings=build_empty_instance_settings(),
             gateways=InstanceGatewayState(profiles=(_profile(),)),
         ),
@@ -511,55 +472,3 @@ async def test_existence_refusals_are_unchanged(event: IMEvent) -> None:
     await _ingest(runtime, event)
 
     assert runtime.context_commands == []
-
-
-@pytest.mark.anyio
-async def test_a_refused_reply_to_a_waited_on_send_mints_the_waiter_fact() -> None:
-    """A control-command reply reaches the waiting Run as a refusal fact."""
-
-    parent = MessageId("canonical-parent-1")
-    runtime = _runtime(agent_sent=parent, waiting=True)
-
-    await _ingest(
-        runtime,
-        _event(text="/ignore", reply_to_message_id="provider-parent-99"),
-    )
-
-    assert len(runtime.context_commands) == 1
-    context_id, command = runtime.context_commands[0]
-    assert context_id == _CONTEXT
-    assert command.name == RECORD_REPLY_REFUSAL
-    payload = RecordInboundReplyRefusal.model_validate(command.data)
-    assert payload.outbound_message_id == parent
-    assert payload.owner_context_id == _CONTEXT
-    assert payload.reason is InboundReplyRefusalReason.CONTROL_COMMAND
-    assert payload.cause
-
-
-@pytest.mark.anyio
-async def test_an_unrelated_control_command_mints_no_waiter_fact() -> None:
-    """A refused inbound that is not a waited-on reply stays a Host log."""
-
-    runtime = _runtime(
-        agent_sent=MessageId("canonical-parent-1"),
-        waiting=True,
-    )
-
-    await _ingest(runtime, _event(text="/help"))
-
-    assert runtime.context_commands == []
-
-
-@pytest.mark.anyio
-async def test_an_admitted_reply_to_a_waited_on_send_still_posts() -> None:
-    parent = MessageId("canonical-parent-1")
-    runtime = _runtime(agent_sent=parent, waiting=True)
-
-    await _ingest(
-        runtime,
-        _event(text="the window is Friday", reply_to_message_id="provider-parent-99"),
-    )
-
-    posted = _posted(runtime)
-    assert posted.reply_to == parent
-    assert posted.addressing is MessageAddressing.DIRECTED

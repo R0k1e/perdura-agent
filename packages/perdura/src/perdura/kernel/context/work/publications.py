@@ -102,3 +102,45 @@ def _index_completions(completions: tuple[ResultPublication, ...]) -> _Completio
 
 
 _COMPLETIONS: DerivedIndex[ResultStore, _CompletionIndex] = DerivedIndex()
+
+
+class StoredResultVersion(BaseModel):
+    """One result version as its partition keeps it, numbered in Context order."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    seq: int
+    version: PublishedResult
+
+
+class ResultFigures(BaseModel):
+    """What a sum over results needs of each version, kept beside its row."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", from_attributes=True)
+
+    occurred_at: OccurredAt
+
+
+class StoredResultPublication(BaseModel):
+    """One publication as its partition keeps it, numbered in Context order."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    seq: int
+    publication: ResultPublication
+
+
+def restored_results(
+    versions: tuple[StoredResultVersion, ...],
+    publications: tuple[StoredResultPublication, ...],
+) -> ResultStore:
+    """The result store from its numbered records, in the order they were made."""
+
+    return ResultStore(
+        versions=tuple(
+            item.version for item in sorted(versions, key=lambda item: item.seq)
+        ),
+        completions=tuple(
+            item.publication for item in sorted(publications, key=lambda item: item.seq)
+        ),
+    )

@@ -1,4 +1,4 @@
-"""Context commands mutate one Run's references to effective package Skills."""
+"""Context commands change the Skills an Inference works with."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -10,11 +10,12 @@ from perdura.abi.notice.message import (
     MessageMeta,
     MessageSource,
     require_closed_frozen_model_instance,
-    revalidate_replaced_nodes,
 )
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.operation_source import calling_code
+from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.skill import (
     ExecutionSkillPin,
@@ -27,24 +28,27 @@ from perdura.kernel.messaging.command import (
     CommandDefinition,
     default_fingerprint_projector,
 )
-from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
+from perdura.kernel.run.definitions import refuse_recorded_message
 from perdura.primitive.identities import (
     CommandName,
     ContextId,
     MessageId,
     OccurredAt,
+    OperationId,
     PluginName,
     RunId,
     SchemaVersion,
 )
 from pydantic import BaseModel, ConfigDict, Field
 
-type SkillAvailability = Callable[[RunRecord, PluginName, str], bool]
+type SkillAvailability = Callable[[ResolvedContext, PluginName, str], bool]
 
-ACTIVATE_RUN_SKILL = CommandName("run.activate_skill")
-DEACTIVATE_RUN_SKILL = CommandName("run.deactivate_skill")
 RUN_SKILL_ACTIVATED = parse_message_name("run.skill_activated")
 RUN_SKILL_DEACTIVATED = parse_message_name("run.skill_deactivated")
+ACTIVATE_INFERENCE_SKILL = CommandName("context.activate_inference_skill")
+DEACTIVATE_INFERENCE_SKILL = CommandName("context.deactivate_inference_skill")
+INFERENCE_SKILL_ACTIVATED = parse_message_name("context.inference_skill_activated")
+INFERENCE_SKILL_DEACTIVATED = parse_message_name("context.inference_skill_deactivated")
 
 
 class RunSkillRefusalReason(StrEnum):
@@ -79,13 +83,30 @@ class RunSkillDeactivated(RunSkillChange):
     pass
 
 
-class ActivateRunSkill(RunSkillActivated):
+class InferenceSkillChange(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    context_id: ContextId
+    inference_id: OperationId
+    operation_id: OperationId
+    claim_id: MessageId
+    name: str = Field(min_length=1)
+
+
+class InferenceSkillActivated(InferenceSkillChange):
+    plugin_name: PluginName
+
+
+class InferenceSkillDeactivated(InferenceSkillChange):
+    pass
+
+
+class ActivateInferenceSkill(InferenceSkillActivated):
     message_id: MessageId
     occurred_at: OccurredAt
     source: MessageSource
 
 
-class DeactivateRunSkill(RunSkillDeactivated):
+class DeactivateInferenceSkill(InferenceSkillDeactivated):
     message_id: MessageId
     occurred_at: OccurredAt
     source: MessageSource
@@ -97,24 +118,17 @@ def _state(value: BaseModel) -> ContextState:
     )
 
 
-def _apply(
-    state: ContextState,
-    change: RunSkillActivated | RunSkillDeactivated,
+def _changed_pins(
+    pins: tuple[ExecutionSkillPin, ...],
+    change: InferenceSkillActivated | InferenceSkillDeactivated,
     message_id: MessageId,
-) -> ContextState:
-    if change.context_id != state.record.context_id:
-        raise ValueError("Skill mutation targets another Context")
-    run = state.run(change.run_id)
-    existing = next(
-        (item for item in run.execution_skills if item.name == change.name), None
-    )
-    lifecycle = SkillLifecycle(
-        SkillState.ACTIVE if existing is not None else SkillState.INACTIVE
-    )
-    retained = tuple(item for item in run.execution_skills if item.name != change.name)
-    if isinstance(change, RunSkillActivated):
+) -> tuple[ExecutionSkillPin, ...]:
+    active = any(item.name == change.name for item in pins)
+    lifecycle = SkillLifecycle(SkillState.ACTIVE if active else SkillState.INACTIVE)
+    retained = tuple(item for item in pins if item.name != change.name)
+    if isinstance(change, InferenceSkillActivated):
         lifecycle.transition_to(SkillState.ACTIVE)
-        pins = (
+        retained = (
             *retained,
             ExecutionSkillPin(
                 plugin_name=change.plugin_name,
@@ -124,49 +138,104 @@ def _apply(
         )
     else:
         lifecycle.transition_to(SkillState.INACTIVE)
-        pins = retained
-    changed = revalidate_replaced_nodes(
-        run.model_copy(
-            update={"execution_skills": tuple(sorted(pins, key=lambda item: item.name))}
-        ),
-        previous=run,
-        model_type=RunRecord,
-        location="context.skill.mutation",
+    return tuple(sorted(retained, key=lambda item: item.name))
+
+
+def _native_authorized(state: ContextState, change: InferenceSkillChange) -> bool:
+    if (
+        change.context_id != state.record.context_id
+        or state.record.opened_message_id is None
+        or state.record.lifecycle is not ContextLifecycle.OPEN
+        or not state.code_runs.admissions
+        or state.code_runs.admissions[-1].origin.operation_id != change.inference_id
+    ):
+        return False
+    operation = state.current_operations.get(change.operation_id)
+    if operation is None:
+        return False
+    claim = calling_code(state, operation)
+    expected = (
+        "skill_activate"
+        if isinstance(change, InferenceSkillActivated)
+        else "skill_deactivate"
     )
-    return state.with_execution(changed)
+    arguments = operation.request.arguments
+    return (
+        claim is not None
+        and claim.claim_id == change.claim_id
+        and str(operation.request.name) == expected
+        and isinstance(arguments, dict)
+        and arguments.get("name") == change.name
+    )
+
+
+def _apply_inference(
+    state: ContextState,
+    change: InferenceSkillActivated | InferenceSkillDeactivated,
+    message_id: MessageId,
+) -> ContextState:
+    if not _native_authorized(state, change):
+        raise ValueError(
+            "Skill mutation requires its latest Inference and actual CodeRun call"
+        )
+    admission = state.code_runs.admissions[-1]
+    pins = _changed_pins(admission.effective_skills, change, message_id)
+    return state.model_copy(
+        update={
+            "code_runs": state.code_runs.with_inference_skills(
+                change.inference_id, pins
+            )
+        }
+    )
+
+
+def skill_message_definitions() -> tuple[MessageDefinition, ...]:
+    return (
+        MessageDefinition(
+            name=RUN_SKILL_ACTIVATED,
+            scope=MessageScope.CONTEXT,
+            payload=RunSkillActivated,
+            schema_version=SchemaVersion(1),
+            reducer=refuse_recorded_message,
+        ),
+        MessageDefinition(
+            name=RUN_SKILL_DEACTIVATED,
+            scope=MessageScope.CONTEXT,
+            payload=RunSkillDeactivated,
+            schema_version=SchemaVersion(1),
+            reducer=refuse_recorded_message,
+        ),
+    )
 
 
 @dataclass(frozen=True)
-class _SkillMutation:
+class _InferenceSkillMutation:
     command_name: CommandName
-    input_model: type[ActivateRunSkill] | type[DeactivateRunSkill]
+    input_model: type[ActivateInferenceSkill] | type[DeactivateInferenceSkill]
     message_name: MessageName
-    payload_model: type[RunSkillActivated] | type[RunSkillDeactivated]
+    payload_model: type[InferenceSkillActivated] | type[InferenceSkillDeactivated]
     skill_is_effective: SkillAvailability
 
     def authorize(self, data: BaseModel, state: BaseModel) -> bool:
         request = require_closed_frozen_model_instance(
-            data, model_type=self.input_model, location="context.skill.input"
+            data, model_type=self.input_model, location="context.inference_skill.input"
         )
-        context = _state(state)
-        return (
-            request.context_id == context.record.context_id
-            and context.record.opened_message_id is not None
-            and context.record.lifecycle is ContextLifecycle.OPEN
-            and any(
-                run.invocation.run_id == request.run_id
-                and run.phase not in SETTLED_RUN_PHASES
-                for run in context.runs
-            )
-        )
+        return _native_authorized(_state(state), request)
 
     def decide(self, data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
         request = require_closed_frozen_model_instance(
-            data, model_type=self.input_model, location="context.skill.input"
+            data, model_type=self.input_model, location="context.inference_skill.input"
         )
         context = _state(state)
-        if isinstance(request, ActivateRunSkill) and not self.skill_is_effective(
-            context.run(request.run_id), request.plugin_name, request.name
+        if not _native_authorized(context, request):
+            raise ContextCommandRefused(
+                "Skill mutation requires its actual CodeRun call"
+            )
+        admission = context.code_runs.admissions[-1]
+        if isinstance(request, ActivateInferenceSkill) and not self.skill_is_effective(
+            context.inference_configuration(admission.configuration_ref.sha256),
+            request.plugin_name,
+            request.name,
         ):
             raise RunSkillRefused(RunSkillRefusalReason.NOT_EFFECTIVE, request.name)
         payload = self.payload_model.model_validate(
@@ -175,11 +244,11 @@ class _SkillMutation:
             )
         )
         try:
-            _apply(context, payload, request.message_id)
+            _apply_inference(context, payload, request.message_id)
         except SkillTransitionError as error:
             raise RunSkillRefused(
                 RunSkillRefusalReason.ALREADY_ACTIVE
-                if isinstance(payload, RunSkillActivated)
+                if isinstance(payload, InferenceSkillActivated)
                 else RunSkillRefusalReason.NOT_ACTIVE,
                 request.name,
             ) from error
@@ -196,22 +265,22 @@ class _SkillMutation:
         )
 
 
-def skill_command_definitions(
+def inference_skill_command_definitions(
     *, skill_is_effective: SkillAvailability
 ) -> tuple[CommandDefinition, ...]:
     mutations = (
-        _SkillMutation(
-            ACTIVATE_RUN_SKILL,
-            ActivateRunSkill,
-            RUN_SKILL_ACTIVATED,
-            RunSkillActivated,
+        _InferenceSkillMutation(
+            ACTIVATE_INFERENCE_SKILL,
+            ActivateInferenceSkill,
+            INFERENCE_SKILL_ACTIVATED,
+            InferenceSkillActivated,
             skill_is_effective,
         ),
-        _SkillMutation(
-            DEACTIVATE_RUN_SKILL,
-            DeactivateRunSkill,
-            RUN_SKILL_DEACTIVATED,
-            RunSkillDeactivated,
+        _InferenceSkillMutation(
+            DEACTIVATE_INFERENCE_SKILL,
+            DeactivateInferenceSkill,
+            INFERENCE_SKILL_DEACTIVATED,
+            InferenceSkillDeactivated,
             skill_is_effective,
         ),
     )
@@ -229,48 +298,48 @@ def skill_command_definitions(
     )
 
 
-def _activated(state: BaseModel, message: Message) -> BaseModel:
-    if message.meta.name != RUN_SKILL_ACTIVATED:
-        raise ValueError("Skill activation reducer received another fact")
-    return _apply(
+def _inference_activated(state: BaseModel, message: Message) -> BaseModel:
+    if message.meta.name != INFERENCE_SKILL_ACTIVATED:
+        raise ValueError("Inference Skill activation reducer received another fact")
+    return _apply_inference(
         _state(state),
         require_closed_frozen_model_instance(
             message.data,
-            model_type=RunSkillActivated,
-            location="context.skill.activated",
+            model_type=InferenceSkillActivated,
+            location="context.inference_skill.activated",
         ),
         message.meta.id,
     )
 
 
-def _deactivated(state: BaseModel, message: Message) -> BaseModel:
-    if message.meta.name != RUN_SKILL_DEACTIVATED:
-        raise ValueError("Skill deactivation reducer received another fact")
-    return _apply(
+def _inference_deactivated(state: BaseModel, message: Message) -> BaseModel:
+    if message.meta.name != INFERENCE_SKILL_DEACTIVATED:
+        raise ValueError("Inference Skill deactivation reducer received another fact")
+    return _apply_inference(
         _state(state),
         require_closed_frozen_model_instance(
             message.data,
-            model_type=RunSkillDeactivated,
-            location="context.skill.deactivated",
+            model_type=InferenceSkillDeactivated,
+            location="context.inference_skill.deactivated",
         ),
         message.meta.id,
     )
 
 
-def skill_message_definitions() -> tuple[MessageDefinition, ...]:
+def inference_skill_message_definitions() -> tuple[MessageDefinition, ...]:
     return (
         MessageDefinition(
-            name=RUN_SKILL_ACTIVATED,
+            name=INFERENCE_SKILL_ACTIVATED,
             scope=MessageScope.CONTEXT,
-            payload=RunSkillActivated,
+            payload=InferenceSkillActivated,
             schema_version=SchemaVersion(1),
-            reducer=_activated,
+            reducer=_inference_activated,
         ),
         MessageDefinition(
-            name=RUN_SKILL_DEACTIVATED,
+            name=INFERENCE_SKILL_DEACTIVATED,
             scope=MessageScope.CONTEXT,
-            payload=RunSkillDeactivated,
+            payload=InferenceSkillDeactivated,
             schema_version=SchemaVersion(1),
-            reducer=_deactivated,
+            reducer=_inference_deactivated,
         ),
     )

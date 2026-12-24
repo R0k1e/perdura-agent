@@ -7,7 +7,6 @@ state.
 <instance>/_instance/db/domain.db
 <instance>/contexts/<sha256(context_id)>/domain.db
 <instance>/contexts/<sha256(context_id)>/resources/
-<instance>/contexts/<sha256(context_id)>/python-values/
 <instance>/contexts/<sha256(context_id)>/workspace/
 <instance>/contexts/<sha256(context_id)>/shared/            # me.agentdir
 <instance>/contexts/<sha256(context_id)>/workspace/memory/
@@ -17,12 +16,15 @@ state.
 ```
 
 `infra/persistence/context/layout.py` is the physical path authority; containment
-depth does not change this placement. `python-values` holds immutable transferred
-values and long text bodies under the owning Context. `PythonValueSlot` lives
-in `kernel/execution/python_value.py`; references retain their exact resource
-identity across execution settlement. Namespace generations hold one execution's recorded
-namespace at a terminal Step, with manifest-verified value, Handle and observation
-lanes; the value lane's out-of-band buffers are files of the same directory
+depth does not change this placement. `resources` is the Context's one
+content-addressed store: Resource bytes, result bodies, transferred Python
+values and long text bodies. `PythonValueSlot` lives in
+`kernel/execution/python_value.py`; a value reference keeps its producer-derived
+identity and the digest of its bytes across execution settlement. A
+`python-values/` directory left by an older release is adopted into the store
+when its Context first opens. Namespace generations hold the Agent's
+shared namespace as committed at a CodeRun settlement or before process
+reclaim, with manifest-verified value, Handle and observation lanes; the value lane's out-of-band buffers are files of the same directory
 (`buffers/<ordinal>.bin`). `kernel/execution/namespace_generation.py` owns that
 codec. Historical
 observation payloads and digests remain subject to their retained decode rules;
@@ -95,7 +97,7 @@ object is accepted wherever a path string is: it crosses the syscall boundary
 as its path text through one rule, `perdura.abi.json.project_boundary_path`,
 which the sandbox's leaf projection and every JSON object payload apply. Committed attachments are materialized below the Context's
 private directory at `attachments/<resource_id>/<name>`, and every Agent-facing read
-— the Step prompt projection, `channel.messages()`, and the reply-thread read
+— the prompt rendering, `channel.messages()`, and the reply-thread read
 — states the corresponding absolute capability path and no identifier.
 Creation and send file arguments take paths. The Host authorizes and reads the
 source through the execution filesystem. A send records immutable message
@@ -105,19 +107,19 @@ workspace. A Work result can supply its exact immutable Resource as a message
 attachment. Both use the same Context content-addressed store. Providers read
 the message's attachments.
 
-Creation files use this same attachment authority. Their goal signature keeps
-ResourceIds without the source path or filename. The opening brief projects
-bounded input attachments with the generic leaf `content` at
-`me.agentdir/attachments/<resource_id>/content`; omitted attachment paths are
-counted explicitly and every declared input is materialized under that directory.
-Canonical opening records and retained prompt snapshots keep location-independent
-identities or attachment suffixes; Agent projections expand the current absolute
-private-root path. Before each Step, the existing attachment materializer restores
-declared-input copies from their immutable resources. These private copies have
-the existing attachment write semantics; changing or removing one does not change
-the canonical bytes, and the next Step rematerializes it. Restart uses the same
-signature and resource records, without a new tool, directory capability or
-permission grant.
+Creation and delegation files use this same attachment authority. Their
+records keep ResourceIds without the source path or filename. The Inbox input
+that carries them projects bounded input attachments with the generic leaf
+`content` at `me.agentdir/attachments/<resource_id>/content`; omitted
+attachment paths are counted explicitly and every declared input is
+materialized under that directory. Canonical records and context snapshots keep
+location-independent identities or attachment suffixes; Agent projections
+expand the current absolute private-root path. Before a CodeRun starts, the
+existing attachment materializer restores declared-input copies from their
+immutable resources. These private copies have the existing attachment write
+semantics; changing or removing one does not change the canonical bytes, and
+the next CodeRun rematerializes it. Restart uses the same records, without a
+new tool, directory capability or permission grant.
 
 Storage is split into state and cache. State lives under the Context root and
 only an explicit Context delete removes it; an existing folder a workspace works
@@ -127,19 +129,19 @@ edits the folder or its `.perdura/`: the namespace head
 the default workspace, the Context's one private directory and its media
 inputs. A Context has one private directory, `context_shared_root`
 (`me.agentdir`), which every execution of the Context reads and writes. It holds folded
-Step stdout at `stdout/<step_seq>.txt`, the reference inputs a Step read,
+CodeRun stdout at `stdout/<code_run_id>.txt`, the reference inputs a CodeRun read,
 attachments, downloads (Web bodies and email attachment parts under `downloads/`),
 screenshots, packed Plugins and other Agent files. Runtime bookkeeping is not an Agent file: Plugin artifact materialization
 markers live in the Context's `runtime-state/artifact_copies/<plugin>/`, outside every
 Agent-visible directory. The Dashboard Files tab lists memory as the ordinary real folder it is.
-`context_media_inputs_root` holds the raw `file.show` inputs retained turns
-still replay; their reclaim reads the newest prompt of the Context's
-conversation, so a later execution keeps an earlier execution's media while a retained
-turn names it. A retained turn names places every later execution must reach, so no
+`context_media_inputs_root` holds the raw `file.show` inputs the context
+sections still render; their reclaim reads the current context snapshot, so a
+later execution keeps an earlier execution's media while an entry names it. A
+context entry names places every later execution must reach, so no
 execution-private directory exists. Cache lives under the single Instance cache root
 and is re-derivable or disposable: `context_runtime_root` is one cache entry
 per Context (cache area `context-runtime`), holding boot artifacts, the
-step-output spool, core dumps, provider media presentations, the process home
+CodeRun output spool, core dumps, provider media presentations, the process home
 and the Context's non-head namespace generations beneath
 `context_runtime_artifacts_root` and beside it. The residency that runs holds
 the entry's lease for its lifetime, and the cache root's lock rule decides
@@ -154,13 +156,13 @@ Files projection consume that same selection. Only Personal opens a separate
 workspace through `workspace.open`; child agents share their lineage-derived
 workspace and no Agent call selects a workspace path.
 
-The static prompt does not preload a directory inventory. The first Step's
-Mailbox carries one Host observation of paths that already existed in
-`me.workspace` when the Task started -- names and kinds, never bodies -- so the
-Agent can `show(path=...)` a path before depending on its wording, structure,
-or pixels. Later Steps observe this Task's own writes through `step.write_receipt`,
-not a repeated inventory. The first Step of a residency still reports
-`WorkdirSnapshotDelta.available=False` so the whole tree is not a write.
+The static prompt does not preload a directory inventory. The Agent's first
+Inference carries, in its current-state section, one Host observation of paths
+that already existed in `me.workspace` when the Agent started -- names and
+kinds, never bodies -- so the Agent can `show(path=...)` a path before
+depending on its wording, structure, or pixels. Later Inferences observe the
+Agent's own writes through the write receipt of each CodeRun settlement, not a
+repeated inventory.
 
 The Python environment is the Context's `.venv` directory under
 `context_environment_root`, shared by every execution of the Context. The
@@ -170,13 +172,13 @@ sandbox child imports the sealed runtime first and this venv second.
 On residency start a venv whose Python minor version is the runtime's is
 reused as it stands. A missing one is created empty; one of another minor
 version, or a symlink, is discarded by one rename into the Instance cache and
-replaced by an empty one, which the first Step is told. Neither residency
+replaced by an empty one, which the first CodeRun's settlement states. Neither residency
 replacement nor execution settlement removes `.venv`. A CLOSED Context's `.venv`
 is evicted behind an install record of what it held, and the next residency
 after reopen reinstalls that record into a new venv before the first sandbox,
 so a value whose class an earlier execution installed unpickles in the next
 execution; only a record that can no longer be installed leaves an empty venv,
-which the first Step is told replaced. The explicit Context delete removes the
+which the first CodeRun's settlement states was replaced. The explicit Context delete removes the
 venv and its record with the Context root.
 
 One composition-injected seed contract builds the sealed runtime once per
@@ -200,12 +202,19 @@ which leaves with the venv. No
 an import authority. Archiving evicts `.venv` behind its install record and
 restore reinstalls that record; neither regenerates it from Host paths.
 
-Each Step resolves its sandbox profile from userdir, workspace, agentdir,
-runtime roots and effective File allow rules; with the Host's permissions
-off, a read grant on the Host root, write grants on the Personal directory and
-`/tmp`, and no stored refusal. Revoking access closes resources
-that depend on the old profile; the next Step resolves the new profile.
-A compiled profile is reused across effects, advances, Steps and Shell spawns
+The resident process resolves its sandbox profile at start from userdir,
+workspace, agentdir, runtime roots and effective File allow rules; with the
+Host's permissions off, a read grant on the Host root, write grants on the
+Personal directory and `/tmp`, and no stored refusal. The process keeps that
+frozen OS profile; each shell command runs in a sandbox built from the current
+profile. Widening access needs no process change: effects outside the frozen
+profile go through Host approval, and the process takes the new profile at its
+next idle reclaim. Narrowing applies at once: revoked objects are refused at
+the next Operation, and narrowing the process's own OS profile rebuilds the
+process, settling its running CodeRuns `interrupted` and restoring the
+namespace from its latest commit. Revoking access also closes resources that
+depend on the old profile.
+A compiled profile is reused across effects, advances, CodeRuns and Shell spawns
 for exactly the same activation (with its current file policy value, so every
 grant and revocation), projection, roots and launch flags, the same
 Host-stated protected, sealed, plugin and private roots, and only while every
@@ -250,7 +259,7 @@ sentence composed in one place. A driver reports who closed a session it
 released (`recorded_end`), so closed is distinct from never held, and a Context
 that did not hold the session is never told it existed. A retained directory
 or parent entry (`held_filesystem_view.py`) outlives its admission, across an
-approval wait, a later Step or background watch traffic, and its path can be
+approval wait, a later CodeRun or background watch traffic, and its path can be
 replaced outside the process at any time, so each public use of it verifies its
 source and entry once; a nested use of the same retained name does not repeat
 that walk. The `ContextLifecycle.OPEN` gates inside the kernel reducers
@@ -271,18 +280,14 @@ namespace. Agent-authored Plugin sources and packages use absolute paths under
 the three directories, resolved through `ContextFilesystemProjection`.
 
 Durable state cannot freeze that absolute shape, because an absolute path
-carries an instance root the store never persists. Every Agent-visible message
-projection (a channel message, the opening brief's declared inputs) states an
-attachment as `DurableProjectedAttachment`, the location-independent
+carries an instance root the store never persists. The opening brief states a
+declared input as `me.agentdir /` the location-independent
 `attachments/<resource_id>/<name>` suffix from
 `abi.execution.workdir.attachment_relative_path`, derived from the stored
-attachment alone. A projection therefore needs no Task filesystem: a wait
-condition reads the same projection when a Step's end is recorded. The Step
-prompt and the sandbox mailbox join the Task-private root onto that suffix
-when they render it (`expand_attachment_paths`), and Agent-facing tool
+attachment alone, so it needs no Agent filesystem. Agent-facing tool
 projections such as `channel.messages()` state `ProjectedAttachment` with the
-same absolute path. This is a canonical-data/display-DTO split, not a second
-Agent-facing path form: an Agent only reads the absolute path.
+absolute path under the Agent-private root. This is a canonical-data/display-DTO
+split, not a second Agent-facing path form.
 
 The sandbox mode is the authority for which paths a confined run may read
 and write. A confined run reads the home except the protected paths
@@ -300,7 +305,7 @@ File access; reading a file that arrived there is a Task crossing like any other
 `protected_storage_roots` remains the authority for the write veto on Host
 state, databases, caches and runtime storage. A broad allow entry cannot override
 it. Scoped read roots hide private instance data and reopen only the current
-Step's authorized capabilities and selected runtime bytes. The OS profile and
+process's authorized capabilities and selected runtime bytes. The OS profile and
 the managed Python checker consume this same resolved policy. `full-access`
 retains profile metadata while releasing native confinement.
 
@@ -325,13 +330,13 @@ and delete additionally captures whole-file before/after content into the
 Operation authority — ordinary Python I/O is the sole recorded write path, and
 a write the interception layer never sees, from a subprocess or a C
 extension, is not recorded. Such a write is still revealed to the Agent, as a
-path and a size and nothing more: one `scandir` traversal of the Task workdir
-runs at each Step's exit, is compared against the previous Step's by
-`(size, mtime_ns)`, and is joined with the capture ledger into the single
-bounded `step.write_receipt` Mailbox item the next Step observes. A captured
+path and a size and nothing more: one `scandir` traversal of the Agent workdir
+runs at each CodeRun's settlement, is compared against the previous
+settlement's by `(size, mtime_ns)`, and is joined with the capture ledger into
+the single bounded write receipt of that settlement. A captured
 write whose bytes equal what the path already held is no change, although its
-modification time moved, so a Step that only rewrites unchanged content mints
-no receipt. The traversal is one pass and not a watch, it holds no state between Steps but
+modification time moved, so a CodeRun that only rewrites unchanged content mints
+no receipt. The traversal is one pass and not a watch, it holds no state between settlements but
 that snapshot, and it never descends into `.git`, `.venv`, `node_modules`,
 `__pycache__`, or the runtime-owned `.perdura` root, so runtime churn is
 never reported as the Agent's own effect. A workspace write
@@ -343,10 +348,10 @@ paths. Approval never rewrites cwd or introduces a second directory authority.
 Sandbox policy is one sandbox mode and one approval policy, both Instance
 settings; an explicit Instance value wins over `config.yml`. A Context
 declaration cannot override either. `perdura run --sandbox` and `--approval`, or
-an authenticated public creation request, override them for the first Run of
-that Context only, and Run admission freezes the resolved values with their
+an authenticated public creation request, override them for the Context they
+create only, and its admission freezes the resolved values with their
 source. Agent calls do not set or clear either one. Live authorization is
-rechecked without mutating an in-flight Step's recorded execution evidence; see
+rechecked without mutating a running CodeRun's recorded execution evidence; see
 [Startup and configuration](startup-and-configuration.md).
 
 The Agent workdir contains no Perdura runtime-artifact subtree. `TMPDIR`, `TEMP`,
@@ -380,10 +385,14 @@ newly created immutable Shell session. Another Context opening or closing adds
 or removes only protected Host storage this session could not write under
 either profile, so it leaves a live session usable.
 
-Each successful terminal Step may atomically publish one immutable generation
-directory named by its terminal Message identity. The manifest independently
-addresses the ordinary value graph, typed Handle records, and bounded namespace
-observation. Current Step state owns the only readable generation references;
+Each CodeRun settlement, and each process reclaim, atomically publishes one
+immutable generation directory named by its commit Message identity. It writes
+only the top-level names assigned since the previous commit, deduplicating
+large objects by content; values of other running CodeRuns are included as they
+stand, and an object that cannot be serialized is recorded as missing and listed
+at restore. The manifest independently addresses the ordinary value graph,
+typed Handle records, and bounded namespace observation. Current namespace
+state owns the only readable generation references;
 startup never scans the directory as a recovery authority. Corruption is
 lane-local, and a missing or corrupt graph never triggers historical Python
 execution. The next live decision receives the usable observation and Handle

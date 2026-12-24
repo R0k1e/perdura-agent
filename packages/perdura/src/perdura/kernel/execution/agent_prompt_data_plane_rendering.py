@@ -48,9 +48,6 @@ from perdura.kernel.execution.agent_prompt_namespace_rendering import (
 from perdura.kernel.execution.agent_prompt_sections import me_binding, section_notation
 from perdura.kernel.execution.invocation_boundary import InvocationBoundary
 from perdura.kernel.execution.transcript_presentation import present_sections
-from perdura.kernel.run.models import RunRecord
-from perdura.primitive.identities import OccurredAt
-from pydantic import JsonValue, TypeAdapter, ValidationError
 
 
 def render_data_plane_sections(
@@ -68,12 +65,24 @@ def render_data_plane_sections(
     )
 
 
+def model_change_section(
+    previous_model: str | None, model: str | None
+) -> AgentDataPlaneSection | None:
+    """A conversation's actual model change, absent on its unchanged turns."""
+    if previous_model is None or model is None or previous_model == model:
+        return None
+    return AgentDataPlaneSection(
+        kind="model_change",
+        title="Model Change",
+        body=f"# model: {previous_model} → {model}",
+        placement=SectionPlacement.STATE,
+    )
+
+
 def build_data_plane_sections(
     *,
     plane: AgentDataPlane,
-    run: RunRecord,
     namespace: AgentDataPlaneNamespaceObservation,
-    run_started_at: OccurredAt,
     namespace_recovery: AgentDataPlaneNamespaceRecovery | None = None,
     invocation: InvocationBoundary | None = None,
     presentation: TranscriptPresentation = TranscriptPresentation.STATE_PROJECTING,
@@ -114,7 +123,14 @@ def build_data_plane_sections(
     append(
         AgentDataPlaneSectionKind.CONTEXT,
         "Me",
-        _render_me_section(plane),
+        "\n".join(
+            (
+                me_binding(
+                    "me.instructions", python_literal(plane.context.instructions)
+                ),
+                *me_binding_lines(plane),
+            )
+        ),
         SectionPlacement.DEFINITION,
     )
     # Instructions is a state section, the first of the state segment: a Skill
@@ -166,23 +182,12 @@ def build_data_plane_sections(
             ),
             SectionPlacement.STATE,
         )
-    append(
-        "goal_state",
-        "Goal",
-        f"# status: {plane.context.goal_status.value}",
-        SectionPlacement.STATE,
-    )
-    if (
-        invocation is not None
-        and invocation.model is not None
-        and invocation.previous_model is not None
-    ):
-        append(
-            "model_change",
-            "Model Change",
-            f"# model: {invocation.previous_model} → {invocation.model}",
-            SectionPlacement.STATE,
+    if invocation is not None:
+        changed_model = model_change_section(
+            invocation.previous_model, invocation.model
         )
+        if changed_model is not None:
+            state.append(changed_model)
     for contribution in remaining_contributions:
         if contribution.kind == "execution_boundary":
             continue
@@ -358,24 +363,17 @@ def _interrupted_call_lines(
     return lines
 
 
-def _arguments_literal(excerpt: str) -> str:
-    try:
-        value = TypeAdapter(JsonValue).validate_json(excerpt)
-    except ValidationError:
-        return excerpt
-    return python_literal(value)
+def me_binding_lines(plane: AgentDataPlane) -> tuple[str, ...]:
+    """Each directory, delivered input and setting of ``me``, with its meaning.
 
-
-def _render_me_section(plane: AgentDataPlane) -> str:
-    """Render each available Me binding with its registered meaning.
-
-    Directory values use the Agent's symbolic roots. Creation arguments and
-    return shape remain here; changes to these frozen lines travel as state
-    deltas until the definition is rebuilt.
+    Directory values use the Agent's symbolic roots. Changes to these frozen
+    lines travel as state deltas until the definition is rebuilt.
     """
 
-    lines = [
-        me_binding("me.goal", python_literal(plane.context.goal)),
+    lines: list[str] = [
+        "# me.get(id) · await me.history(refs=[...]) · me.context.{standing,"
+        "history,tail,state} · await me.maintain(reason) · "
+        "await me.capabilities() · me.instructions · me.started_at · me.tools"
     ]
     filesystem = plane.filesystem
     if filesystem.workdir:
@@ -386,16 +384,6 @@ def _render_me_section(plane: AgentDataPlane) -> str:
         lines.append(me_binding("me.userdir", "<Personal user directory>"))
     elif filesystem.user_root:
         lines.append("# me.userdir is me.workspace.")
-    if plane.context.arguments_excerpt is not None:
-        lines.append(
-            me_binding(
-                "me.context.args", _arguments_literal(plane.context.arguments_excerpt)
-            )
-        )
-    if plane.context.return_shape_excerpt is not None:
-        lines.append(
-            me_binding("me.context.returns", plane.context.return_shape_excerpt)
-        )
     for reference in plane.context.reference_inputs:
         if isinstance(reference, StepReferenceAvailable):
             lines.append(
@@ -415,7 +403,7 @@ def _render_me_section(plane: AgentDataPlane) -> str:
                 "me.settings.user_timezone", python_literal(policy.user_timezone)
             )
         )
-    return "\n".join(lines)
+    return tuple(lines)
 
 
 def _subscription_line(
@@ -464,5 +452,7 @@ def _agent_path(path: str, plane: AgentDataPlane) -> str:
 
 __all__ = [
     "build_data_plane_sections",
+    "me_binding_lines",
+    "model_change_section",
     "render_data_plane_sections",
 ]

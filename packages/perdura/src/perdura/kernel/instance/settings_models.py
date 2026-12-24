@@ -18,7 +18,7 @@ from perdura.abi.notice.message import (
     ExternalProtocolData,
 )
 from perdura.abi.notice.message_name import MessageName, parse_message_name
-from perdura.abi.plugin.ownership import OwnerScopeKind
+from perdura.abi.plugin.ownership import OwnerScopeKind, PluginBinding
 from perdura.abi.plugin.provider import ReasoningEffort
 from perdura.kernel.instance.plugins import InstancePluginConfiguration
 from perdura.primitive.identities import (
@@ -65,6 +65,9 @@ class ResolvedSettings:
     values: ExecutionSettings
     origin: Mapping[str, OwnerScopeKind | None]
     plugin_configurations: tuple[InstancePluginConfiguration, ...] = ()
+    # The shipped core bindings. A Context whose stored disable removed the only
+    # binding of a core plugin resolves it from these.
+    core_bindings: tuple[PluginBinding, ...] = ()
 
 
 @unique
@@ -83,7 +86,7 @@ class InstanceSettingField(StrEnum):
     INTERACTION_SOUND_ENABLED = "interaction_sound_enabled"
     RETRY = "retry"
     TRACE_ENABLED = "trace_enabled"
-    RETENTION_MAX_TRACES = "retention_max_traces"
+    RETENTION_MAX_DIAGNOSTICS = "retention_max_diagnostics"
     EVALUATION_PRESET = "evaluation_preset"
     SANDBOX = "sandbox"
     APPROVAL = "approval"
@@ -226,6 +229,33 @@ class HostEnvironmentDefaults(BaseModel):
         return normalized
 
 
+_OLD_RETENTION_KEY = "retention_max_traces"
+_RETENTION_KEY = "retention_max_diagnostics"
+
+
+def migrate_persisted_retention_key(data: object) -> object:
+    """Rewrite the diagnostics retention key stored under its earlier name.
+
+    Stored records, explicit-field lists and patches written before the rename
+    carry `retention_max_traces`; the value keeps its meaning.
+    """
+
+    if not isinstance(data, dict):
+        return data
+    payload = dict(data)
+    if _OLD_RETENTION_KEY in payload:
+        old = payload.pop(_OLD_RETENTION_KEY)
+        payload.setdefault(_RETENTION_KEY, old)
+    for list_key in ("explicit_fields", "reset_fields"):
+        entries = payload.get(list_key)
+        if isinstance(entries, (list, tuple)):
+            payload[list_key] = type(entries)(
+                _RETENTION_KEY if str(entry) == _OLD_RETENTION_KEY else entry
+                for entry in entries
+            )
+    return payload
+
+
 class InstanceSettingsState(BaseModel):
     """Complete materialized instance settings and secret-binding slice."""
 
@@ -244,7 +274,7 @@ class InstanceSettingsState(BaseModel):
     interaction_popup_enabled: bool = True
     interaction_sound_enabled: bool = False
     trace_enabled: bool = True
-    retention_max_traces: int = Field(default=500, ge=1)
+    retention_max_diagnostics: int = Field(default=500, ge=1)
     evaluation_preset: bool = False
     retry: InstanceRetrySettings = InstanceRetrySettings()
     sandbox: SandboxMode = SandboxMode.WORKSPACE_WRITE
@@ -258,7 +288,7 @@ class InstanceSettingsState(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _migrate_removed_security_keys(cls, value: object) -> object:
-        return migrate_persisted_security(value)
+        return migrate_persisted_security(migrate_persisted_retention_key(value))
 
     secret_bindings: tuple[InstanceSecretBinding, ...] = ()
 
@@ -310,6 +340,9 @@ class InstanceSettingsState(BaseModel):
             return None
         return admitted
 
+    def secret_binding(self, name: SecretName) -> InstanceSecretBinding | None:
+        return next((item for item in self.secret_bindings if item.name == name), None)
+
     @model_validator(mode="after")
     def _require_valid_setting_relationships(self) -> Self:
         self._validate_setting_relationships()
@@ -353,7 +386,7 @@ class InstanceSettingsPatch(BaseModel):
     interaction_popup_enabled: bool | None = None
     interaction_sound_enabled: bool | None = None
     trace_enabled: bool | None = None
-    retention_max_traces: int | None = Field(default=None, ge=1)
+    retention_max_diagnostics: int | None = Field(default=None, ge=1)
     evaluation_preset: bool | None = None
     retry: InstanceRetrySettings | None = None
     sandbox: SandboxMode | None = None
@@ -367,7 +400,7 @@ class InstanceSettingsPatch(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _migrate_removed_security_keys(cls, value: object) -> object:
-        return migrate_persisted_security(value)
+        return migrate_persisted_security(migrate_persisted_retention_key(value))
 
     @field_validator("models")
     @classmethod
@@ -462,48 +495,6 @@ class RemoveInstanceSecretBinding(BaseModel):
         return _validated_secret_name(value)
 
 
-class InstanceSettingsFingerprint(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    patch: InstanceSettingsPatch
-
-
-class InstanceSecretBindingSetFingerprint(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    name: SecretName
-    binding_identity: SecretBindingId = Field(min_length=1)
-    secret_revision: SecretRevision
-
-
-class InstanceSecretBindingRemoveFingerprint(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    name: SecretName
-
-
-def project_instance_settings_fingerprint(
-    change: ChangeInstanceSettings,
-) -> InstanceSettingsFingerprint:
-    return InstanceSettingsFingerprint(patch=change.patch)
-
-
-def project_instance_secret_set_fingerprint(
-    change: SetInstanceSecretBinding,
-) -> InstanceSecretBindingSetFingerprint:
-    return InstanceSecretBindingSetFingerprint(
-        name=change.name,
-        secret_revision=change.secret_revision,
-        binding_identity=change.binding_identity,
-    )
-
-
-def project_instance_secret_remove_fingerprint(
-    change: RemoveInstanceSecretBinding,
-) -> InstanceSecretBindingRemoveFingerprint:
-    return InstanceSecretBindingRemoveFingerprint(name=change.name)
-
-
 class InstanceSettingsChanged(BaseModel):
     """The only durable instance settings patch payload."""
 
@@ -589,18 +580,12 @@ __all__ = [
     "InstanceModelSettings",
     "InstanceRetrySettings",
     "InstanceSecretBinding",
-    "InstanceSecretBindingRemoveFingerprint",
     "InstanceSecretBindingRemoved",
     "InstanceSecretBindingSet",
-    "InstanceSecretBindingSetFingerprint",
     "InstanceSettingField",
     "InstanceSettingsChanged",
-    "InstanceSettingsFingerprint",
     "InstanceSettingsPatch",
     "InstanceSettingsState",
     "RemoveInstanceSecretBinding",
     "SetInstanceSecretBinding",
-    "project_instance_secret_remove_fingerprint",
-    "project_instance_secret_set_fingerprint",
-    "project_instance_settings_fingerprint",
 ]

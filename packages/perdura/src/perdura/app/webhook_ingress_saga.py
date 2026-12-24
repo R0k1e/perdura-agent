@@ -24,8 +24,7 @@ from perdura.app.gateway_ingress_use_cases import (
 )
 from perdura.app.inbound_workspace_delivery import InboundWorkspaces
 from perdura.kernel.context.events.models import WebhookEventValue
-from perdura.kernel.context.permissions import GoalApprovalGrants
-from perdura.kernel.context.work.reply_refusal import inbound_reply_refusal_cause
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.instance.webhook_delivery_state import (
     WebhookTargetId,
     WebhookTargetOutcome,
@@ -105,11 +104,11 @@ class CommittedWebhookIngressSaga:
         self,
         planner: CommittedWebhookIngressPlanner,
         *,
-        goal_grants: GoalApprovalGrants,
+        approval_grants: HostApprovalGrants,
         enrich: CommittedIMIngressEnricher,
         workspaces: InboundWorkspaces | None = None,
     ) -> None:
-        self._goal_grants = goal_grants
+        self._approval_grants = approval_grants
         self._planner = planner
         self._enrich = enrich
         self._workspaces = workspaces
@@ -283,18 +282,11 @@ class CommittedWebhookIngressSaga:
                         error_type=rejection,
                     )
                 )
-                submitted += await CommunicationIngressService(
-                    runtime, goal_grants=self._goal_grants
-                ).record_refused_reply_for_waiters(
-                    profile,
-                    event,
-                    reason=rejection,
-                    cause=inbound_reply_refusal_cause(rejection),
-                    occurred_at=committed.meta.at,
-                )
                 continue
             ingress_result = await CommunicationIngressService(
-                runtime, workspaces=self._workspaces, goal_grants=self._goal_grants
+                runtime,
+                workspaces=self._workspaces,
+                approval_grants=self._approval_grants,
             ).ingest_provider_event(profile, event, occurred_at=committed.meta.at)
             if ingress_result is None:
                 continue

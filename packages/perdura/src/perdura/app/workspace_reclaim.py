@@ -1,9 +1,9 @@
-"""Perdura reclaims a workspace whose goal is settled and that nothing still uses.
+"""Perdura closes a Context whose Agent finished and that nothing still uses.
 
-An Agent ends its goal with return or RunFailed; it never closes itself.
-Archiving a finished workspace is Perdura's: the residency reconcile loop asks
-this rule about every open workspace at each log advance and at Host start, and
-a workspace that qualifies closes through the one archive cascade. Nothing is
+No Agent closes itself. A workspace persists until the person archives it, and
+Perdura closes an idle child Agent. The residency reconcile loop asks this rule
+about every open Context of that layer at each log advance and at Host start,
+and one that qualifies closes through the one archive cascade. Nothing is
 deleted and no timer is involved. A reclaim is told apart from a person's
 archive by its close Command identity, so a message can reopen it.
 """
@@ -12,10 +12,8 @@ from collections.abc import Callable
 from typing import Protocol
 
 from loguru import logger
-from perdura.abi.context import ContextGoalStatus, ContextLifecycle
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.notice.message import (
     MessageAuthority,
@@ -36,25 +34,42 @@ from perdura.app.reclaimed_workspace_reopening import (
     WORKSPACE_RECLAIM_COMPONENT,
     reclaim_close_command_id,
 )
+from perdura.app.stored_message_views import (
+    agent_endpoints,
+    read_through,
+    readers_channels,
+)
 from perdura.kernel.communication.attention_queries import (
+    DELIVERY_ENTRY_BOUND,
     delivered_messages_for_reader,
     pending_owned_interaction,
+    stored_delivered_messages,
 )
+from perdura.kernel.communication.models import MessageContentKind
+from perdura.kernel.communication.stored_messages import StoredMessage
+from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.execution_input import (
     holds_input_to_judge,
     pending_context_event_origins,
-    pending_context_wake_deliveries,
 )
-from perdura.kernel.context.goal_status import run_needing_attention
 from perdura.kernel.context.lifecycle_commands import (
     REQUEST_CONTEXT_CLOSE,
     RequestContextClose,
 )
+from perdura.kernel.context.run_attention import (
+    inference_needing_attention,
+    latest_inference,
+)
 from perdura.kernel.context.scheduling.models import SchedulePhase
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.wake_decision import context_input_wakes
+from perdura.kernel.context.state import (
+    ContextHistoryNotLoaded,
+    ContextState,
+    CurrentContextState,
+)
 from perdura.kernel.delivery.attention import unread_failed_sends
 from perdura.kernel.delivery.models import DeliveryPhase
+from perdura.kernel.inbox.inputs import read_by_retained_run
+from perdura.kernel.inbox.wakes import context_input_wakes
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
@@ -69,13 +84,6 @@ from perdura.primitive.identities import (
     ContextId,
     OccurredAt,
     PluginName,
-)
-
-# A failed goal is kept for the person to see and retry; only an Agent's own
-# return or completion settles a workspace Perdura may reclaim.
-_RECLAIMABLE_GOALS = frozenset({ContextGoalStatus.RETURNED})
-_SETTLED_EXECUTIONS = frozenset(
-    {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED, RunPhase.WAITING}
 )
 
 
@@ -94,20 +102,32 @@ _SETTLED_DELIVERIES = frozenset({DeliveryPhase.SUCCEEDED, DeliveryPhase.ABANDONE
 
 
 def _reclaimable(state: ContextState) -> bool:
-    outcome = state.record.goal_outcome
-    return outcome is not None and outcome.kind in _RECLAIMABLE_GOALS
+    # A failed execution is kept for the person to see and retry; only an
+    # Agent's own return settles a workspace Perdura may reclaim.
+    latest = latest_inference(state)
+    return (
+        latest is not None
+        and latest.lifecycle is not None
+        and latest.lifecycle.phase is InferencePhase.SUCCEEDED
+    )
 
 
 def _quiet(
-    state: ContextState, definitions: EffectiveMessageDefinitionRegistry
+    state: ContextState,
+    definitions: EffectiveMessageDefinitionRegistry,
 ) -> bool:
     """Nothing in this Context runs, waits on the person or can wake it."""
 
     # A parked execution counts as settled here: what could wake it, other
     # than a new message, is each checked below.
-    if state.record.paused or any(
-        run.phase not in _SETTLED_EXECUTIONS for run in state.runs
+    if (
+        state.record.paused
+        or state.code_runs.active_inference() is not None
+        or state.code_runs.pending
     ):
+        return False
+    # The end of a task it delegated still has to reach it.
+    if any(delegation.outcome is None for delegation in state.delegations):
         return False
     # The runtime's own instruction watches live only while an execution does;
     # what the Agent subscribed is what keeps a workspace going.
@@ -135,33 +155,24 @@ def _quiet(
         for delivery in state.delivery.deliveries
     ):
         return False
-    # Open work, waiting or not, is unfinished: a return is refused for it too.
+    # Open work, waiting or not, is unfinished.
     if state.work.open_items(state.record.context_id):
         return False
     # Input that will admit an execution, such as an answer committed while the
     # goal was settling, is still to be worked on.
-    triggered = {run.invocation.wake_message_id for run in state.runs} | {
-        run.invocation.communication_origin.message_id
-        for run in state.runs
-        if run.invocation.communication_origin is not None
-    }
-    consumed = {
-        item.message_id
-        for item in state.inbox.deliveries
-        if item.phase is RunInboxDeliveryPhase.CONSUMED
-    }
-    if (
-        pending_context_event_origins(state, definitions)
-        or any(
-            item.message_id not in triggered
-            for item in pending_context_wake_deliveries(state, definitions)
-        )
-        or any(
-            item.assigned_run_id is None
-            and item.message_id not in triggered | consumed
-            and context_input_wakes(state, item.message_id, definitions)
-            for item in state.conversation_inputs
-        )
+    triggered = {item.origin.input_message_id for item in state.code_runs.admissions}
+    triggered.update(
+        item.communication_origin.message_id
+        for item in state.code_runs.admissions
+        if item.communication_origin is not None
+    )
+    # An input that can still wake has no consumer, or a Run recorded before
+    # native execution has it, so it is live.
+    if pending_context_event_origins(state, definitions) or any(
+        item.message_id not in triggered
+        and not read_by_retained_run(state, item.message_id)
+        and context_input_wakes(state, item.message_id, definitions)
+        for item in state.inbox.entries
     ):
         return False
 
@@ -175,11 +186,43 @@ def _quiet(
     # A message an Agent sent the person that they have not seen yet is still
     # waiting on them, an alert included, and so is a failed send no execution
     # has read.
-    return not delivered_messages_for_reader(
-        state.communication,
-        reader_endpoints(state),
-        owner=state.record.context_id,
-    ).unread and not unread_failed_sends(state)
+    return not _unread_delivery(state) and not unread_failed_sends(state)
+
+
+_DELIVERED_KINDS = frozenset((MessageContentKind.TEXT, MessageContentKind.MEDIA))
+
+
+def _unread_delivery(state: ContextState) -> bool:
+    """Whether the Agent sent the person a Message they have not seen yet.
+
+    A current view holds every Message after a reader's cursor, so the
+    deliveries it holds answer as the complete state does.
+    """
+
+    readers = reader_endpoints(state)
+    communication = state.communication
+    if communication.is_complete:
+        return bool(
+            delivered_messages_for_reader(
+                communication, readers, owner=state.record.context_id
+            ).unread
+        )
+    channels = readers_channels(state, readers)
+    agents = agent_endpoints(state)
+    sent = tuple(
+        StoredMessage(communication.message_order(message.message_id), message)
+        for message in reversed(communication.messages)
+        if message.channel_id in channels
+        and message.sender_endpoint_id in agents
+        and message.content.kind in _DELIVERED_KINDS
+    )
+    return bool(
+        stored_delivered_messages(
+            sent[: DELIVERY_ENTRY_BOUND + 1],
+            readers,
+            read_through=read_through(state, readers),
+        ).unread
+    )
 
 
 def _binds_inbound(gateways: InstanceGatewayState, members: frozenset[str]) -> bool:
@@ -202,11 +245,28 @@ def _binds_inbound(gateways: InstanceGatewayState, members: frozenset[str]) -> b
     )
 
 
+def _needs_history(
+    state: ContextState, definitions: EffectiveMessageDefinitionRegistry
+) -> bool:
+    """Whether judging the pending input reads history current state lacks."""
+
+    try:
+        _quiet(state, definitions)
+    except ContextHistoryNotLoaded:
+        return True
+    return False
+
+
+class OwedForwarding(Protocol):
+    async def forward_held(self, context_id: ContextId) -> None: ...
+
+
 class WorkspaceReclaim:
     def __init__(
         self,
         *,
         contexts: ReclaimSnapshots,
+        forwarding: OwedForwarding,
         definitions: Callable[[ContextId], EffectiveMessageDefinitionRegistry],
         directory: Callable[[], ContextDirectory],
         gateways: Callable[[], InstanceGatewayState],
@@ -215,10 +275,13 @@ class WorkspaceReclaim:
         coordinator: ContextAdmissionCoordinator,
         deadline: Callable[[], LocalDeadline],
         clock: Callable[[], OccurredAt],
-        busy: Callable[[ContextId], bool] = lambda _context_id: False,
+        layer: AgentRole,
     ) -> None:
-        self._busy = busy
+        # On the CodeRun runtime a workspace persists and Perdura closes its
+        # idle child Agents; on the Step runtime it closes settled workspaces.
+        self._layer = layer
         self._contexts = contexts
+        self._forwarding = forwarding
         self._definitions = definitions
         self._directory = directory
         self._gateways = gateways
@@ -228,21 +291,62 @@ class WorkspaceReclaim:
         self._deadline = deadline
         self._clock = clock
 
+    async def _awaited_by_parent(self, state: ContextState) -> bool:
+        """Whether its parent delegated work it has not yet received the end of."""
+
+        parent_id = state.record.parent_context_id
+        if parent_id is None:
+            return False
+        try:
+            parent = await self._contexts.current(parent_id)
+        except ContextRuntimeUnavailableError:
+            return True
+        return any(
+            delegation.receiver_context_id == state.record.context_id
+            and delegation.outcome is None
+            for delegation in parent.delegations
+        )
+
+    async def _forwarded(self, members: list[ContextState]) -> bool:
+        """Hand over what each member still owes other Contexts.
+
+        A member closed while it owes Messages never hands them over, so each
+        forwards first and is judged on the state that leaves. One that could
+        not forward stays for a later pass.
+        """
+
+        for member in members:
+            member_id = member.record.context_id
+            try:
+                await self._forwarding.forward_held(member_id)
+            except Exception as error:
+                logger.warning(
+                    "Reclaim waits for {}: its owed Messages were not handed"
+                    " over ({}: {})",
+                    member_id,
+                    type(error).__name__,
+                    error,
+                )
+                return False
+        return True
+
     async def __call__(self, context_id: ContextId) -> bool:
-        """Close a settled, unused workspace; return whether a close was requested."""
+        """Close a settled, unused Context; return whether a close was requested."""
 
         entry = self._directory().entry(context_id)
-        if entry is None or entry.intent.layer is not AgentRole.WORKSPACE:
+        if entry is None or entry.intent.layer is not self._layer:
             return False
         async with self._coordinator.hold():
             workspace = await self._contexts.current(context_id)
             record = workspace.record
             if record.lifecycle is not ContextLifecycle.OPEN:
                 return False
-            # An empty-goal container holds a worker run from outside; it is
+            # An empty-instructions container holds a worker run from outside; it is
             # settled once every Agent in it is.
-            container = not record.goal and not workspace.runs
+            container = not record.instructions and not workspace.code_runs.admissions
             if not container and not _reclaimable(workspace):
+                return False
+            if await self._awaited_by_parent(workspace):
                 return False
             directory = self._directory()
             members = [workspace]
@@ -257,20 +361,30 @@ class WorkspaceReclaim:
                     members.append(await self._contexts.current(descendant_id))
             except ContextRuntimeUnavailableError:
                 return False
-
-            # A Run naming still under way records the workspace's title; the
-            # commit it makes is the log advance that asks again.
-            if any(self._busy(member.record.context_id) for member in members):
+            if not await self._forwarded(members):
                 return False
-            # Whether pending input still wakes a member reads its history,
-            # which a restarted Context has not loaded.
             try:
                 members = [
-                    await self._contexts.snapshot(member.record.context_id)
-                    if holds_input_to_judge(member)
-                    else member
+                    await self._contexts.current(member.record.context_id)
                     for member in members
                 ]
+            except ContextRuntimeUnavailableError:
+                return False
+
+            # Whether pending input still wakes a member can read the history
+            # of the results it names.
+            try:
+                judged = []
+                for member in members:
+                    member_id = member.record.context_id
+                    if (
+                        isinstance(member, CurrentContextState)
+                        and holds_input_to_judge(member)
+                        and _needs_history(member, self._definitions(member_id))
+                    ):
+                        member = await self._contexts.snapshot(member_id)
+                    judged.append(member)
+                members = judged
             except ContextRuntimeUnavailableError:
                 return False
             if not all(
@@ -278,9 +392,17 @@ class WorkspaceReclaim:
                 for member in members
             ):
                 return False
+            # On the Step runtime a child Agent works from its creation; one
+            # whose first execution has not been admitted yet is still to run.
+            if self._layer is AgentRole.WORKSPACE and not all(
+                member.code_runs.admissions for member in members[1:]
+            ):
+                return False
             # Failed work stays for the person to see and retry, a descendant
             # that failed for a system reason included.
-            if any(run_needing_attention(member) is not None for member in members):
+            if any(
+                inference_needing_attention(member) is not None for member in members
+            ):
                 return False
             if container and (
                 len(members) == 1

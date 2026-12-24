@@ -42,13 +42,13 @@ from perdura.infra.runtime.sandbox.filesystem_launch_lease import (
     NativeFilesystemLaunchLease,
 )
 from perdura.infra.runtime.sandbox.held_filesystem_view import HostFilesystemResources
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.models import AttemptOrdinal
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.primitive.identities import ContextId, OperationId, RunId
 
@@ -104,7 +104,7 @@ def native_shell_launch(
         context_id=context_id,
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
-        goal="Native Shell fixture",
+        instructions="Native Shell fixture",
     )
     lineage = ContextLineage(nodes=(record,))
     settings = ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE)
@@ -155,7 +155,6 @@ def native_shell_launch(
     )(
         activation=RunActivation(
             run=run,
-            goal_signature=record.goal_signature,
             attempt=AttemptOrdinal(1),
             settings=settings,
             file_policy=policy,

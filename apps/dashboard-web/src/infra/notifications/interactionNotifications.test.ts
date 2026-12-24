@@ -166,9 +166,9 @@ describe("interaction notification coordinator", () => {
 
 describe("attention arrivals", () => {
   it("states pending requests and unread alerts as one kind of arrival", () => {
-    const source = { waits_only_for_reply: false, context_id: "context-1", parent_context_id: null, layer: "workspace", title: "Release automation", goal: null, lifecycle: null, revision: null, availability: "available" } as const;
+    const source = { waits_only_for_reply: false, context_id: "context-1", parent_context_id: null, layer: "workspace", title: "Release automation", instructions: null, lifecycle: null, revision: null, availability: "available" } as const;
     const arrivals = attentionArrivals("local", {
-      observed_at: 1, failed_runs: [], submissions: [], sources: [source],
+      observed_at: 1, failed_inferences: [], submissions: [], sources: [source],
       pending_requests: [{ context_id: "context-1", channel_id: "channel-1", message_id: "interaction-1", title: "Approve publication", description: "Publish package", permissions: [], asked_at: 1 }],
       alerts: [{ context_id: "context-1", channel_id: "channel-1", message_id: "alert-1", excerpt: "Loss diverged", occurred_at: 2, delivery_failed: false }, { context_id: "unknown", channel_id: "channel-2", message_id: "alert-2", excerpt: "Price dropped", occurred_at: 3, delivery_failed: false }],
     });
@@ -181,7 +181,7 @@ describe("attention arrivals", () => {
 
   it("states a failed send as a send failure, not as the Message", () => {
     const arrivals = attentionArrivals("local", {
-      observed_at: 1, failed_runs: [], submissions: [], sources: [], pending_requests: [],
+      observed_at: 1, failed_inferences: [], submissions: [], sources: [], pending_requests: [],
       alerts: [{ context_id: "context-1", channel_id: "channel-1", message_id: "sent-1", excerpt: "Weekly report", occurred_at: 2, delivery_failed: true }],
     });
     expect(arrivals.map(arrival => arrival.body)).toEqual([t("personal.briefing.sendFailed", { excerpt: "Weekly report" })]);

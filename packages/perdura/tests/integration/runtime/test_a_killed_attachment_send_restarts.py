@@ -10,7 +10,7 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_served_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import PostCommunicationMessage
@@ -23,14 +23,13 @@ from returns.result import Success
 
 pytestmark = pytest.mark.contract_family("runtime.messaging")
 
-_SEND = execute_python_turn(
+_SEND = code_tool_turn(
     "Attach the inspection notes.",
     """notes = me.agentdir / "inspection.md"
-with (me.agentdir / "send-step-count").open("a") as count:
+with (me.agentdir / "send-code-count").open("a") as count:
     count.write("1")
 notes.write_text("# Inspection notes")
-await me.dashboard.send("Inspection notes attached.", files=[notes])
-await suspend()""",
+await me.dashboard.send("Inspection notes attached.", files=[notes])""",
 )
 
 
@@ -52,7 +51,7 @@ def _host_at_committed_send(root: Path, connection: Connection, cut: str) -> Non
             async with open_served_lane_host(root) as host:
                 created = await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="Send the inspection notes.",
+                        instructions="Send the inspection notes.",
                         spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                     ),
                     idempotency_key=IdempotencyKey("attachment-crash-create"),
@@ -68,11 +67,13 @@ async def test_committed_attachment_is_delivered_once_after_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "instance"
+    # The replayed code call ends the recovered inference, and the settlement
+    # of the interrupted CodeRun is a new input that wakes one more inference.
     async with scripted_inference(
         root,
         monkeypatch,
-        (_SEND, execute_python_turn("End the recovered turn.", "return True")),
-    ):
+        (_SEND, "End the recovered inference.", "The notes were already sent."),
+    ) as inference:
         context_id = ContextId(
             (
                 await kill_host_at_cut(_host_at_committed_send, root, "after-post")
@@ -110,5 +111,6 @@ async def test_committed_attachment_is_delivered_once_after_restart(
             assert delivery.completed_attempts == 1
             assert [
                 path.read_text()
-                for path in root.glob("contexts/*/shared/send-step-count")
+                for path in root.glob("contexts/*/shared/send-code-count")
             ] == ["1"]
+            await inference.await_script_consumed()

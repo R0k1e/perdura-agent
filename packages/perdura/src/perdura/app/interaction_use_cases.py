@@ -66,6 +66,7 @@ from perdura.kernel.communication.interaction_commands import (
     InteractionSecretBinding,
     ResolveInteraction,
     approval_answer_is_current,
+    code_waits_on_card,
 )
 from perdura.kernel.communication.messages import ImDeliveryTarget
 from perdura.kernel.communication.models import (
@@ -82,11 +83,12 @@ from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.authorization import is_domain_authorization
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.permissions import (
-    GoalApprovalGrants,
+    HostApprovalGrants,
     escalation_item,
     record_answer_grants,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.workspace_grants import GRANT_WORKSPACE, GrantWorkspace
 from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord, DeliveryState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
@@ -196,12 +198,13 @@ def interaction_request_lifecycle(
     delivery: DeliveryState,
     request_message_id: MessageId,
     owning_run_phase: RunPhase | None,
-    owned_by_subscription: bool = False,
+    owned_without_run: bool = False,
     applies: bool = True,
 ) -> InteractionRequestLifecycleView:
     """Project the request's durable delivery and answer evidence.
 
-    A card a subscription raised has no owning Run and stays answerable.
+    A card a subscription raised or a CodeRun asked has no owning Run and
+    stays answerable.
     ``applies`` is false for a waiting approval no positive answer can
     allow any more; such a request reads as unanswerable.
     """
@@ -223,7 +226,7 @@ def interaction_request_lifecycle(
         return InteractionRequestLifecycleView(
             state=InteractionRequestLifecycleState.ANSWERED
         )
-    if (owning_run_phase is None and not owned_by_subscription) or not applies:
+    if (owning_run_phase is None and not owned_without_run) or not applies:
         return InteractionRequestLifecycleView(
             state=InteractionRequestLifecycleState.UNANSWERABLE
         )
@@ -418,13 +421,13 @@ class InteractionUseCases:
         self,
         runtime: ContextCommunicationRuntime,
         *,
-        goal_grants: GoalApprovalGrants,
+        approval_grants: HostApprovalGrants,
         reopen_reclaimed: OperatorWorkspaceSenders | None = None,
         remember_always: Callable[[tuple[AlwaysAllowEntry, ...], str], Awaitable[None]]
         | None = None,
     ) -> None:
         self._runtime = runtime
-        self._goal_grants = goal_grants
+        self._approval_grants = approval_grants
         self._reopen_reclaimed = reopen_reclaimed
         self._remember_always = remember_always
 
@@ -499,6 +502,7 @@ class InteractionUseCases:
                         call_context.call, writer_id
                     ),
                     run_id=content.run_id,
+                    subscription_id=content.subscription_id,
                     applied_digest=applied_digest,
                 )
             await self._runtime.submit(
@@ -514,17 +518,18 @@ class InteractionUseCases:
                 sandbox_entries
                 and isinstance(content.request, ApprovalRequest)
                 and isinstance(reply.response, ApprovalResponse)
+                and not (
+                    reply.response.decision is ApprovalDecision.APPROVE
+                    and code_waits_on_card(state, reply.reply_to_message_id)
+                )
             ):
                 record_answer_grants(
-                    self._goal_grants,
+                    self._approval_grants,
                     str(context_id),
                     content.request.goal_epoch,
                     message_id=str(reply.reply_to_message_id),
                     once=reply.response.decision is ApprovalDecision.APPROVE,
                     entries=sandbox_entries,
-                    subscription=None
-                    if content.subscription_id is None
-                    else str(content.subscription_id),
                 )
             if (
                 self._remember_always is not None
@@ -717,7 +722,29 @@ class InteractionUseCases:
                     )
                 await self._remember_always((entry,), str(review.request_message_id))
             else:
-                self._goal_grants.grant(str(context_id), request.goal_epoch, (entry,))
+                command_id = derive_ingress_command_id(
+                    call_context.idempotency_key, GRANT_WORKSPACE
+                )
+                await self._runtime.submit(
+                    call_context,
+                    context_id,
+                    Command(
+                        command_id=command_id,
+                        name=GRANT_WORKSPACE,
+                        data=GrantWorkspace(
+                            context_id=context_id,
+                            goal_epoch=request.goal_epoch,
+                            entries=(entry,),
+                            request_message_id=review.request_message_id,
+                            message_id=derive_message_id(command_id, 0),
+                            occurred_at=self._runtime.command_time(),
+                            source=source,
+                        ),
+                    ),
+                )
+                self._approval_grants.grant(
+                    str(context_id), request.goal_epoch, (entry,)
+                )
             return AuthorizationReviewReceipt(
                 writer_context_id=context_id,
                 rule_id=derive_intent_digest(
@@ -786,10 +813,6 @@ class SecretInteractionUseCases:
                     raise ContextCommandRefused(
                         "Secret interaction is already answered"
                     )
-                run_id = content.run_id
-                if run_id is None:
-                    raise ValueError("Secret response requires a Run's request")
-                state.run(run_id)
                 if (
                     existing is None
                     and state.record.lifecycle is not ContextLifecycle.OPEN
@@ -858,7 +881,7 @@ class SecretInteractionUseCases:
                         name=RESOLVE_INTERACTION,
                         data=ResolveInteraction(
                             context_id=context_id,
-                            run_id=run_id,
+                            run_id=content.run_id,
                             channel_id=reply.channel_id,
                             sender_endpoint_id=sender,
                             request_message_id=reply.reply_to_message_id,
@@ -889,10 +912,16 @@ class SecretInteractionUseCases:
                     reply.reply_to_message_id,
                     response_message_id,
                 )
-                await self._settings.finalize_secret_batch(prepared)
+                if prepared:
+                    settled = await self._runtime.snapshot(
+                        call_context.call, context_id
+                    )
+                    await self._settings.finalize_secret_batch(
+                        prepared, before=state.record, after=settled.record
+                    )
                 return _result(
                     context_id=context_id,
-                    run_id=run_id,
+                    run_id=content.run_id,
                     message_id=response_message_id,
                     response=response,
                 )

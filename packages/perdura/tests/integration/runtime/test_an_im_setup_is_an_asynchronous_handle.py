@@ -38,14 +38,24 @@ from pathlib import Path
 import httpx
 import pytest
 from helpers.builtin_plugins import builtin_plugin_module
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    run_outcome,
+    wait_for_store_completion,
+)
+from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
+from helpers.native_communication_inference import (
+    NativeCommunicationInference,
+    wait_for_communication_code,
+)
 from helpers.queued_inference import (
     ExecutePythonTurn,
+    QueuedInferenceServer,
+    configure_local_provider,
     execute_python_turn,
-    scripted_inference,
     written_report_return,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -59,7 +69,14 @@ from perdura.abi.plugin.gateway import IMSetupSessionStartRequest, IMSetupSessio
 from perdura.infra.setup.gateway_sessions import GatewaySetupCoordinator
 from perdura.plugins.builtin.weixin.adapter import WeixinQRChallenge
 from perdura.primitive.identities import ContextId
-from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
+from perdura.sdk import (
+    ChannelId,
+    Client,
+    ContextCreateRequest,
+    ContextCreateSpec,
+    IdempotencyKey,
+    MessageRequest,
+)
 from perdura.sdk import (
     ContextId as SDKContextId,
 )
@@ -82,19 +99,19 @@ _SLOW_RESERVATION_SECONDS = 2.0
 # call's Step ends while the Handle remains available to the following Step.
 _BEGIN_PROGRAM = execute_python_turn(
     "Starting the Weixin setup session.",
-    """setup_handle = await comms.weixin.setup.begin(name="main", scope="context")
-handle_type = type(setup_handle).__name__
+    """setup_handle = comms.weixin.setup.begin(name="main", scope="context")
+handle_type = type(await setup_handle.handle()).__name__
 await suspend()""",
 )
 
 _SETTLE_AND_STOP_PROGRAM = execute_python_turn(
     "Showing the challenge, then stopping the session.",
-    """challenge = await setup_handle.get()
-settlement_handle = await setup_handle.settle()
+    """challenge = await setup_handle
+settlement_handle = await setup_handle.settle().handle()
 first_cancel = await settlement_handle.cancel()
 second_cancel = await settlement_handle.cancel()
 try:
-    await settlement_handle.get()
+    await settlement_handle
     settlement_error = None
 except BaseException as exc:
     settlement_error = type(exc).__name__
@@ -203,6 +220,16 @@ def _foreign_setup_program(*, operation_id: str, session_id: object):
     )
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Re-emit this module's own scripted setup turn without its trailing Step suspend; no caller-supplied code, process or dependency acquisition.",
+)
+def _native_setup_turn(program: ExecutePythonTurn) -> ExecutePythonTurn:
+    return execute_python_turn(
+        program.summary, program.code.removesuffix("await suspend()")
+    )
+
+
 async def _run_setup_program(
     store_root: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -211,7 +238,20 @@ async def _run_setup_program(
     *,
     idempotency_key: str,
 ) -> dict[str, object]:
-    async with scripted_inference(store_root, monkeypatch, programs[:1]) as inference:
+    owner_request = "Connect my WeChat account."
+    foreign_request = "Try to continue another Context's setup session."
+    continuation = "Read the QR and stop the setup session."
+    if native_execution():
+        directed = NativeCommunicationInference()
+        directed.answer_when(
+            owner_request,
+            _native_setup_turn(programs[0]),
+        )
+        selected = directed
+    else:
+        selected = QueuedInferenceServer(programs[:1])
+    with selected as inference:
+        await configure_local_provider(store_root, inference.port, monkeypatch)
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
             transport = httpx.ASGITransport(app=app)
@@ -220,7 +260,7 @@ async def _run_setup_program(
             ) as client:
                 started_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="Connect my WeChat account.",
+                        instructions=owner_request,
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -257,10 +297,17 @@ async def _run_setup_program(
                     operation_id=str(source.operation_id),
                     session_id=identity["session_id"],
                 )
-                inference.enqueue_response(foreign_program)
+                if isinstance(inference, NativeCommunicationInference):
+                    await wait_for_communication_code(
+                        host_server_state(app), started.context_id, 1
+                    )
+                    assert not login.challenge_released.is_set()
+                    inference.answer_when(foreign_request, foreign_program)
+                else:
+                    inference.enqueue_response(foreign_program)
                 foreign_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="Try to continue another Context's setup session.",
+                        instructions=foreign_request,
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -272,8 +319,8 @@ async def _run_setup_program(
                 assert isinstance(foreign_result, Success), foreign_result
                 foreign = foreign_result.unwrap()
                 async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                    foreign_outcome = await wait_for_context_result(
-                        client, SDKContextId(foreign.context_id)
+                    foreign_outcome = await wait_for_store_completion(
+                        store_root, SDKContextId(foreign.context_id)
                     )
                 assert isinstance(foreign_outcome, Success), foreign_outcome
                 foreign_report = await read_written_json_object(
@@ -285,6 +332,27 @@ async def _run_setup_program(
                     "settle_refused": True,
                     "refresh_refused": True,
                 }
+                if isinstance(inference, NativeCommunicationInference):
+                    assert len(programs) == 2
+                    inference.answer_when(continuation, programs[1])
+                    await _release_when_started(login)
+                    resumed = await client.channels.send_message(
+                        SDKContextId(started.context_id),
+                        ChannelId(started.channel_id),
+                        MessageRequest(message=continuation),
+                        idempotency_key=IdempotencyKey(idempotency_key + ":continue"),
+                    )
+                    assert isinstance(resumed, Success), resumed
+                    await wait_for_communication_code(
+                        host_server_state(app), started.context_id, 2
+                    )
+                    return dict(
+                        await read_written_json_object(
+                            store_root,
+                            ContextId(started.context_id),
+                            context="im setup session report",
+                        )
+                    )
                 for program in programs[1:]:
                     inference.enqueue_response(program)
                 await _release_when_started(login)
@@ -292,8 +360,8 @@ async def _run_setup_program(
                     observed = await wait_for_context_state(
                         host_server_state(app),
                         context_id=started.context_id,
-                        predicate=lambda current: current.record.goal_outcome
-                        is not None
+                        predicate=lambda current: run_outcome(current).status
+                        is not RunOutcomeStatus.PENDING
                         or any(
                             step.terminal is not None
                             and step.terminal.error is not None
@@ -307,8 +375,8 @@ async def _run_setup_program(
                     if step.terminal is not None and step.terminal.error is not None
                 ]
                 assert failures == [], failures
-                result_page = await wait_for_context_result(
-                    client, SDKContextId(started.context_id)
+                result_page = await wait_for_store_completion(
+                    store_root, SDKContextId(started.context_id)
                 )
                 assert isinstance(result_page, Success), result_page
                 return dict(
@@ -367,11 +435,11 @@ async def test_missing_setup_fields_end_the_first_handle_round(
 ) -> None:
     attempt = execute_python_turn(
         "Try setting up email and Telegram without the required fields.",
-        """email = await comms.email.setup.begin(
+        """email = comms.email.setup.begin(
     name="mailbox" + "@" + "outlook.com", scope="context"
 )
-telegram = await comms.telegram.setup.begin(name="bot", scope="context")
-report = {"email": await email.get(), "telegram": await telegram.get()}
+telegram = comms.telegram.setup.begin(name="bot", scope="context")
+report = {"email": await email, "telegram": await telegram}
 """
         + written_report_return(),
     )
@@ -422,10 +490,10 @@ async def test_a_setup_begin_returns_its_handle_while_the_host_is_slow_to_reserv
     monkeypatch.setattr(GatewaySetupCoordinator, "reserve_setup_session", slow_reserve)
     attempt = execute_python_turn(
         "Start an email setup while the Host is slow to reserve it.",
-        """email = await comms.email.setup.begin(
+        """email = comms.email.setup.begin(
     name="mailbox" + "@" + "outlook.com", scope="context"
 )
-report = {"handle_type": type(email).__name__, "first_round": await email.get()}
+report = {"handle_type": type(await email.handle()).__name__, "first_round": await email}
 """
         + written_report_return(),
     )

@@ -6,10 +6,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { DashboardWorkActivityPageOutput, PermissionRequestOutput } from "@/generated/ui/schemas";
 import type { WorkHistorySelection } from "@/app/contextTarget";
 
-const hooks = vi.hoisted(() => ({ activity: vi.fn(), runs: vi.fn(), messages: vi.fn() }));
+const hooks = vi.hoisted(() => ({ activity: vi.fn(), inferences: vi.fn(), messages: vi.fn() }));
 vi.mock("@/app/useConnectionApi", () => ({ useConnectionApi: () => ({ api: {}, connectionId: "remote" }) }));
 vi.mock("./activityQueries", async (original) => ({ ...await original<typeof import("./activityQueries")>(), useContextActivity: hooks.activity, useGlobalActivity: hooks.activity }));
-vi.mock("./contextQueries", () => ({ useContextRunsQuery: hooks.runs, useContextProgressQuery: () => ({ data: undefined }), useContextDirectoryQuery: () => ({ data: undefined }), usePersonalContextQuery: () => ({ data: undefined }), useContextTitle: () => (_connectionId: string, _contextId: string, observed?: string | null) => observed ?? "Work source" }));
+vi.mock("./contextQueries", () => ({ useContextRunsQuery: hooks.inferences, useContextProgressQuery: () => ({ data: undefined }), useContextDirectoryQuery: () => ({ data: undefined }), usePersonalContextQuery: () => ({ data: undefined }), useContextTitle: () => (_connectionId: string, _contextId: string, observed?: string | null) => observed ?? "Work source" }));
 import { getLocale, Locale, setLocale } from "@/infra/i18n/locale";
 import { t } from "@/infra/i18n/t";
 import { flushSync } from "react-dom";
@@ -18,22 +18,22 @@ import { expectSharedSpan } from "@/__tests__/sharedDuration";
 import { untilObserved } from "@/__tests__/observedUpdate";
 
 type Item = DashboardWorkActivityPageOutput["items"][number];
-const target = { connectionId: "remote", contextId: "owner", runId: null };
+const target = { connectionId: "remote", contextId: "owner", inferenceId: null };
 const associations = { plans: { availability: "available", references: [] }, results: { availability: "available", references: [] } } satisfies Item["associations"];
 const DAY = 86_400;
-const step = (id: string, run: string, index: number, at: number, terminal: "completed" | "failed" | null = "completed", summary: string | null = `Step ${id} summary`) => ({
-  associations, kind: "step", category: "progress", context_id: "owner", message_id: `start-${id}`, source_seq: at, recorded_at: at,
-  run_id: run, step_id: id, step_seq: index, intent_summary: summary, work_item_ids: [],
-  terminal: terminal === null ? null : { message_id: `end-${id}`, source_seq: at + 1, recorded_at: at + 1, kind: terminal },
-  detail: { kind: "step", context_id: "owner", run_id: run, step_id: id, observation: "current" },
+const codeRun = (id: string, run: string, index: number, at: number, terminal: "succeeded" | "failed" | null = "succeeded", summary: string | null = `CodeRun ${id} summary`) => ({
+  associations, kind: "code_run", category: "progress", context_id: "owner", message_id: `start-${id}`, source_seq: at, recorded_at: at,
+  inference_id: run, code_run_id: id, number: index, origin: "inference", title: summary, work_item_ids: [],
+  terminal: terminal === null ? null : { message_id: `end-${id}`, source_seq: at + 1, recorded_at: at + 1, status: terminal },
+  detail: { kind: "code_run", context_id: "owner", inference_id: run, code_run_id: id, observation: "current" },
 }) satisfies Item;
 const result = (id: string, at: number) => ({
   associations, kind: "result_submission", category: "results", context_id: "owner", message_id: id, source_seq: at, recorded_at: at,
-  title: "Release notes", version: 2, work_item_id: "result-work", source_context_id: "owner", source_run_id: "survey",
+  title: "Release notes", version: 2, work_item_id: "result-work", source_context_id: "owner", source_inference_id: "survey",
   detail: { kind: "result", context_id: "owner", result_id: id, observation: "current" },
 }) satisfies Item;
-const fired = { associations, kind: "event_fired", category: "progress", context_id: "owner", message_id: "fired", source_seq: 50, recorded_at: 10 * DAY + 50, event_id: "daily", source_kind: "file", source: { kind: "file", root: "run_workdir", paths: ["inbox/notes.md"], changes: ["created"], recursive: true }, action_kind: "msg", detail: { kind: "event_activity", context_id: "owner", event_id: "daily", activity_id: "a1", observation: "current" } } satisfies Item;
-const run = (id: string, name: string, at: number, phase: "succeeded" | "failed", failure: string | null = null) => ({ context_id: "owner", run_id: id, name, phase, admitted_at: at, started_at: at, settled_at: at + 60, wait_reason: null, failure });
+const fired = { associations, kind: "event_fired", category: "progress", context_id: "owner", message_id: "fired", source_seq: 50, recorded_at: 10 * DAY + 50, event_id: "daily", source_kind: "file", source: { kind: "file", root: "run_workdir", paths: ["inbox/notes.md"], changes: ["created"], recursive: true }, action_kind: "wake", detail: { kind: "event_activity", context_id: "owner", event_id: "daily", activity_id: "a1", observation: "current" } } satisfies Item;
+const run = (id: string, name: string, at: number, phase: "succeeded" | "failed", failure: string | null = null) => ({ context_id: "owner", inference_id: id, name, phase, admitted_at: at, started_at: at, settled_at: at + 60, wait_reason: null, failure });
 
 const nextPage = vi.fn();
 const resetSelection = vi.fn();
@@ -53,7 +53,7 @@ beforeEach(() => {
   queryClient = new QueryClient();
   container = document.createElement("div"); document.body.append(container);
   root = createRoot(container);
-  hooks.runs.mockReturnValue({ data: { items: [run("survey", "Survey", 10 * DAY + 10, "succeeded"), run("import", "Import pages", 9 * DAY, "failed", "web.request: 401 Unauthorized")] } });
+  hooks.inferences.mockReturnValue({ data: { items: [run("survey", "Survey", 10 * DAY + 10, "succeeded"), run("import", "Import pages", 9 * DAY, "failed", "web.request: 401 Unauthorized")] } });
   hooks.messages.mockReturnValue({ data: { pages: [{ items: [], unread_count: 0, period_count: 0, incomplete: false }] }, hasNextPage: false, isPending: false, isError: false });
   nextPage.mockReset(); resetSelection.mockReset();
 });
@@ -85,21 +85,30 @@ it("offers a retry at the end of records whose creation evidence is unavailable"
   expect(end.querySelector("button")).toBeNull();
 });
 
-it("shows newest activity first while retaining execution and exact Step attribution", async () => {
-  hooks.activity.mockReturnValue(query([fired, result("notes", 10 * DAY + 40), step("s2", "survey", 1, 10 * DAY + 20), step("s1", "survey", 0, 10 * DAY + 12), step("f1", "import", 0, 9 * DAY + 5, "failed", null)]));
+it("shows newest activity first, with a failed Inference beside its code and a finished one read from its code", async () => {
+  hooks.activity.mockReturnValue(query([fired, result("notes", 10 * DAY + 40), codeRun("s2", "survey", 1, 10 * DAY + 20), codeRun("s1", "survey", 0, 10 * DAY + 12), codeRun("f1", "import", 0, 9 * DAY + 5, "failed", null)]));
   const { navigate } = await render();
   const feed = [...container.querySelectorAll(".records-feed > li")];
-  expect(feed.map(rowKind)).toEqual(["day", "fact", "fact", "fact", "fact", "run", "day", "fact", "run"]);
+  expect(feed.map(rowKind)).toEqual(["day", "fact", "fact", "fact", "fact", "day", "fact", "run"]);
   const runs = [...container.querySelectorAll<HTMLButtonElement>(".records-run")];
-  expect(runs.map((entry) => entry.querySelector("strong")?.textContent)).toEqual(["Survey", "Import pages"]);
+  expect(runs.map((entry) => entry.querySelector("strong")?.textContent)).toEqual(["Import pages"]);
   const lines = [...container.querySelectorAll(".records-row[data-kind]")];
-  expect(lines.flatMap((node) => [...node.querySelectorAll(".records-row-text strong")].map((subject) => subject.textContent))).toEqual(["notes.md", "Release notes", t("failure.agentNote", { note: "Step s2 summary" }), t("failure.agentNote", { note: "Step s1 summary" })]);
-  expect(runs[1]?.querySelector(".recorded-failure")).toBeNull();
+  expect(lines.flatMap((node) => [...node.querySelectorAll(".records-row-text strong")].map((subject) => subject.textContent))).toEqual(["notes.md", "Release notes", "CodeRun s2 summary", "CodeRun s1 summary"]);
+  expect(runs[0]?.querySelector(".recorded-failure")).toBeNull();
   expect(lines.at(-1)?.querySelector(".records-row-end")?.getAttribute("data-tone")).toBe("error");
   await act(async () => runs[0]?.click());
-  expect(navigate).toHaveBeenLastCalledWith({ connectionId: "remote", contextId: "owner", runId: "survey" }, "records", { kind: "run" });
-  await act(async () => container.querySelectorAll<HTMLButtonElement>('[data-kind="step"]')[1]?.click());
-  expect(navigate).toHaveBeenLastCalledWith({ connectionId: "remote", contextId: "owner", runId: "survey" }, "records", { kind: "step", stepId: "s1" });
+  expect(navigate).toHaveBeenLastCalledWith({ connectionId: "remote", contextId: "owner", inferenceId: "import" }, "records", { kind: "inference" });
+  await act(async () => container.querySelectorAll<HTMLButtonElement>('[data-kind="code_run"]')[1]?.click());
+  expect(navigate).toHaveBeenLastCalledWith({ connectionId: "remote", contextId: "owner", inferenceId: "survey" }, "records", { kind: "code_run", codeRunId: "s1" });
+});
+
+it("lists every Inference under its own filter and opens one", async () => {
+  hooks.activity.mockReturnValue(query([codeRun("s1", "survey", 0, 10 * DAY + 12)]));
+  const { navigate } = await render({ filter: "inferences", range: "all", workItemId: null, eventId: null });
+  const runs = [...container.querySelectorAll<HTMLButtonElement>(".records-run")];
+  expect(runs.map((entry) => entry.querySelector("strong")?.textContent)).toEqual(["Survey", "Import pages"]);
+  await act(async () => runs[0]?.click());
+  expect(navigate).toHaveBeenLastCalledWith({ connectionId: "remote", contextId: "owner", inferenceId: "survey" }, "records", { kind: "inference" });
 });
 
 it.each([Locale.EN, Locale.ZH_CN])("folds only adjacent same-day conversation replies and opens each Run in %s", async (locale) => {
@@ -107,32 +116,54 @@ it.each([Locale.EN, Locale.ZH_CN])("folds only adjacent same-day conversation re
   setLocale(locale);
   try {
     const reply = (name: string, at: number, produced = false, trigger: "message" | "schedule" = "message"): Item => ({
-      ...step(name, name, 0, at), kind: "goal_returned", run_title: name, trigger, produced, result_count: produced ? 2 : 0,
+      associations, kind: "inference_returned", category: "progress", context_id: "owner", message_id: `end-${name}`, source_seq: at, recorded_at: at,
+      inference_id: name, inference_title: name, trigger, produced, result_count: produced ? 2 : 0,
+      detail: { kind: "inference", context_id: "owner", inference_id: name, observation: "current" },
     });
-    hooks.runs.mockReturnValue({ data: { items: [] } });
+    hooks.inferences.mockReturnValue({ data: { items: [] } });
     hooks.activity.mockReturnValue(query([
       reply("Latest reply", 10 * DAY + 60), reply("Earlier reply", 10 * DAY + 55),
       reply("Report", 10 * DAY + 50, true), reply("One reply", 10 * DAY + 40),
       reply("Scheduled", 10 * DAY + 35, false, "schedule"),
       reply("Before midnight", 9 * DAY + 60), reply("Older reply", 9 * DAY + 55),
-      step("s2", "survey", 1, 9 * DAY + 40), step("s1", "survey", 0, 9 * DAY + 35),
+      codeRun("s2", "survey", 1, 9 * DAY + 40), codeRun("s1", "survey", 0, 9 * DAY + 35),
     ]));
     const { navigate, onSelection } = await render();
     const groups = [...container.querySelectorAll<HTMLButtonElement>(".records-row--group")];
     expect(groups).toHaveLength(2);
-    expect(container.querySelectorAll('[data-kind="step"]')).toHaveLength(2);
-    expect(container.querySelectorAll('[data-kind="goal_returned"]')).toHaveLength(3);
+    expect(container.querySelectorAll('[data-kind="code_run"]')).toHaveLength(2);
+    expect(container.querySelectorAll('[data-kind="inference_returned"]')).toHaveLength(3);
     expect(groups[0]?.textContent).toContain(t("personal.records.replyCount", { count: 2 }));
     expect(memberRows()).toHaveLength(0);
     await act(async () => groups[0]?.click());
     expect(memberRows().map(row => row.querySelector(".records-row-text")?.textContent)).toEqual(["Latest reply", "Earlier reply"]);
     await act(async () => memberRows()[1]?.click());
-    expect(navigate).toHaveBeenCalledWith({ ...target, runId: "Earlier reply" }, "records", { kind: "run" });
+    expect(navigate).toHaveBeenCalledWith({ ...target, inferenceId: "Earlier reply" }, "records", { kind: "inference" });
     const filter = [...container.querySelectorAll<HTMLButtonElement>(".records-type")].find(button => button.textContent === t("personal.records.type.replies"));
     expect(filter?.getAttribute("aria-pressed")).toBe("false");
     await act(async () => filter?.click());
     expect(onSelection).toHaveBeenCalledWith(expect.objectContaining({ filter: "replies" }));
   } finally { setLocale(initial); }
+});
+
+it("folds the adjacent firings of one subscription and what each ran into one row", async () => {
+  const minute = { kind: "timer", schedule: "every", seconds: 60, max_fires: 1440 } as const;
+  const firing = (n: number, at: number, eventId = "minutely"): Item => ({ ...fired, message_id: `fired-${eventId}-${n}`, source_seq: at, recorded_at: at, event_id: eventId, source_kind: "timer", source: minute, action_kind: "code", detail: { ...fired.detail, event_id: eventId, activity_id: `a${n}` } });
+  const ran = (n: number, at: number): Item => ({ ...codeRun(`sub-${n}`, "unused", n, at), inference_id: null, origin: "subscription", detail: { kind: "code_run", context_id: "owner", inference_id: null, code_run_id: `sub-${n}`, observation: "current" } });
+  hooks.inferences.mockReturnValue({ data: { items: [] } });
+  hooks.activity.mockReturnValue(query([
+    ...[0, 1, 2].flatMap(n => [firing(n, 10 * DAY + 60 * n), ran(n, 10 * DAY + 60 * n + 1)]),
+    codeRun("model", "survey", 3, 10 * DAY + 200),
+    firing(9, 10 * DAY + 300, "daily"),
+  ]));
+  await render();
+  const groups = [...container.querySelectorAll<HTMLButtonElement>(".records-row--group")];
+  expect(groups).toHaveLength(1);
+  expect(groups[0]?.textContent).toContain(t("personal.records.firingCount", { count: 3 }));
+  expect(container.querySelectorAll('[data-kind="event_fired"]')).toHaveLength(1);
+  expect(container.querySelectorAll('[data-kind="code_run"]')).toHaveLength(1);
+  await act(async () => groups[0]?.click());
+  expect(memberRows().map(row => row.dataset.kind)).toEqual(["code_run", "event_fired", "code_run", "event_fired", "code_run", "event_fired"]);
 });
 
 it("narrows by a plainly named type and picked dates, starting a new page sequence", async () => {
@@ -142,24 +173,24 @@ it("narrows by a plainly named type and picked dates, starting a new page sequen
   expect(container.querySelector(".records-filters .briefing-date-trigger")?.textContent).toContain("2026-11-01");
   expect(container.querySelectorAll(".records-run")).toHaveLength(0);
   const types = [...container.querySelectorAll<HTMLButtonElement>(".records-types button")];
-  expect(types.map((button) => button.getAttribute("aria-pressed"))).toEqual(["false", "false", "false", "true", "false", "false"]);
+  expect(types.map((button) => button.getAttribute("aria-pressed"))).toEqual(["false", "false", "false", "true", "false", "false", "false"]);
   await act(async () => types[2]?.click());
   const dates = { from: "2026-11-01", through: "2026-11-02" };
-  expect(resetSelection).toHaveBeenCalledWith({ filter: "steps", range: "all", dates, workItemId: null, eventId: null });
-  expect(onSelection).toHaveBeenCalledWith({ filter: "steps", range: "all", dates, workItemId: null, eventId: null });
+  expect(resetSelection).toHaveBeenCalledWith({ filter: "code_runs", range: "all", dates, workItemId: null, eventId: null });
+  expect(onSelection).toHaveBeenCalledWith({ filter: "code_runs", range: "all", dates, workItemId: null, eventId: null });
   await act(async () => container.querySelector<HTMLButtonElement>(".briefing-date-trigger")?.click());
   await act(async () => [...document.querySelectorAll<HTMLButtonElement>(".briefing-calendar-presets button")].at(-1)?.click());
   expect(onSelection).toHaveBeenLastCalledWith({ filter: "decisions", range: "all", dates: null, workItemId: null, eventId: null });
 });
 
 it("asks for older records once when the bottom of the feed comes into view, and says when none is left", async () => {
-  hooks.activity.mockReturnValue(query([step("s1", "survey", 0, 10 * DAY + 12)], true));
+  hooks.activity.mockReturnValue(query([codeRun("s1", "survey", 0, 10 * DAY + 12)], true));
   await render();
   expect(container.querySelector(".records-more")?.getAttribute("data-exhausted")).toBe("false");
   await act(async () => observed?.([{ isIntersecting: true }]));
   await act(async () => observed?.([{ isIntersecting: true }]));
   expect(nextPage).toHaveBeenCalledOnce();
-  hooks.activity.mockReturnValue(query([step("s1", "survey", 0, 10 * DAY + 12)], false));
+  hooks.activity.mockReturnValue(query([codeRun("s1", "survey", 0, 10 * DAY + 12)], false));
   await render();
   const end = container.querySelector(".records-more");
   expect(end?.getAttribute("data-exhausted")).toBe("true");
@@ -186,7 +217,7 @@ it.each(["workspace", "global", "summary"])("offers clearing the filters when an
 
 it.each(["workspace", "global", "summary"])("states an empty %s feed with nothing to clear when no filter narrowed it", async (scope) => {
   hooks.activity.mockReturnValue(query([]));
-  hooks.runs.mockReturnValue({ data: { items: [] } });
+  hooks.inferences.mockReturnValue({ data: { items: [] } });
   if (scope === "workspace") await render({ filter: "all", range: "all", workItemId: null, eventId: null });
   else await act(async () => root.render(<QueryClientProvider client={queryClient}><GlobalActivityRecords groupByOwner={scope === "summary"} selection={{ filter: scope === "summary" ? "work" : "all", range: "all", workItemId: null, eventId: null, global: true }} onSelection={vi.fn()} onNavigate={vi.fn()} /></QueryClientProvider>));
   expect(container.querySelectorAll(".surface-empty-state")).toHaveLength(1);
@@ -220,7 +251,7 @@ it("retains pagination loading and failure feedback before any matching records 
 });
 
 it("retains loaded activity and its retry action when a refresh fails", async () => {
-  hooks.runs.mockReturnValue({ data: { items: [] } });
+  hooks.inferences.mockReturnValue({ data: { items: [] } });
   hooks.activity.mockReturnValue({ ...query([result("retained", 100)]), isError: true, error: new Error("Refresh unavailable") });
   await render();
   expect(container.querySelectorAll(".records-entry")).toHaveLength(1);
@@ -228,17 +259,17 @@ it("retains loaded activity and its retry action when a refresh fails", async ()
   expect([...container.querySelectorAll("button")].find(button => button.textContent === t("personal.retry"))).toBeDefined();
 });
 
-it("states each Step by its place in the Context conversation across executions", async () => {
-  hooks.activity.mockReturnValue(query([step("later", "survey", 42, 10 * DAY + 20), step("earlier", "import", 41, 9 * DAY + 5)]));
+it("states each CodeRun by its place in the Context conversation across executions", async () => {
+  hooks.activity.mockReturnValue(query([codeRun("later", "survey", 42, 10 * DAY + 20), codeRun("earlier", "import", 41, 9 * DAY + 5)]));
   await render();
-  expect([...container.querySelectorAll(".records-row[data-kind] .records-row-text")].map((node) => node.firstChild?.textContent)).toEqual(["Step 43", "Step 42"]);
+  expect([...container.querySelectorAll(".records-row[data-kind] .records-row-text")].map((node) => node.firstChild?.textContent)).toEqual([43, 42].map((number) => t("personal.codeRunNumber", { number })));
 });
 
 it("opens newest activity at the top, preserves older reading through updates, and jumps only on explicit request", async () => {
   container.className = "product-page";
   let height = 1000;
   Object.defineProperties(container, { scrollHeight: { configurable: true, get: () => height }, clientHeight: { configurable: true, value: 300 } });
-  hooks.runs.mockReturnValue({ data: { items: [] } });
+  hooks.inferences.mockReturnValue({ data: { items: [] } });
   hooks.activity.mockReturnValue(query([result("one", 100), result("two", 200)]));
   const originalRect = HTMLElement.prototype.getBoundingClientRect;
   HTMLElement.prototype.getBoundingClientRect = function () {
@@ -274,35 +305,32 @@ it("opens newest activity at the top, preserves older reading through updates, a
   } finally { HTMLElement.prototype.getBoundingClientRect = originalRect; }
 });
 
-it("updates a retained Step from a later terminal record without a duplicate outcome row", async () => {
-  const active = step("working", "survey", 0, 100, null);
-  const outcome = { ...active, kind: "step_outcome", message_id: "ended", source_seq: 500, recorded_at: 500, terminal: { message_id: "ended", source_seq: 500, recorded_at: 500, kind: "failed" } } satisfies Item;
+it("updates a retained CodeRun from a later terminal record without a duplicate outcome row", async () => {
+  const active = codeRun("working", "survey", 0, 100, null);
+  const outcome = { ...active, kind: "code_run_outcome", message_id: "ended", source_seq: 500, recorded_at: 500, terminal: { message_id: "ended", source_seq: 500, recorded_at: 500, status: "failed" } } satisfies Item;
   hooks.activity.mockReturnValue(query([outcome, active]));
-  hooks.runs.mockReturnValue({ data: { items: [] } });
+  hooks.inferences.mockReturnValue({ data: { items: [] } });
   await render();
   expect(container.querySelectorAll(".records-entry")).toHaveLength(1);
-  expect(container.querySelector(".records-row-end")?.firstChild?.textContent).toBe(t("personal.records.stepEnding.failed"));
+  expect(container.querySelector(".records-row-end")?.firstChild?.textContent).toBe(t("workbench.codeRun.status.failed"));
 });
 
-it("shows a Step a Host stop interrupted before its code ran as interrupted and continued, in a Run that did not fail", async () => {
-  // Restart recovery settles such a Step with a failed terminal kind; its Run
-  // continued with a fresh Step and completed the work.
-  const interrupted = { ...step("waiting", "survey", 3, 100, "failed", null), terminal: { message_id: "end-waiting", source_seq: 101, recorded_at: 101, kind: "failed", interrupted: true } } satisfies Item;
-  const outcome = { ...interrupted, kind: "step_outcome", message_id: "end-waiting", source_seq: 101, recorded_at: 101 } satisfies Item;
-  const continued = step("fresh", "survey", 4, 200);
+it("shows a CodeRun a Host stop interrupted as interrupted, in an Inference that did not fail", async () => {
+  const interrupted = { ...codeRun("waiting", "survey", 3, 100, "failed", null), terminal: { message_id: "end-waiting", source_seq: 101, recorded_at: 101, status: "interrupted", error: { summary: "The CodeRun process stopped" } } } satisfies Item;
+  const outcome = { ...interrupted, kind: "code_run_outcome", message_id: "end-waiting", source_seq: 101, recorded_at: 101 } satisfies Item;
+  const continued = codeRun("fresh", "survey", 4, 200);
   hooks.activity.mockReturnValue(query([continued, outcome, interrupted]));
-  hooks.runs.mockReturnValue({ data: { items: [run("survey", "Survey", 90, "succeeded")] } });
+  hooks.inferences.mockReturnValue({ data: { items: [run("survey", "Survey", 90, "succeeded")] } });
   await render();
-  const rows = [...container.querySelectorAll('[data-kind="step"]')];
+  const rows = [...container.querySelectorAll('[data-kind="code_run"]')];
   expect(rows).toHaveLength(2);
-  const row = rows.find(entry => entry.querySelector(".records-row-text")?.textContent?.startsWith(t("personal.activityLine.stepInterrupted", { number: 4 })));
+  const row = rows.find(entry => entry.querySelector(".records-row-text")?.textContent?.startsWith(t("personal.activityLine.codeRunInterrupted", { number: 4 })));
   expect(row).toBeDefined();
+  expect(row?.querySelector(".records-row-note")?.textContent).toBe("The CodeRun process stopped");
   const end = row?.querySelector(".records-row-end");
-  expect(end?.firstChild?.textContent).toBe(t("personal.records.stepEnding.interrupted"));
+  expect(end?.firstChild?.textContent).toBe(t("workbench.codeRun.status.interrupted"));
   expect(end?.getAttribute("data-tone")).not.toBe("error");
-  expect(row?.querySelector(".records-row-note")?.textContent).toBe(t("personal.activityLine.interruptedContinued"));
-  expect(container.textContent).not.toContain(t("failure.step.executionFailed"));
-  expect(container.textContent).not.toContain(t("personal.records.stepEnding.failed"));
+  expect(container.textContent).not.toContain(t("workbench.codeRun.status.failed"));
   expect(container.querySelector(".records-run .recorded-failure")).toBeNull();
 });
 
@@ -314,7 +342,7 @@ function Disclosed({ target: owner }: { target: typeof target }) {
 it("uses the post-disclosure reading anchor of a disclosure above the feed when new activity arrives", async () => {
   container.className = "product-page";
   Object.defineProperties(container, { scrollHeight: { configurable: true, value: 1500 }, clientHeight: { configurable: true, value: 300 } });
-  hooks.runs.mockReturnValue({ data: { items: [] } });
+  hooks.inferences.mockReturnValue({ data: { items: [] } });
   hooks.activity.mockReturnValue(query([result("two", 200), result("one", 100)]));
   const originalRect = HTMLElement.prototype.getBoundingClientRect;
   HTMLElement.prototype.getBoundingClientRect = function () {
@@ -342,7 +370,7 @@ it("uses the post-disclosure reading anchor of a disclosure above the feed when 
 it("does not let a queued disclosure sample above the feed replace another owner's reading anchor", async () => {
   container.className = "product-page";
   Object.defineProperties(container, { scrollHeight: { configurable: true, value: 1800 }, clientHeight: { configurable: true, value: 300 } });
-  hooks.runs.mockReturnValue({ data: { items: [] } });
+  hooks.inferences.mockReturnValue({ data: { items: [] } });
   const other = { ...target, contextId: "other" };
   const owned = (id: string, at: number) => {
     const item = result(id, at);
@@ -402,7 +430,7 @@ it.each(["Approval", "Confirmation"])("projects the system title %s and executio
   setLocale(Locale.ZH_CN);
   const request: Extract<Item,{kind:"interaction_request"}> = {associations,kind:"interaction_request",category:"decisions",context_id:"owner",channel_id:"operator",message_id:"request",source_seq:1,recorded_at:1,title,request_kind:"approval",permissions:[],current_handling:null,detail:{kind:"channel_message",context_id:"owner",channel_id:"operator",message_id:"request",observation:"current"}};
   hooks.activity.mockReturnValue(query([request]));
-  hooks.runs.mockReturnValue({data:{items:[run("approval","Approval",1,"succeeded"),run("confirmation","Confirmation",2,"succeeded")]}});
+  hooks.inferences.mockReturnValue({data:{items:[run("approval","Approval",1,"succeeded"),run("confirmation","Confirmation",2,"succeeded")]}});
   try {
     await render();
     expect([...container.querySelectorAll(".records-run strong")].map(node=>node.textContent)).toEqual([t("chat.interactionCards.confirmationRequestBadge"),t("chat.interactionCards.approvalRequestBadge")]);
@@ -421,9 +449,9 @@ it("groups daily activity by canonical owner, loads older pages and opens exact 
   expect([...container.querySelectorAll(".personal-daily-change-group header strong")].map(node => node.textContent)).toEqual([t("personal.unknownWorkSource"), t("personal.unknownWorkSource")]);
   const groups = container.querySelectorAll(".personal-daily-change-group");
   await act(async () => groups[0]?.querySelector<HTMLButtonElement>(".records-row[data-kind]")?.click());
-  expect(navigate).toHaveBeenLastCalledWith({ connectionId: "remote", contextId: "other", runId: null }, "progress", { kind: "submission", submissionId: "other-result" });
+  expect(navigate).toHaveBeenLastCalledWith({ connectionId: "remote", contextId: "other", inferenceId: null }, "progress", { kind: "submission", submissionId: "other-result" });
   await act(async () => groups[0]?.querySelectorAll<HTMLButtonElement>("header button")[1]?.click());
-  expect(navigate).toHaveBeenLastCalledWith({ connectionId: "remote", contextId: "other", runId: null }, "records");
+  expect(navigate).toHaveBeenLastCalledWith({ connectionId: "remote", contextId: "other", inferenceId: null }, "records");
   const requestOlder = observed;
   expect(requestOlder).not.toBeNull();
   await act(async () => requestOlder?.([{ isIntersecting: true }]));
@@ -433,8 +461,8 @@ it("groups daily activity by canonical owner, loads older pages and opens exact 
 it("summarizes the newest four work categories and keeps their heads when older pages arrive", async () => {
   const request: Extract<Item, { kind: "interaction_request" }> = { associations, kind: "interaction_request", category: "decisions", context_id: "owner", channel_id: "operator", message_id: "request", source_seq: 20, recorded_at: 20, title: "Approve the purchase", request_kind: "confirmation", permissions: [], current_handling: null, detail: { kind: "channel_message", context_id: "owner", channel_id: "operator", message_id: "request", observation: "current" } };
   const response: Extract<Item, { kind: "interaction_response" }> = { associations, kind: "interaction_response", answered_by_policy: false, category: "decisions", context_id: "owner", channel_id: "operator", message_id: "reply", request_message_id: "request", request_title: "Approve the purchase", request_permissions: [], recorded_at: 30, source_seq: 30, summary: { intent: "confirmation", confirmed: true }, detail: { ...request.detail, message_id: "reply" } };
-  const progress = (at: number): Extract<Item, { kind: "work_change" }> => ({ associations, kind: "work_change", category: "progress", context_id: "owner", message_id: "progress-" + at, source_seq: at, recorded_at: at, message_name: "work.updated", work_item_ids: ["plan"], goal: "Progress " + at, prerequisite_goal: null, wait: null, detail: { kind: "raw_message", context_id: "owner", message_id: "progress-" + at, observation: "current" } });
-  const heads = [result("new-result", 40), request, step("exception", "execution", 0, 50, "failed"), progress(35), response, fired, step("completed", "execution", 1, 60)];
+  const progress = (at: number): Extract<Item, { kind: "work_change" }> => ({ associations, kind: "work_change", category: "progress", context_id: "owner", message_id: "progress-" + at, source_seq: at, recorded_at: at, message_name: "work.updated", work_item_ids: ["plan"], goal: "Progress " + at, prerequisite_goal: null, detail: { kind: "raw_message", context_id: "owner", message_id: "progress-" + at, observation: "current" } });
+  const heads = [result("new-result", 40), request, codeRun("exception", "execution", 0, 50, "failed"), progress(35), response, fired, codeRun("completed", "execution", 1, 60)];
   hooks.activity.mockReturnValue(query(heads, true));
   const navigate = vi.fn();
   const show = async () => { await act(async () => root.render(<QueryClientProvider client={queryClient}><GlobalActivityRecords groupByOwner selection={{ filter: "work", range: "all", workItemId: null, eventId: null }} onSelection={vi.fn()} onNavigate={navigate} /></QueryClientProvider>)); };
@@ -446,7 +474,7 @@ it("summarizes the newest four work categories and keeps their heads when older 
   expect(responseRow).toBeDefined();
   await act(async () => responseRow?.click());
   expect(navigate).toHaveBeenLastCalledWith(target, "conversation", { kind: "message", channelId: "operator", messageId: "reply" });
-  hooks.activity.mockReturnValue(query([result("older-result", 10), progress(15), step("old-error", "older-execution", 0, 5, "failed"), ...heads], false));
+  hooks.activity.mockReturnValue(query([result("older-result", 10), progress(15), codeRun("old-error", "older-execution", 0, 5, "failed"), ...heads], false));
   await show();
   expect(summaries()).toEqual(selected);
 });
@@ -455,7 +483,7 @@ it("summarizes the newest four work categories and keeps their heads when older 
 it("opens a cancellation note with its recorded time and retains the linked plan target", async () => {
   const note = "The source export could not be reconciled.\n\n" + "The unmatched line has no supplier reference. ".repeat(12) + "Final recorded detail.";
   const cancelled = { associations, kind: "work_change", category: "progress", context_id: "owner", message_id: "cancel-note", source_seq: 71, recorded_at: 10 * DAY + 70, message_name: "work.cancelled", work_item_ids: ["cancelled-work"], goal: "Compare supplier lines", cancellation_outcome: "failed", note, detail: { kind: "raw_message", context_id: "owner", message_id: "cancel-note", observation: "current" } } satisfies Item;
-  hooks.runs.mockReturnValue({ data: { items: [] } });
+  hooks.inferences.mockReturnValue({ data: { items: [] } });
   hooks.activity.mockReturnValue(query([cancelled, { ...cancelled, message_id: "ordinary", source_seq: 69, recorded_at: 10 * DAY + 60, message_name: "work.started", note: null }]));
   const { navigate } = await render();
   await act(async () => container.querySelector<HTMLButtonElement>('.records-row[data-kind="work_change"]')?.click());
@@ -475,27 +503,43 @@ it("opens a cancellation note with its recorded time and retains the linked plan
   expect(document.querySelector('[role="dialog"]')).toBeNull();
 });
 
+it("states the exception of a CodeRun whose failure names no category", async () => {
+  const failed = { ...codeRun("failure", "survey", 3, 100, "failed", null), terminal: { message_id: "end-failure", source_seq: 101, recorded_at: 101, status: "failed", error: { category: null, summary: "KeyError: 'south'", exception_type: "KeyError" } } } as Item;
+  hooks.activity.mockReturnValue(query([failed]));
+  hooks.inferences.mockReturnValue({ data: { items: [] } });
+  await render();
+  expect(container.querySelector('[data-kind="code_run"] .records-row-note')?.textContent).toContain("KeyError");
+});
+
+it("lists an Inference that submitted nothing once", async () => {
+  const returned = { associations, kind: "inference_returned", category: "progress", context_id: "owner", message_id: "survey-end", source_seq: 60, recorded_at: 10 * DAY + 60, inference_id: "survey", inference_title: "Survey", trigger: "message", produced: false, result_count: 0, detail: { kind: "inference", context_id: "owner", inference_id: "survey", observation: "current" } } as Item;
+  hooks.activity.mockReturnValue(query([returned]));
+  hooks.inferences.mockReturnValue({ data: { items: [run("survey", "Survey", 10 * DAY + 10, "succeeded")] } });
+  await render();
+  expect([...container.querySelectorAll(".records-row")].map(row => row.querySelector("strong")?.textContent)).toEqual(["Survey"]);
+});
+
 it.each([Locale.EN, Locale.ZH_CN])("presents failure evidence independently of the Agent note in %s", async (locale) => {
   setLocale(locale);
   const note = "Setup verification succeeded.";
-  const failed = { ...step("failure", "survey", 3, 100, "failed", note), terminal: { message_id: "end-failure", source_seq: 101, recorded_at: 101, kind: "failed", error: { category: "execution_failed", summary: "ValueError: verification_probe", location: "agent_code:2" } } } satisfies Item;
+  const failed = { ...codeRun("failure", "survey", 3, 100, "failed", note), terminal: { message_id: "end-failure", source_seq: 101, recorded_at: 101, status: "failed", error: { category: "execution_failed", summary: "ValueError: verification_probe", location: "agent_code:2" } } } satisfies Item;
   hooks.activity.mockReturnValue(query([failed]));
-  hooks.runs.mockReturnValue({ data: { items: [] } });
+  hooks.inferences.mockReturnValue({ data: { items: [] } });
   await render();
-  const row = container.querySelector('[data-kind="step"]')!;
+  const row = container.querySelector('[data-kind="code_run"]')!;
   expect(row.querySelector('.records-row-note')?.textContent?.trim().length).toBeGreaterThan(0);
   expect(row.textContent).not.toContain(note);
   const navigate = vi.fn();
   await act(async () => root.render(<QueryClientProvider client={queryClient}><WorkActivityRecords target={target} selection={{ filter: "all", range: "all", workItemId: null, eventId: null }} onSelection={vi.fn()} onNavigate={navigate} /></QueryClientProvider>));
-  await act(async () => container.querySelector<HTMLButtonElement>('[data-kind="step"]')?.click());
-  expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ contextId: "owner", runId: "survey" }), "records", { kind: "step", stepId: "failure" });
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-kind="code_run"]')?.click());
+  expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ contextId: "owner", inferenceId: "survey" }), "records", { kind: "code_run", codeRunId: "failure" });
 });
 
 it.each([Locale.EN, Locale.ZH_CN])("summarizes a failed session with a localized cause and opens its evidence in %s", async (locale) => {
   setLocale(locale);
   try {
     const diagnostic = "run-no-progress: repeated empty decisions";
-    hooks.runs.mockReturnValue({ data: { items: [{ ...run("failed-probe", "Review downloads", 10 * DAY, "failed", diagnostic), failure_cause: "limit_reached" }] } });
+    hooks.inferences.mockReturnValue({ data: { items: [{ ...run("failed-probe", "Review downloads", 10 * DAY, "failed", diagnostic), failure_cause: "limit_reached" }] } });
     hooks.activity.mockReturnValue(query([]));
     const { navigate } = await render();
     const row = container.querySelector<HTMLButtonElement>(".records-run")!;
@@ -503,27 +547,27 @@ it.each([Locale.EN, Locale.ZH_CN])("summarizes a failed session with a localized
     expect(row.querySelector(".recorded-failure")).toBeNull();
     expect(row.textContent).not.toContain(diagnostic);
     await act(async () => row.click());
-    expect(navigate).toHaveBeenCalledWith({ ...target, runId: "failed-probe" }, "records", { kind: "run" });
+    expect(navigate).toHaveBeenCalledWith({ ...target, inferenceId: "failed-probe" }, "records", { kind: "inference" });
   } finally { setLocale(Locale.EN); }
 });
 
-it.each([Locale.EN, Locale.ZH_CN])("states Step and session durations in the shared whole format of %s", async (locale) => {
+it.each([Locale.EN, Locale.ZH_CN])("states CodeRun and session durations in the shared whole format of %s", async (locale) => {
   const initial = getLocale();
   setLocale(locale);
   try {
     const timed = (id: string, index: number, at: number, seconds: number): Item => {
-      const item = step(id, "survey", index, at);
+      const item = codeRun(id, "survey", index, at);
       return { ...item, terminal: { ...item.terminal!, recorded_at: at + seconds } };
     };
-    hooks.runs.mockReturnValue({ data: { items: [{ ...run("survey", "Survey", 10 * DAY, "succeeded"), settled_at: 10 * DAY + 452 }] } });
+    hooks.inferences.mockReturnValue({ data: { items: [{ ...run("reply", "Reply", 10 * DAY, "succeeded"), settled_at: 10 * DAY + 452 }] } });
     hooks.activity.mockReturnValue(query([timed("long", 2, 10 * DAY + 300, 135), timed("short", 1, 10 * DAY + 20, 7.6), timed("brief", 0, 10 * DAY + 10, 0.3)]));
     await render();
-    await vi.waitFor(() => expect(container.querySelectorAll('[data-kind="step"]')).toHaveLength(3), untilObserved);
-    const steps = [...container.querySelectorAll('[data-kind="step"] .records-row-end')].map(node => node.textContent ?? "");
-    expect(steps).toHaveLength(3);
-    expectSharedSpan(steps[0] ?? "", 135);
-    expectSharedSpan(steps[1] ?? "", 7.6);
-    expectSharedSpan(steps[2] ?? "", 0.3);
+    await vi.waitFor(() => expect(container.querySelectorAll('[data-kind="code_run"]')).toHaveLength(3), untilObserved);
+    const codeRuns = [...container.querySelectorAll('[data-kind="code_run"] .records-row-end')].map(node => node.textContent ?? "");
+    expect(codeRuns).toHaveLength(3);
+    expectSharedSpan(codeRuns[0] ?? "", 135);
+    expectSharedSpan(codeRuns[1] ?? "", 7.6);
+    expectSharedSpan(codeRuns[2] ?? "", 0.3);
     expectSharedSpan(container.querySelector(".records-run .records-run-state")?.textContent ?? "", 452);
   } finally { setLocale(initial); }
 });

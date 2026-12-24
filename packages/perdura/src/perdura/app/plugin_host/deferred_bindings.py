@@ -17,8 +17,6 @@ from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.syscall import SyscallResult
 from perdura.abi.json import JsonObject, JsonValue
-from perdura.abi.notice.message import Message
-from perdura.abi.notice.message_transform import AgentViewContext
 from perdura.abi.plugin.browser import BrowserConfig, project_browser_config_values
 from perdura.abi.plugin.config_provider import PluginConfigProvider
 from perdura.abi.plugin.configuration import (
@@ -48,6 +46,7 @@ from perdura.abi.plugin.host_ports import (
     KernelOperationRegistration,
     PermissionTargetEvidence,
     PluginKernelOpContextScope,
+    PluginKernelOpProcessScope,
     PluginKernelOpRegistrar,
     PluginKernelOpRunScope,
     PluginKernelOpShutdown,
@@ -99,7 +98,7 @@ from perdura.abi.plugin.web_search_configuration import project_web_search_confi
 from perdura.abi.tool.handle_status import SessionState
 from perdura.kernel.execution.handle_authorities import (
     HeldObjectAuthority,
-    RunResourceAuthority,
+    HeldSessionAuthority,
 )
 from perdura.primitive.identities import ContextId, RunId, StepId
 from pydantic import BaseModel
@@ -482,6 +481,11 @@ class DeferredRegistrar:
         if isinstance(registrar, PluginKernelOpRunScope):
             await registrar.release_run(context_id, run_id)
 
+    async def release_process(self, context_id: ContextId) -> None:
+        registrar = self._runtime.acquired
+        if isinstance(registrar, PluginKernelOpProcessScope):
+            await registrar.release_process(context_id)
+
     async def shutdown(self) -> None:
         registrar = self._runtime.acquired
         if isinstance(registrar, PluginKernelOpShutdown):
@@ -507,20 +511,18 @@ class DeferredRegistrar:
             return registrar.recorded_end(identity, context_id=context_id)
         return None
 
-    def held_by(
-        self, *, context_id: ContextId, run_id: RunId
-    ) -> tuple[HeldResource, ...]:
+    def held_by(self, *, context_id: ContextId) -> tuple[HeldResource, ...]:
         registrar = self._runtime.acquired
-        if isinstance(registrar, RunResourceAuthority):
-            return registrar.held_by(context_id=context_id, run_id=run_id)
+        if isinstance(registrar, HeldSessionAuthority):
+            return registrar.held_by(context_id=context_id)
         return ()
 
     async def release_held(
-        self, resource: HeldResource, *, context_id: ContextId, run_id: RunId
+        self, resource: HeldResource, *, context_id: ContextId
     ) -> None:
         registrar = self._runtime.acquired
-        if isinstance(registrar, RunResourceAuthority):
-            await registrar.release_held(resource, context_id=context_id, run_id=run_id)
+        if isinstance(registrar, HeldSessionAuthority):
+            await registrar.release_held(resource, context_id=context_id)
 
 
 @runtime_checkable
@@ -863,31 +865,6 @@ class DeferredContent:
         if result is not None and not isinstance(result, str):
             raise TypeError("Plugin data-plane provider must return text or None")
         return result
-
-
-class DeferredGuide:
-    def __init__(
-        self,
-        package: PluginModulePackage,
-        reference: PluginCallableReference,
-        resolve_reference: Callable[
-            [PluginModulePackage, PluginCallableReference], object
-        ],
-    ) -> None:
-        self._package = package
-        self._reference = reference
-        self._resolve_reference = resolve_reference
-
-    def __call__(self, message: Message, context: AgentViewContext) -> tuple[str, ...]:
-        callback = self._resolve_reference(self._package, self._reference)
-        if not isinstance(callback, _ReferenceCallable):
-            raise TypeError("Plugin message guide is not callable")
-        result = callback(message, context)
-        if not isinstance(result, tuple) or not all(
-            isinstance(item, str) for item in result
-        ):
-            raise TypeError("Plugin message guide must return a tuple of strings")
-        return tuple(str(item) for item in result)
 
 
 class DeferredBrowserReader:

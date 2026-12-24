@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "diagnostics-write-bounded-log-files"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24: replace the separate runtime diagnostics database with a bounded JSON-lines file pair in the Instance log directory, and name diagnostic records by Inference and CodeRun."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized moving runtime diagnostics to bounded JSON-lines files under the Instance log directory, leaving the earlier diagnostics database untouched, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "1295d032d503a8c7fdf82289020474561f0f996a" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Runtime diagnostics are kept in diagnostics.jsonl and its single rotated generation under the Instance log directory, holding at most twenty records per unit of retention_max_diagnostics, written by one writer thread; no database is created for them, and an existing runtime-diagnostics.db is never opened, migrated or deleted."
+acceptance = ["A Host creates no runtime-diagnostics.db.", "A Host starts with an existing runtime-diagnostics.db and leaves its bytes unchanged.", "The file pair stays within the retention bound."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Attention, the provider-retry countdown, diagnosis bundles and perdura observe read the new records; the countdown reads an in-memory table of the running Host, and Attention keeps an earlier Host run's Context faults."
+acceptance = ["A retried model request shows its countdown on the Dashboard progress read of a real Host.", "A residency failure appears in Attention and is still there after a Host restart.", "perdura observe reads it while the Host is stopped."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "A diagnostic record names its Inference and CodeRun as inference_id and code_run_id; the Run and Step fields are gone."
+acceptance = ["Attention and the observability views attribute a retry and a CodeRun-scoped record to their Inference and CodeRun."]
+
+[change.contract.autonomy]
+allowed = ["Choose internal module, class and file layout, rotation granularity and test coverage", "Make the minimal edits the field rename needs in publishers and readers outside the member's own files"]
+requires_confirmation = ["Deleting, opening or migrating the earlier diagnostics database", "Any change to what Agents see or to a persisted store shape"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Replace the diagnostics store with the file pair, move its readers, rename the record fields, update the observability authority document and tests, and run a real Host scenario."

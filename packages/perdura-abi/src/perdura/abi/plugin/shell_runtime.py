@@ -27,7 +27,7 @@ from perdura.abi.execution.network import (
 )
 from perdura.abi.execution.process_boundary import ResolvedProcessBoundary
 from perdura.abi.execution.sandbox import SandboxProfile
-from perdura.abi.execution.syscall import AppPortOperationOrigin, EventOperationOrigin
+from perdura.abi.execution.syscall import AppPortOperationOrigin
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
 from perdura.abi.plugin.permission import ExecutionEnvironmentPermissionObject
 from perdura.abi.plugin.permission_refusal import PermissionRefusal
@@ -127,6 +127,11 @@ class PersistentShellPort(Protocol):
 
     def get_cwd(self) -> str: ...
 
+    @property
+    def failed(self) -> bool:
+        """Whether the persistent process is lost and the session cannot run more."""
+        ...
+
     def begin_network_invocation(self, operation_id: str) -> None:
         """Bind this session's network mediation to one executing invocation.
 
@@ -198,14 +203,18 @@ class BoundedShellCapture(Protocol):
 
 
 @dataclass(frozen=True)
-class StepShellLaunchOwner:
-    """The admitted Run whose Step acquires a persistent receiver."""
+class AgentShellLaunchOwner:
+    """The Agent that acquires a persistent receiver for its Context.
 
-    run_id: RunId
+    A Step names its Run; code names none, and its receivers serve every
+    CodeRun of the Context.
+    """
+
+    run_id: RunId | None
 
 
-ContextShellLaunchOwner = EventOperationOrigin | AppPortOperationOrigin
-ShellLaunchOwner = StepShellLaunchOwner | ContextShellLaunchOwner
+ContextShellLaunchOwner = AppPortOperationOrigin
+ShellLaunchOwner = AgentShellLaunchOwner | ContextShellLaunchOwner
 
 
 class ShellLaunchContext(ExecutionFileAdmission, Protocol):
@@ -314,7 +323,7 @@ class OpenOneShotShellProcessPort(Protocol):
         workdir: Path,
         cwd: Path,
         context_id: ContextId,
-        run_id: RunId,
+        run_id: RunId | None,
         process_boundary: ResolvedProcessBoundary,
         sandbox_profile: SandboxProfile,
         filesystem_plan: ExecutionFilesystemPlan,

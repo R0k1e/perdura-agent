@@ -33,13 +33,12 @@ from perdura.kernel.context.current_state import (
     plan_initial_context_state,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.message_log import AppendReceipt, MessageLog
@@ -140,7 +139,7 @@ def _initial_state() -> ContextState:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="MCP recording",
-            goal="Keep runtime credentials out of the durable log",
+            instructions="Keep runtime credentials out of the durable log",
             opened_message_id=MessageId("context-opened"),
         ),
     )
@@ -176,7 +175,7 @@ def _message_definitions() -> EffectiveMessageDefinitionRegistry:
     for definition in syscall_message_definitions(reduce_syscall_message):
         bootstrap.register(definition)
     bootstrap.close()
-    definitions, _installer = compose_effective_message_definition_registry(bootstrap)
+    definitions = EffectiveMessageDefinitionRegistry(bootstrap)
     return definitions
 
 
@@ -196,7 +195,7 @@ async def test_mcp_connect_recording_never_commits_runtime_secret(
     try:
         access = _MessageLogAccess(log)
         dispatcher = RecordedSandboxSyscallDispatcher(
-            goal_grants=GoalApprovalGrants(),
+            approval_grants=HostApprovalGrants(),
             context_id=_CONTEXT_ID,
             run_id=_RUN_ID,
             access=access,

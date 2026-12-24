@@ -38,9 +38,9 @@ from perdura.kernel.messaging.actor_current_state import (
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
+from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.message_log import (
     LegacyRuntimeStateDetected,
     MessageLogClosed,
@@ -90,7 +90,7 @@ def _initial_plan() -> ActorStateInitialPlan:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Storage matrix",
-                goal="Exercise the message log",
+                instructions="Exercise the message log",
             ),
         )
     )
@@ -133,7 +133,7 @@ def _registry() -> EffectiveMessageDefinitionRegistry:
         )
     )
     registry.close()
-    resolver, _installer = compose_effective_message_definition_registry(registry)
+    resolver = EffectiveMessageDefinitionRegistry(registry)
     return resolver
 
 
@@ -240,10 +240,10 @@ async def test_open_configures_wal_journal_mode_and_normal_synchronous(
     tmp_path: Path,
     sqlite_connections: dict[Path, aiosqlite.Connection],
 ) -> None:
-    """domain.db must use the same durability tradeoff as traces.db.
+    """domain.db must use the same durability tradeoff as the runtime diagnostics database.
 
-    `sqlite_span_exporter.py` already sets `journal_mode=WAL` and
-    `synchronous=NORMAL` for traces.db; the Job MessageLog authority is the
+    The diagnostics store already sets `journal_mode=WAL` and
+    `synchronous=NORMAL`; the Job MessageLog authority is the
     write path a recorded syscall commits through several times per call, so
     it must not be left on SQLite's default rollback-journal/FULL pairing,
     which fsyncs twice per commit.
@@ -425,7 +425,7 @@ async def test_store_admission_requires_current_domain_definitions(
     await writer.close()
     empty = MessageDefinitionRegistry()
     empty.close()
-    definitions, _installer = compose_effective_message_definition_registry(empty)
+    definitions = EffectiveMessageDefinitionRegistry(empty)
     with pytest.raises(MessageLogDecodeFailed, match=r"task\.created"):
         await SQLiteMessageLog.open(
             db_path,
@@ -1618,3 +1618,40 @@ async def test_existing_only_open_does_not_recreate_a_store_removed_after_valida
             existing_only=True,
         )
     assert not db_path.exists()
+
+
+@pytest.mark.anyio
+async def test_a_colliding_short_message_identity_is_refused_and_leaves_the_original(
+    tmp_path: Path,
+) -> None:
+    first_command = CommandId("command-short-first")
+    short_id = str(derive_message_id(first_command, 0))
+    log = await SQLiteMessageLog.create_exclusive(
+        tmp_path / "domain.db",
+        definitions=_registry(),
+        scope=MessageScope.CONTEXT,
+        owner_id=ActorStateOwnerId("test-context"),
+        initial_plan=_initial_plan(),
+    )
+    await commit_messages(
+        log,
+        command_id=first_command,
+        command_fingerprint=CommandFingerprint("d" * 64),
+        expected_position=LogPosition(0),
+        messages=(_message(short_id),),
+    )
+
+    with pytest.raises(MessageLogValidationFailed) as captured:
+        await commit_messages(
+            log,
+            command_id=CommandId("command-short-other"),
+            command_fingerprint=CommandFingerprint("e" * 64),
+            expected_position=LogPosition(1),
+            messages=(_message(short_id),),
+        )
+
+    assert captured.value.reason == "message_id_already_committed"
+    assert await log.high_water() == LogPosition(1)
+    stored = await log.get(MessageId(short_id))
+    assert stored is not None
+    await log.close()

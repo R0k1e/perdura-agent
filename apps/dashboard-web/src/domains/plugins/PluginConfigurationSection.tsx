@@ -64,12 +64,12 @@ function InstancePluginConfiguration({ connectionId, name, version, routeApi }: 
 }
 function ContextPluginConfiguration({ name, routeApi, target }: ConfigurationProps & { target: ContextTarget }) {
   const client = useQueryClient();
-  const query = useQuery({ queryKey: queryKeys.contextPluginConfiguration(target.connectionId, target.contextId, target.runId, name), queryFn: ({ signal }) => dashboardContextPluginConfig(target.contextId, name, { run_id: target.runId }, { signal }, routeApi.fetch) });
+  const query = useQuery({ queryKey: queryKeys.contextPluginConfiguration(target.connectionId, target.contextId, target.inferenceId, name), queryFn: ({ signal }) => dashboardContextPluginConfig(target.contextId, name, { inference_id: target.inferenceId }, { signal }, routeApi.fetch) });
   const [document, setDocument] = useState<DashboardContextPluginConfigViewOutput | null>(null);
   const pending = useRef<{ fingerprint: string; secrets: PendingSecretInputs; intent: MutationIntent<ContextPluginConfigPatchRequest> | null } | null>(null);
   useEffect(() => { if (document === null && query.data !== undefined) setDocument(query.data); }, [document, query.data]);
   async function save(draft: PluginConfigDraft, secretInputs: readonly PluginConfigSecretInput[] = []) {
-    if (document === null || document.config.read_only || target.runId !== null) throw new Error("A live editable Context plugin document is required");
+    if (document === null || document.config.read_only || target.inferenceId !== null) throw new Error("A live editable Context plugin document is required");
     const fingerprint = JSON.stringify({ draft, secretInputs });
     if (pending.current?.fingerprint !== fingerprint) pending.current = { fingerprint, secrets: { target: pending.current?.secrets.target ?? { scope: "context", contextId: target.contextId, revision: document.revision }, inputs: secretInputs, completed: 0, intent: null }, intent: null };
     await writePendingSecrets(routeApi, pending.current.secrets);
@@ -80,10 +80,10 @@ function ContextPluginConfiguration({ name, routeApi, target }: ConfigurationPro
     const updated = await dashboardPatchContextPluginConfig(target.contextId, name, body, mutationRequestOptions(pending.current.intent), routeApi.fetch);
     pending.current = null;
     setDocument(updated);
-    client.setQueryData(queryKeys.contextPluginConfiguration(target.connectionId, target.contextId, target.runId, name), updated);
+    client.setQueryData(queryKeys.contextPluginConfiguration(target.connectionId, target.contextId, target.inferenceId, name), updated);
     await client.invalidateQueries({ queryKey: queryKeys.contextScope(target.connectionId, target.contextId) });
   }
-  return <ConfigurationContent key={document?.revision ?? "loading"} name={name} scopeLabel={document === null ? target.contextId : `${target.contextId} @ ${document.revision}`} routeApi={routeApi} view={document?.config} readOnly={target.runId !== null || document?.config.read_only === true} loading={query.isPending} loadError={query.error} onReload={async () => { const result = await query.refetch(); if (result.data !== undefined) { pending.current = null; setDocument(result.data); } }} onSave={save} />;
+  return <ConfigurationContent key={document?.revision ?? "loading"} name={name} scopeLabel={document === null ? target.contextId : `${target.contextId} @ ${document.revision}`} routeApi={routeApi} view={document?.config} readOnly={target.inferenceId !== null || document?.config.read_only === true} loading={query.isPending} loadError={query.error} onReload={async () => { const result = await query.refetch(); if (result.data !== undefined) { pending.current = null; setDocument(result.data); } }} onSave={save} />;
 }
 function ConfigurationContent({ name, scopeLabel, routeApi, view, readOnly, loading, loadError, onReload, onSave }: { name: string; scopeLabel: string; routeApi: ApiClient; view: PluginConfigViewOutput | undefined; readOnly: boolean; loading: boolean; loadError: unknown; onReload: () => Promise<void>; onSave: PluginConfigSaveHandler }) {
   const [saving, setSaving] = useState(false);

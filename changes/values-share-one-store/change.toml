@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "values-share-one-store"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24 (value-store part of item 5): Python value graphs and long text bodies join result bodies in the Context's one content-addressed store, one value index records every committed body, legacy value directories are adopted on first open, and cleanup deletes only unreferenced Python values."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized moving Python values and long text into the Context content-addressed store behind one value index, adopting legacy value directories on first open, and limiting cleanup to unreferenced Python values, as a member of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "1295d032d503a8c7fdf82289020474561f0f996a" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A new Python value or long text body is written once into the Context's content-addressed store, and its reference carries the content digest; the value index records it in the same commit as the fact that first names it."
+acceptance = ["After a CodeRun writes a large variable and a long text message, both bodies are in the content-addressed store and no python-values directory exists.", "Restarting the Host twice keeps the variable and the long text readable."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The Context value index, stored in the existing result-body partition, holds result bodies, Python values and long text with their kind; opening a Context keeps exactly the indexed and registered bytes and discards other unpublished bytes, once per open."
+acceptance = ["The revision 6 upgrade rewrites each stored result body as a result-body entry, and the fixture upgrades pass.", "An unindexed body left in the store is removed when the Context next opens."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "On first open, a Context's legacy python-values directory is adopted: each value is put in the content-addressed store, one adoption fact indexes them, and the directory is removed. An interrupted adoption repeats to the same result, and a later open writes no adoption fact. A reference without a digest is read through the index."
+acceptance = ["A store upgraded from a revision 4 fixture with a legacy python-values directory adopts it on first open; killing the Host during adoption and reopening gives the same index and bytes; a third open commits nothing."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "Cleanup deletes only Python-value entries that no retained reader names; long text and result bodies stay while the Context exists, so cleanup no longer reads Inbox frames."
+acceptance = ["Cleanup after the long text message's frame and Operation are gone from retention keeps the long text and the result bodies.", "An unreferenced Python value is removed."]
+
+[change.contract.autonomy]
+allowed = ["Choose the index record shape, keys and module names", "Make minimal call-site changes in files owned by other members where the value interface requires it, and report them", "Update tests that read the old directory layout"]
+requires_confirmation = ["Any change to which Python values a reader can still read", "Any new storage revision"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004"]
+action = "Back the Python value repository with the content-addressed store, add the value index and its adoption fact, fill the revision 6 value-index transform, change reconcile and cleanup, then run the unit, fixture-upgrade and live Host scenarios."

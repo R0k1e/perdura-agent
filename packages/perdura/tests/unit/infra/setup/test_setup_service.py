@@ -6,6 +6,12 @@ from unittest.mock import AsyncMock, MagicMock
 import anyio
 import pytest
 from helpers.config_service import build_test_config_service
+from helpers.instance_rows import (
+    instance_receipt,
+    instance_rows,
+    run_command,
+    with_views,
+)
 from helpers.instance_state import build_empty_instance_settings
 from helpers.runtime_registries import probe_builtin_plugin_registry
 from perdura.abi.plugin.delivery import DeliveryPolicy
@@ -48,17 +54,6 @@ from perdura.infra.setup.gateway_sessions import (
 )
 from perdura.infra.setup.provider_testing import ProviderSmokeTester
 from perdura.infra.setup.service import SetupService
-from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.instance.settings import (
-    reduce_instance_secret_binding_set,
-    reduce_instance_settings_changed,
-)
-from perdura.kernel.instance.settings_models import (
-    ChangeInstanceSettings,
-    InstanceSecretBindingSet,
-    InstanceSettingsChanged,
-    SetInstanceSecretBinding,
-)
 from perdura.kernel.instance.setup import (
     CHANGE_SETUP_PHASE_NAME,
     ChangeSetupPhase,
@@ -149,7 +144,7 @@ async def test_only_actual_verifier_evidence_reaches_private_setup_writer(
 
 class _InstanceActorHarness:
     def __init__(self, phase: SetupPhase = SetupPhase.NOT_STARTED) -> None:
-        self.state = InstanceState(
+        self.state = instance_rows(
             settings=build_empty_instance_settings(),
             setup=InstanceSetupState(phase=phase),
         )
@@ -157,75 +152,22 @@ class _InstanceActorHarness:
         self.failure: RuntimeError | None = None
 
     async def ask(
-        self,
-        input_value: Command,
-        *,
-        deadline: LocalDeadline,
+        self, input_value: Command, *, deadline: LocalDeadline
     ) -> AppendReceipt:
         del deadline
-        await anyio.sleep(0)
-        command = input_value
-        change = command.data
-        if not isinstance(change, ChangeSetupPhase):
-            raise TypeError(
-                "_InstanceActorHarness.ask: expected ChangeSetupPhase; "
-                f"received={type(change).__qualname__}"
-            )
-        self.commands.append(command)
-        if (
-            change.expected_instance_position is not None
-            and change.expected_instance_position != self.state.log_position
-        ):
-            raise SetupConfigurationChanged("stale setup configuration")
-        failure = self.failure
-        if failure is not None:
-            raise failure
-        position = LogPosition(self.state.log_position + 1)
-        self.state = self.state.model_copy(
-            update={
-                "log_position": position,
-                "setup": InstanceSetupState(phase=change.phase),
-            }
-        )
-        return AppendReceipt(
-            first_position=position,
-            last_position=position,
-            message_ids=(change.message_id,),
-        )
+        return await self.submit_instance(input_value)
 
     def command_time(self) -> OccurredAt:
         return OccurredAt(100.0)
 
     async def submit_instance(self, command: Command) -> AppendReceipt:
-        data = command.data
-        if isinstance(data, ChangeInstanceSettings):
-            settings = reduce_instance_settings_changed(
-                self.state.settings,
-                InstanceSettingsChanged(patch=data.patch),
-                message_id=data.message_id,
-            )
-        elif isinstance(data, SetInstanceSecretBinding):
-            settings = reduce_instance_secret_binding_set(
-                self.state.settings,
-                InstanceSecretBindingSet(
-                    binding_identity=data.binding_identity,
-                    name=data.name,
-                    revision=data.secret_revision,
-                ),
-            )
-        else:
-            return await self.ask(
-                command, deadline=LocalDeadline(anyio.current_time() + 30.0)
-            )
-        position = LogPosition(self.state.log_position + 1)
-        self.state = self.state.model_copy(
-            update={"log_position": position, "settings": settings}
-        )
-        return AppendReceipt(
-            first_position=position,
-            last_position=position,
-            message_ids=(data.message_id,),
-        )
+        await anyio.sleep(0)
+        if isinstance(command.data, ChangeSetupPhase):
+            self.commands.append(command)
+            if self.failure is not None:
+                raise self.failure
+        self.state, facts = run_command(self.state, command.data)
+        return instance_receipt(self.state, facts)
 
 
 class _SetupCommandFactory:
@@ -291,7 +233,6 @@ def _build_service(
         storage=storage,
     )
     backend = SecretOperationBackend(
-        tmp_path / "setup-secret-operations.json",
         LocalSecretBackend(tmp_path / "setup-secrets.json"),
     )
     service = SetupService(
@@ -508,8 +449,8 @@ async def test_default_probe_rejects_a_settings_change_before_phase_commit(
             self, *args: object, **kwargs: object
         ) -> ProviderTestResponse:
             del args, kwargs
-            actor.state = actor.state.model_copy(
-                update={"log_position": LogPosition(actor.state.log_position + 1)}
+            actor.state = with_views(
+                actor.state, log_position=LogPosition(actor.state.log_position + 1)
             )
             return ProviderTestResponse(
                 ok=True,

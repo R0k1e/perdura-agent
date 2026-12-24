@@ -1,11 +1,11 @@
 """A supervised Host whose process broker dies starts again by itself.
 
-`perdura start` runs the Host as its child. A Run is spinning in a Step when
-the test kills that Host's process broker: the Host stops through its ordinary
-shutdown, `perdura start` starts a new Host, and the existing restart recovery
-settles the interrupted Step so the Run finishes on the new Host. Status then
-says the Host restarted itself and why, and a SIGTERM to `perdura start` stops
-it without another start.
+`perdura start` runs the Host as its child. Agent code is spinning when the
+test kills that Host's process broker. The Host stops through its ordinary
+shutdown and `perdura start` starts a new Host. Recovery settles the interrupted
+execution and the native Inference finishes on the new Host. Status
+states the restart reason, and SIGTERM stops the supervisor without another
+start.
 """
 
 from __future__ import annotations
@@ -31,11 +31,15 @@ from helpers.queued_inference import (
     ScriptedModel,
     execute_python_turn,
     reserve_local_port,
+    return_expression,
     write_scripted_models,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.served_run_phases import (
+    served_dashboard_get,
+    wait_for_served_run_success,
+)
 from helpers.subprocess_environment import host_subprocess_environment
-from perdura.abi.context import ContextGoalStatus
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.runtime.host_restart import (
@@ -73,7 +77,6 @@ _SPIN_TURN = execute_python_turn(
     "while True:\n"
     "    spins += 1\n",
 )
-_FINISH_TURN = execute_python_turn("Finishing the goal.", "return True\n")
 
 
 def _environment(instance_dir: Path, home: Path, temporary: Path) -> dict[str, str]:
@@ -155,55 +158,20 @@ async def _get(port: int, instance_dir: Path, path: str, **params: object) -> ob
 async def _only_context_id(port: int, instance_dir: Path) -> str:
     listed = await _get(port, instance_dir, "/api/v1/workspaces")
     assert isinstance(listed, dict)
-    (item,) = listed["items"]
+    items = listed["items"]
+    assert isinstance(items, list)
+    (item,) = items
     context_id = item["workspace_id"]
     assert isinstance(context_id, str)
     return context_id
 
 
-async def _until_goal_settles(port: int, instance_dir: Path, context_id: str) -> str:
-    unsettled = {ContextGoalStatus.PENDING.value}
-    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        while True:
-            result = await _get(
-                port,
-                instance_dir,
-                f"/api/v1/contexts/{context_id}/result",
-                wait_for_result=False,
-            )
-            assert isinstance(result, dict)
-            status = result["status"]
-            assert isinstance(status, str)
-            if status not in unsettled:
-                return status
-            await anyio.sleep(0.5)
-
-
 async def _dashboard_health(port: int, instance_dir: Path) -> dict[str, object]:
     """Sign in the way the Dashboard does and read its health report."""
 
-    token = InstanceApiToken(instance_dir).read()
-    async with httpx.AsyncClient(
-        base_url=f"http://127.0.0.1:{port}",
-        timeout=httpx.Timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS),
-        trust_env=False,
-    ) as client:
-        issued = await client.post(
-            "/ui-api/v1/auth/sign-in-codes",
-            headers={"Authorization": f"Bearer {token}", "Idempotency-Key": "code"},
-        )
-        assert issued.status_code == 200, issued.text
-        session = await client.post(
-            "/ui-api/v1/auth/session",
-            json={"code": issued.json()["code"]},
-            headers={"Idempotency-Key": "session"},
-        )
-        assert session.status_code == 204, session.text
-        health = await client.get("/ui-api/v1/health")
-    assert health.status_code == 200, health.text
-    report = health.json()
-    assert isinstance(report, dict)
-    return report
+    return await served_dashboard_get(
+        f"http://127.0.0.1:{port}", instance_dir, "/ui-api/v1/health"
+    )
 
 
 async def _status(instance_dir: Path, environment: dict[str, str]) -> dict[str, object]:
@@ -236,6 +204,7 @@ async def _release(process: anyio.abc.Process | None) -> None:
 @pytest.mark.anyio
 async def test_a_host_that_loses_its_broker_restarts_and_finishes_the_run(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     home = tmp_path / "home"
     home.mkdir()
@@ -246,7 +215,7 @@ async def test_a_host_that_loses_its_broker_restarts_and_finishes_the_run(
         yaml.safe_dump(
             {
                 "runtime": {
-                    "step_execution": {
+                    "execution": {
                         "runtime_operation_timeout_seconds": 60.0,
                         "decision_phase_timeout_seconds": 60.0,
                     }
@@ -259,7 +228,8 @@ async def test_a_host_that_loses_its_broker_restarts_and_finishes_the_run(
     port = reserve_local_port()
     supervisor: anyio.abc.Process | None = None
     run: anyio.abc.Process | None = None
-    with QueuedInferenceServer((_SPIN_TURN, _FINISH_TURN, _FINISH_TURN)) as inference:
+    finish_turn = execute_python_turn("Finishing the Run.", return_expression("True"))
+    with QueuedInferenceServer((_SPIN_TURN, finish_turn, finish_turn)) as inference:
         await write_scripted_models(instance_dir, inference.port, (ScriptedModel(),))
         supervisor = await anyio.open_process(
             _perdura(instance_dir, "start", "--no-open", "--port", str(port)),
@@ -331,8 +301,22 @@ async def test_a_host_that_loses_its_broker_restarts_and_finishes_the_run(
                 ]
                 assert restart_item["status"] == "ok"
 
-                settled = await _until_goal_settles(port, instance_dir, context_id)
-                assert settled == ContextGoalStatus.RETURNED.value
+                await wait_for_served_run_success(
+                    f"http://127.0.0.1:{port}", instance_dir, context_id
+                )
+
+                evidence = await served_dashboard_get(
+                    f"http://127.0.0.1:{port}",
+                    instance_dir,
+                    f"/ui-api/v1/contexts/{context_id}/code-runs",
+                )
+                code_runs = evidence["items"]
+                assert isinstance(code_runs, list)
+                assert len(code_runs) >= 2
+                assert {record["status"] for record in code_runs} == {
+                    "interrupted",
+                    "succeeded",
+                }
 
                 os.kill(supervisor.pid, signal.SIGTERM)
                 with anyio.fail_after(HOST_STOP_DEADLINE_SECONDS):

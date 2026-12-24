@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationRecord,
@@ -175,6 +176,7 @@ def terminal_syscall_command(
     command_id: CommandId,
     occurred_at: OccurredAt,
     shell_execution: ShellExecutionInterval | None = None,
+    sources: tuple[SourceRead, ...] = (),
 ) -> Command:
     """Build the one Command that records a terminal outcome and notifies its owner."""
 
@@ -199,6 +201,7 @@ def terminal_syscall_command(
             data=RecordSyscallSuccess(
                 operation_id=operation_id,
                 result=terminal_payload,
+                sources=sources,
                 shell_execution=shell_execution,
                 message_id=message_id,
                 occurred_at=occurred_at,
@@ -230,71 +233,79 @@ def handle_completion_command(
     completion: HandleCompletion,
     *,
     context_id: ContextId,
-    owner_run_id: RunId,
+    owner_run_id: RunId | None,
     command_id: CommandId,
     occurred_at: OccurredAt,
 ) -> Command:
-    """Build the terminal Command one exact Context/Run owner commits."""
-
+    """Commit a Handle terminal; only a Run owner needs a readiness message."""
     if isinstance(completion, HandleCompletionWithError):
-        return terminal_syscall_command(
-            operation_id=completion.operation_id,
-            status=completion.status,
-            terminal_payload=completion.error,
-            ready=HandleReady(
-                operation_id=completion.operation_id,
-                context_id=context_id,
-                owner_run_id=owner_run_id,
-                identity=completion.identity,
-                operation=completion.operation,
-                status=completion.status,
-                error_summary=completion.error.agent_sentence,
-            ),
-            command_id=command_id,
-            occurred_at=occurred_at,
-        )
-    return terminal_syscall_command(
-        operation_id=completion.operation_id,
-        status=completion.status,
-        terminal_payload=completion.result,
-        ready=HandleReady(
+        payload = completion.error
+        sources: tuple[SourceRead, ...] = ()
+        error_summary = completion.error.agent_sentence
+    else:
+        payload = completion.result
+        sources = completion.sources
+        error_summary = None
+    ready = (
+        None
+        if owner_run_id is None
+        else HandleReady(
             operation_id=completion.operation_id,
             context_id=context_id,
             owner_run_id=owner_run_id,
             identity=completion.identity,
             operation=completion.operation,
             status=completion.status,
-            error_summary=None,
-        ),
+            error_summary=error_summary,
+        )
+    )
+    return terminal_syscall_command(
+        operation_id=completion.operation_id,
+        status=completion.status,
+        terminal_payload=payload,
+        ready=ready,
         command_id=command_id,
         occurred_at=occurred_at,
+        sources=sources,
     )
+
+
+type TerminalSyscallPayload = (
+    RecordSyscallSuccess
+    | RecordSyscallFailure
+    | RecordSyscallCancelled
+    | RecordSyscallTimedOut
+    | RecordSyscallOutcomeUnknown
+)
+
+
+def terminal_syscall_payload(command: Command) -> TerminalSyscallPayload:
+    """Read a terminal command's exact operation and any visible sibling."""
+    payload = command.data
+    if command.name not in {
+        RECORD_SYSCALL_SUCCESS,
+        RECORD_SYSCALL_FAILURE,
+        RECORD_SYSCALL_CANCELLED,
+        RECORD_SYSCALL_TIMED_OUT,
+        RECORD_SYSCALL_OUTCOME_UNKNOWN,
+    } or not isinstance(
+        payload,
+        (
+            RecordSyscallSuccess,
+            RecordSyscallFailure,
+            RecordSyscallCancelled,
+            RecordSyscallTimedOut,
+            RecordSyscallOutcomeUnknown,
+        ),
+    ):
+        raise ValueError("Conditional settlement requires a terminal Handle command")
+    return payload
 
 
 def handle_completion_ready(command: Command) -> HandleReady:
     """Validate the existing terminal command's paired Handle readiness fact."""
-    payload = command.data
-    if (
-        command.name
-        not in {
-            RECORD_SYSCALL_SUCCESS,
-            RECORD_SYSCALL_FAILURE,
-            RECORD_SYSCALL_CANCELLED,
-            RECORD_SYSCALL_TIMED_OUT,
-            RECORD_SYSCALL_OUTCOME_UNKNOWN,
-        }
-        or not isinstance(
-            payload,
-            (
-                RecordSyscallSuccess,
-                RecordSyscallFailure,
-                RecordSyscallCancelled,
-                RecordSyscallTimedOut,
-                RecordSyscallOutcomeUnknown,
-            ),
-        )
-        or payload.visible_name != HANDLE_READY
-    ):
+    payload = terminal_syscall_payload(command)
+    if payload.visible_name != HANDLE_READY:
         raise ValueError("Conditional settlement requires a terminal Handle command")
     ready = HandleReady.model_validate(payload.visible_payload)
     if ready.operation_id != payload.operation_id:

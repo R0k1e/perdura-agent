@@ -31,9 +31,9 @@ from perdura.app.secret_operations import (
     SecretOperationPort,
 )
 from perdura.app.settings_use_cases import InstanceSettingsRuntime, SettingsUseCases
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.security_commands import ChangeContextSecret
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
@@ -266,4 +266,8 @@ class EmailRefreshGrants:
             ),
             deadline=self.contexts.new_deadline(),
         )
-        await self.settings.finalize_secret_batch(prepared)
+        if prepared:
+            settled = await self.contexts.snapshot(context_id)
+            await self.settings.finalize_secret_batch(
+                prepared, before=state.record, after=settled.record
+            )

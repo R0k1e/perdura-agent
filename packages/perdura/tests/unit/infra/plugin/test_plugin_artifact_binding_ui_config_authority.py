@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from perdura.abi.plugin.manifest import PluginManifest
+from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.abi.plugin.ownership import (
     OwnerScopeKind,
     PluginBinding,
@@ -32,6 +33,7 @@ from perdura.kernel.context.resolution import (
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     MessageId,
     PluginContentDigest,
     PluginName,
@@ -115,7 +117,7 @@ def _fixture() -> Fixture:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Personal",
-            goal="",
+            instructions="",
             declarations=ContextDeclarations(plugin_bindings=(inherited,)),
         ),
         ContextRecord(
@@ -123,7 +125,7 @@ def _fixture() -> Fixture:
             parent_context_id=ROOT,
             layer=AgentRole.WORKSPACE,
             title="Research",
-            goal="",
+            instructions="",
             declarations=ContextDeclarations(plugin_bindings=(local,)),
         ),
         inherited,
@@ -141,12 +143,12 @@ def test_effective_context_binding_projects_one_winner_and_exact_source_grant(
         bindings=fixture.registry,
         context_id=CHILD,
         configuration=fixture.configuration(local=local),
-        run_id=RunId("report"),
+        inference_id=InferenceAddress("report"),
     )
     expected = fixture.local if local else fixture.inherited
     assert application.plugin_version == expected.version
     assert application.context_id == CHILD
-    assert application.run_id == RunId("report")
+    assert application.inference_id == InferenceAddress("report")
     assert application.bridge is not None
     binding = fixture.registry.resolve_plugin_port_binding(application.bridge.token)
     assert binding is not None
@@ -216,9 +218,19 @@ class Query:
             self.fixture.registry,
             RuntimeDriverRegistry(None, browser_driver=None),
             VFSDispatcher(),
-            (
-                (self.fixture.inherited, Path("/packages") / ROOT / "1.0.0"),
-                (self.fixture.local, Path("/packages") / CHILD / "2.0.0"),
+            tuple(
+                (
+                    binding,
+                    PluginModulePackage(
+                        name=binding.name,
+                        content_digest=binding.content_digest,
+                        root=Path("/packages") / name / version,
+                    ),
+                )
+                for binding, name, version in (
+                    (self.fixture.inherited, ROOT, "1.0.0"),
+                    (self.fixture.local, CHILD, "2.0.0"),
+                )
             ),
         )
 

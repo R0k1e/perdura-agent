@@ -13,14 +13,14 @@
 #   session.spawn(cmd) → ShellInvocationHandle
 #     Background command; inherits session's current cwd via /proc/{pid}/cwd.
 #
-#   invocation.get() → plain dict with {'exit_code', 'stdout', 'stderr', ...}
+#   await invocation → plain dict with {'exit_code', 'stdout', 'stderr', ...}
 #     Read the mapping result after the matching handle.ready mailbox notice;
 #     use keys, not object attributes.
 #     invocation.done / invocation.status for non-blocking status introspection.
 #
 # Recorded-operation idempotency:
 #   spawn():            1 named kernel operation (validation only).
-#   invocation.get():   1 named kernel operation (get_record + result).
+#   await invocation:   1 named kernel operation (get_record + result).
 # Handle design:
 #   ShellSessionHandle and ShellInvocationHandle are pure Pydantic value objects (BaseHandle subclasses).
 #   No _ctx / _fd / _proc / _shell_ref fields.  Context is obtained at call time
@@ -88,7 +88,6 @@ from perdura.abi.execution.sandbox_policy import (
     stdin_digest,
 )
 from perdura.abi.execution.syscall import (
-    EventOperationOrigin,
     OperationFailed,
     OperationOutcome,
     OperationPhase,
@@ -110,12 +109,14 @@ from perdura.abi.json import JsonObject, JsonValue, is_string_object_dict
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.capability import AccessScope
 from perdura.abi.plugin.host_ports import (
+    ContextExecutionRegistrarSource,
     KernelOperationRegistration,
     KernelPreparationBinding,
     PreparedEffect,
     PreparedEffectPort,
     kernel_op,
 )
+from perdura.abi.plugin.network_permission import OngoingOperationEgressPort
 from perdura.abi.plugin.permission import (
     CommandAction,
     CommandOperation,
@@ -153,6 +154,7 @@ from perdura.abi.plugin.shell_denial import (
     shell_command_result,
 )
 from perdura.abi.plugin.shell_runtime import (
+    AgentShellLaunchOwner,
     BoundedShellCapture,
     ContextShellLaunchOwner,
     ObservedShellInvocation,
@@ -169,11 +171,11 @@ from perdura.abi.plugin.shell_runtime import (
     ShellReceiverReleaseUncertain,
     ShellReleaseFence,
     ShellRunningAs,
-    StepShellLaunchOwner,
     SubscriptionShellOutcome,
 )
 from perdura.abi.plugin.upstream_error import upstream_error_text
 from perdura.abi.tool.async_result import (
+    AsyncResultMixin,
     read_async_result,
     result_state_for_operation_outcome,
 )
@@ -263,26 +265,10 @@ _JSON_OBJECT_ADAPTER = TypeAdapter(JsonObject)
 # Max characters returned per stream by observe(); bounds the live-output tail.
 _OBSERVE_TAIL_CHARS = 4000
 
-# The sentence of spawn's description that waits on a WorkItem.
-SPAWN_WORK_ITEM_WAIT = (
-    "The returned handle can be awaited directly via await item.wait(handle). "
-)
 # How many records either history() returns when the call names no limit: its
 # most recent ones. The signatures, the kernel operations and the descriptions
 # all read it.
 _HISTORY_DEFAULT_LIMIT = 50
-
-# What an Agent does about a command whose duration it may not know; one text
-# for the three Shell entries that take a timeout.
-# The clause of a result read that promises its readiness wakes the Task,
-# which only the work lifecycle's event wakes keep.
-READ_AGAIN_ON_WAKE = "; read it again on the Step its handle.ready item wakes"
-SPAWN_TIMEOUT_GUIDANCE = (
-    "Give the command a finite timeout when you can estimate how long it takes; "
-    "when you cannot, wait with await item.wait(handle, timeout=seconds) and, "
-    "when that wait wakes without the result, read await handle.observe() to judge "
-    "whether the command is making progress. "
-)
 
 # Replacement token substituted for any injected plaintext secret value that a
 # command echoes into stdout/stderr before the output returns to the agent.
@@ -569,7 +555,7 @@ class ShellOutputOrderNotRecorded(KernelError):
     def agent_sentence(self) -> str:
         return (
             "This invocation's result was recorded without the order its "
-            "output lines arrived in. Read its stdout and stderr with await invocation.get()."
+            "output lines arrived in. Read its stdout and stderr with await invocation."
         )
 
 
@@ -716,16 +702,16 @@ def _invocation_history_digest(
 
 
 @builtin_handle
-class ShellInvocationHandle(CancellableMixin, BaseHandle):
+class ShellInvocationHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
     """Handle to a background shell command.
 
     Pure Pydantic value object.  No _proc / _shell_ref fields — the kernel-side
     process is managed by ShellDriver.  Context is obtained at call time via
     get_sandbox_ctx(); the handle carries the live session fd.
 
-    Call shell_invocation.get() only after the matching handle.ready mailbox
-    notice; use shell_invocation.observe() for non-blocking status checks while
-    the invocation is running.
+    ``await shell_invocation`` waits for the terminal result; use
+    shell_invocation.observe() for non-blocking status checks while the
+    invocation is running.
     """
 
     operation_id: OperationId = Field(frozen=True)
@@ -738,9 +724,16 @@ class ShellInvocationHandle(CancellableMixin, BaseHandle):
     contract: ClassVar[HandleSpec] = HandleSpec(
         native_identity_kind=HandleIdentityKind.SHELL_INVOCATION,
         handle_type="ShellInvocationHandle",
-        catalog_signed_methods=("get",),
         tier=HandleDisclosureTier.CHAIN,
-        description="Observe, cancel, and await one shell invocation.",
+        description=(
+            "Observe, cancel, and await one shell invocation. await invocation "
+            "returns a dict: result['exit_code'], result['stdout'], "
+            "result['stderr']; read exit_code and stderr before interpreting "
+            "empty stdout. When the sandbox refused something along the way, "
+            "result['refusals'] lists what. A command that met a permission "
+            "refusal and exited non-zero raises ShellBoundaryDenied, an "
+            "OperationFailed that keeps its output and permission_refusals."
+        ),
         visible_prefix="shell.invocation",
         resource_type="shell",
         identity_fields=(
@@ -752,23 +745,7 @@ class ShellInvocationHandle(CancellableMixin, BaseHandle):
         ),
         protocols=(
             AsyncResultProtocol(
-                method=handle_method_contract(
-                    "get",
-                    description=(
-                        "Read the settled command result as a dict: result['exit_code'], result['stdout'], result['stderr']; it has no returncode attribute. Read exit_code and stderr before interpreting empty stdout. get() waits up to 5 seconds, then raises HandleNotReady; it never polls.\n\nThe exit status decides the outcome. A command that exits 0 returns normally; when the sandbox refused something along the way, result['refusals'] lists what, one sentence each. A command that exits non-zero also returns normally, unless the sandbox refused it a permission: then get() raises ShellBoundaryDenied, an OperationFailed that keeps its output and permission_refusals."
-                        + f" Read the result when it is delivered{READ_AGAIN_ON_WAKE}."
-                    ),
-                    signature=(
-                        'async def get() -> {"exit_code": int | None, '
-                        '"stdout": str, "stderr": str, "refusals"?: list[str]}'
-                    ),
-                    executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
-                    return_kind=ToolReturnKind.VALUE,
-                    gist=ToolGist.VALUE,
-                    kernel_ops=frozenset({"operation.result.read"}),
-                    effect=ToolEffect.OBSERVE,
-                    result_authority=MessageAuthority.RUNTIME,
-                ),
+                gist=ToolGist.VALUE,
                 result_authority=MessageAuthority.RUNTIME,
             ),
             CancellableProtocol(
@@ -804,7 +781,7 @@ class ShellInvocationHandle(CancellableMixin, BaseHandle):
                         "and stderr both and the line still being written "
                         "included; running_as says whether it has started and "
                         "whether it can be ended alone. Observing never consumes "
-                        "the terminal result, which is still read with await invocation.get(). "
+                        "the terminal result, which is still read with await invocation. "
                         "stdout_tail and stderr_tail are the end of each stream; "
                         "a longer stream begins with the line that counts what "
                         "came before it."
@@ -863,43 +840,38 @@ class ShellInvocationHandle(CancellableMixin, BaseHandle):
                 f"mapping; value_type={type(committed).__qualname__!r}"
             )
         # The arrival order and boundary evidence a result keeps are what
-        # history() and a subscription's card read; get() returns the
+        # history() and a subscription's card read; await returns the
         # command's outcome and what was refused along the way.
         outcome = {str(key): value for key, value in committed.items()}
         return shell_command_result(outcome).model_dump(
             mode="json", exclude_defaults=True
         )
 
-    class get(HandleTool):
-        """Return the terminal command result, or raise the boundary's refusal.
+    async def _await_result(self) -> dict[str, object]:
+        """The terminal command result, or the boundary's refusal raised.
 
         A command that exited 0 returns, with what the boundary refused along
         the way in ``refusals``. One that met a refusal and exited otherwise
         raises ``ShellBoundaryDenied``, whose fields retain its output and
-        canonical permission refusals. This read creates no approval request.
+        canonical permission refusals.
         """
 
-        async def __call__(self) -> dict[str, object]:
-            invocation = self._handle
-            if not isinstance(invocation, ShellInvocationHandle):
-                raise TypeError("ShellInvocationHandle.get called on wrong handle type")
-            try:
-                committed = await read_async_result(
-                    invocation,
-                    operation_id=str(invocation.operation_id),
-                )
-            except OperationFailed as failure:
-                if failure.error.code == SHELL_BOUNDARY_DENIED:
-                    raise ShellBoundaryDenied(failure.error) from failure
-                raise
-            return ShellInvocationHandle.result_value(committed)
+        try:
+            committed = await read_async_result(
+                self, operation_id=str(self.operation_id)
+            )
+        except OperationFailed as failure:
+            if failure.error.code == SHELL_BOUNDARY_DENIED:
+                raise ShellBoundaryDenied(failure.error) from failure
+            raise
+        return ShellInvocationHandle.result_value(committed)
 
     class observe(HandleTool):
         """Observe the running command's partial stdout/stderr stream.
 
         Thin shell over the ``shell.invocation_observe`` kernel op: non-blocking and
         non-consuming, so it can be called repeatedly while the command runs.
-        The terminal result is still read with get().
+        The terminal result is still read by awaiting the invocation.
         """
 
         async def __call__(self) -> ToolCallOutcome[dict[str, object]]:
@@ -981,7 +953,6 @@ class ShellSessionHandle(SessionHandle):
     window: float = 60.0
     contract: ClassVar[HandleSpec] = HandleSpec(
         handle_type="ShellSessionHandle",
-        catalog_signed_methods=("spawn",),
         availability=WORKERS_ONLY,
         tier=HandleDisclosureTier.RESIDENT,
         description="Spawn commands and inspect history in one shell session.",
@@ -1034,39 +1005,10 @@ class ShellSessionHandle(SessionHandle):
         custom_methods=(
             handle_method_contract(
                 "spawn",
-                description="Start a background command that executes argv "
-                "literally, with no shell expansion, in this session's bash, "
-                "and return the invocation Handle immediately, "
-                "pending until its own handle.ready mailbox notice, which "
-                "delivers the command's outcome as that Handle's result whether "
-                "or not the Handle was kept. An executable, and any command "
-                "given env or input, runs as a process group of its own: "
-                "timeout counts from when it starts running, and its expiry "
-                "ends only this invocation, leaving the session and the "
-                "commands queued behind it untouched, while timeout=None runs "
-                "it with no deadline. A builtin or shell function (cd, export, "
-                "source) given neither runs inside the session's own bash so "
-                "that it can change the session, and has no process group: "
-                "its timeout settles this Handle as timed out without stopping "
-                "the command or closing the session; the cancel method still refuses it; "
-                "it ends when it returns or when the session is closed. After "
-                "set -e or set -u, a failure inside a sourced script, eval or "
-                "function ends that bash and so the session; any other failing "
-                "command only reports its exit code. A "
-                "multi-line script is input='''...'''. Delimit an embedded "
-                "script with the triple quote its text does not contain.\n"
-                "\n"
-                f"{SPAWN_WORK_ITEM_WAIT}{SPAWN_TIMEOUT_GUIDANCE}Use ['bash', '-lc', "
-                "'printf hello'] only when shell syntax is required. "
-                "env sets subprocess environment variables; each value is either a "
-                "plain string or an opaque secret reference. input feeds the "
-                "subprocess stdin the same way, as either a literal string (e.g. a "
-                "multi-line script body, delivered with zero shell quoting) or an "
-                "opaque secret reference. Perdura resolves any reference and "
-                "injects the value into the subprocess environment or stdin, never "
-                "onto argv, and masks the value if the command echoes it back.",
+                description="shell.spawn in this session: its cwd and "
+                "environment, one command at a time.",
                 signature=(
-                    f"async def spawn({SHELL_SPAWN_PARAMETERS}) -> ShellInvocationHandle"
+                    f"def spawn({SHELL_SPAWN_PARAMETERS}) -> ShellInvocationHandle"
                 ),
                 executor_kind=HandleMethodExecutorKind.KERNEL_CALL,
                 return_kind=ToolReturnKind.ASYNC_HANDLE,
@@ -1281,19 +1223,11 @@ class ShellNewSessionTool(Tool):
             kernel_ops=frozenset({"shell.new_session"}),
         ),
         description=(
-            "Open a persistent bash session so related commands can share cwd, "
-            "environment, and installed packages; it is one persistent bash "
-            "process, so spawn() calls inside it run one at a time in "
-            "submission order -- open additional sessions to run commands "
-            "concurrently.\n"
-            "\n"
-            "The agent controls how many sessions "
-            "exist and when to close them. The returned session exposes spawn, "
-            "history and close methods. Separate sessions stay isolated. The system "
-            "terminal is not this session, and a nested ['bash', '-lc', ...] command "
-            "does not persist its child shell's cd/export state. If the persistent "
-            "bash process dies, the session is terminally failed; create a new "
-            "session rather than assuming the old state was restored."
+            "Open a persistent bash session of your own: its cwd and "
+            "environment last as long as you keep the Handle, and it runs "
+            "beside other sessions. session.spawn takes shell.spawn's "
+            "arguments; session.close() ends it. It is also closed, with its "
+            "processes, when this Agent's code has been idle past its limit."
         ),
         signature="await shell.new_session() -> ShellSessionHandle",
         tier=ToolTier.SIGNED,
@@ -1331,6 +1265,73 @@ class ShellNewSessionTool(Tool):
         )
         handle.mark_session_live()
         return handle
+
+
+@builtin_tool(module="shell")
+class ShellSpawnTool(Tool):
+    """Run one command in this Agent's default session."""
+
+    contract = tool_contract(
+        name="spawn",
+        availability=WORKERS_ONLY,
+        execution=CallableExecutionSpec(
+            kind=CallableExecutionKind.KERNEL_CALL,
+            kernel_ops=frozenset({"shell.spawn"}),
+        ),
+        description=(
+            "Run argv as it is, with no shell expansion; use ['bash', '-lc', "
+            "...] for shell syntax. await the Handle for result['exit_code'], "
+            "['stdout'], ['stderr']; an outcome nothing awaits arrives as a "
+            "new input, and observe() shows output so far. Commands run one at "
+            "a time in a default session that ends with the CodeRun; keep a "
+            "new_session() Handle to carry cd or export further, or to run "
+            "commands concurrently. timeout is seconds and ends only this command, "
+            "None for no deadline. input feeds stdin (a multi-line script is "
+            "input='''...'''). env and input accept secret references, "
+            "masked in the output."
+        ),
+        signature=f"shell.spawn({SHELL_SPAWN_PARAMETERS}) -> ShellInvocationHandle",
+        tier=ToolTier.SIGNED,
+        call_kind=ToolCallKind.HANDLE_FACTORY,
+        return_kind=ToolReturnKind.ASYNC_HANDLE,
+        gist=ToolGist.VALUE,
+        handle_type="ShellInvocationHandle",
+        effect=ToolEffect.MUTATE,
+        result_authority=MessageAuthority.RUNTIME,
+        secret_inputs=SHELL_SPAWN_SECRET_INPUTS,
+    )
+
+    def setup(self, ctx: ISandboxCtx) -> None:
+        self._ctx = ctx
+
+    async def __call__(
+        self,
+        command: list[str],
+        timeout: int | None = DEFAULT_SHELL_TIMEOUT_SECONDS,
+        env: dict[str, str | OpaqueSecretRef] | None = None,
+        input: str | OpaqueSecretRef | None = None,
+    ) -> ShellInvocationHandle:
+        call = bind_shell_spawn(
+            {"command": command, "timeout": timeout, "env": env, "input": input}
+        )
+        result = _validated_json_object(
+            await self._ctx.sys_call(
+                "shell.spawn",
+                {
+                    "command": list(call.command),
+                    "timeout": call.timeout,
+                    "env": dict(call.env),
+                    "input": call.input,
+                },
+            ),
+            op_name="shell.spawn",
+        )
+        return ShellInvocationHandle(
+            operation_id=OperationId(str(result.get("operation_id") or "")),
+            invocation_id=str(result.get("invocation_id") or ""),
+            command=call.command,
+            session_id=str(result.get("session_id") or ""),
+        )
 
 
 def _normalize_justification(value: object, *, operation: str) -> str:
@@ -1425,22 +1426,13 @@ class ShellSudoTool(_OneShotShellTool):
             kernel_ops=frozenset({"shell.sudo"}),
         ),
         description=(
-            "Request ordinary Permission approval for one exact argv and run it "
-            "once in the sandbox with elevated "
-            "credentials; justification is required, the call is sessionless, "
-            "and timeout=None runs it without a deadline, leaving the "
-            "invocation durably pending until it completes, is cancelled, or "
-            "its owner is cleaned up, since otherwise timeout expiry kills the "
-            "process outright. A multi-line script is input='''...'''.\n"
-            "\n"
-            f"{SPAWN_TIMEOUT_GUIDANCE}"
-            "Sessionless means it never changes a persistent "
-            "Shell session. There is no interactive terminal. It returns a ShellInvocationHandle "
-            "at once; the command's outcome arrives as that Handle's result in "
-            "the Mailbox whether or not the Handle was kept."
+            "Run one exact argv in the sandbox with elevated credentials, "
+            "after Permission approval; justification is required. There is "
+            "no session and no interactive terminal. timeout is seconds, None "
+            "for no deadline."
         ),
         signature=(
-            "await shell.sudo(command: list[str], justification: str, "
+            "shell.sudo(command: list[str], justification: str, "
             f"timeout: int | None = {DEFAULT_SHELL_TIMEOUT_SECONDS}, "
             "cwd: str | None = None, "
             "env: dict[str, str | OpaqueSecretRef] | None = None, "
@@ -1488,29 +1480,14 @@ class ShellExternalTool(_OneShotShellTool):
             kernel_ops=frozenset({"shell.external"}),
         ),
         description=(
-            "Use this only when the command itself must run outside the "
-            "Agent's sandbox -- a CLI that establishes its own nested "
-            "sandbox or namespace and would conflict running inside the "
-            "sandbox, or a system-level "
-            "operation. Reading or searching an authorized file's content is "
-            "not such a case; use shell.sudo, which stays inside the "
-            "sandbox, or an ordinary file operation instead. "
-            "Request ordinary Permission approval for one exact argv and run it "
-            "once outside the "
-            "bubblewrap boundary; justification is required, it is sessionless, "
-            "and it runs as the Host's own account without elevating it. "
-            "timeout=None "
-            "runs it without a deadline, pending until it completes, is "
-            "cancelled, since timeout expiry otherwise kills "
-            "the process. A multi-line script is input='''...'''.\n"
-            "\n"
-            f"{SPAWN_TIMEOUT_GUIDANCE}"
-            "There is no interactive terminal. It returns a ShellInvocationHandle "
-            "at once; the command's outcome arrives as that Handle's result in "
-            "the Mailbox whether or not the Handle was kept."
+            "Run one exact argv outside the sandbox, as the Host's own "
+            "account, after Permission approval; justification is required. "
+            "Only for a command that cannot run inside it, such as one that "
+            "builds its own sandbox, or a system-level operation. Otherwise "
+            "as shell.sudo."
         ),
         signature=(
-            "await shell.external(command: list[str], justification: str, "
+            "shell.external(command: list[str], justification: str, "
             f"timeout: int | None = {DEFAULT_SHELL_TIMEOUT_SECONDS}, "
             "cwd: str | None = None, "
             "env: dict[str, str | OpaqueSecretRef] | None = None, "
@@ -1556,7 +1533,7 @@ class ShellResource(FDResource):
         session_id: str = "",
         shared_resource_identity: str = "",
         close_session: Callable[[], Awaitable[None]] | None = None,
-        release_shared: Callable[[str], Awaitable[None]] | None = None,
+        release_shared: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self.session_id = session_id
         self.shared_resource_identity = shared_resource_identity
@@ -1569,14 +1546,14 @@ class ShellResource(FDResource):
             await close_session()
             self._close_session = None
 
-    async def release_shared(self, run_id: str) -> None:
+    async def release_shared(self) -> None:
         release_shared = self._release_shared
         if release_shared is not None:
-            await release_shared(run_id)
+            await release_shared()
             return
         raise RuntimeError(
             "ShellResource.release_shared: missing shared release hook; "
-            f"session_id={self.session_id!r}, run_id={run_id!r}"
+            f"session_id={self.session_id!r}"
         )
 
 
@@ -2012,6 +1989,8 @@ class ShellDriver(ResourceDriver):
         # identity. Scoped to this driver instance, exactly like _sessions, so a
         # host restart still admits the reconnect path.
         self._released_sessions: dict[str, str] = {}
+        # Each Context's default session identity, for shell.spawn.
+        self._default_sessions: dict[str, str] = {}
         self._invocations: dict[str, _LiveShellInvocation] = {}
         self._completions = HandleCompletionTasks()
         self._sessions_lock = asyncio.Lock()
@@ -2019,6 +1998,18 @@ class ShellDriver(ResourceDriver):
     def _shell(self, session_id: str) -> PersistentShellPort | None:
         session = self._sessions.get(session_id)
         return session.shell if session is not None else None
+
+    def _default_session_id(self, context_id: str) -> str:
+        """The default session's identity; a closed or failed one is replaced."""
+        current = self._default_sessions.get(context_id)
+        live = None if current is None else self._sessions.get(current)
+        if (
+            current is None
+            or current in self._released_sessions
+            or (live is not None and live.shell.failed)
+        ):
+            current = self._default_sessions[context_id] = uuid.uuid4().hex
+        return current
 
     def _require_not_closed(self, session_id: str, ctx: ShellLaunchContext) -> None:
         """Refuse a session this Context held and has since closed, as closed."""
@@ -2082,19 +2073,12 @@ class ShellDriver(ResourceDriver):
             raise PermissionError("Shell session belongs to another owner")
         return live
 
-    def shell_session_is_owned(
-        self,
-        *,
-        context_id: str,
-        session_id: str,
-        run_id: str,
-    ) -> bool:
+    def shell_session_is_owned(self, *, context_id: str, session_id: str) -> bool:
         session = self._sessions.get(session_id)
         return (
             session is not None
             and session.context_owner is None
             and session.context_id == context_id
-            and bool(run_id)
         )
 
     held_handle_types: ClassVar[frozenset[str]] = frozenset(
@@ -2129,9 +2113,7 @@ class ShellDriver(ResourceDriver):
         released_by = self._released_sessions.get(str(identity.get("session_id") or ""))
         return SessionState.CLOSED if released_by == str(context_id) else None
 
-    def held_by(
-        self, *, context_id: ContextId, run_id: RunId
-    ) -> tuple[HeldResource, ...]:
+    def held_by(self, *, context_id: ContextId) -> tuple[HeldResource, ...]:
         """Every shell session this driver holds for the Context."""
 
         return tuple(
@@ -2144,13 +2126,13 @@ class ShellDriver(ResourceDriver):
         )
 
     async def release_held(
-        self, resource: HeldResource, *, context_id: ContextId, run_id: RunId
+        self, resource: HeldResource, *, context_id: ContextId
     ) -> None:
-        """Close one shell session `held_by` returned for the same Task."""
+        """Close one shell session `held_by` returned for the same Context."""
 
         session_id = str(dict(resource.identity)["session_id"])
         if not self.shell_session_is_owned(
-            context_id=str(context_id), session_id=session_id, run_id=str(run_id)
+            context_id=str(context_id), session_id=session_id
         ):
             return
         await self._close_shell_session(session_id)
@@ -2504,6 +2486,8 @@ class ShellDriver(ResourceDriver):
             PreparedShellSpawn,
             {
                 **arguments,
+                "session_id": arguments.get("session_id")
+                or self._default_session_id(str(ctx.context_id)),
                 "command": call.command,
                 "timeout": call.timeout,
                 "env": call.env,
@@ -2589,6 +2573,7 @@ class ShellDriver(ResourceDriver):
                 return {
                     **_JSON_OBJECT_ADAPTER.validate_python(result),
                     "command": list(frozen.command),
+                    "session_id": frozen.session_id,
                 }
 
         return PreparedEffect(
@@ -2606,7 +2591,7 @@ class ShellDriver(ResourceDriver):
         request = PreparedShellSession.model_validate(arguments)
         if request.connect_id.startswith("event-"):
             raise PermissionError("A subscription receiver belongs to its firing")
-        owner = StepShellLaunchOwner(ctx.run_id)
+        owner = AgentShellLaunchOwner(ctx.run_id)
         prepared = await self.prepare_persistent_session(request, ctx, owner)
 
         async def execute(
@@ -2638,7 +2623,7 @@ class ShellDriver(ResourceDriver):
     ) -> PreparedPersistentShellSession:
         self._reject_released_session(request.connect_id, ctx)
         session = self._grant_session_holder(request.connect_id, ctx)
-        if not isinstance(owner, StepShellLaunchOwner) and session is not None:
+        if not isinstance(owner, AgentShellLaunchOwner) and session is not None:
             raise PermissionError("A Context invocation requires a fresh Shell session")
         workdir = (
             session.workdir
@@ -2705,7 +2690,7 @@ class ShellDriver(ResourceDriver):
             raise
 
         async def launch(current: ShellLaunchContext) -> None:
-            if not isinstance(owner, StepShellLaunchOwner) and current is not ctx:
+            if not isinstance(owner, AgentShellLaunchOwner) and current is not ctx:
                 raise PermissionError(
                     "Prepared Shell session belongs to another invocation"
                 )
@@ -2743,12 +2728,22 @@ class ShellDriver(ResourceDriver):
                 if task_environment is not None:
                     task_environment.require_current()
                 async with self._sessions_lock:
-                    if self._sessions.get(request.connect_id) is not session:
+                    opened = self._sessions.get(request.connect_id)
+                    # A concurrent first command of this Context opened it
+                    # while this one waited for the lock.
+                    joined = (
+                        session is None
+                        and opened is not None
+                        and isinstance(owner, AgentShellLaunchOwner)
+                        and opened.context_owner is None
+                        and opened.context_id == str(current.context_id)
+                    )
+                    if opened is not session and not joined:
                         raise PermissionError(
                             "Prepared Shell session has been replaced"
                         )
                     self._reject_released_session(request.connect_id, current)
-                    if session is not None:
+                    if opened is not None:
                         await self._reject_revoked_profile(
                             request.connect_id, filesystem_plan=plan
                         )
@@ -2905,8 +2900,13 @@ class ShellDriver(ResourceDriver):
         else:
             request = PreparedShellResource.model_validate(arguments)
         session = self._sessions.get(request.session_id)
+        if session is None and ctx.run_id is None:
+            holder = self._session_holder(request.session_id, ctx, operation)
+            if holder is not None:
+                return await holder._prepare_resource(
+                    arguments, ctx, operation=operation
+                )
         record_identity = None
-        invocation_origin = None
         history_proof = None
         if invocation_call:
             operations = require_run_owned_operations(ctx)
@@ -2917,9 +2917,6 @@ class ShellDriver(ResourceDriver):
                 raise PermissionError("Shell invocation belongs to another Context")
             if not isinstance(record.request.arguments, dict):
                 raise PermissionError("Shell invocation has no canonical identity")
-            if isinstance(record.origin, EventOperationOrigin):
-                await operations.require_subscription_spawn(record.operation_id)
-                invocation_origin = record.origin
             record_identity = ShellInvocationIdentity.model_validate(
                 record.request.arguments.get("identity")
             )
@@ -2969,9 +2966,7 @@ class ShellDriver(ResourceDriver):
                 and (
                     session is None
                     or not self.shell_session_is_owned(
-                        context_id=ctx.context_id,
-                        session_id=request.session_id,
-                        run_id=str(ctx.run_id),
+                        context_id=ctx.context_id, session_id=request.session_id
                     )
                 )
             ):
@@ -3007,7 +3002,6 @@ class ShellDriver(ResourceDriver):
                 frozen.session_id
                 and session is not None
                 and self._sessions.get(frozen.session_id) is not session
-                and invocation_origin is None
             ):
                 raise PermissionError("Prepared Shell session has been replaced")
             if history_proof is not None:
@@ -3038,10 +3032,6 @@ class ShellDriver(ResourceDriver):
                     != record_identity
                 ):
                     raise PermissionError("Prepared Shell invocation has been replaced")
-                if invocation_origin is not None and live.origin != invocation_origin:
-                    raise PermissionError(
-                        "Prepared Shell invocation belongs to another firing"
-                    )
             async with current.authorized_execution(
                 (requirement,), ownership=(requirement,)
             ):
@@ -3061,6 +3051,36 @@ class ShellDriver(ResourceDriver):
             _execute=execute,
             requirements=(requirement,),
             ownership=(requirement,),
+        )
+
+    def _session_holder(
+        self, session_id: str, ctx: StepKernelCtx, operation: str
+    ) -> "ShellDriver | None":
+        """The driver an earlier view of this Context opened the session on.
+
+        A CodeRun's call reads the Context's current configuration, so a
+        session an earlier call opened may belong to the driver of a view built
+        before that configuration changed.
+        """
+
+        operations = require_run_owned_operations(ctx)
+        if not session_id or not isinstance(
+            operations, ContextExecutionRegistrarSource
+        ):
+            return None
+        return next(
+            (
+                registrar
+                for registrar in operations.acquired_execution_registrars(
+                    f"shell.{operation}"
+                )
+                if isinstance(registrar, ShellDriver)
+                and registrar is not self
+                and registrar.shell_session_is_owned(
+                    context_id=ctx.context_id, session_id=session_id
+                )
+            ),
+            None,
         )
 
     async def prepare_invocation_cancel(
@@ -3161,7 +3181,7 @@ class ShellDriver(ResourceDriver):
             last_known_cwd=os.path.realpath(str(workdir)),
             release_driver_session=_release_driver_session,
             context_owner=owner
-            if not isinstance(owner, StepShellLaunchOwner)
+            if not isinstance(owner, AgentShellLaunchOwner)
             else None,
         )
 
@@ -3182,11 +3202,9 @@ class ShellDriver(ResourceDriver):
         async def _close_session() -> None:
             await self._close_shell_session(session_id)
 
-        async def _release_shared(run_id: str) -> None:
+        async def _release_shared() -> None:
             await self._release_shared_session(
-                context_id=context_id,
-                session_id=session_id,
-                run_id=run_id,
+                context_id=context_id, session_id=session_id
             )
 
         return ShellResource(
@@ -3195,12 +3213,7 @@ class ShellDriver(ResourceDriver):
             release_shared=_release_shared,
         )
 
-    async def _release_shared_session(
-        self,
-        context_id: str,
-        session_id: str,
-        run_id: str,
-    ) -> None:
+    async def _release_shared_session(self, context_id: str, session_id: str) -> None:
         session = self._sessions.get(session_id)
         if session is None or session.context_id != context_id:
             raise RuntimeError(
@@ -3670,17 +3683,7 @@ class ShellDriver(ResourceDriver):
         if invocation is None or invocation.completion.done():
             return {"cancelled": False, "invocation_id": invocation_id}
         if session_id:
-            if isinstance(record.origin, EventOperationOrigin):
-                session = self._sessions.get(session_id)
-                shell = (
-                    session.shell
-                    if session is not None and session.context_owner == record.origin
-                    else None
-                )
-            else:
-                shell = self._require_held_session(session_id, ctx).shell
-            if shell is None:
-                return {"cancelled": False, "invocation_id": invocation_id}
+            shell = self._require_held_session(session_id, ctx).shell
             outcome = await shell.cancel_invocation(invocation.invocation_id)
             if outcome is ShellCancelOutcome.RUNS_IN_SESSION_SHELL:
                 raise ShellInvocationRunsInSessionShell(
@@ -3840,7 +3843,7 @@ class ShellDriver(ResourceDriver):
                 ),
                 limit=limit,
             )
-        if session_id and not isinstance(record.origin, EventOperationOrigin):
+        if session_id:
             self._require_held_session(session_id, ctx)
         live = self._invocations.get(invocation_id)
         invocation = None if live is None else live.invocation
@@ -3885,7 +3888,7 @@ class ShellDriver(ResourceDriver):
         self,
         future: asyncio.Future[ShellResult],
         *,
-        run_id: RunId,
+        run_id: RunId | None,
         operations: RunOwnedOperationPort,
         operation_id: OperationId,
         identity: ShellInvocationIdentity,
@@ -4093,7 +4096,7 @@ class ShellDriver(ResourceDriver):
             output = value if isinstance(value, dict) else {}
             exit_code = output.get("exit_code")
             # The recorded outcome is the one authority: the same mapping the
-            # [Handles] row and get() use states this snapshot.
+            # [Handles] row and await use states this snapshot.
             return {
                 "status": result_state_for_operation_outcome(record.outcome).value,
                 "outcome": None if record.outcome is None else record.outcome.value,
@@ -4110,7 +4113,7 @@ class ShellDriver(ResourceDriver):
                     keep=Keep.END,
                     where=_OBSERVE_WHERE,
                 ).text,
-                "note": "invocation is no longer live; the get method reads its recorded outcome",
+                "note": "invocation is no longer live; await the Handle for its recorded outcome",
             }
         handle = live.invocation
         output = self._output_so_far(invocation_id, handle)
@@ -4144,7 +4147,7 @@ class ShellDriver(ResourceDriver):
             **tails,
             "note": (
                 "the command has ended and its outcome is being recorded; "
-                "await invocation.get() reads it"
+                "await invocation reads it"
             ),
         }
 
@@ -4156,14 +4159,9 @@ class ShellDriver(ResourceDriver):
         session_id = str(data.get("session_id") or "")
         if not session_id:
             raise ValueError("shell.close: session_id is required")
-        current_run_id = str(getattr(ctx, "run_id", "") or "")
-        if not current_run_id:
-            raise ValueError("shell.close: run_id is required")
         self._require_held_session(session_id, ctx)
         await self._release_shared_session(
-            context_id=ctx.context_id,
-            session_id=session_id,
-            run_id=current_run_id,
+            context_id=ctx.context_id, session_id=session_id
         )
         return {"ok": True, "closed": True, "session_id": session_id}
 
@@ -4240,6 +4238,12 @@ class ShellDriver(ResourceDriver):
                         )
                     )
 
+                # The command outlives this call: while its own Operation and
+                # the code that started it are live, its traffic asks through
+                # that Operation.
+                network_egress = ctx.network_egress
+                if isinstance(network_egress, OngoingOperationEgressPort):
+                    network_egress = network_egress.for_operation(str(operation_id))
                 handle, injected_secrets = await self._launch_persistent_invocation(
                     shell,
                     identity=identity,
@@ -4247,7 +4251,7 @@ class ShellDriver(ResourceDriver):
                     timeout=timeout_int,
                     env=self._coerce_env(args.get("env")),
                     stdin=self._agent_input_body(args),
-                    network_egress=ctx.network_egress,
+                    network_egress=network_egress,
                     before_release=record_before_release,
                 )
                 self._invocations[invocation_id] = _LiveShellInvocation(
@@ -4451,8 +4455,6 @@ class ShellDriver(ResourceDriver):
         return names
 
     async def close(self, resource: ShellResource, ctx: StepKernelCtx) -> None:
-        """Stop the external session once the closing Task is proven to own it."""
-        current_run_id = str(getattr(ctx, "run_id", "") or "")
-        if current_run_id:
-            await resource.release_shared(current_run_id)
-        return None
+        """Stop the external session once the closing Context is proven to own it."""
+        del ctx
+        await resource.release_shared()

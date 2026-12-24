@@ -29,7 +29,6 @@ from perdura.abi.plugin.permission import (
     PermissionRequest,
     PermissionRequirement,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.attention_queries import (
     AttentionKind,
     attention_for,
@@ -64,6 +63,7 @@ from perdura.kernel.communication.reducer import (
     CommunicationTransitionError,
     reduce_communication,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -196,7 +196,7 @@ def test_im_sender_does_not_receive_attention_for_its_own_message() -> None:
     state, endpoint_id, channel_id = _topology()
     state = _post_text(state, endpoint_id, channel_id, "message-1", "one", 4)
 
-    assert state.messages[0].sender_endpoint_id == endpoint_id
+    assert state.all_messages()[0].sender_endpoint_id == endpoint_id
     assert attention_for(state, endpoint_id, unanswerable_runs=frozenset()) is None
 
 

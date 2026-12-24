@@ -19,8 +19,13 @@ from pathlib import Path
 
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_result
-from helpers.host_context_observation import wait_for_context_state
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
+from helpers.host_context_observation import (
+    describe_context_progress,
+    latest_inference_phase,
+    parked,
+    wait_for_context_state,
+)
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
@@ -40,7 +45,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     ContextId,
     IdempotencyKey,
 )
@@ -55,7 +59,7 @@ _OBSERVATION_KEY = "runtime-settings-read-is-effective"
 _COMPUTE_BUDGET_SECONDS = 47.0
 _BOOTSTRAP_SANDBOX = SandboxMode.FULL_ACCESS
 _INSTANCE_OVERLAY = f"""runtime:
-  step_execution:
+  execution:
     runtime_operation_timeout_seconds: {_COMPUTE_BUDGET_SECONDS}
 """
 
@@ -104,30 +108,30 @@ reading = {
 }
 """
 
-_READ_AND_REPORT_SETTINGS_CODE = execute_python_turn(
-    "Reading the Context settings surface.",
-    _READ_SETTINGS + 'report = {"read": reading}\n' + written_report_return(),
-)
 
-_READ_STATED_SETTINGS_CODE = execute_python_turn(
-    "Reading the Context settings surface with this Run's timezone stated.",
-    _READ_SETTINGS + "stated_reading = reading\n",
-)
-
-_READ_RELEASED_SETTINGS_CODE = execute_python_turn(
-    "Reading the Context settings surface after the release.",
-    _READ_SETTINGS
-    + 'report = {"stated": stated_reading, "released": reading}\n'
-    + written_report_return(),
-)
-
-_TURNS = (
-    _READ_AND_REPORT_SETTINGS_CODE,
-    _STATE_RUN_SCOPE_CODE,
-    _READ_STATED_SETTINGS_CODE,
-    _RELEASE_RUN_SCOPE_CODE,
-    _READ_RELEASED_SETTINGS_CODE,
-)
+def _turns():
+    """Build result writers after the Host execution path has been selected."""
+    read_and_report = execute_python_turn(
+        "Reading the Context settings surface.",
+        _READ_SETTINGS + 'report = {"read": reading}\n' + written_report_return(),
+    )
+    read_stated = execute_python_turn(
+        "Reading the Context settings surface with this Run's timezone stated.",
+        _READ_SETTINGS + "stated_reading = reading\n",
+    )
+    read_released = execute_python_turn(
+        "Reading the Context settings surface after the release.",
+        _READ_SETTINGS
+        + 'report = {"stated": stated_reading, "released": reading}\n'
+        + written_report_return(),
+    )
+    return (
+        read_and_report,
+        _STATE_RUN_SCOPE_CODE,
+        read_stated,
+        _RELEASE_RUN_SCOPE_CODE,
+        read_released,
+    )
 
 
 def _headers(key: str) -> dict[str, str]:
@@ -165,7 +169,7 @@ async def _run_and_read_report(
 ) -> JsonObject:
     started_result = await client.contexts.create(
         ContextCreateRequest(
-            goal="read the effective runtime settings",
+            instructions="read the effective runtime settings",
             spec=ContextCreateSpec(
                 model_id=SCRIPTED_MODEL_ID,
                 mcp_servers=(),
@@ -178,21 +182,17 @@ async def _run_and_read_report(
     execution_state = await wait_for_context_state(
         host_server_state(app),
         context_id=str(started.context_id),
-        predicate=lambda snapshot: bool(snapshot.runs)
-        and (
-            snapshot.runs[-1].phase is RunPhase.SUCCEEDED
-            or snapshot.runs[-1].phase in {RunPhase.FAILED, RunPhase.CANCELLED}
-            or snapshot.record.goal_outcome is not None
-        ),
-        what="Context execution to reach SUCCEEDED",
+        predicate=lambda snapshot: bool(snapshot.code_runs.settled)
+        and parked(snapshot),
+        what="the Context's inference to end",
     )
-    assert execution_state.runs[-1].phase is RunPhase.SUCCEEDED, execution_state.runs[
-        -1
-    ]
-    result = await wait_for_context_result(client, ContextId(started.context_id))
+    assert latest_inference_phase(execution_state) is RunPhase.SUCCEEDED, (
+        describe_context_progress(execution_state)
+    )
+    result = await wait_for_context_completion(client, ContextId(started.context_id))
     assert isinstance(result, Success), result
     run = result.unwrap()
-    assert run.status is ContextGoalStatus.RETURNED, run.error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
     return await read_written_json_object(
         store_root, run.context_id, context="runtime settings report"
     )
@@ -222,7 +222,7 @@ async def _two_runs(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObject:
     store_root.mkdir()
     (store_root / "config.yml").write_text(_INSTANCE_OVERLAY, encoding="utf-8")
     await _state_instance_sandbox(store_root)
-    async with scripted_inference(store_root, monkeypatch, _TURNS):
+    async with scripted_inference(store_root, monkeypatch, _turns()):
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
             transport = httpx.ASGITransport(app=app)
@@ -294,6 +294,8 @@ async def test_read_returns_bootstrap_and_run_context_values(
     assert "locale" not in values
     assert report["agent_writable"] == [
         "default_model_id",
+        "operation_timeout",
+        "progress_reminder",
         "user_timezone",
     ]
 

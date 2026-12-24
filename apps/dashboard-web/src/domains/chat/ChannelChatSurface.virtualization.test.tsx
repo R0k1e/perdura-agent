@@ -7,7 +7,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChannelChatSurface } from "./ChannelChatSurface";
 import type { ChannelChatEventViewModel } from "./channelChatViewModel";
-import type { ChannelFlowRow, ChannelFlowStepDetailRow } from "./flowRow";
 
 vi.mock("@/app/providers", () => ({
   useAppServices: () => ({
@@ -27,14 +26,12 @@ const VIEWPORT_HEIGHT = 600;
 let measuredViewportHeight = VIEWPORT_HEIGHT;
 const VIEWPORT_WIDTH = 800;
 const MESSAGE_HEIGHT = 60;
-const STEP_HEIGHT = 30;
-const GROUP_HEAD_HEIGHT = 40;
 const CARD_HEIGHT = 200;
 // The rows that fit the viewport at the smallest declared row height, plus a
 // generous allowance for the window's overscan on both sides and for rows kept
 // mounted on purpose. A window that grows with the conversation exceeds it by
 // orders of magnitude.
-const MOUNTED_ROW_BOUND = Math.ceil(VIEWPORT_HEIGHT / STEP_HEIGHT) + 30;
+const MOUNTED_ROW_BOUND = Math.ceil(VIEWPORT_HEIGHT / MESSAGE_HEIGHT) + 30;
 
 const declaredMessageHeights = new Map<string, number>();
 
@@ -49,12 +46,6 @@ function declaredRowHeight(element: Element): number {
     return message.querySelector('[data-chat-bubble-pending="true"]') === null
       ? MESSAGE_HEIGHT
       : CARD_HEIGHT;
-  }
-  if (element.querySelector(".step-group-head") !== null) {
-    return GROUP_HEAD_HEIGHT;
-  }
-  if (element.querySelector('[data-flow-row-kind="step"]') !== null) {
-    return STEP_HEIGHT;
   }
   return MESSAGE_HEIGHT;
 }
@@ -360,7 +351,7 @@ function requireMessageRow(container: HTMLElement, messageId: string): HTMLEleme
 function mountedRows(container: HTMLElement): HTMLElement[] {
   return Array.from(
     container.querySelectorAll<HTMLElement>(
-      ".chat-flow [data-chat-message-id], .chat-flow [data-flow-row-kind], .chat-flow .step-group-head",
+      ".chat-flow [data-chat-message-id], .chat-flow [data-flow-row-kind], .chat-flow .code-run-group-head",
     ),
   );
 }
@@ -383,7 +374,7 @@ function firstVisibleMessage(container: HTMLElement): HTMLElement {
 }
 
 function messageEvent(messageId: string, sentAt: number): ChannelChatEventViewModel {
-  return { interactionOwner: { context_id: "job-1", run_id: "run-1" },
+  return { interactionOwner: { context_id: "job-1", inference_id: "run-1" },
     attachments: [],
     body: `Message ${messageId}`,
     channel: "channel-1",
@@ -401,7 +392,7 @@ function messageEvent(messageId: string, sentAt: number): ChannelChatEventViewMo
     senderName: "Agent",
     sentAt,
     sentAtLabel: "Now",
-    originatingStep: null,
+    originatingCodeRun: null,
     runInboxDeliveries: [],
     tagLabel: null,
     workItemIds: [],
@@ -439,22 +430,6 @@ function pendingApprovalEvent(messageId: string, sentAt: number): ChannelChatEve
     messageKind: "request",
     tagLabel: "request",
   };
-}
-
-function stepRow(id: string, sentAt: number): ChannelFlowStepDetailRow {
-  return { kind: "step",
-folded: false,
-id,
-stepIdx: sentAt,
-sentAt,
-sentAtLabel: "12:45",
-intentSummary: `Step ${id}`,
-headCallLabel: null,
-executionMs: 1_000,
-status: "completed",
-changes: [{ changeClass: "variables", count: 1 }],
-namespaceChangesRecorded: true,
-step: { context_id: "job-1", run_id: "task-1", step_id: id } };
 }
 
 type SurfaceProps = Parameters<typeof ChannelChatSurface>[0];
@@ -567,88 +542,6 @@ describe("ChannelChatSurface — a long conversation renders what is visible", (
       await unmount(harness);
     }
     expect(counts[0]).toBe(counts[1]);
-
-    // Full activity: three Steps in four rows, every group collapsed.
-    const fullActivityCounts: number[] = [];
-    for (const length of [1_000, 10_000]) {
-      const quarter = length / 4;
-      const conversation = Array.from({ length: quarter }, (_, index) =>
-        messageEvent(`fa${length}-${index}`, index * 100),
-      );
-      const steps: ChannelFlowRow[] = Array.from({ length: quarter * 3 }, (_, index) =>
-        stepRow(`fa${length}-step-${index}`, Math.floor(index / 3) * 100 + 10 + (index % 3)),
-      );
-      const harness = await mount(
-        surfaceProps({
-          density: "full_activity",
-          events: conversation,
-          extraFlowRows: steps,
-          resetKey: `s1-fa-${length}`,
-        }),
-      );
-      const rows = mountedRows(harness.container);
-      fullActivityCounts.push(rows.length);
-      expect(rows.length).toBeLessThanOrEqual(MOUNTED_ROW_BOUND);
-      expect(harness.container.querySelectorAll('[data-flow-row-kind="step"]')).toHaveLength(0);
-      expect(harness.container.querySelectorAll(".step-group-head").length).toBeGreaterThan(0);
-      await unmount(harness);
-    }
-    expect(fullActivityCounts[0]).toBe(fullActivityCounts[1]);
-  });
-
-  it("LCR-S2 windows an open group of 2,000 Steps and keeps it open off screen", async () => {
-    const before = messages("s2-before", 5, 1);
-    const after = messages("s2-after", 40, 100_000);
-    const steps = Array.from({ length: 2_000 }, (_, index) => stepRow(`s2-step-${index}`, 1_000 + index));
-    const props = surfaceProps({
-      density: "full_activity",
-      events: [...before, ...after],
-      extraFlowRows: steps,
-      resetKey: "s2",
-    });
-    const harness = await mount(props);
-    const { container } = harness;
-
-    await readerScrollsTo(container, 0);
-    const header = container.querySelector<HTMLElement>(".step-group-head");
-    if (header === null) {
-      throw new Error("The Step group's header is not mounted");
-    }
-    const headerTop = rowTop(container, header);
-    expect(headerTop).toBe(5 * MESSAGE_HEIGHT);
-
-    await act(async () => {
-      header.click();
-    });
-    await settle(container);
-    const openedHeader = container.querySelector<HTMLElement>(".step-group-head");
-    if (openedHeader === null) {
-      throw new Error("The Step group's header left the window when it opened");
-    }
-    expect(rowTop(container, openedHeader)).toBe(headerTop);
-    const openSteps = container.querySelectorAll('[data-flow-row-kind="step"]').length;
-    expect(openSteps).toBeGreaterThan(0);
-    expect(mountedRows(container).length).toBeLessThanOrEqual(MOUNTED_ROW_BOUND);
-
-    for (const top of [10_000, 30_000, 50_000]) {
-      await readerScrollsTo(container, top);
-      expect(container.querySelectorAll('[data-flow-row-kind="step"]').length).toBeGreaterThan(0);
-      expect(mountedRows(container).length).toBeLessThanOrEqual(MOUNTED_ROW_BOUND);
-    }
-
-    // Out of the window entirely, then back.
-    const viewport = viewportOf(container);
-    await readerScrollsTo(container, viewport.scrollHeight);
-    expect(container.querySelector(".step-group-head")).toBeNull();
-    await readerScrollsTo(container, 0);
-    const returnedHeader = container.querySelector<HTMLElement>(".step-group-head");
-    if (returnedHeader === null) {
-      throw new Error("The Step group's header did not come back into the window");
-    }
-    expect(rowTop(container, returnedHeader)).toBe(headerTop);
-    expect(container.querySelectorAll('[data-flow-row-kind="step"]').length).toBeGreaterThan(0);
-
-    await unmount(harness);
   });
 
   it("LCR-S3 follows only from the foot", async () => {
@@ -969,14 +862,11 @@ describe("ChannelChatSurface — a long conversation renders what is visible", (
 
   it("LCR-S8 restores where the reader was when they return to a conversation", async () => {
     const taskA = [...messages("s8-a", 80, 1), ...messages("s8-a-late", 20, 100_000)];
-    const stepsA = Array.from({ length: 6 }, (_, index) => stepRow(`s8-a-step-${index}`, 1_000 + index));
     const taskB = messages("s8-b", 50, 1);
     const propsA = (overrides: Partial<SurfaceProps> = {}) =>
       surfaceProps({
         conversationOwner: "connection-1:job-1:task-a",
-        density: "full_activity",
         events: taskA,
-        extraFlowRows: stepsA,
         resetKey: "job-1:task-a",
         ...overrides,
       });
@@ -991,14 +881,9 @@ describe("ChannelChatSurface — a long conversation renders what is visible", (
     // A conversation opened for the first time opens at its foot.
     expect(isFullyVisible(container, requireMessageRow(container, "s8-a-late-19"))).toBe(true);
 
-    // Read back from the foot to the Step group above the later Messages and
-    // open it. The older Messages above stay outside the window and are never
-    // measured, so the return below must hold the row while they are.
-    const header = await readerScrollsUpUntil(container, ".step-group-head");
-    await act(async () => {
-      header.click();
-    });
-    await settle(container);
+    // The older Messages above stay outside the window and are never measured, so
+    // the return below must hold the row while they are.
+    await readerScrollsUpUntil(container, '[data-chat-message-id="s8-a-70"]');
     const anchor = firstVisibleMessage(container);
     const anchorId = anchor.dataset.chatMessageId ?? "";
     const anchorTop = rowTop(container, anchor);
@@ -1007,7 +892,6 @@ describe("ChannelChatSurface — a long conversation renders what is visible", (
     expect(isFullyVisible(container, requireMessageRow(container, "s8-b-49"))).toBe(true);
     await rerender(harness, propsA());
     expect(rowTop(container, requireMessageRow(container, anchorId))).toBe(anchorTop);
-    expect(container.querySelectorAll('[data-flow-row-kind="step"]').length).toBeGreaterThan(0);
     expect(container.querySelector(".agent-scroll-bottom-button")).not.toBeNull();
 
     // Left at the foot, it reopens at the foot.

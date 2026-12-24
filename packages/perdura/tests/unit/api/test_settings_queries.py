@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from helpers.config_service import build_test_config_service
+from helpers.instance_rows import instance_rows
 from helpers.published_instance_settings import published_instance_settings
 from helpers.runtime_registries import (
     build_test_provider_registry,
@@ -21,7 +22,6 @@ from perdura.infra.runtime.config.account_usage import (
     AccountUsageWindow,
 )
 from perdura.infra.runtime.config.account_usage_read_model import read_account_usage
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.instance.settings_models import (
     InstanceModelSettings,
     InstanceSettingsPatch,
@@ -34,7 +34,7 @@ from perdura.primitive.identities import OccurredAt
 
 class _Runtime:
     def __init__(self, settings: InstanceSettingsState) -> None:
-        self.state = InstanceState(settings=settings)
+        self.state = instance_rows(settings=settings)
 
     def command_time(self) -> OccurredAt:
         return OccurredAt(1.0)
@@ -46,7 +46,6 @@ class _Runtime:
 def _settings(tmp_path: Path, config: ConfigService) -> SettingsUseCases:
     return SettingsUseCases(
         SecretOperationBackend(
-            tmp_path / "operations.json",
             LocalSecretBackend(tmp_path / "secrets.json"),
         ),
         config,

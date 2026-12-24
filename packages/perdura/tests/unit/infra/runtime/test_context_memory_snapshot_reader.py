@@ -164,7 +164,7 @@ async def _reading(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Personal memory",
-        goal="",
+        instructions="",
         opened_message_id=MessageId("memory-open"),
         declarations=ContextDeclarations(
             plugin_bindings=(binding,) if configured else ()

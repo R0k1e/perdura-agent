@@ -24,17 +24,18 @@ from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings import instance_execution_settings_with_origin
 from perdura.kernel.instance.settings_models import (
     InstanceSettingField,
     InstanceSettingsState,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import ContextId, OperationId, RunId
 
@@ -46,7 +47,7 @@ class Snapshots:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Root",
-            goal="",
+            instructions="",
             declarations=ContextDeclarations(
                 settings=ExecutionSettings(user_timezone="UTC")
             ),
@@ -56,7 +57,7 @@ class Snapshots:
             parent_context_id=root.context_id,
             layer=AgentRole.WORKSPACE,
             title="Child",
-            goal="",
+            instructions="",
         )
         initial = ContextState(
             record=child,
@@ -290,7 +291,7 @@ async def test_frozen_execution_configuration_ignores_later_context_controls_and
 
     configuration = await queries.configuration_for(previous, RunId("one"))
 
-    assert configuration == previous.run(RunId("one")).configuration
+    assert configuration == run_by_id(previous, RunId("one")).configuration
     assert configuration.settings.user_timezone == "UTC"
     assert materializer.configurations == [configuration]
 
@@ -309,7 +310,7 @@ async def test_held_configuration_query_uses_the_existing_coordinator_once():
     state = port.states[ContextId("child")]
     async with coordinator.hold():
         resolved = await queries.configuration_for_held(state, RunId("one"))
-    assert resolved == state.run(RunId("one")).configuration
+    assert resolved == run_by_id(state, RunId("one")).configuration
     assert materializer.configurations == [resolved]
 
 

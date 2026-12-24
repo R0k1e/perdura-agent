@@ -27,7 +27,6 @@ from perdura.abi.plugin.permission import (
     PermissionRequest,
     PermissionRequirement,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.attention_queries import (
     attention_by_channel,
     attention_summary,
@@ -53,20 +52,15 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import (
-    ChannelHistoryResolution,
     CommunicationQueryError,
     channel_by_id,
     channel_summary,
     context_channels,
-    context_communication_summary,
     context_operator_channel,
-    latest_readable_message,
     members_for_channel,
     message_by_id,
     messages_for_channel,
     open_channels,
-    resolve_channel_history,
-    withheld_channel_history,
 )
 from perdura.kernel.communication.reducer import (
     CommunicationState,
@@ -76,6 +70,7 @@ from perdura.kernel.communication.reply_queries import (
     CommunicationReplyThreadPage,
     reply_thread_for_channel,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -508,28 +503,14 @@ def test_reply_thread_paginates_replies_and_rejects_foreign_cursor() -> None:
         )
 
 
-def test_latest_readable_and_summaries_derive_without_a_second_authority() -> None:
-    state, primary, secondary = _state()
-    reader = dashboard_endpoint_id("context-1")
-
-    assert latest_readable_message(state, primary, reader).message_id == MessageId(
-        "primary-3"
-    )
-    assert latest_readable_message(state, secondary, reader) is None
+def test_a_channel_summary_derives_from_the_state() -> None:
+    state, primary, _ = _state()
 
     primary_summary = channel_summary(state, primary)
     assert primary_summary is not None
     assert primary_summary.message_count == 3
     assert primary_summary.last_message_id == MessageId("primary-3")
     assert len(primary_summary.members) == 2
-
-    context_summary = context_communication_summary(state)
-    assert context_summary.channel_count == 2
-    assert context_summary.message_count == 4
-    assert context_summary.last_message_id == MessageId("primary-3")
-    assert tuple(
-        summary.channel.definition.channel_id for summary in context_summary.channels
-    ) == (primary, secondary)
 
 
 def test_unread_info_count_counts_unseen_non_request_messages_and_respects_cursor() -> (
@@ -758,155 +739,3 @@ def test_a_channel_the_reader_cannot_see_reports_no_attention() -> None:
     )
 
     assert secondary not in by_channel
-
-
-def test_the_same_channel_pages_its_history_or_the_retained_identities() -> None:
-    """One persisted channel, read under both resolutions.
-
-    The Handle method stays. The retrieved page is unchanged. The withdrawn
-    page keeps the recorded identities in committed order, including an older
-    identity and excluding a later one that shares its occurrence time. No
-    recorded identities page nothing, which is not a claim the channel posted
-    nothing.
-    """
-
-    state, primary, _ = _state()
-    retained = frozenset({MessageId("primary-1"), MessageId("primary-3")})
-
-    retrieved = resolve_channel_history(
-        state,
-        primary,
-        limit=2,
-        resolution=ChannelHistoryResolution.RETRIEVED,
-    )
-    withdrawn = resolve_channel_history(
-        state,
-        primary,
-        limit=2,
-        resolution=ChannelHistoryResolution.WITHDRAWN,
-        retained_message_ids=retained,
-    )
-    unrecorded = resolve_channel_history(
-        state,
-        primary,
-        limit=2,
-        resolution=ChannelHistoryResolution.WITHDRAWN,
-    )
-
-    assert tuple(message.message_id for message in retrieved.messages) == (
-        MessageId("primary-3"),
-        MessageId("primary-2"),
-    )
-    assert retrieved.has_more is True
-    assert retrieved.next_before_message_id == MessageId("primary-2")
-    assert tuple(message.content.text for message in withdrawn.messages) == (
-        "third",
-        "first",
-    )
-    assert withdrawn.has_more is False
-    assert unrecorded.messages == ()
-    assert unrecorded.has_more is False
-
-
-def test_a_retained_thread_pages_the_visible_root_and_refuses_the_rest() -> None:
-    """An anchor inside the set does not return an expired root body.
-
-    The visible root is the earliest retained ancestor. A cursor that sits in
-    the full thread and outside the set is an admitted-window error. An
-    anchor outside the set is refused before any body is returned.
-    """
-
-    state, primary = _reply_state()
-    retained = frozenset({MessageId("reply-2"), MessageId("reply-4")})
-
-    page = reply_thread_for_channel(
-        state,
-        primary,
-        MessageId("reply-4"),
-        limit=50,
-        retained_message_ids=retained,
-    )
-
-    assert page.root.message_id == MessageId("reply-2")
-    assert tuple(message.message_id for message in page.replies) == (
-        MessageId("reply-4"),
-    )
-    assert "first" not in str(page.root.content)
-    with pytest.raises(CommunicationQueryError, match="admitted window") as anchor:
-        reply_thread_for_channel(
-            state,
-            primary,
-            MessageId("reply-1"),
-            limit=50,
-            retained_message_ids=retained,
-        )
-    assert "first" not in str(anchor.value)
-    with pytest.raises(CommunicationQueryError, match="admitted window") as cursor:
-        reply_thread_for_channel(
-            state,
-            primary,
-            MessageId("reply-4"),
-            limit=50,
-            cursor=MessageId("reply-1"),
-            retained_message_ids=retained,
-        )
-    assert "outside this reply thread" not in str(cursor.value)
-    assert "first" not in str(cursor.value)
-
-
-def test_the_retrieved_resolution_is_the_query_it_has_always_been() -> None:
-    """C3 is byte-identical: the default resolution changes no page at all."""
-
-    state, primary, _ = _state()
-
-    assert resolve_channel_history(state, primary, limit=2) == messages_for_channel(
-        state, primary, limit=2
-    )
-
-
-def test_a_withheld_page_still_refuses_a_caller_s_own_error() -> None:
-    """An ablation withholds history; it does not swallow a bad request.
-
-    The channel identity and the page bound are validated exactly as the
-    retrieved resolution validates them, so a caller that names no channel or
-    asks for no rows is told so at either resolution.
-    """
-
-    state, primary, _ = _state()
-
-    with pytest.raises(CommunicationQueryError):
-        withheld_channel_history(state, ChannelId("absent"), limit=2)
-    with pytest.raises(CommunicationQueryError, match="limit must be positive"):
-        withheld_channel_history(state, primary, limit=0)
-
-
-def test_a_withheld_cursor_names_the_window_and_not_the_body() -> None:
-    """A cursor outside the retained set is refused without its body.
-
-    The caller-supplied identity may appear in the error. The message body
-    does not, and no page is returned.
-    """
-
-    state, primary, _secondary = _state()
-    retained = frozenset({MessageId("primary-1"), MessageId("primary-3")})
-
-    with pytest.raises(CommunicationQueryError, match="admitted window") as raised:
-        resolve_channel_history(
-            state,
-            primary,
-            limit=2,
-            before_message_id=MessageId("primary-2"),
-            resolution=ChannelHistoryResolution.WITHDRAWN,
-            retained_message_ids=retained,
-        )
-
-    assert "second" not in str(raised.value)
-    with pytest.raises(CommunicationQueryError, match="does not exist"):
-        resolve_channel_history(
-            state,
-            primary,
-            limit=2,
-            before_message_id=MessageId("missing-cursor"),
-            resolution=ChannelHistoryResolution.WITHDRAWN,
-            retained_message_ids=retained,
-        )

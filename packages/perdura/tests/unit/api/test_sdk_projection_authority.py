@@ -10,32 +10,7 @@ from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
 from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.sdk import ContextCreateRequest
-from perdura.sdk import UsageMetrics as PublicUsageMetrics
 from pydantic import ValidationError
-
-
-@pytest.mark.parametrize("count", [None, 0, 12])
-def test_generated_usage_round_trip_preserves_unknown_counts(count: int | None) -> None:
-    usage = PublicUsageMetrics(
-        input_tokens=count,
-        cached_input_tokens=count,
-        cache_write_input_tokens=count,
-        output_tokens=count,
-        total_tokens=count,
-        reasoning_tokens=count,
-    )
-    observed = PublicUsageMetrics.model_validate_json(usage.model_dump_json())
-    assert observed == usage
-    payload = observed.model_dump(mode="json")
-    assert (
-        payload["input_tokens"],
-        payload["cached_input_tokens"],
-        payload["cache_write_input_tokens"],
-        payload["output_tokens"],
-        payload["total_tokens"],
-        payload["reasoning_tokens"],
-    ) == (count,) * 6
-    assert observed.total_cost == 0.0
 
 
 @pytest.mark.parametrize("field", ["permissions", "network", "always_allow"])
@@ -44,7 +19,7 @@ def test_context_create_rejects_caller_stamped_authority(field: str) -> None:
     with pytest.raises(ValidationError) as refused:
         ContextCreateRequest.model_validate(
             {
-                "goal": "permission input boundary",
+                "instructions": "permission input boundary",
                 "spec": {
                     "model_id": "fixture",
                     "mcp_servers": [],
@@ -61,7 +36,7 @@ def test_context_create_rejects_caller_stamped_authority(field: str) -> None:
 def test_context_create_accepts_sandbox_and_approval() -> None:
     created = ContextCreateRequest.model_validate(
         {
-            "goal": "permission input boundary",
+            "instructions": "permission input boundary",
             "spec": {
                 "model_id": "fixture",
                 "mcp_servers": [],
@@ -107,14 +82,14 @@ async def test_generated_models_build_at_their_public_use_boundary() -> None:
 import concurrent.futures
 from pydantic import ValidationError
 from perdura.sdk import ContextCreateRequest
-payload = {'goal': 'hello', 'spec': {'model_id': 'fixture', 'mcp_servers': []}}
+payload = {'instructions': 'hello', 'spec': {'model_id': 'fixture', 'mcp_servers': []}}
 def round_trip(_):
     value = ContextCreateRequest.model_validate(payload)
     assert ContextCreateRequest.model_validate_json(value.model_dump_json()) == value
 with concurrent.futures.ThreadPoolExecutor(max_workers=4) as workers:
     list(workers.map(round_trip, range(8)))
 try:
-    ContextCreateRequest.model_validate({'goal': 123, 'spec': payload['spec']})
+    ContextCreateRequest.model_validate({'instructions': 123, 'spec': payload['spec']})
 except ValidationError:
     pass
 else:

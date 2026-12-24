@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 
 from anyio import to_thread
@@ -18,34 +17,27 @@ from perdura.abi.plugin.ownership import (
     OwnerScopeKind,
     PluginInstanceKey,
 )
-from perdura.app.plugin_host.activation import PluginActivationRuntimeContext
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.app.plugin_host.registry import PluginRegistry
+from perdura.app.plugin_host.registry_contracts import (
+    PluginPackage,
+    PluginPackageRegistration,
+)
 from perdura.app.plugin_host.status import (
     PluginDiagnostic,
     PluginLoadPhase,
     PluginLoadStatus,
     PluginStatus,
 )
-from perdura.infra.plugin.artifact_materializer import (
-    ResolvedPluginPackage,
-)
 from perdura.infra.plugin.install import PluginContextFactory
 from perdura.infra.plugin.manager import (
-    PluginManager,
-    PluginPackage,
     PluginRequiredConfigMissingError,
+    load_package,
 )
-from perdura.infra.plugin.message_definition_package import (
-    ResourcePluginPackageReader,
-)
-from perdura.infra.plugin.package_archive import CanonicalPluginPackage
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.instance_lifecycle import (
     InstanceLifecycle,
-)
-from perdura.kernel.instance.definition_state import (
-    instance_state as narrow_instance_state,
 )
 from perdura.kernel.instance.plugin_commands import (
     ACTIVATE_INSTANCE_PLUGIN,
@@ -63,19 +55,11 @@ from perdura.kernel.plugin_activation import (
     PluginActivationRecord,
     PluginActivationTarget,
 )
-from perdura.kernel.resource.models import ResourceScope, ResourceState
 from perdura.primitive.identities import (
     CommandId,
     MessageId,
     PluginName,
 )
-from pydantic import BaseModel
-
-
-def instance_resource_state(state: BaseModel, scope: ResourceScope) -> ResourceState:
-    if scope is not ResourceScope.INSTANCE:
-        raise ValueError("Instance package reader requires Instance resource scope")
-    return narrow_instance_state(state, location="instance_plugin_resource").resources
 
 
 @dataclass(frozen=True)
@@ -123,59 +107,20 @@ class PinnedPluginRuntimeLifecycle:
         # generic default of reusing the developer-log message.
         known_agent_sentence: str | None = None
         try:
-            package = await to_thread.run_sync(
-                partial(self._resolved_package, name=name)
-            )
-            canonical_package = CanonicalPluginPackage(
-                manifest=package.manifest,
-                content=package.content,
-                content_digest=package.content_digest,
-            )
-            package_root = await to_thread.run_sync(
-                self.package_roots.hold_for_lifetime,
-                canonical_package,
-            )
+            shipped = self._shipped_package(name)
             phase = PluginActivationLoadPhase.ENTRYPOINT
-            builtin_registration = self.registry.plugin_package(
-                str(name), str(binding.version)
-            )
-            registration_owner = owner_key.registry_key
-            catalog_entry = self.runtime.state.plugins.package(name, binding.version)
-            if (
-                catalog_entry is None
-                and builtin_registration is not None
-                and builtin_registration.content_digest == binding.content_digest
-                and self.registry.has_owner(str(name))
-            ):
+            if shipped is not None and self.registry.has_owner(str(name)):
                 status = PluginStatus(
                     status=PluginLoadStatus.LOADED,
                     phase=PluginLoadPhase.REGISTERED,
-                    provided_surfaces=builtin_registration.provided_surfaces,
-                    diagnostics=builtin_registration.validation_diagnostics,
+                    provided_surfaces=shipped.provided_surfaces,
+                    diagnostics=shipped.validation_diagnostics,
                 )
-                registration_owner = str(name)
             else:
-                declarations, module_package = await to_thread.run_sync(
-                    partial(
-                        self.package_roots.declaration_document,
-                        canonical_package,
-                        workspace_authored=catalog_entry is not None
-                        and catalog_entry.admitted_for is not None,
-                    )
+                package = shipped or await to_thread.run_sync(
+                    self._open_catalog_package, name
                 )
-                status = PluginManager(
-                    self.context_factory(owner_key),
-                    package_loader=lambda: (),
-                ).load_package(
-                    PluginPackage(
-                        manifest=package.manifest,
-                        root=package_root,
-                        lease_lock=module_package.lease_lock,
-                        content=package.content,
-                        content_digest=package.content_digest,
-                        declarations=declarations,
-                    )
-                )
+                status = load_package(self.context_factory(owner_key), package)
             if status.status is not PluginLoadStatus.LOADED:
                 diagnostic = status.diagnostics[0]
                 if (
@@ -184,16 +129,6 @@ class PinnedPluginRuntimeLifecycle:
                 ):
                     known_agent_sentence = diagnostic.message
                 raise RuntimeError(f"{diagnostic.exception_type}: {diagnostic.message}")
-            phase = PluginActivationLoadPhase.CALLBACKS
-            await self.registry.activate_owner(
-                registration_owner,
-                PluginActivationRuntimeContext(
-                    owner_kind=OwnerScopeKind.INSTANCE,
-                    owner_id=owner_key.owner_id,
-                    name=str(name),
-                    plugin_version=str(binding.version),
-                ),
-            )
             self.registry.mark_owner_loaded(owner_key.registry_key)
         except Exception as error:
             await self.registry.shutdown_owner(owner_key.registry_key)
@@ -294,43 +229,47 @@ class PinnedPluginRuntimeLifecycle:
             )
         return record
 
-    def _resolved_package(self, *, name: PluginName) -> ResolvedPluginPackage:
-        state = self.runtime.state
-        binding = state.plugins.binding(name)
+    def _shipped_package(self, name: PluginName) -> PluginPackageRegistration | None:
+        """The Builtin a binding names, or None when the Catalog owns the name."""
+
+        plugins = self.runtime.state.plugins
+        binding = plugins.binding(name)
         if binding is None:
             raise ValueError(f"Instance Plugin binding is absent: {name}")
-        package = state.plugins.package(name, binding.version)
-        if package is None:
-            registration = self.registry.plugin_package(str(name), str(binding.version))
-            if (
-                registration is None
-                or registration.content_digest != binding.content_digest
-            ):
-                raise ValueError(
-                    f"Exact Instance builtin package is unavailable: {name}"
-                )
-            return ResolvedPluginPackage(
-                name=name,
-                version=binding.version,
-                content=registration.content,
-                content_digest=registration.content_digest,
-                manifest=registration.manifest,
-            )
-        if package.content_digest != binding.content_digest:
+        if plugins.package(name, binding.version) is not None:
+            return None
+        shipped = self.registry.plugin_package(str(name), str(binding.version))
+        if shipped is None or shipped.content_digest != binding.content_digest:
+            raise ValueError(f"Exact Instance builtin package is unavailable: {name}")
+        return shipped
+
+    def _open_catalog_package(self, name: PluginName) -> PluginPackage:
+        """Open the stored package of one binding for the Host's lifetime."""
+
+        state = self.runtime.state
+        binding = state.plugins.binding(name)
+        stored = (
+            None if binding is None else state.plugins.package(name, binding.version)
+        )
+        if (
+            binding is None
+            or stored is None
+            or stored.content_digest != binding.content_digest
+        ):
             raise ValueError(
                 f"Instance Catalog package does not match its binding: {name}"
             )
-        verified = ResourcePluginPackageReader(
-            state_selector=instance_resource_state,
-            store=ContentAddressedResourceStore(self.instance_resources_root),
-            scope=ResourceScope.INSTANCE,
-        ).read_verified(package.package_id, state)
-        return ResolvedPluginPackage(
-            name=name,
-            version=binding.version,
-            content=verified.content,
-            content_digest=package.content_digest,
-            manifest=package.manifest,
+        record = state.resources.require(stored.package_id)
+        return self.package_roots.open(
+            CanonicalPluginPackage(
+                manifest=stored.manifest,
+                content=ContentAddressedResourceStore(
+                    self.instance_resources_root
+                ).read(record),
+                content_digest=stored.content_digest,
+            ),
+            holds=None,
+            workspace_authored=stored.admitted_for is not None,
         )
 
     async def _submit_activation_success(
@@ -398,4 +337,4 @@ def _activation_command_id(
     )
 
 
-__all__ = ["PinnedPluginRuntimeLifecycle", "instance_resource_state"]
+__all__ = ["PinnedPluginRuntimeLifecycle"]

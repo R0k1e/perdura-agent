@@ -1,7 +1,7 @@
 """Agent-facing browser session and page handles.
 
 A session and a page are Playwright's `BrowserContext` and `Page`: their members,
-parameters and defaults are generated from Playwright (`locator_surface_generated`)
+parameters and defaults are generated from Playwright (`locator_surface`)
 and this module only declares the two handles and the state they read locally.
 """
 
@@ -61,12 +61,15 @@ from perdura.plugins.builtin.browser.locator_members import (
     PAGE_TOOL_MODULE,
     LocatorMember,
 )
-from perdura.plugins.builtin.browser.locator_surface_generated import (
+from perdura.plugins.builtin.browser.locator_surface import (
     PAGE_MEMBERS,
     SCOPE_MEMBERS,
     SESSION_MEMBERS,
 )
-from perdura.plugins.builtin.browser.operation_budget import IN_STEP_BOUND_MS
+from perdura.plugins.builtin.browser.operation_budget import (
+    IN_STEP_BOUND_MS,
+    timeout_sentence,
+)
 from pydantic import Field, PrivateAttr
 
 # The spellings this surface had before it was Playwright's, and what replaced each.
@@ -191,9 +194,11 @@ class PageHandle(RefusedMembers, ChainCarrier, SessionHandle):
             "not a Response; screenshot returns the saved file's path, not "
             "bytes; requests, console_messages and page_errors return plain "
             "dicts; every wait_for_* returns a BrowserWaitHandle at once, "
-            "before the page meets it. A call made in the Step takes no "
+            "before the page meets it. A call that returns no Handle takes no "
             f"timeout argument and waits at most {IN_STEP_BOUND_MS} "
-            "milliseconds. A Playwright member not offered here, such as "
+            "milliseconds. A wait_for_* call's timeout: "
+            f"{timeout_sentence(durable=True)} "
+            "A Playwright member not offered here, such as "
             "on(), route() or click(selector) on the page, raises "
             "AttributeError naming why and what to use. "
             f"{attributes_sentence(PAGE_MEMBERS)}"

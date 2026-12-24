@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from helpers.http_app import create_test_http_app, open_test_http_sync_client
-from perdura.app.plugin_host.activation import PluginActivationRuntimeContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
+from perdura.primitive.object_identity import ObjectKind, is_short_object_id
 
 pytestmark = pytest.mark.contract_family("runtime.plugins")
 
@@ -85,7 +85,7 @@ def test_activation_changes_only_the_selected_scope_and_returns_canonical_shape(
             "status": "active",
             "activation_message_id": result["activation_message_id"],
         }
-        assert len(result["activation_message_id"]) == 64
+        assert is_short_object_id(result["activation_message_id"], ObjectKind.MESSAGE)
 
         after = client.get("/ui-api/v1/plugins/catalog").json()
         after_bindings = after["bindings"]["instance"]
@@ -152,20 +152,14 @@ def test_an_activation_exception_without_text_retains_a_nonempty_diagnostic(
     source = _write_plugin_source(
         tmp_path / "sources" / "weather", name="weather", version="1.0.0"
     )
-    activate_owner = PluginRegistry.activate_owner
+    mark_owner_loaded = PluginRegistry.mark_owner_loaded
 
-    def fail_activation(context: PluginActivationRuntimeContext) -> None:
-        del context
-        raise RuntimeError(message)
+    def fail_weather(registry: PluginRegistry, owner: str) -> None:
+        if ":weather" in owner:
+            raise RuntimeError(message)
+        mark_owner_loaded(registry, owner)
 
-    async def activate_with_callback(
-        registry: PluginRegistry, owner: str, context: PluginActivationRuntimeContext
-    ) -> None:
-        if context.name == "weather":
-            registry.register_activation_callback(fail_activation, owner=owner)
-        await activate_owner(registry, owner, context)
-
-    monkeypatch.setattr(PluginRegistry, "activate_owner", activate_with_callback)
+    monkeypatch.setattr(PluginRegistry, "mark_owner_loaded", fail_weather)
     with open_test_http_sync_client(app) as client:
         _admit(client, source, key="admit-failing-weather")
         response = client.post(

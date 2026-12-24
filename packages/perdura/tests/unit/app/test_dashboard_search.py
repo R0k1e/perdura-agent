@@ -15,7 +15,12 @@ from helpers.search_scenario import (
     WORKSPACE,
     search_scenario,
 )
-from perdura.contracts.dashboard.search import DashboardSearchSender
+from perdura.abi.observability import ContextOwnerFailure, ContextUnavailableCause
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.contracts.dashboard.search import (
+    DashboardSearchSender,
+    DashboardSearchUnavailableContext,
+)
 from perdura.contracts.public.filesystem.root import FilesystemRoot
 from perdura.infra.persistence.fs.backend_files import LocalBackendFileAccess
 from perdura.primitive.identities import MessageId, WorkItemId
@@ -175,7 +180,7 @@ async def test_search_groups_what_the_person_sees_newest_first(
     assert [hit.phase.value for hit in view.work_items] == [
         "active",
         "completed",
-        "ready",
+        "active",
     ]
     # The delegation from Personal on the Agent-to-Agent Channel is absent.
     assert [hit.message_id for hit in view.messages] == [
@@ -255,12 +260,51 @@ async def test_a_workspace_named_by_its_goal_does_not_repeat_it(
 ) -> None:
     scenario = search_scenario(tmp_path)
     named = (await scenario.search().search(call_context(), "refresh it")).unwrap()
-    assert named.workspaces[0].goal is not None
-    assert "refresh it" in named.workspaces[0].goal
+    assert named.workspaces[0].instructions is not None
+    assert "refresh it" in named.workspaces[0].instructions
     workspace = scenario.states[WORKSPACE]
     scenario.states[WORKSPACE] = workspace.model_copy(
         update={"record": workspace.record.model_copy(update={"title": None})}
     )
     view = (await scenario.search().search(call_context(), QUERY)).unwrap()
     assert view.workspaces[0].title.startswith("Keep the **Hacker News**")
-    assert view.workspaces[0].goal is None
+    assert view.workspaces[0].instructions is None
+
+
+@pytest.mark.anyio
+async def test_an_unsearchable_context_states_its_cause(tmp_path: Path) -> None:
+    scenario = search_scenario(tmp_path)
+    scenario.unavailable[WORKSPACE] = ContextRuntimeUnavailableError(
+        WORKSPACE,
+        cause=ContextUnavailableCause.OWNER_FAILED,
+        failure=ContextOwnerFailure.RECORDS_INVALID,
+    )
+    # The child cannot be read because the workspace above it cannot open.
+    scenario.unavailable[CHILD] = ContextRuntimeUnavailableError(
+        WORKSPACE,
+        cause=ContextUnavailableCause.OWNER_FAILED,
+        failure=ContextOwnerFailure.RECORDS_INVALID,
+    )
+    view = (await scenario.search().search(call_context(), QUERY)).unwrap()
+
+    assert view.incomplete is True
+    assert {item.context_id: item for item in view.unavailable} == {
+        WORKSPACE: DashboardSearchUnavailableContext(
+            context_id=WORKSPACE,
+            title=scenario.states[WORKSPACE].record.title,
+            opening=False,
+            unavailable_context_id=WORKSPACE,
+            cause=ContextUnavailableCause.OWNER_FAILED,
+            failure=ContextOwnerFailure.RECORDS_INVALID,
+            plugins=(),
+        ),
+        CHILD: DashboardSearchUnavailableContext(
+            context_id=CHILD,
+            title=scenario.states[CHILD].record.title,
+            opening=False,
+            unavailable_context_id=WORKSPACE,
+            cause=ContextUnavailableCause.PARENT_UNAVAILABLE,
+            failure=None,
+            plugins=(),
+        ),
+    }

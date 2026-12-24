@@ -1,4 +1,4 @@
-"""Progress associates a snapshot's Steps once across its WorkItems."""
+"""A WorkItem lists each execution it recorded once, and no other item's."""
 
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -7,6 +7,7 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from helpers.long_context_history import LongContext, long_context
 from helpers.long_context_reads import LongContextStepReads
+from helpers.upgraded_history import upgraded_state
 from helpers.workspace_folders import workspace_folder_policy
 from perdura.api.http.dashboard.contexts import router
 from perdura.api.http.deps import get_application_services
@@ -19,7 +20,7 @@ from perdura.kernel.context.work.records import WorkItemRecord, WorkState
 from perdura.primitive.identities import OccurredAt, WorkItemId
 
 
-def test_progress_associates_each_step_once():
+def test_a_work_item_lists_each_execution_it_recorded_once():
     fixture = long_context(runs=1, steps_per_run=4, messages_per_run=1)
     owner = fixture.state.record.context_id
     items = tuple(
@@ -31,7 +32,20 @@ def test_progress_associates_each_step_once():
         )
         for index in range(3)
     )
-    state = fixture.state.model_copy(update={"work": WorkState(items=items)})
+    state = upgraded_state(
+        fixture.state.model_copy(
+            update={
+                "work": WorkState(items=items),
+                "steps": (
+                    *(
+                        step.model_copy(update={"work_item_ids": (item.work_item_id,)})
+                        for step, item in zip(fixture.state.steps, items, strict=False)
+                    ),
+                    *fixture.state.steps[len(items) :],
+                ),
+            }
+        )
+    )
 
     class Reads(LongContextStepReads):
         async def pending_requests(self, call, state):
@@ -63,12 +77,15 @@ def test_progress_associates_each_step_once():
         return await call_next(request)
 
     with TestClient(app) as client:
-        response = client.get(
-            f"/ui-api/v1/contexts/{owner}/progress",
-            headers={"X-Request-ID": "progress-associations"},
-        )
-    assert response.status_code == 200, response.text
+        responses = [
+            client.get(
+                f"/ui-api/v1/contexts/{owner}/work-items/{item.work_item_id}",
+                headers={"X-Request-ID": f"associations-{item.work_item_id}"},
+            )
+            for item in items
+        ]
+    assert [response.status_code for response in responses] == [200, 200, 200]
     assert [
-        [step["step_id"] for step in item["steps"]]
-        for item in response.json()["work_items"]
+        [code_run["code_run_id"] for code_run in response.json()["code_runs"]]
+        for response in responses
     ] == [[str(step_id) for step_id in item.activity_step_ids] for item in items]

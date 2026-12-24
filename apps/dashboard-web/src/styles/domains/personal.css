@@ -75,6 +75,7 @@
 .personal-search .dialog-head .search-field { width: 100%; border-color: transparent; background: transparent; }
 .personal-search .dialog-head .search-field:focus-within { box-shadow: none; background: var(--paper-2); }
 .personal-search .personal-search-results-region { min-height: 180px; overflow: auto; padding: var(--spacing-normal) var(--spacing-loose); }
+.personal-search-unavailable > p { margin: 0; }
 .personal-product-workarea { position: relative; flex: 1; }
 .personal-agent-window { position: relative; container: personal-conversation / inline-size; flex: 1; background: var(--paper); overflow: hidden; }
 .personal-agent-window:focus { outline: none; }
@@ -267,24 +268,21 @@
 .trigger-rule-facts { grid-column: 1; min-width: 0; }
 .records-day { padding: var(--spacing-loose) 0 var(--spacing-normal); }
 .records-day:first-child { padding-top: 0; }
-.records-feed time,
-.briefing-row-time { color: var(--text-tertiary); font-size: var(--role-meta-size); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.records-feed time { color: var(--text-tertiary); font-size: var(--role-meta-size); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .recorded-work-note { white-space: pre-wrap; }
 .recorded-work-note:focus-visible,
 .records-row-end[data-tone="error"] { color: var(--status-error); }
 .records-group-members { padding: 0; list-style: none; }
-.records-step.btn { justify-content: flex-start; flex-wrap: wrap; gap: var(--spacing-tight) var(--spacing-normal); padding: 0; color: var(--text-tertiary); font-size: var(--role-meta-size); text-align: start; white-space: normal; }
+.records-code-run.btn { justify-content: flex-start; flex-wrap: wrap; gap: var(--spacing-tight) var(--spacing-normal); padding: 0; color: var(--text-tertiary); font-size: var(--role-meta-size); text-align: start; white-space: normal; }
 .records-more { place-items: center; min-height: 48px; }
-.records-step-failed { color: var(--status-error); font-weight: var(--weight-regular); }
-.subject-row-copy > .run-step-unsummarized { color: var(--text-tertiary); font-style: italic; }
+.records-code-run-failed { color: var(--status-error); font-weight: var(--weight-regular); }
+.subject-row-copy > .run-code-run-unsummarized { color: var(--text-tertiary); font-style: italic; }
 .workspace-overview { min-width: 0; }
 .workspace-overview .product-section { padding: 0; border: 0; background: transparent; }
 .personal-page-description { max-width: 62ch; line-height: 1.7; }
-.personal-inline-decision .agent-ask-kind-row,
-.open-request-body .agent-ask-title { display: none; }
+.personal-inline-decision .agent-ask-kind-row { display: none; }
 .open-request-heading { color: var(--status-attention); }
-:is(.open-request-body, .workspace-pending-request, .receipt-section) .personal-inline-decision .chat-bubble--interaction { width: 100%; max-width: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; animation: none; }
-.open-request-body .field--area { min-height: 44px; }
+:is(.workspace-pending-request, .receipt-section) .personal-inline-decision .chat-bubble--interaction { width: 100%; max-width: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; animation: none; }
 .personal-inline-decision .personal-inline-metadata-actions > label { min-height: 40px; padding-block: var(--spacing-normal); }
 @media (pointer: coarse) {
   .personal-application-bar > .btn, .personal-application-document .surface-empty-state .btn, .personal-inline-decision .personal-inline-metadata-actions > label { min-height: 44px; }
@@ -594,10 +592,9 @@
 .context-controls { padding-bottom: var(--section-gap); }
 .personal-application-bar > .btn { margin-inline-start: auto; }
 .records-group-members { margin: 0; padding: 0 0 var(--spacing-tight); }
-.records-step-failed { padding-inline-start: calc(1.25 * var(--spacing-normal)); }
+.records-code-run-failed { padding-inline-start: calc(1.25 * var(--spacing-normal)); }
 .page-head .context-controls, .page-head .personal-progress-goal { padding-block-end: 0; }
 .personal-page-description { margin: 0; padding: var(--spacing-normal) 0 0; }
-.open-request-body .personal-inline-decision .chat-bubble--interaction { margin: 0; }
 .personal-first-use-guide { padding-bottom: var(--spacing-page); }
 .availability-notice { padding-block: var(--spacing-loose); }
 .availability-source { padding-block-start: calc(1.5 * var(--spacing-normal)); }

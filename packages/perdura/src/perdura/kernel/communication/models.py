@@ -6,6 +6,7 @@ from enum import StrEnum, unique
 from typing import Annotated, Literal, NewType, Self
 
 from perdura.abi.execution.driver_spec import LlmDriverSpec
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.notice.message import (
     EndpointMessageSource,
     MessageAuthority,
@@ -32,6 +33,7 @@ from perdura.abi.plugin.permission import (
     MessagingAccountPermissionObject,
     PermissionDisclosure,
     PermissionDisclosureContext,
+    is_person_answered_object,
 )
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.primitive.email_identity import canonical_email_mailbox
@@ -41,6 +43,7 @@ from perdura.primitive.identities import (
     EndpointId,
     MessageId,
     OccurredAt,
+    OperationId,
     RunId,
     SubscriptionId,
 )
@@ -88,25 +91,73 @@ class InteractionRequestContent(BaseModel):
 
     kind: Literal[MessageContentKind.INTERACTION_REQUEST]
     context_id: ContextId
-    # The Run that asks, or None for a card a subscription's refusal raised:
-    # that card belongs to the subscription and no Run waits on it.
+    # The Run that asks; None for a card a subscription's refusal raised, which
+    # belongs to the subscription, and for a card a CodeRun asked, which
+    # belongs to its Context.
     run_id: RunId | None
     request: InteractionRequest
     permission_disclosure: PermissionDisclosureContext = Field(
         default_factory=PermissionDisclosureContext
     )
     subscription_id: SubscriptionId | None = None
+    # The call of code in flight that waits on this card. A call that has not
+    # entered its effect names its cards in its own authorization note, which
+    # is pre-effect evidence; a call whose effect has begun, such as a spawned
+    # command, is named here instead.
+    in_flight_operation_id: OperationId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @property
+    def from_code(self) -> bool:
+        """Whether a call of code asked, for itself or through ``request_approval``."""
+
+        return self.run_id is None and self.subscription_id is None
+
+    @property
+    def answered_each_time(self) -> bool:
+        """Whether the code that asked uses this approval once and leaves no rule."""
+
+        return (
+            self.from_code
+            and isinstance(self.request, ApprovalRequest)
+            and any(
+                is_person_answered_object(requirement.object)
+                for permission in self.request.permissions
+                for requirement in permission.requirements
+            )
+        )
 
     @model_validator(mode="after")
     def _require_approval_disclosure(self) -> InteractionRequestContent:
-        if (self.run_id is None) is (self.subscription_id is None):
+        if self.run_id is not None and self.subscription_id is not None:
             raise ValueError(
-                "An interaction request belongs to exactly one Run or subscription"
+                "An interaction request belongs to one Run, one subscription or "
+                "its Context"
+            )
+        if (
+            self.from_code
+            and isinstance(self.request, ApprovalRequest)
+            and len(
+                {
+                    is_person_answered_object(requirement.object)
+                    for permission in self.request.permissions
+                    for requirement in permission.requirements
+                }
+            )
+            > 1
+        ):
+            raise ValueError(
+                "A folder, a deletion or an instance change is asked on its own card"
             )
         if self.subscription_id is not None and not isinstance(
             self.request, ApprovalRequest
         ):
             raise ValueError("A subscription raises only approval requests")
+        if self.in_flight_operation_id is not None and not (
+            self.from_code and isinstance(self.request, ApprovalRequest)
+        ):
+            raise ValueError("Only a call of code waits on an approval in flight")
         if (
             self.permission_disclosure.kind is PermissionDisclosure.MODEL_CONFIGURATION
             and not isinstance(self.request, ApprovalRequest)
@@ -327,6 +378,18 @@ class MessageAddressing(StrEnum):
     AMBIENT = "ambient"
 
 
+class MessageFigures(BaseModel):
+    """What a count of deliveries and answers needs of one, beside its row."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", from_attributes=True)
+
+    channel_id: ChannelId
+    sender_endpoint_id: EndpointId
+    occurred_at: OccurredAt
+    # A response to a card; otherwise a text or media.
+    answers: bool = False
+
+
 class PostedCommunicationMessage(BaseModel):
     """Projection of one canonical communication.message_posted fact."""
 
@@ -343,6 +406,14 @@ class PostedCommunicationMessage(BaseModel):
     addressing: MessageAddressing = MessageAddressing.DIRECTED
     # News the Dashboard reader is notified of until their read cursor passes it.
     alert: bool = False
+    # The CodeRun that posted it; absent for every other author.
+    code_run_id: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # What a parent's narrower work lets the child do for it.
+    request_flags: RequestFlags | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _validate_response_identity(self) -> Self:

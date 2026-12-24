@@ -6,6 +6,7 @@ from typing import Self
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationOutcome,
     OperationPhase,
     SyscallName,
@@ -32,11 +33,18 @@ from perdura.kernel.context.models import (
     ContextPluginConfiguration,
     retain_definition_pins,
 )
+from perdura.kernel.context.operation_source import (
+    operation_source,
+    validate_live_operation_permission_origin,
+)
+from perdura.kernel.context.resolution import ResolvedContext, with_builtin_bindings
 from perdura.kernel.context.security_commands import (
     ContextSecretChanged,
     apply_context_secret_declaration,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy import steps as legacy_steps
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -47,6 +55,8 @@ from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
     derive_message_id,
 )
+from perdura.kernel.run.configuration_storage import configuration_ref
+from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.kernel.syscall.commands import RecordSyscallSuccess, decide_record_success
 from perdura.kernel.syscall.messages import SYSCALL_SUCCEEDED
 from perdura.primitive.identities import (
@@ -56,6 +66,7 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     PluginName,
+    RunId,
     SchemaVersion,
 )
 from perdura.primitive.json import canonical_json
@@ -114,6 +125,51 @@ class ContextBuiltinPluginUpgrade(BaseModel):
     refusal: str | None = None
 
 
+class RunBuiltinReplacement(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    old_binding: PluginBinding
+    new_binding: PluginBinding
+
+
+class RunBuiltinPluginUpgrade(BaseModel):
+    """The Builtins one unfinished Run uses from the running release on.
+
+    The Run keeps its other Plugins at the exact packages it was admitted with.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    run_id: RunId
+    upgrades: tuple[RunBuiltinReplacement, ...] = ()
+    releases: tuple[PluginBinding, ...] = ()
+
+    @model_validator(mode="after")
+    def _require_a_change(self) -> Self:
+        if not (self.upgrades or self.releases):
+            raise ValueError("Run Builtin upgrade changes no binding")
+        return self
+
+
+class InferenceBuiltinPluginUpgrade(BaseModel):
+    """The Builtins the unfinished Inference uses from the running release on.
+
+    It keeps its other Plugins at the exact packages it was admitted with.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    inference_id: OperationId
+    upgrades: tuple[RunBuiltinReplacement, ...] = ()
+    releases: tuple[PluginBinding, ...] = ()
+
+    @model_validator(mode="after")
+    def _require_a_change(self) -> Self:
+        if not (self.upgrades or self.releases):
+            raise ValueError("Inference Builtin upgrade changes no binding")
+        return self
+
+
 class ContextBuiltinPluginsUpgraded(ContextPluginEdit):
     expected_log_position: int = Field(ge=0)
     upgrades: tuple[ContextBuiltinPluginUpgrade, ...] = ()
@@ -122,11 +178,19 @@ class ContextBuiltinPluginsUpgraded(ContextPluginEdit):
     # configuration.
     releases: tuple[PluginBinding, ...] = ()
     inherited_configurations: tuple[ContextPluginConfiguration, ...] = ()
+    runs: tuple[RunBuiltinPluginUpgrade, ...] = ()
+    inference: InferenceBuiltinPluginUpgrade | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @property
+    def changes_declarations(self) -> bool:
+        return bool(self.upgrades or self.releases or self.inherited_configurations)
 
     @model_validator(mode="after")
     def _require_a_change(self) -> Self:
-        if not (self.upgrades or self.releases or self.inherited_configurations):
-            raise ValueError("Builtin Plugin upgrade changes no declaration")
+        if not (self.changes_declarations or self.runs or self.inference):
+            raise ValueError("Builtin Plugin upgrade changes no binding")
         return self
 
 
@@ -211,7 +275,9 @@ def apply_context_plugin_edit(
     ):
         raise ContextCommandRefused("Context is not open for Plugin edits")
     declarations = record.declarations
+    changes_declarations = True
     if isinstance(payload, ContextBuiltinPluginsUpgraded):
+        changes_declarations = payload.changes_declarations
         if payload.expected_log_position != context.log_position:
             raise ContextCommandRefused("Builtin Plugin upgrade log position is stale")
         changed = _upgraded_builtin_declarations(context, payload, message_id)
@@ -317,11 +383,23 @@ def apply_context_plugin_edit(
         model_type=ContextDeclarations,
         location="context.plugin.declarations",
     )
+    if isinstance(payload, ContextBuiltinPluginsUpgraded):
+        context = _with_run_builtins(context, payload.runs, message_id)
+        if payload.inference is not None:
+            context = _with_inference_builtins(context, payload.inference, message_id)
     return context.model_copy(
         update={
             "definition_pins": retain_definition_pins(
                 context.definition_pins,
-                tuple(item.new_binding for item in payload.upgrades)
+                tuple(
+                    item.new_binding
+                    for upgrades in (
+                        payload.upgrades,
+                        *(run.upgrades for run in payload.runs),
+                        () if payload.inference is None else payload.inference.upgrades,
+                    )
+                    for item in upgrades
+                )
                 if isinstance(payload, ContextBuiltinPluginsUpgraded)
                 else (payload.binding,)
                 if isinstance(payload, ContextPluginBound)
@@ -332,10 +410,105 @@ def apply_context_plugin_edit(
                     # Closing and closed revisions identify the archive cascade
                     # and its reclaim receipt until the Context is reopened.
                     "revision": record.revision
-                    + (record.lifecycle is ContextLifecycle.OPEN),
+                    + (
+                        changes_declarations
+                        and record.lifecycle is ContextLifecycle.OPEN
+                    ),
                     "declarations": validated,
                 }
             ),
+        }
+    )
+
+
+def _with_run_builtins(
+    context: ContextState,
+    upgrades: tuple[RunBuiltinPluginUpgrade, ...],
+    message_id: MessageId,
+) -> ContextState:
+    """Give each named unfinished Run the reviewed Builtin bindings."""
+
+    if not upgrades:
+        return context
+    by_run = {item.run_id: item for item in upgrades}
+    if len(by_run) != len(upgrades) or any(
+        run_by_id(context, run_id).phase in SETTLED_RUN_PHASES for run_id in by_run
+    ):
+        raise ContextCommandRefused(
+            "Builtin Plugin upgrade requires distinct unfinished Runs"
+        )
+    changed: dict[RunId, ResolvedContext] = {}
+    for run_id, item in by_run.items():
+        changed[run_id] = _replaced_builtins(
+            run_by_id(context, run_id).configuration,
+            item.upgrades,
+            item.releases,
+            message_id,
+        )
+    return context.with_run_configurations(changed)
+
+
+def _replaced_builtins(
+    configuration: ResolvedContext,
+    upgrades: tuple[RunBuiltinReplacement, ...],
+    releases: tuple[PluginBinding, ...],
+    message_id: MessageId,
+) -> ResolvedContext:
+    """`configuration` with the reviewed Builtins, if it holds the old ones."""
+
+    bound = {
+        plugin.name: plugin.binding
+        for plugin in configuration.plugins
+        if plugin.binding is not None
+    }
+    replaced = (*(entry.old_binding for entry in upgrades), *releases)
+    if (
+        len({binding.name for binding in replaced}) != len(replaced)
+        or any(bound.get(binding.name) != binding for binding in replaced)
+        or any(
+            entry.new_binding.name != entry.old_binding.name
+            or entry.new_binding.binding_message_id != message_id
+            for entry in upgrades
+        )
+    ):
+        raise ContextCommandRefused(
+            "Run Builtin upgrade does not match its exact bindings"
+        )
+    return with_builtin_bindings(
+        configuration,
+        replacements={entry.old_binding: entry.new_binding for entry in upgrades},
+        released=frozenset(binding.name for binding in releases),
+    )
+
+
+def _with_inference_builtins(
+    context: ContextState,
+    upgrade: InferenceBuiltinPluginUpgrade,
+    message_id: MessageId,
+) -> ContextState:
+    """Give the unfinished Inference the reviewed Builtin bindings.
+
+    Its new configuration is stored beside the admitted one, which the
+    admission fact still names.
+    """
+
+    active = context.code_runs.active_inference()
+    if active is None or active.origin.operation_id != upgrade.inference_id:
+        raise ContextCommandRefused(
+            "Builtin Plugin upgrade requires the unfinished Inference"
+        )
+    configuration = _replaced_builtins(
+        context.inference_configuration(active.configuration_ref.sha256),
+        upgrade.upgrades,
+        upgrade.releases,
+        message_id,
+    )
+    context = context.with_inference_configuration(configuration)
+    return context.model_copy(
+        update={
+            "code_runs": context.code_runs.with_inference_configuration_ref(
+                upgrade.inference_id, configuration_ref(configuration)
+            )
         }
     )
 
@@ -615,7 +788,11 @@ def _validate_im_setup_lifecycle_completion(
         raise ContextCommandRefused("IM setup lifecycle arguments are not an object")
     if (
         lifecycle.context_id != request.context_id
-        or lifecycle.run_id is None
+        # A Step's setup has its Run; one code started has none.
+        or (
+            lifecycle.run_id is None
+            and not isinstance(lifecycle.origin, CodeRunOperationOrigin)
+        )
         or lifecycle.phase is not OperationPhase.EXECUTING
         or lifecycle.request.name != SyscallName("im.setup.lifecycle")
         or lifecycle_arguments.get("kind") != "im_setup_lifecycle"
@@ -707,9 +884,20 @@ def _validate_im_setup_lifecycle_completion(
         raise ContextCommandRefused(
             "IM profile write does not match its admitted provider binding"
         )
-    run = context.run(lifecycle.run_id)
+    if lifecycle.run_id is None:
+        # Code started it: it goes on while its Context is open, after the
+        # code ended.
+        validate_live_operation_permission_origin(
+            operation_source(
+                context, lifecycle, goal_epoch=context.record.permission_goal_epoch
+            ),
+            context,
+            require_interactive=False,
+        )
+        return
+    run = run_by_id(context, lifecycle.run_id)
     step_id = context.operations.origin_step_id(source)
-    step = None if step_id is None else context.find_step(step_id)
+    step = None if step_id is None else legacy_steps.find_step(context, step_id)
     if (
         run.phase not in {RunPhase.RUNNING, RunPhase.WAITING}
         or run.attempt is None

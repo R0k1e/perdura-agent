@@ -3,12 +3,20 @@
 from pathlib import Path
 from typing import Self
 
-from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
+from perdura.abi.execution.process_boundary import SandboxMode
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
 from perdura.abi.plugin.permission import (
+    AllPermissionObjects,
     FilesystemPermissionObject,
+    NetworkEndpointPermissionObject,
     ObjectPermissionDecision,
+    ObjectPermissionRule,
+    PermissionLevel,
     PermissionRequirement,
+    PermissionRuleLifetime,
 )
+from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.permission_match import level_covers
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.primitive.identities import ContextId, InstanceId
@@ -28,8 +36,8 @@ class CurrentFilePolicy(BaseModel):
     workspace_root: Path | None = None
     personal_root: Path | None = None
     home: Path | None = None
-    # Temporary grants of the one subscription this policy observes for: the
-    # goal's task grants and the Allow once its registration took.
+    # Grants of the one subscription this policy observes for: the Context's
+    # workspace grants and the Allow once its registration took.
     granted: tuple[AlwaysAllowEntry, ...] = ()
     # The scheduled command this policy launches for. Its process may write
     # the paths outside the writable roots a grant covers for it.
@@ -46,6 +54,35 @@ class CurrentFilePolicy(BaseModel):
                 "File policy must describe its actual Context and goal epoch"
             )
         return self
+
+    def keeps_authority_of(self, earlier: Self) -> bool:
+        """Whether a process started under ``earlier`` holds nothing this refuses.
+
+        Running code and its process stay when this holds. Every call to the
+        Host is checked under the policy of that moment, so a change of
+        Plugins, secrets, accounts, settings or the approval policy ends no
+        code. What the process holds in itself no later check takes back: its
+        sandbox mode and file roots, its network, and the files and endpoints
+        it may already have open. Each of those must be allowed as before.
+        """
+
+        before, after = earlier.lineage, self.lineage
+        return (
+            self.model_dump(exclude={"lineage", "granted"})
+            == earlier.model_dump(exclude={"lineage", "granted"})
+            and before.instance_private_root == after.instance_private_root
+            and set(after.protected_read_roots) <= set(before.protected_read_roots)
+            and SANDBOX_ORDER.index(before.sandbox)
+            <= SANDBOX_ORDER.index(after.sandbox)
+            and before.network <= after.network
+            and _held_entries(earlier) <= _held_entries(self)
+            and [_node_identity(node) for node in before.nodes]
+            == [_node_identity(node) for node in after.nodes]
+            and all(
+                _rules_keep(_held_rules(old), _held_rules(new))
+                for old, new in zip(before.nodes, after.nodes, strict=True)
+            )
+        )
 
     def resolve(
         self,
@@ -70,3 +107,93 @@ class CurrentFilePolicy(BaseModel):
             home=self.home,
             granted=self.granted,
         )
+
+
+# Each mode permits everything the one before it permits.
+SANDBOX_ORDER = (
+    SandboxMode.READ_ONLY,
+    SandboxMode.WORKSPACE_WRITE,
+    SandboxMode.FULL_ACCESS,
+)
+
+
+# What a grant of these lets a process open, it holds until it closes it. The
+# Host performs the other kinds itself and checks each call.
+_HELD_KINDS = frozenset(
+    {
+        EscalationKind.WRITE_OUTSIDE,
+        EscalationKind.READ_PROTECTED,
+        EscalationKind.NETWORK,
+    }
+)
+
+
+def _held_entries(policy: CurrentFilePolicy) -> frozenset[AlwaysAllowEntry]:
+    return frozenset(
+        entry
+        for entry in (*policy.lineage.always_allow, *policy.granted)
+        if entry.kind in _HELD_KINDS
+    )
+
+
+def _held_rules(node: ContextRecord) -> tuple[ObjectPermissionRule, ...]:
+    return tuple(
+        rule
+        for rule in node.declarations.permissions.rules
+        if isinstance(
+            rule.object,
+            AllPermissionObjects
+            | FilesystemPermissionObject
+            | NetworkEndpointPermissionObject,
+        )
+    )
+
+
+def _node_identity(node: ContextRecord) -> tuple[object, ...]:
+    return (
+        node.context_id,
+        node.parent_context_id,
+        node.layer,
+        node.lifecycle,
+        node.permission_goal_epoch,
+    )
+
+
+def _rules_keep(
+    before: tuple[ObjectPermissionRule, ...], after: tuple[ObjectPermissionRule, ...]
+) -> bool:
+    """Every grant still stands and no new denial appears.
+
+    Rules are read together, never by order: a grant only adds and a denial
+    only refuses. A rule's id and provenance decide nothing.
+    """
+
+    def same_scope(left: ObjectPermissionRule, right: ObjectPermissionRule) -> bool:
+        return (
+            left.object == right.object
+            and left.lifetime is right.lifetime
+            and left.owner_context_id == right.owner_context_id
+            and left.goal_epoch == right.goal_epoch
+        )
+
+    def keeps_scope(old: ObjectPermissionRule, new: ObjectPermissionRule) -> bool:
+        return same_scope(old, new) or (
+            new.lifetime is PermissionRuleLifetime.CONTINUING
+            and old.object == new.object
+            and old.owner_context_id == new.owner_context_id
+        )
+
+    return all(
+        any(
+            keeps_scope(old, new) and level_covers(new.level, old.level)
+            for new in after
+        )
+        for old in before
+        if old.level is not PermissionLevel.NONE
+    ) and all(
+        any(
+            same_scope(old, new) and old.level is PermissionLevel.NONE for old in before
+        )
+        for new in after
+        if new.level is PermissionLevel.NONE
+    )

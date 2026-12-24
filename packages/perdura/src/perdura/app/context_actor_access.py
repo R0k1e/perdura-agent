@@ -5,12 +5,13 @@ from __future__ import annotations
 from enum import StrEnum, unique
 from typing import Protocol
 
-from perdura.abi.context import ContextLifecycle
+from perdura.abi.context import ContextAvailability, ContextLifecycle
 from perdura.abi.context_resources import SharedContextResource
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
 from perdura.abi.observability import ContextOwnerFailure, ContextUnavailableCause
+from perdura.abi.tool.handle_status import ReferenceState
 from perdura.kernel.actor.log_advance import ContextChanges
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.models import ContextMetadata
@@ -146,13 +147,54 @@ class ContextRuntimeUnavailableError(RuntimeError):
         if self.cause is ContextUnavailableCause.OWNER_FAILED:
             reason = {
                 ContextOwnerFailure.RECORDS_INVALID: "its stored records failed validation when it opened",
-                ContextOwnerFailure.PLUGIN_FAILED: "a Plugin bound to it failed to load when it opened",
                 ContextOwnerFailure.STORE_FAILED: "its store could not be read or written",
                 ContextOwnerFailure.OTHER: "its owner stopped with an error",
                 None: "its owner stopped with an error",
             }[self.failure]
             return f"{subject}: {reason}. It stays unavailable until Perdura restarts."
         return f"{subject} right now."
+
+    def seen_from(
+        self, context_id: ContextId
+    ) -> tuple[
+        ContextUnavailableCause | None, ContextOwnerFailure | None, tuple[str, ...]
+    ]:
+        """The cause, owner failure and missing packages as `context_id` sees them.
+
+        When the owner that cannot serve is an ancestor's, the cause is that
+        ancestor; its failure and packages belong to the ancestor.
+        """
+
+        if context_id == self.context_id:
+            return self.cause, self.failure, self.plugins
+        if self.cause is None:
+            return None, None, ()
+        return ContextUnavailableCause.PARENT_UNAVAILABLE, None, ()
+
+    def agent_handle_fields(self, context_id: ContextId) -> JsonObject:
+        """What an AgentHandle on `context_id` knows while this owner cannot serve.
+
+        It is unavailable, with the sentence a call through it is refused
+        with. When the owner that cannot serve is an ancestor's, the cause is
+        that ancestor. A stated cause keeps it unavailable for this Host
+        lifetime, so the reference is present; without one the owner may
+        serve again and nobody can tell whether it is there.
+        """
+
+        cause, failure, _plugins = self.seen_from(context_id)
+        fields: JsonObject = {
+            "context_id": context_id,
+            "availability": ContextAvailability.UNAVAILABLE.value,
+            "unavailable_reason": self.agent_sentence,
+            "reference": (
+                ReferenceState.PRESENT if cause is not None else ReferenceState.UNKNOWN
+            ).value,
+        }
+        if cause is not None:
+            fields["unavailable_cause"] = cause.value
+        if failure is not None:
+            fields["unavailable_failure"] = failure.value
+        return fields
 
 
 def known_context_entry(

@@ -47,6 +47,7 @@ from perdura.infra.resource.plugin_ui_assets import plugin_ui_asset
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     PluginName,
     PluginVersion,
     RequestId,
@@ -160,7 +161,7 @@ class DashboardPluginUi:
         self,
         *,
         context_id: ContextId,
-        run_id: RunId,
+        run_id: RunId | None,
         name: PluginName,
         version: PluginVersion,
         target: PluginUiTarget,
@@ -195,7 +196,9 @@ class DashboardPluginUi:
                     runtime.registry,
                     instance_key=app.key,
                     context_id=context_id,
-                    run_id=run_id,
+                    inference_id=None
+                    if run_id is None
+                    else InferenceAddress(str(run_id)),
                     port_name=port,
                     request=_PAYLOAD.validate_json(body),
                     data_dir=self._app_data_dir(context_id, app.key.name),
@@ -212,7 +215,7 @@ class DashboardPluginUi:
                 {
                     "id": f"context:{context_id}:plugin:{name}",
                     "context_id": context_id,
-                    "run_id": run_id,
+                    "inference_id": run_id,
                     "plugin_name": name,
                     "content_revision": int(str(target.digest)[:12], 16),
                     "src": f"/_app/assets/{quote(view.path, safe='/')}",
@@ -295,7 +298,7 @@ class DashboardPluginUi:
             binding=PluginPortBinding.create(
                 instance_key=app.key,
                 context_id=context_id,
-                run_id=None,
+                inference_id=None,
                 activation_message_id=target.activation,
             ),
             digest=target.digest,

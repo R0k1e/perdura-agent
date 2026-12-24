@@ -1,4 +1,4 @@
-"""Exact Context-change notices on Work transitions and Step admission."""
+"""Exact Context-change notices on Work transitions."""
 
 from perdura.abi.notice.message import (
     Message,
@@ -9,8 +9,6 @@ from perdura.abi.notice.message import (
 from perdura.kernel.context.change import CONTEXT_CHANGED, ContextChanged
 from perdura.kernel.context.work.models import WorkCompleted, WorkCreated, WorkStarted
 from perdura.kernel.messaging.projected_identity import projected_id
-from perdura.kernel.run.admission_wait_facts import admission_wait_id
-from perdura.kernel.run.messages import StepStarted
 from perdura.primitive.identities import MessageId, RuntimeComponentId
 
 _CONTEXT_CHANGE_SOURCE = RuntimeMessageSource(
@@ -39,25 +37,14 @@ def context_change_view(
 
 def context_change_slot(anchor: Message, ordinal: int) -> Message | None:
     data = anchor.data
-    if isinstance(data, StepStarted) and ordinal < len(data.wait_resolutions):
-        change = data.wait_resolutions[ordinal].context_change
-        cause = admission_wait_id(anchor.meta.id, ordinal)
-    elif isinstance(data, WorkCreated | WorkStarted | WorkCompleted) and ordinal == 0:
-        change = data.context_change
-        cause = anchor.meta.id
-    else:
+    if not isinstance(data, WorkCreated | WorkStarted | WorkCompleted) or ordinal != 0:
         return None
+    change = data.context_change
     if change is None:
         return None
-    return context_change_view(anchor, ordinal, change, cause=cause)
+    return context_change_view(anchor, ordinal, change, cause=anchor.meta.id)
 
 
 def context_change_views(anchor: Message) -> tuple[Message, ...]:
-    count = (
-        len(anchor.data.wait_resolutions) if isinstance(anchor.data, StepStarted) else 1
-    )
-    return tuple(
-        view
-        for ordinal in range(count)
-        if (view := context_change_slot(anchor, ordinal)) is not None
-    )
+    view = context_change_slot(anchor, 0)
+    return () if view is None else (view,)

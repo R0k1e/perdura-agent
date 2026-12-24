@@ -30,19 +30,6 @@ async function renderWithSourceToggle(text: string): Promise<HTMLDivElement> {
   return container;
 }
 
-async function renderSourceOnly(text: string, alsoPassSourceToggle = false): Promise<HTMLDivElement> {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  container = document.createElement("div");
-  document.body.append(container);
-  root = createRoot(container);
-  await act(async () => {
-    root?.render(
-      <MarkdownBlock sourceOnly sourceToggle={alsoPassSourceToggle} text={text} />,
-    );
-  });
-  return container;
-}
-
 function sourceToggleButton(node: HTMLDivElement): HTMLButtonElement | null {
   return node.querySelector(".markdown-block-source-toggle");
 }
@@ -151,21 +138,6 @@ describe("MarkdownBlock", () => {
     expect(node.querySelector(".code-block-pre")?.textContent).toBe("print('hi')\n");
   });
 
-  it("sourceOnly renders the exact source text with no toggle control at all", async () => {
-    const node = await renderSourceOnly(SOURCE_SAMPLE);
-
-    expect(sourceToggleButton(node)).toBeNull();
-    expect(node.querySelector("h1")).toBeNull();
-    expect(node.querySelector(".code-block-pre")?.textContent).toBe(SOURCE_SAMPLE);
-  });
-
-  it("sourceOnly wins over sourceToggle when both are given: still no toggle, still source", async () => {
-    const node = await renderSourceOnly(SOURCE_SAMPLE, true);
-
-    expect(sourceToggleButton(node)).toBeNull();
-    expect(node.querySelector(".code-block-pre")?.textContent).toBe(SOURCE_SAMPLE);
-  });
-
   // The defect this fixes: without remark-gfm, CommonMark does not recognize
   // pipe-table syntax at all, so the whole block renders as one literal-text
   // paragraph of pipe characters — an agent answering with a table showed the
@@ -204,6 +176,23 @@ describe("MarkdownBlock", () => {
 
     expect(container.textContent).not.toContain("|");
     expect(container.querySelector("table")).not.toBeNull();
+  });
+
+  it("closes bold after full-width punctuation that a letter follows", async () => {
+    const text = "**结论：**alpha 全部一致，**金额（含税）**为准";
+    const node = await render(text);
+
+    expect(node.textContent).not.toContain("*");
+    expect([...node.querySelectorAll("strong")].map((el) => el.textContent)).toEqual([
+      "结论：",
+      "金额（含税）",
+    ]);
+
+    await act(async () => {
+      root?.render(<MarkdownBlock authoring="message" text={text} />);
+    });
+    expect(node.textContent).not.toContain("*");
+    expect(node.querySelectorAll("strong")).toHaveLength(2);
   });
 
   it("renders GFM strikethrough, task lists and bare-URL autolinks", async () => {

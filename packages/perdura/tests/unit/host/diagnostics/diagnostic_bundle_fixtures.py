@@ -12,16 +12,20 @@ from helpers.context_execution import (
     read_responsible,
     responsible_descriptor,
 )
-from helpers.instance_state import build_empty_instance_state
+from helpers.historical_step_commands import (
+    START_RUN,
+    RunOpeningFacts,
+    StartRun,
+    opening_brief_message_ids,
+)
+from helpers.instance_actor import running_instance
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.notice.message import (
-    Message,
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
-from perdura.abi.notice.message_transform import MessagePresentationRegistration
+from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.resource import MediaType, ResourceDigest
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.context.layout import (
@@ -30,11 +34,7 @@ from perdura.infra.persistence.context.layout import (
 )
 from perdura.infra.persistence.instance.store_layout import instance_message_log_path
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.kernel.actor.domain_command import ObserverPublishFailure
-from perdura.kernel.actor.instance import InstanceActor
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.current_state import plan_initial_context_state
@@ -54,36 +54,24 @@ from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.commands import (
     CREATE_WORK,
-    REGISTER_WORK_WAIT,
-    START_WORK,
 )
 from perdura.kernel.context.work.models import (
     CreateWorkItem,
-    RegisterWorkWait,
-    StartWorkItem,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
-from perdura.kernel.context.work.wait import MessageMatch, MessageWorkWait
 from perdura.kernel.execution.models import ErrorCategory
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.execution.step_interruption import StepExecutionEvidence
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
-from perdura.kernel.instance.context_provisioning_definitions import (
+from perdura.kernel.instance.context_provisioning_commands import (
     ACKNOWLEDGE_CONTEXT,
     PROVISION_CONTEXT,
     AcknowledgeContext,
     ProvisionContext,
 )
-from perdura.kernel.instance.definitions import (
-    build_instance_command_definitions,
-    build_instance_message_definitions,
-)
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
-    ValidatedMessageDefinitionPublication,
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.resource.commands import (
@@ -100,14 +88,12 @@ from perdura.kernel.resource.models import (
     ResourceScope,
     ResourceStoreLocator,
 )
-from perdura.kernel.run.commands import FailRun, StartRun
-from perdura.kernel.run.definitions import START_RUN
+from perdura.kernel.run.commands import FailRun
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
-    LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
@@ -117,21 +103,6 @@ from perdura.primitive.identities import (
     WorkItemId,
 )
 from pydantic import BaseModel
-from returns.result import Result, Success
-
-
-@dataclass(frozen=True)
-class Publication:
-    message: Message
-    definitions: tuple[MessageDefinition, ...] = ()
-    presentations: tuple[MessagePresentationRegistration, ...] = ()
-
-
-class Publications:
-    async def load(self, message: Message, state: BaseModel) -> Publication:
-        if not isinstance(state, ContextState) or state.definition_pins:
-            raise ValueError("Diagnostic fixture admits no pinned package definitions")
-        return Publication(message=message)
 
 
 def seed_message_log(
@@ -141,13 +112,13 @@ def seed_message_log(
     run_id: str | None = None,
     run_ids: tuple[str, ...] = (),
     include_resource: bool = False,
-    goal: str = "",
+    instructions: str = "",
     provisioning_message_id: MessageId | None = None,
     parent_context_id: str | None = None,
     layer: AgentRole = AgentRole.PERSONAL,
     fail_runs: bool = False,
     close: bool = False,
-    include_wait: bool = False,
+    include_work: bool = False,
     failure_summary: str = "Diagnostic fixture completed",
     ancestor_records: tuple[ContextRecord, ...] = (),
 ) -> Path:
@@ -160,13 +131,13 @@ def seed_message_log(
         ContextId(context_id),
         tuple(RunId(value) for value in selected),
         include_resource,
-        goal,
+        instructions,
         provisioning_message_id,
         None if parent_context_id is None else ContextId(parent_context_id),
         layer,
         fail_runs,
         close,
-        include_wait,
+        include_work,
         failure_summary,
         ancestor_records,
     )
@@ -177,13 +148,13 @@ async def _seed(
     context_id: ContextId,
     run_ids: tuple[RunId, ...],
     include_resource: bool,
-    goal: str,
+    instructions: str,
     provisioning_message_id: MessageId | None,
     parent_context_id: ContextId | None,
     layer: AgentRole,
     fail_runs: bool,
     close: bool,
-    include_wait: bool,
+    include_work: bool,
     failure_summary: str,
     ancestor_records: tuple[ContextRecord, ...],
 ) -> Path:
@@ -194,7 +165,7 @@ async def _seed(
                 parent_context_id=parent_context_id,
                 layer=layer,
                 title="Diagnostics",
-                goal=goal,
+                instructions=instructions,
                 opened_message_id=MessageId("opened"),
                 provisioning_message_id=provisioning_message_id,
             ),
@@ -204,11 +175,9 @@ async def _seed(
     for definition in context_message_definitions():
         registry.register(definition)
     registry.close()
-    definitions, installer = compose_effective_message_definition_registry(registry)
+    definitions = EffectiveMessageDefinitionRegistry(registry)
     commands = CommandDefinitionRegistry()
-    for definition in context_commands(
-        StepExecutionConfig(runtime_operation_timeout_seconds=5)
-    ):
+    for definition in context_commands():
         commands.register(definition)
     for definition in resource_command_definitions(
         ResourceScope.CONTEXT,
@@ -235,8 +204,6 @@ async def _seed(
         initial_state=state,
         commands=commands,
         message_definitions=definitions,
-        publication_installer=installer,
-        publication_loader=Publications(),
         observer=LogAdvanceHub(location="Diagnostic fixture"),
         on_fault=faults.append,
         mailbox_capacity=8,
@@ -292,8 +259,8 @@ async def _seed(
                 ),
                 deadline=actor_test_deadline(),
             )
-            if include_wait and run_id == run_ids[0]:
-                await _register_diagnostic_wait(
+            if include_work and run_id == run_ids[0]:
+                await _open_diagnostic_work(
                     actor,
                     context_id=context_id,
                     run_id=run_id,
@@ -354,11 +321,7 @@ async def _seed(
     return path
 
 
-_WAIT_MESSAGE_ID = "wait-registered"
-_AWAITED_MESSAGE_ID = "awaited-message"
-
-
-async def _register_diagnostic_wait(
+async def _open_diagnostic_work(
     actor: ContextActor,
     *,
     context_id: ContextId,
@@ -378,34 +341,6 @@ async def _register_diagnostic_wait(
                 origin=WorkItemOrigin.AGENT,
                 message_id=MessageId(f"work-created-{run_id}"),
                 occurred_at=OccurredAt(4),
-            ),
-        ),
-        deadline=actor_test_deadline(),
-    )
-    await actor.ref.ask(
-        Command(
-            command_id=CommandId(f"start-work-{run_id}"),
-            name=START_WORK,
-            data=StartWorkItem(
-                work_item_id=work_item_id,
-                message_id=MessageId(f"work-started-{run_id}"),
-                occurred_at=OccurredAt(5),
-            ),
-        ),
-        deadline=actor_test_deadline(),
-    )
-    await actor.ref.ask(
-        Command(
-            command_id=CommandId(f"wait-{run_id}"),
-            name=REGISTER_WORK_WAIT,
-            data=RegisterWorkWait(
-                run_id=run_id,
-                work_item_id=work_item_id,
-                wait=MessageWorkWait(
-                    matches=(MessageMatch(reply_to=MessageId(_AWAITED_MESSAGE_ID)),)
-                ),
-                message_id=MessageId(_WAIT_MESSAGE_ID),
-                occurred_at=OccurredAt(6),
             ),
         ),
         deadline=actor_test_deadline(),
@@ -466,8 +401,6 @@ class CanonicalContextTree:
     closed_run_id: str
     sibling_run_id: str
     failure_message_id: str
-    wait_message_id: str
-    awaited_message_id: str
     operation_id: str
 
 
@@ -479,7 +412,7 @@ def _lineage_record(
         parent_context_id=None if parent_id is None else ContextId(parent_id),
         layer=layer,
         title=context_id,
-        goal=f"Diagnose {context_id}",
+        instructions=f"Diagnose {context_id}",
         opened_message_id=MessageId("opened"),
     )
 
@@ -487,25 +420,6 @@ def _lineage_record(
 def _resource_is_valid(record: ResourceRecord, state: BaseModel) -> bool:
     del record, state
     return False
-
-
-class _NoDirectoryPublications:
-    async def load(
-        self, message: Message, state: BaseModel
-    ) -> ValidatedMessageDefinitionPublication:
-        del state
-        raise AssertionError(
-            "diagnostic directory fixture received an unexpected publication "
-            f"message_id={message.meta.id!r}"
-        )
-
-
-class _DirectoryObserver:
-    def publish(
-        self, through_position: LogPosition
-    ) -> Result[None, ObserverPublishFailure]:
-        del through_position
-        return Success(None)
 
 
 def _provision_command(
@@ -525,7 +439,7 @@ def _provision_command(
                 layer=layer,
                 operation_id=OperationId(f"create-{context_id}"),
                 title=context_id,
-                goal=f"Diagnose {context_id}",
+                instructions=f"Diagnose {context_id}",
                 initial_responsible=responsible_descriptor(ContextId(context_id)),
                 initial_declarations=ContextDeclarations(),
                 parent_endpoint=(
@@ -558,28 +472,8 @@ async def _seed_directory(
 ) -> None:
     path = instance_message_log_path(store_root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    bootstrap = build_instance_message_definitions()
-    definitions, installer = compose_effective_message_definition_registry(bootstrap)
-    message_log = await SQLiteMessageLog.open(
-        path,
-        definitions=definitions,
-        scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId(str(LOCAL_INSTANCE_ID)),
-    )
     occurred_at = 1.0
-    async with InstanceActor.running(
-        message_log=message_log,
-        commands=build_instance_command_definitions(
-            message_definitions=definitions,
-            resource_integrity_validator=_resource_is_valid,
-        ),
-        message_definitions=definitions,
-        publication_loader=_NoDirectoryPublications(),
-        publication_installer=installer,
-        initial_state=build_empty_instance_state(),
-        observer=_DirectoryObserver(),
-        mailbox_capacity=8,
-    ) as actor:
+    async with running_instance(path) as actor:
         for context_id, parent_id, layer in specs:
             await actor.ref.ask(
                 _provision_command(context_id, parent_id, layer, occurred_at),
@@ -672,7 +566,7 @@ def seed_canonical_context_tree(
         *,
         fail_runs: bool = False,
         close: bool = False,
-        include_wait: bool = False,
+        include_work: bool = False,
     ) -> None:
         seed_message_log(
             store_root,
@@ -684,7 +578,7 @@ def seed_canonical_context_tree(
             ancestor_records=ancestors,
             fail_runs=fail_runs,
             close=close,
-            include_wait=include_wait,
+            include_work=include_work,
             failure_summary=failure_summary,
         )
 
@@ -696,7 +590,7 @@ def seed_canonical_context_tree(
         AgentRole.CHILD,
         (personal_record, workspace_record),
         fail_runs=True,
-        include_wait=True,
+        include_work=True,
     )
     _store(
         grandchild,
@@ -748,7 +642,5 @@ def seed_canonical_context_tree(
         closed_run_id="closed-run",
         sibling_run_id="sibling-run",
         failure_message_id=f"finished-{failed_run_id}",
-        wait_message_id=_WAIT_MESSAGE_ID,
-        awaited_message_id=_AWAITED_MESSAGE_ID,
         operation_id=f"invocation-{failed_run_id}",
     )

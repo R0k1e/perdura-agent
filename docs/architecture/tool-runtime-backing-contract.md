@@ -37,10 +37,11 @@ results remain internal execution facts recorded through `OperationRecord`.
 Every Agent-visible plane is one the tool authored. The return value is what
 the Agent's code receives; the gist is what the control-plane Message carries
 when `result_emission` is `EMIT`, what the tool wrote to help the Agent use
-that result; the receipt is what the audit record keeps. A callable declares
-its gist form: one that declares `digest` names the three through
-`ToolCallOutcome`, and one that declares `value` has declared its plain result
-to be all three. Each is projected once, at the invocation boundary, and a
+that result. A callable declares its gist form: one that declares `digest`
+names the two through `ToolCallOutcome`, and one that declares `value` has
+declared its plain result to be both. `ToolCallOutcome` still accepts a
+`receipt_payload`, so a Plugin built for 0.1.4 or earlier keeps working, and
+ignores it. Each is projected once, at the invocation boundary, and a
 Handle answers with its own projection wherever it appears inside one.
 Host readiness projections and Handle-valued syscall reply transfers resolve
 classes from the admitted execution's selected Context Plugin registry. The same
@@ -52,16 +53,14 @@ at bootstrap and retains its residency-local registry for Python execution and
 restoration. Module inventory reads metadata; invocation resolves a tool once
 per sandbox, preserving the declared sync/async convention. A restored Handle
 resolves its exact admitted class on demand.
-`SUPPRESS` omits only the visible tool-result notice. Beside the receipt, the
-audit record is the runtime's own account of the call — its name, arguments,
-duration and error. No projection step adds to or reconciles the planes
-afterwards.
+`SUPPRESS` omits only the visible tool-result notice. No projection step adds
+to or reconciles the return value and the gist afterwards.
 
 What a callable returns is therefore what the Agent reads of its own effect. A
 callable that changes something returns the state it left as a plain dict --
 never `None` -- and `HandleSpec` and `ToolSpec` refuse to be built otherwise.
-The exemptions are an `OBSERVE` callable and a Tool declaring `SUPPRESS`
-(`suspend`); the browser callables are deferred by name in one list that
+The exemptions are an `OBSERVE` callable and a Tool declaring `SUPPRESS`;
+the browser callables are deferred by name in one list that
 refuses an entry that no longer needs it.
 A page navigation returns what Playwright's navigation returns, a plain dict of
 the response's facts or `None`.
@@ -90,7 +89,7 @@ registry or exposed Playwright target. The Catalog namespace is `workspace.plugi
 Browser input methods use generated device families resolved on the authorized
 page, with the existing page lock, write permission and operation report. A
 property read records no invocation. Device commands without native timeout use
-the shared syscall budget; uncertain completion closes only the owning page
+the Agent's operation timeout; uncertain completion closes only the owning page
 before returning control and records an unknown outcome. No action is replayed.
 
 The durable browser waits are the same Handle-backed Operation path as every
@@ -98,15 +97,15 @@ other asynchronous Handle: `page.wait_for_event()`, `page.wait_for_url()`,
 `page.wait_for_load_state()`, `page.wait_for_function()`, `locator.wait_for()`
 and `locator.wait_for_function()` each submit one `RunOwnedOperationPort`
 operation and return a `BrowserWaitHandle`. The Host owns the Playwright wait
-task, `handle.ready` is the existing readiness notice, and
-`BrowserWaitHandle.get()` reads `operation.result.read`. A pending wait never
+task, the Operation's settlement is the one completion fact, and
+`await` on the `BrowserWaitHandle` reads `operation.result.read`. A pending wait never
 occupies the ordinary page operation lock, so a later browser call can cause
 the event, DOM state, or condition. A wait with no named `timeout` uses the installed Playwright default recorded
 by the surface generator. Explicit no-limit waits end when the condition
 holds, the page or browser closes, or the owning Context is released,
 through the same cleanup brackets. A named `timeout` is Playwright's
 milliseconds and becomes the Operation's deadline in seconds; `timeout=0`, as
-in Playwright, is no limit. How long the Agent stays parked is a WorkItem's own
-`wait(handle, timeout=...)`, in seconds, whose expiry leaves the wait pending. No
-callback, live Playwright object, browser wait store, or second completion
+in Playwright, is no limit. Leaving an `await` on the Handle early, by
+`asyncio.timeout` or cancellation, stops only that wait; the browser wait
+continues until it ends or `await handle.cancel()` stops it. No callback, live Playwright object, browser wait store, or second completion
 authority is added.

@@ -12,7 +12,7 @@ from perdura.kernel.execution.observation_render import (
     executed_line_count,
     to_single_line,
 )
-from perdura.kernel.run.projections import StepProjection
+from perdura.kernel.legacy.steps import StepProjection
 
 
 def code_history_entry_from_step(step: StepProjection) -> CodeHistoryEntry | None:

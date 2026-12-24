@@ -13,7 +13,6 @@ from pathlib import Path
 import pytest
 from helpers.memory_authority import (
     MEMORY_OWNER,
-    MEMORY_RUN,
     MEMORY_SHARED,
     MemorySnapshots,
     bound_memory,
@@ -230,9 +229,9 @@ async def test_read_capability_refuses_provider_mutation_without_creating_tempor
         )
     )
     sentinel.write_text(original, encoding="utf-8")
-    run = snapshots.states[MEMORY_OWNER].run(MEMORY_RUN)
+    run = snapshots.caller(MEMORY_OWNER)
     async with manager:
-        binding = await manager.binding(run)
+        binding = await manager.native_binding(run)
         if binding is None:
             raise RuntimeError("The actual memory provider did not bind")
         agent_runtime = binding.runtimes[MEMORY_OWNER]

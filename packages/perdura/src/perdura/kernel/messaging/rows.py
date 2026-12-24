@@ -1,0 +1,263 @@
+"""Objects as rows, and the transaction one Command writes them in.
+
+An object is one row: its kind, its key and its JSON body. The row is the
+truth. A Command runs inside the store's own write transaction: it reads the
+rows it needs by key or by a declared lookup, writes the rows it changes, and
+appends the facts that say why. All of it commits together or not at all, and
+what a Command costs depends on the rows it names, never on how many exist.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
+from functools import cached_property
+from typing import Any, ClassVar, NamedTuple, Protocol
+
+from perdura.abi.notice.message import Message
+from perdura.kernel.messaging.message_log import StoredRowInvalid
+from perdura.kernel.messaging.message_tombstone import MessageTombstone
+from perdura.primitive.identities import LogPosition
+from pydantic import BaseModel, TypeAdapter
+
+# The one row of this kind says that a store is a Context's, and its key says whose.
+CONTEXT_ROW_KIND = "context"
+
+
+def row_key(*parts: str) -> str:
+    """One key of a row's identity parts, unambiguous for any text."""
+
+    return "\0".join(part.replace("\\", "\\\\").replace("\0", "\\0") for part in parts)
+
+
+@dataclass(frozen=True)
+class RowKind[RowT: BaseModel]:
+    """One kind of object: its row models, its identity and its lookups.
+
+    A lookup names a value rows are found by, such as the Run of an Operation.
+    A row whose lookup value is None is not in that lookup, so a lookup such as
+    `open` holds only what has not ended and stays small whatever has.
+    """
+
+    name: str
+    models: tuple[type[RowT], ...]
+    identity: Callable[[RowT], tuple[str, ...]]
+    # The stored union when a kind has several models; one model needs none.
+    annotation: object = None
+    lookups: Mapping[str, Callable[[RowT], str | None]] = field(
+        default_factory=dict[str, Callable[[RowT], str | None]]
+    )
+
+    @property
+    def body(self) -> object:
+        return self.models[0] if self.annotation is None else self.annotation
+
+    @cached_property
+    def adapter(self) -> TypeAdapter[RowT]:
+        return TypeAdapter(self.body)
+
+    def key(self, row: RowT) -> str:
+        return row_key(*self.identity(row))
+
+    def lookup_values(self, row: RowT) -> tuple[tuple[str, str], ...]:
+        return tuple(
+            (name, value)
+            for name, value_of in self.lookups.items()
+            if (value := value_of(row)) is not None
+        )
+
+    def decode(self, key: str, body: str) -> RowT:
+        """Read one stored body, which must name the key it was stored under."""
+
+        row = self.adapter.validate_json(body)
+        if self.key(row) != key:
+            raise ValueError(
+                "A stored row's key does not name its body; "
+                f"kind={self.name!r} key={key!r}"
+            )
+        return row
+
+
+class KindTable:
+    """The kinds of one store. A row model belongs to exactly one kind."""
+
+    def __init__(self, *kinds: RowKind[Any]) -> None:
+        self.by_name = {kind.name: kind for kind in kinds}
+        self._of_model = {model: kind for kind in kinds for model in kind.models}
+        if len(self.by_name) != len(kinds) or len(self._of_model) != sum(
+            len(kind.models) for kind in kinds
+        ):
+            raise ValueError("A kind name or a row model is declared twice")
+
+    def __iter__(self) -> Iterator[RowKind[Any]]:
+        return iter(self.by_name.values())
+
+    def named(self, name: str) -> RowKind[Any]:
+        kind = self.by_name.get(name)
+        if kind is None:
+            raise ValueError(f"A stored row has an unknown kind; kind={name!r}")
+        return kind
+
+    def of(self, row: BaseModel) -> RowKind[Any]:
+        return self._of_model[type(row)]
+
+
+class StoredRow(NamedTuple):
+    """One row as the store holds it; `number` is the order it was first put in."""
+
+    number: int
+    kind: str
+    key: str
+    body: str
+
+
+class RowPage(NamedTuple):
+    """Which rows of a kind to read, in the order they were first put."""
+
+    lookup: tuple[str, str] | None = None
+    after: int | None = None
+    before: int | None = None
+    limit: int | None = None
+    newest_first: bool = False
+
+
+class RowStore(Protocol):
+    """The rows and facts of one store, inside one SQLite transaction."""
+
+    def get(self, kind: str, key: str) -> StoredRow | None: ...
+
+    def select(self, kind: str, page: RowPage) -> Iterable[StoredRow]: ...
+
+    def kinds(self) -> Iterable[str]: ...
+
+    def values(self, kind: str, lookup: str) -> Iterable[str]: ...
+
+    def put(
+        self, kind: str, key: str, body: str, lookups: tuple[tuple[str, str], ...]
+    ) -> None: ...
+
+    def delete(self, kind: str, key: str) -> None: ...
+
+
+def _decoded[RowT: BaseModel](kind: RowKind[RowT], stored: StoredRow) -> RowT:
+    """The object of one stored row. Damage is no reason to refuse a Command."""
+
+    try:
+        return kind.decode(stored.key, stored.body)
+    except ValueError as error:
+        raise StoredRowInvalid(
+            kind=kind.name, key=stored.key, reason=f"{type(error).__name__}: {error}"
+        ) from error
+
+
+class RowReader:
+    """Typed reads over one store. Each read returns what the store holds now."""
+
+    def __init__(self, store: RowStore) -> None:
+        self._store = store
+
+    def get[RowT: BaseModel](self, kind: RowKind[RowT], *key: str) -> RowT | None:
+        stored = self._store.get(kind.name, row_key(*key))
+        return None if stored is None else _decoded(kind, stored)
+
+    def number[RowT: BaseModel](self, kind: RowKind[RowT], *key: str) -> int | None:
+        """The order in which this row was first put."""
+
+        stored = self._store.get(kind.name, row_key(*key))
+        return None if stored is None else stored.number
+
+    def all[RowT: BaseModel](self, kind: RowKind[RowT]) -> tuple[RowT, ...]:
+        """Every row of a kind. Only for a kind whose rows stay few."""
+
+        return tuple(row for _number, row in self.page(kind, RowPage()))
+
+    def where[RowT: BaseModel](
+        self, kind: RowKind[RowT], lookup: str, value: str
+    ) -> tuple[RowT, ...]:
+        """The rows whose declared lookup has this value."""
+
+        if lookup not in kind.lookups:
+            raise ValueError(f"{kind.name!r} declares no lookup {lookup!r}")
+        page = RowPage(lookup=(lookup, value))
+        return tuple(row for _number, row in self.page(kind, page))
+
+    def figures[RowT: BaseModel, FiguresT: BaseModel](
+        self, kind: RowKind[RowT], model: type[FiguresT]
+    ) -> tuple[FiguresT, ...]:
+        """What a sum needs of every row of a kind, in no order, without a body."""
+
+        return tuple(
+            model.model_validate_json(value)
+            for value in self._store.values(kind.name, "figures")
+        )
+
+    def page[RowT: BaseModel](
+        self, kind: RowKind[RowT], page: RowPage
+    ) -> tuple[tuple[int, RowT], ...]:
+        """One bounded page of rows, each with the number to continue from."""
+
+        return tuple(
+            (stored.number, _decoded(kind, stored))
+            for stored in self._store.select(kind.name, page)
+        )
+
+
+class Transaction(RowReader):
+    """What one Command reads and writes. A subclass names its store's kinds.
+
+    A locked database makes the store run the Command again from the start, so
+    a Command decides only on its input and on what it reads here.
+    """
+
+    kinds: ClassVar[KindTable]
+
+    def __init__(self, store: RowStore, position: LogPosition) -> None:
+        super().__init__(store)
+        self.start_position = position
+        self.facts: list[Message] = []
+        self.tombstones: list[MessageTombstone] = []
+        # The last write of each row: the row, or None once it is deleted.
+        self.changes: dict[tuple[str, str], BaseModel | None] = {}
+
+    def put(self, *rows: BaseModel) -> None:
+        """Store each row. A row equal to the stored one writes nothing."""
+
+        for row in rows:
+            kind = self.kinds.of(row)
+            key = kind.key(row)
+            stored = self._store.get(kind.name, key)
+            body = row.model_dump_json(by_alias=True)
+            if stored is not None and stored.body == body:
+                continue
+            self._store.put(kind.name, key, body, kind.lookup_values(row))
+            self.changes[kind.name, key] = row
+
+    def delete(self, *rows: BaseModel | None) -> None:
+        """Delete these rows; None, a row that was not there, deletes nothing."""
+
+        for row in rows:
+            if row is None:
+                continue
+            kind = self.kinds.of(row)
+            key = kind.key(row)
+            self._store.delete(kind.name, key)
+            self.changes[kind.name, key] = None
+
+    def append(self, message: Message) -> LogPosition:
+        """Append one fact; the position it is committed at."""
+
+        self.facts.append(message)
+        return LogPosition(self.start_position + len(self.facts))
+
+
+__all__ = [
+    "CONTEXT_ROW_KIND",
+    "KindTable",
+    "RowKind",
+    "RowPage",
+    "RowReader",
+    "RowStore",
+    "StoredRow",
+    "Transaction",
+    "row_key",
+]

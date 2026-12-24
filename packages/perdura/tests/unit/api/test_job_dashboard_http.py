@@ -33,7 +33,7 @@ class _DashboardContexts:
             DashboardContextMetadataView(
                 context_id=context_id,
                 title=request.title or "Current title",
-                goal="Current goal",
+                instructions="Current goal",
                 revision=request.expected_revision + 1,
             )
         )
@@ -64,7 +64,7 @@ def test_dashboard_context_metadata_patch_forwards_identity_and_idempotency() ->
     assert response.json() == {
         "context_id": "context-1",
         "title": "Investigate",
-        "goal": "Current goal",
+        "instructions": "Current goal",
         "revision": 4,
         "title_source": "unknown",
     }
@@ -84,7 +84,7 @@ def test_dashboard_context_metadata_patch_forwards_a_goal() -> None:
     with TestClient(_app(contexts)) as client:
         response = client.patch(
             "/ui-api/v1/contexts/context-1",
-            json={"expected_revision": 3, "goal": "A revised goal"},
+            json={"expected_revision": 3, "instructions": "A revised goal"},
             headers={
                 "Idempotency-Key": "context-goal-1",
                 "X-Request-ID": "request-context-goal",
@@ -95,7 +95,7 @@ def test_dashboard_context_metadata_patch_forwards_a_goal() -> None:
     call, context_id, request = contexts.metadata_calls[0]
     assert context_id == ContextId("context-1")
     assert request == DashboardContextMetadataPatchRequest(
-        expected_revision=3, goal="A revised goal"
+        expected_revision=3, instructions="A revised goal"
     )
     assert call.idempotency_key == IdempotencyKey("context-goal-1")
 

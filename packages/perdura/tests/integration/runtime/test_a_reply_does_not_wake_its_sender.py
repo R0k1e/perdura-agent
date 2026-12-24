@@ -1,135 +1,87 @@
 """A canonical own reply remains context without becoming a new wake."""
 
-from __future__ import annotations
-
 from pathlib import Path
 
-import anyio
 import pytest
-from helpers.http_app import open_test_http_client, read_test_context_state
-from helpers.queued_inference import execute_python_turn, scripted_inference
-from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.kernel.context.state import ContextState
-from perdura.sdk import (
-    ChannelId,
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextId,
-    IdempotencyKey,
-    MessageRequest,
-    PublicContextControlRequest,
-)
-from returns.result import Success
+from helpers.conversation_runs import personal_context_id, post_directed_message
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import open_lane_host
+from helpers.queued_inference import code_tool_turn, scripted_inference
+from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 
 pytestmark = pytest.mark.contract_family("runtime.execution")
 
 
-async def _parked_with_steps(
-    instance: Path, context_id: ContextId, steps: int
-) -> ContextState:
-    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        while True:
-            snapshot = await read_test_context_state(instance, context_id)
-            if (
-                len(snapshot.steps) >= steps
-                and snapshot.runs[-1].phase is RunPhase.WAITING
-            ):
-                return snapshot
-            await anyio.sleep(0.01)
-
-
 @pytest.mark.anyio
-async def test_a_reply_parks_without_waking_its_sending_run(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+async def test_a_reply_does_not_wake_its_sending_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    instance = tmp_path / "instance"
     turns = (
-        execute_python_turn("Wait for the user.", "await suspend()"),
-        execute_python_turn(
-            "Reply once, then wait.",
-            "await me.mailbox[me.step][0].reply(text='Paris')\nawait suspend()",
+        code_tool_turn(
+            "Reply once.",
+            """page = await me.dashboard.messages(limit=10)
+question = next(row for row in page["messages"]
+                if row["data"].get("text") == "What is the capital of France?")
+await me.dashboard.send("Paris", reply_to=question["message_id"])""",
         ),
-        execute_python_turn(
-            "Answer the follow-up, then wait.",
-            "await me.mailbox[me.step][0].reply(text='Still Paris')\nawait suspend()",
+        "The question is answered.",
+        code_tool_turn(
+            "Answer the follow-up.",
+            """page = await me.dashboard.messages(limit=10)
+question = next(row for row in page["messages"]
+                if row["data"].get("text") == "Are you sure?")
+await me.dashboard.send("Still Paris", reply_to=question["message_id"])""",
         ),
+        "The follow-up is answered.",
     )
-    async with scripted_inference(instance, monkeypatch, turns) as inference:
-        async with open_test_http_client(instance) as client:
-            started_result = await client.contexts.create(
-                ContextCreateRequest(
-                    goal="Answer the next user message once.",
-                    spec=ContextCreateSpec(
-                        model_id="fake-model",
-                        mcp_servers=(),
-                    ),
+    async with scripted_inference(tmp_path, monkeypatch, turns) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            asked = await post_directed_message(
+                host, context, "What is the capital of France?"
+            )
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: any(
+                    note.text == "The question is answered."
+                    for note in state.code_runs.notes
                 ),
-                idempotency_key=IdempotencyKey("no-self-wake"),
+                what="the inference that answered the question to end",
             )
-            assert isinstance(started_result, Success), started_result
-            started = started_result.unwrap()
-            # This helper reads the same live Host that serves the HTTP client.
-            from_host = await read_test_context_state(instance, started.context_id)
-            assert len(from_host.steps) <= 1
-
-            # The read helper resolves the registered app without opening
-            # a second Host.
-            async def parked_after_reply() -> None:
-                while True:
-                    snapshot = await read_test_context_state(
-                        instance, started.context_id
-                    )
-                    if snapshot.runs and snapshot.runs[-1].phase is RunPhase.WAITING:
-                        return
-                    await anyio.sleep(0.01)
-
-            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                await parked_after_reply()
-            sent = await client.channels.send_message(
-                ContextId(started.context_id),
-                ChannelId(started.channel_id),
-                MessageRequest(message="What is the capital of France?"),
-                idempotency_key=IdempotencyKey("user-question"),
-            )
-            assert isinstance(sent, Success), sent
-            await _parked_with_steps(instance, started.context_id, 2)
-            # A barrier, not a wait: any wake the reply caused was committed
-            # with that reply, before this message. Such a wake would run a
-            # Step ahead of the follow-up or share the follow-up's Step, so the
-            # follow-up's Step being the next one, woken without the reply,
-            # shows there was none.
-            follow_up = await client.channels.send_message(
-                ContextId(started.context_id),
-                ChannelId(started.channel_id),
-                MessageRequest(message="Are you sure?"),
-                idempotency_key=IdempotencyKey("user-follow-up"),
-            )
-            assert isinstance(follow_up, Success), follow_up
-            observed = await _parked_with_steps(instance, started.context_id, 3)
-            assert observed.runs[-1].phase is RunPhase.WAITING
-            assert inference.request_count == 3
-            assert len(observed.steps) == 3
-            assert follow_up.unwrap().message_id in {
-                str(message_id) for message_id in observed.steps[-1].wake_message_ids
-            }
-            own_messages = {
-                message.message_id
-                for message in observed.communication.messages
-                if message.origin is not None
-                and message.origin.context_id == started.context_id
-            }
-            assert own_messages
-            for step in observed.steps:
-                assert set(step.wake_message_ids).isdisjoint(own_messages)
-            scheduling = await client.contexts.state(ContextId(started.context_id))
-            assert isinstance(scheduling, Success), scheduling
-            cancelled = await client.contexts.cancel(
-                ContextId(started.context_id),
-                PublicContextControlRequest(
-                    expected_revision=scheduling.unwrap().control_revision
+            # The reply has committed before the next input arrives. If it
+            # wakes its sender, that wake consumes a scripted turn or shares
+            # an inference with the follow-up.
+            follow_up = await post_directed_message(host, context, "Are you sure?")
+            observed = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: any(
+                    note.text == "The follow-up is answered."
+                    for note in state.code_runs.notes
                 ),
-                idempotency_key=IdempotencyKey("measurement-finished"),
+                what="the inference that answered the follow-up to end",
             )
-            assert isinstance(cancelled, Success), cancelled
+            assert inference.request_count == 4
+            assert len(observed.code_runs.settled) == 2
+            assert all(
+                settled.outcome is CodeRunOutcome.SUCCEEDED
+                for settled in observed.code_runs.settled
+            )
+            notes = observed.code_runs.notes
+            assert [str(note.input_message_id) for note in notes] == [asked, follow_up]
+            endpoint = context_endpoint_id(observed.record.context_id)
+            own_messages = [
+                message
+                for message in observed.communication.all_messages()
+                if message.sender_endpoint_id == endpoint
+            ]
+            assert [
+                (str(message.reply_to), getattr(message.content, "text", None))
+                for message in own_messages
+            ] == [(asked, "Paris"), (follow_up, "Still Paris")]
+            assert {message.message_id for message in own_messages}.isdisjoint(
+                note.input_message_id for note in notes
+            )

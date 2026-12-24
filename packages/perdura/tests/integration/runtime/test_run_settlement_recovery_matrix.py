@@ -1,62 +1,44 @@
-"""Public Run contracts around cancellation, failure, recovery, and Handles."""
+"""Public cancellation, failure, recovery and Handles around native CodeRuns.
+
+Each test drives a real Host through its public boundary and reads the
+CodeRun settlements and inferences it committed. A process mark in the
+sandbox's environment tells whether later code ran in the same process.
+"""
 
 from __future__ import annotations
 
-import threading
+import json
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from time import time as current_time
 
 import anyio
-import httpx
 import pytest
-import yaml
-from helpers.host_context_observation import wait_for_context_state
+from helpers.context_completion import RunOutcomeStatus
+from helpers.conversation_runs import personal_context_id, post_directed_message
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
-from helpers.http_app import create_test_http_app, http_app_token
+from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import (
-    ProviderRequest,
-    configure_local_provider,
+    NATIVE_REPORT_RETURN_MARKER,
+    QueuedInferenceServer,
+    ScriptedTurn,
     execute_python_turn,
     scripted_inference,
 )
 from helpers.recorded_run import run_and_record
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.sandbox_killing_inference import (
-    KILL_ON_THE_SECOND_REQUEST,
-    SandboxKillingInferenceServer,
-)
+from helpers.sandbox_killing_inference import write_runtime_overlay
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.plugin.channel import ChannelOperation
-from perdura.bootstrap import application_host as application_host_module
-from perdura.bootstrap import (
-    context_execution_composition as context_execution_composition_module,
-)
-from perdura.bootstrap import context_services as context_services_module
-from perdura.infra.config.paths import instance_config_path
-from perdura.infra.runtime import instance_lifecycle as instance_lifecycle_module
-from perdura.kernel.config import StepExecutionConfig
-from perdura.kernel.execution.models import (
-    CancellationMode,
-    CancellationModeOrigin,
-    ErrorCategory,
-    StepTerminalKind,
-)
-from perdura.primitive.identities import ContextId as RuntimeContextId
-from perdura.sdk import (
-    ChannelId,
-    Client,
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalErrorCode,
-    ContextGoalStatus,
-    IdempotencyKey,
-    MessageRequest,
-    PublicContextControlRequest,
-)
-from perdura.sdk import (
-    ContextId as PublicContextId,
-)
-from perdura.sdk._generated.models import ChannelTextMessageData
+from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.infra.persistence.context.layout import context_shared_root
+from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
+from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.context.state import ContextState
+from perdura.primitive.identities import ContextId
+from perdura.sdk import ContextId as SdkContextId
+from perdura.sdk import IdempotencyKey, PublicContextControlRequest
 from returns.result import Success
 
 pytestmark = [
@@ -65,536 +47,304 @@ pytestmark = [
     pytest.mark.no_dashboard_release_input,
 ]
 
-_WAIT_FOR_OPERATOR = execute_python_turn(
-    "Waiting for an operator message.", "await suspend()"
+_OPERATOR_CANCELLED = "The operator cancelled this CodeRun"
+_PROCESS_MARK = "PERDURA_TEST_FIRST_PROCESS"
+_MARK_THE_PROCESS = f"import os\nos.environ[{_PROCESS_MARK!r}] = '1'\n"
+_SAME_PROCESS = execute_python_turn(
+    "Checking whether the earlier process still runs this code.",
+    f"import os\nos.environ.get({_PROCESS_MARK!r}) == '1'"
+    f"  # {NATIVE_REPORT_RETURN_MARKER}",
 )
-_RETURN = execute_python_turn("Returning from the Run.", "return 'done'")
+
+_STARTED_FILE = "cancel-target-started"
+# Written without an await right before the part the cancel must reach, so a
+# cancel sent after the file exists cannot land on an earlier line.
+_MARK_STARTED = (
+    "from pathlib import Path\n"
+    f"(Path(me.agentdir) / {_STARTED_FILE!r}).write_text('started')\n"
+)
+# The loop never awaits, so the CancelledError a graceful cancel raises in its
+# task never reaches it.
+_UNRESPONSIVE_CODE = execute_python_turn(
+    "Keeping the sandbox busy until cancellation escalates.",
+    f"""{_MARK_THE_PROCESS}{_MARK_STARTED}while True:
+    pass""",
+)
+
+# Graceful cancellation reaches this code, which then ends its own process.
+_DIES_WHEN_CANCELLED = execute_python_turn(
+    "Waiting until cancelled, then ending this sandbox process.",
+    f"""{_MARK_THE_PROCESS}import asyncio, signal
+{_MARK_STARTED}try:
+    await asyncio.Event().wait()
+except asyncio.CancelledError:
+    os.kill(os.getpid(), signal.SIGKILL)""",
+)
+
 _REPEATED_AGENT_FAILURE = execute_python_turn(
     "Repeating the same Agent error.",
     'raise ValueError("the same ordinary failure")',
 )
+_ANSWERED_THE_CANCEL = "The operator cancelled that code, so I stopped."
+_STOPPED_REPEATING = "The same failure repeats, so I stopped."
 _AGENT_CODE_FAILURE = execute_python_turn(
     "Recovering from an Agent error.",
-    'raise ValueError("this is an Agent failure, not a runtime loss")',
+    f"""{_MARK_THE_PROCESS}raise ValueError("this is an Agent failure, not a runtime loss")""",
 )
+
+_BIND_REQUEST = "Bind a reply Handle before the sandbox dies."
+_KILL_REQUEST = "End the sandbox that holds the reply Handle."
+_REPLY_AFTER_SANDBOX_DEATH = "Reply sent from the restored namespace."
 _HOLD_REPLY_HANDLE = execute_python_turn(
     "Holding the inbound reply Handle.",
-    """request_mailbox_item = next(
-    item for item in me.mailbox[me.step]
-    if item.meta["name"] == "communication.message_posted"
-)
-held_reply_handle = request_mailbox_item.handle
-held_reply_anchor = held_reply_handle.reply_to_message_id
-await suspend()""",
+    f"""{_MARK_THE_PROCESS}page = await me.dashboard.messages(limit=10)
+request = next(row for row in page["messages"]
+               if row["data"].get("text") == {_BIND_REQUEST!r})
+held_reply_handle = me.get(request["message_id"])
+None  # {NATIVE_REPORT_RETURN_MARKER}""",
 )
 _KILL_SANDBOX = execute_python_turn(
     "Ending this sandbox process.",
     """import os, signal
 os.kill(os.getpid(), signal.SIGKILL)""",
 )
-_REPLY_AFTER_SANDBOX_DEATH = "Reply sent from the restored namespace."
-_CANCEL_DEATH_STEP = execute_python_turn(
-    "Returning from the turn whose sandbox will be killed after cancellation.",
-    "return True",
-)
-_ESCALATION_MARKER = "native-run-escalation-live-sandbox"
-_UNRESPONSIVE_SANDBOX_STEP = execute_python_turn(
-    "Keeping the real Run sandbox busy until cancellation escalates.",
-    f"""await me.dashboard.send(text={_ESCALATION_MARKER!r})
-while True:
-    pass""",
+_REPLY_FROM_THE_RESTORED_HANDLE = execute_python_turn(
+    "Replying with the Handle restored from the committed namespace.",
+    f"""import os
+receipt = await held_reply_handle.reply({_REPLY_AFTER_SANDBOX_DEATH!r})
+os.environ.get({_PROCESS_MARK!r}) == '1'  # {NATIVE_REPORT_RETURN_MARKER}""",
 )
 
 
-def _write_runtime_overlay(store_root: Path, runtime: dict[str, object]) -> None:
-    store_root.mkdir(parents=True, exist_ok=True)
-    instance_config_path(store_root).write_text(
-        yaml.safe_dump({"runtime": runtime}, sort_keys=True),
-        encoding="utf-8",
-    )
+@dataclass(frozen=True)
+class _Conversation:
+    """The personal Context of one Host and the scripted model answering it."""
+
+    host: LaneHost
+    inference: QueuedInferenceServer
+    context_id: str
+
+    async def wait(
+        self, predicate: Callable[[ContextState], bool], what: str
+    ) -> ContextState:
+        return await wait_for_context_state(
+            host_server_state(self.host.app),
+            context_id=self.context_id,
+            predicate=predicate,
+            what=what,
+        )
+
+    async def settled(self, count: int) -> ContextState:
+        """The state once `count` CodeRuns settled and no inference works."""
+
+        return await self.wait(
+            lambda state: len(state.code_runs.settled) >= count
+            and state.code_runs.active_inference() is None
+            and not state.code_runs.pending
+            and not state.code_runs.running,
+            f"CodeRun {count} to settle and its inference to end",
+        )
+
+    async def cancel(self, key: str) -> None:
+        state = await self.wait(lambda _: True, "the current control revision")
+        cancelled = await self.host.sdk.contexts.cancel(
+            SdkContextId(self.context_id),
+            PublicContextControlRequest(
+                expected_revision=state.record.control_revision
+            ),
+            idempotency_key=IdempotencyKey(key),
+        )
+        assert isinstance(cancelled, Success), cancelled
 
 
-class _CancellationGateSandboxKiller(SandboxKillingInferenceServer):
-    """Hold the selected provider turn until the public Run cancellation lands.
-
-    Both handoffs are events. Waking the parked Run starts a new sandbox, so
-    the second request arrives after a process launch whose duration follows
-    the machine's load; only the shared observation backstop bounds them.
-    """
-
-    def __init__(self, responses: tuple[object, ...]) -> None:
-        super().__init__(responses, kills=KILL_ON_THE_SECOND_REQUEST, hold_seconds=2.0)
-        self.second_request_received = threading.Event()
-        self.release_kill = threading.Event()
-
-    def _answer_outside_the_script(self, request: ProviderRequest):
-        if self.request_count == 2:
-            self.second_request_received.set()
-            if not self.release_kill.wait(timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                raise AssertionError("cancellation did not release the sandbox kill")
-        return None
+@asynccontextmanager
+async def _conversation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: tuple[ScriptedTurn, ...]
+) -> AsyncIterator[_Conversation]:
+    async with scripted_inference(tmp_path, monkeypatch, script) as inference:
+        async with open_lane_host(tmp_path) as host:
+            yield _Conversation(host, inference, await personal_context_id(host))
 
 
-async def test_public_graceful_cancel_escalates_for_an_unresponsive_live_step(
+def _inference_phases(state: ContextState) -> list[RunPhase]:
+    return [fact.phase for fact in inference_read_facts(state)]
+
+
+def _assert_rechecked_in_a_new_process(settlement: CodeRunSettlement) -> None:
+    assert settlement.outcome is CodeRunOutcome.SUCCEEDED, settlement.traceback
+    assert settlement.value_excerpt == "False", settlement
+
+
+@dataclass(frozen=True)
+class _CancelledThenRechecked:
+    stopped: CodeRunSettlement
+    # The Provider request of the inference the cancelled settlement woke.
+    woken_request: str
+    checked: ContextState
+
+
+async def _cancel_then_recheck(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    code: ScriptedTurn,
+) -> _CancelledThenRechecked:
+    """Run `code` until it marks its start, cancel it, then run code again.
+
+    A settlement the cancelled inference no longer awaits wakes the model as a
+    background CodeRun's would, so the script answers that wake with a reply.
+    """
+
+    async with _conversation(
+        tmp_path, monkeypatch, (_ANSWERED_THE_CANCEL,)
+    ) as conversation:
+        conversation.inference.answer_when("start-the-code", code)
+        await post_directed_message(
+            conversation.host, conversation.context_id, "start-the-code"
+        )
+        started = (
+            context_shared_root(tmp_path, ContextId(conversation.context_id))
+            / _STARTED_FILE
+        )
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            while not started.is_file():
+                await anyio.sleep(0.02)
+        await conversation.cancel("cancel:the-running-code")
+        cancelled = await conversation.wait(
+            lambda state: parked(state)
+            and _inference_phases(state) == [RunPhase.CANCELLED, RunPhase.SUCCEEDED],
+            "the cancelled inference and the one its settlement woke to end",
+        )
+        (stopped,) = cancelled.code_runs.settled
+        conversation.inference.answer_when("check-the-process", _SAME_PROCESS)
+        await post_directed_message(
+            conversation.host, conversation.context_id, "check-the-process"
+        )
+        checked = await conversation.settled(2)
+    inference = conversation.inference
+    assert inference.exhausted_requests == 0, inference.refused_observations
+    # The code, the reply to the wake, the check and the reply to its result.
+    assert inference.request_count == 4
+    assert _inference_phases(checked) == [
+        RunPhase.CANCELLED,
+        RunPhase.SUCCEEDED,
+        RunPhase.SUCCEEDED,
+    ]
+    return _CancelledThenRechecked(
+        stopped=stopped,
+        woken_request=json.dumps(inference.received_payloads[1]),
+        checked=checked,
+    )
+
+
+async def test_public_cancel_escalates_for_unresponsive_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    store_root = tmp_path / "graceful-cancel-escalation"
-    execution = StepExecutionConfig(
-        runtime_operation_timeout_seconds=120.0,
-        compute_stop_grace_seconds=0.05,
-    )
-    escalation_seconds = execution.cancellation_escalation_seconds
-    _write_runtime_overlay(
-        store_root,
-        {"step_execution": execution.model_dump(mode="json")},
-    )
-    mutable_wall_time = [current_time()]
+    observed = await _cancel_then_recheck(tmp_path, monkeypatch, _UNRESPONSIVE_CODE)
 
-    def wall_time() -> float:
-        return mutable_wall_time[0]
-
-    # Only the persisted Run clock is advanced. The public Run, supervisor,
-    # Python actor, and sandbox all come from the production HTTP app.
-    monkeypatch.setattr(application_host_module, "time", wall_time)
-    monkeypatch.setattr(context_services_module, "time", wall_time)
-    monkeypatch.setattr(context_execution_composition_module, "time", wall_time)
-    monkeypatch.setattr(instance_lifecycle_module, "time", wall_time)
-
-    async with scripted_inference(
-        store_root, monkeypatch, (_UNRESPONSIVE_SANDBOX_STEP,)
-    ):
-        app = create_test_http_app(store_root)
-        async with app.router.lifespan_context(app):
-            host = host_server_state(app)
-            async with Client.connect(
-                "http://perdura.test",
-                transport=httpx.ASGITransport(app=app),
-                token=http_app_token(app),
-            ) as client:
-                started_result = await client.contexts.create(
-                    ContextCreateRequest(
-                        goal="escalate graceful cancellation against a live Run sandbox",
-                        spec=ContextCreateSpec(
-                            model_id="fake-model",
-                            mcp_servers=(),
-                        ),
-                    ),
-                    idempotency_key=IdempotencyKey(
-                        "run:graceful-cancel-escalation-live-sandbox"
-                    ),
-                )
-                assert isinstance(started_result, Success), started_result
-                started = started_result.unwrap()
-                context_id = PublicContextId(started.context_id)
-                admitted = await wait_for_context_state(
-                    host,
-                    context_id=started.context_id,
-                    predicate=lambda current: bool(current.runs),
-                    what="the Context creation to admit its execution",
-                )
-                run_id = admitted.runs[0].invocation.run_id
-                channel_id = ChannelId(started.channel_id)
-
-                await wait_for_context_state(
-                    host,
-                    context_id=started.context_id,
-                    predicate=lambda current: any(
-                        operation.run_id == run_id
-                        and operation.request.name == ChannelOperation.SEND
-                        for operation in current.operations.operations
-                    )
-                    and current.run(run_id).phase is RunPhase.RUNNING
-                    and current.active_step(run_id) is not None,
-                    what="the live sandbox to post its pre-loop marker",
-                    run_id=run_id,
-                )
-                cancellation_results: list[object] = []
-                cancellation_finished = anyio.Event()
-
-                async def request_cancellation() -> None:
-                    cancellation_results.append(
-                        await client.contexts.cancel(
-                            context_id,
-                            PublicContextControlRequest(
-                                expected_revision=host.services.runtime.resident_state(
-                                    RuntimeContextId(started.context_id)
-                                ).record.control_revision
-                            ),
-                            idempotency_key=IdempotencyKey(
-                                "cancel:graceful-escalation-live-sandbox"
-                            ),
-                        )
-                    )
-                    cancellation_finished.set()
-
-                async with anyio.create_task_group() as cancellation_group:
-                    cancellation_group.start_soon(request_cancellation)
-                    cancelling_state = await wait_for_context_state(
-                        host,
-                        context_id=started.context_id,
-                        predicate=lambda current: current.run(run_id).phase
-                        is RunPhase.CANCELLING,
-                        what="the Run to enter graceful cancellation",
-                        run_id=run_id,
-                    )
-                    cancelling = cancelling_state.run(run_id)
-                    assert cancelling.transitioned_at is not None
-
-                    mutable_wall_time[0] = (
-                        float(cancelling.transitioned_at) + escalation_seconds + 0.01
-                    )
-                    wake = await client.channels.send_message(
-                        context_id,
-                        channel_id,
-                        MessageRequest(message="Wake the Run cancellation observer."),
-                        idempotency_key=IdempotencyKey(
-                            "channel:graceful-escalation-wakeup"
-                        ),
-                    )
-                    assert isinstance(wake, Success), wake
-                    state = await wait_for_context_state(
-                        host,
-                        context_id=started.context_id,
-                        predicate=lambda current: current.run(run_id).phase
-                        is RunPhase.CANCELLED,
-                        what="the Run cancellation escalation to settle",
-                        run_id=run_id,
-                    )
-                    await cancellation_finished.wait()
-                    assert len(cancellation_results) == 1
-                    assert isinstance(cancellation_results[0], Success), (
-                        cancellation_results[0]
-                    )
-                    cancellation_group.cancel_scope.cancel()
-
-    run = state.run(run_id)
-    steps = state.steps
-    assert run.phase is RunPhase.CANCELLED
-    assert run.cancellation_mode is CancellationMode.HARD
-    assert run.cancellation_mode_origin is CancellationModeOrigin.ESCALATED
-    assert run.system_recovery_restarts == 0
-    assert len(steps) == 1, steps
-    assert steps[0].terminal is not None
-    assert steps[0].terminal.kind is StepTerminalKind.CANCELLED
-    assert steps[0].terminal.cancellation_mode is CancellationMode.HARD
-    assert (
-        steps[0].terminal.cancellation_mode_origin is CancellationModeOrigin.ESCALATED
-    )
+    assert observed.stopped.outcome is CodeRunOutcome.CANCELLED, observed.stopped
+    assert observed.stopped.detail == _OPERATOR_CANCELLED
+    assert _OPERATOR_CANCELLED in observed.woken_request
+    # The busy process was abandoned and closed, not left serving code.
+    _assert_rechecked_in_a_new_process(observed.checked.code_runs.settled[1])
 
 
 async def test_graceful_cancel_prevents_recovery_after_sandbox_death(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    store_root = tmp_path / "cancelled-sandbox-death"
-    _write_runtime_overlay(
-        store_root,
-        {"step_execution": {"max_system_recovery_restarts": 2}},
-    )
-    inference = _CancellationGateSandboxKiller((_WAIT_FOR_OPERATOR, _CANCEL_DEATH_STEP))
-    with inference:
-        await configure_local_provider(store_root, inference.port, monkeypatch)
-        app = create_test_http_app(store_root)
-        async with app.router.lifespan_context(app):
-            host = host_server_state(app)
-            async with Client.connect(
-                "http://perdura.test",
-                transport=httpx.ASGITransport(app=app),
-                token=http_app_token(app),
-            ) as client:
-                started_result = await client.contexts.create(
-                    ContextCreateRequest(
-                        goal="cancel a Run before its sandbox dies",
-                        spec=ContextCreateSpec(
-                            model_id="fake-model",
-                            mcp_servers=(),
-                        ),
-                    ),
-                    idempotency_key=IdempotencyKey("run:cancel-before-sandbox-death"),
-                )
-                assert isinstance(started_result, Success), started_result
-                started = started_result.unwrap()
-                admitted = await wait_for_context_state(
-                    host,
-                    context_id=started.context_id,
-                    predicate=lambda current: bool(current.runs),
-                    what="the Context creation to admit its execution",
-                )
-                run_id = admitted.runs[0].invocation.run_id
-                context_id = PublicContextId(started.context_id)
-                channel_id = ChannelId(started.channel_id)
-                await wait_for_context_state(
-                    host,
-                    context_id=started.context_id,
-                    predicate=lambda current: current.run(run_id).phase
-                    is RunPhase.WAITING
-                    and len(current.steps_of(run_id)) == 1,
-                    what="the first Run Step to suspend before sandbox death",
-                    run_id=run_id,
-                )
-                inbound = await client.channels.send_message(
-                    context_id,
-                    channel_id,
-                    MessageRequest(message="Wake the Step before sandbox death."),
-                    idempotency_key=IdempotencyKey("cancel-death:inbound"),
-                )
-                assert isinstance(inbound, Success), inbound
-                second_request_received = await anyio.to_thread.run_sync(
-                    inference.second_request_received.wait,
-                    RUNTIME_OBSERVATION_BUDGET_SECONDS,
-                )
-                assert second_request_received, (
-                    "the second provider request did not arrive"
-                )
-                current = host.services.runtime.resident_state(
-                    RuntimeContextId(started.context_id)
-                )
-                run_id = current.runs[-1].invocation.run_id
+    observed = await _cancel_then_recheck(tmp_path, monkeypatch, _DIES_WHEN_CANCELLED)
 
-                cancellation_results: list[object] = []
-                cancellation_finished = anyio.Event()
-
-                async def request_cancellation() -> None:
-                    cancellation_results.append(
-                        await client.contexts.cancel(
-                            context_id,
-                            PublicContextControlRequest(
-                                expected_revision=host.services.runtime.resident_state(
-                                    RuntimeContextId(started.context_id)
-                                ).record.control_revision
-                            ),
-                            idempotency_key=IdempotencyKey(
-                                "cancel:before-sandbox-death"
-                            ),
-                        )
-                    )
-                    cancellation_finished.set()
-
-                async with anyio.create_task_group() as cancellation_group:
-                    cancellation_group.start_soon(request_cancellation)
-                    await wait_for_context_state(
-                        host,
-                        context_id=started.context_id,
-                        predicate=lambda current: current.run(run_id).phase
-                        is RunPhase.CANCELLING,
-                        what="CANCELLING before the controlled sandbox kill",
-                        run_id=run_id,
-                    )
-                    inference.release_kill.set()
-                    state = await wait_for_context_state(
-                        host,
-                        context_id=started.context_id,
-                        predicate=lambda current: current.run(run_id).phase
-                        is RunPhase.CANCELLED,
-                        what="the cancelled Run to settle after sandbox death",
-                        run_id=run_id,
-                    )
-                    await cancellation_finished.wait()
-                    assert len(cancellation_results) == 1
-                    assert isinstance(cancellation_results[0], Success), (
-                        cancellation_results[0]
-                    )
-                    cancellation_group.cancel_scope.cancel()
-
-    run = state.run(run_id)
-    steps = state.steps
-    assert run.phase is RunPhase.CANCELLED
-    assert run.system_recovery_restarts == 0
-    assert inference.kills == 1
-    assert inference.kill_failure is None
-    assert len(inference.killed_pids) == 1
-    assert len(steps) == 2, steps
-    assert {int(step.attempt) for step in steps} == {1}
-    terminal_steps = [step for step in steps if step.terminal is not None]
-    assert len(terminal_steps) == 2, terminal_steps
-    assert terminal_steps[0].terminal.kind is StepTerminalKind.COMPLETED
-    killed_step = terminal_steps[1].terminal
-    assert killed_step.kind is StepTerminalKind.CANCELLED
-    assert killed_step.error is None
-    assert killed_step.execution is not None
-    assert killed_step.execution.code_began is False
-    assert killed_step.cancellation_mode is CancellationMode.GRACEFUL
+    # The sandbox died while cancelling: the CodeRun stays cancelled rather
+    # than interrupted, and the model is told of the cancel, not of a death.
+    assert observed.stopped.outcome is CodeRunOutcome.CANCELLED, observed.stopped
+    assert observed.stopped.detail == _OPERATOR_CANCELLED
+    assert _OPERATOR_CANCELLED in observed.woken_request
+    code_run_id = observed.stopped.claim.code_run_id
+    assert f"{code_run_id} cancelled" in observed.woken_request
+    assert f"{code_run_id} interrupted" not in observed.woken_request
+    _assert_rechecked_in_a_new_process(observed.checked.code_runs.settled[1])
 
 
-async def test_public_run_uses_its_configured_no_progress_limit(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+async def test_code_uses_its_configured_no_progress_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_root = tmp_path / "custom-agent-failure-ceiling"
-    _write_runtime_overlay(
-        store_root,
-        {"step_execution": {"max_steps_without_progress": 2}},
+    write_runtime_overlay(
+        store_root, {"execution": {"max_code_runs_without_progress": 2}}
     )
     run = await run_and_record(
         store_root,
         monkeypatch,
-        # The first failure is a new observation; the next two are not.
-        (_REPEATED_AGENT_FAILURE,) * 3,
+        # The first failure is a new observation; the next two are not, and
+        # the second of them reaches the limit, which leaves only a reply.
+        (*(_REPEATED_AGENT_FAILURE,) * 3, _STOPPED_REPEATING),
         task="stop after the configured number of repeated Agent failures",
     )
 
-    steps = run.steps()
-    assert run.result.execution_error is not None
-    assert run.result.execution_error.code is ContextGoalErrorCode.LIMIT_KILLED, (
-        run.result.error
+    settled = run.state.code_runs.settled
+    assert [item.outcome for item in settled] == [CodeRunOutcome.FAILED] * 3
+    assert [
+        None if item.progress is None else item.progress.streak for item in settled
+    ] == [0, 1, 2], settled
+    assert [item.progress_limited for item in settled] == [False, False, True]
+    assert run.inference.request_count == 4
+    assert all(
+        run.inference.received_payloads[index].get("tools") for index in range(3)
     )
-    assert len(steps) == 3, steps
-    assert [step.terminal.kind for step in steps if step.terminal is not None] == [
-        StepTerminalKind.FAILED
-    ] * 3
-    assert {int(step.attempt) for step in steps} == {1}
-    assert run.state.run(run.run_id).system_recovery_restarts == 0
+    assert not run.inference.received_payloads[-1].get("tools")
+    assert run.inference.exhausted_requests == 0, run.inference.refused_observations
+    assert _inference_phases(run.state) == [RunPhase.SUCCEEDED]
 
 
-@pytest.mark.anyio
 async def test_agent_code_failure_continues_without_system_recovery(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     run = await run_and_record(
         tmp_path / "agent-failure-with-recovery-enabled",
         monkeypatch,
-        (_AGENT_CODE_FAILURE, _RETURN),
+        (_AGENT_CODE_FAILURE, _SAME_PROCESS),
         task="continue after an ordinary Agent code failure",
     )
 
-    steps = run.steps()
-    failed = steps[0].terminal
-    assert run.result.status is ContextGoalStatus.RETURNED, run.result.error
-    assert len(steps) == 2, steps
-    assert failed is not None
-    assert failed.kind is StepTerminalKind.FAILED
-    assert failed.error is not None
-    assert failed.error.category is not ErrorCategory.SANDBOX_FAILED
-    assert {int(step.attempt) for step in steps} == {1}
-    assert run.state.run(run.run_id).system_recovery_restarts == 0
+    failed, continued = run.state.code_runs.settled
+    assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
+    assert failed.outcome is CodeRunOutcome.FAILED, failed
+    assert failed.exception_type == "ValueError", failed
+    # The same inference went on, in the process the failed code left running.
+    assert continued.outcome is CodeRunOutcome.SUCCEEDED, continued.traceback
+    assert continued.value_excerpt == "True", continued
+    assert _inference_phases(run.state) == [RunPhase.SUCCEEDED]
+    assert run.inference.exhausted_requests == 0, run.inference.refused_observations
 
 
 async def test_reply_handle_survives_sandbox_death_and_replies_after_recovery(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    store_root = tmp_path / "reply-handle-sandbox-death"
-    async with scripted_inference(
-        store_root,
-        monkeypatch,
-        (
-            _WAIT_FOR_OPERATOR,
-            _HOLD_REPLY_HANDLE,
-            _KILL_SANDBOX,
-            execute_python_turn(
-                "Replying with the Handle restored from the recovery mailbox.",
-                f"""recovery_mailbox_item = next(
-    item for item in me.mailbox[1]
-    if item.meta["name"] == "communication.message_posted"
-)
-recovered_reply_handle = recovery_mailbox_item.handle
-receipt = await recovered_reply_handle.reply({_REPLY_AFTER_SANDBOX_DEATH!r})
-return True""",
-            ),
-        ),
-    ):
-        app = create_test_http_app(store_root)
-        async with app.router.lifespan_context(app):
-            host = host_server_state(app)
-            async with Client.connect(
-                "http://perdura.test",
-                transport=httpx.ASGITransport(app=app),
-                token=http_app_token(app),
-            ) as client:
-                started_result = await client.contexts.create(
-                    ContextCreateRequest(
-                        goal="restore an anchored reply Handle after sandbox death",
-                        spec=ContextCreateSpec(
-                            model_id="fake-model",
-                            mcp_servers=(),
-                        ),
-                    ),
-                    idempotency_key=IdempotencyKey("run:reply-handle-after-death"),
-                )
-                assert isinstance(started_result, Success), started_result
-                started = started_result.unwrap()
-                admitted = await wait_for_context_state(
-                    host,
-                    context_id=started.context_id,
-                    predicate=lambda current: bool(current.runs),
-                    what="the Context creation to admit its execution",
-                )
-                run_id = admitted.runs[0].invocation.run_id
+    script = (_HOLD_REPLY_HANDLE, _KILL_SANDBOX, _REPLY_FROM_THE_RESTORED_HANDLE)
+    async with _conversation(tmp_path, monkeypatch, script) as conversation:
+        inbound = await post_directed_message(
+            conversation.host, conversation.context_id, _BIND_REQUEST
+        )
+        await conversation.settled(1)
+        await post_directed_message(
+            conversation.host, conversation.context_id, _KILL_REQUEST
+        )
+        state = await conversation.settled(3)
 
-                await wait_for_context_state(
-                    host,
-                    context_id=started.context_id,
-                    predicate=lambda current: current.run(run_id).phase
-                    is RunPhase.WAITING
-                    and len(current.steps_of(run_id)) == 1,
-                    what="the initial Run Step to suspend",
-                    run_id=run_id,
-                )
-                inbound = await client.channels.send_message(
-                    PublicContextId(started.context_id),
-                    ChannelId(started.channel_id),
-                    MessageRequest(
-                        message="Bind a reply Handle before the sandbox dies."
-                    ),
-                    idempotency_key=IdempotencyKey("reply-handle-death-inbound"),
-                )
-                assert isinstance(inbound, Success), inbound
-                inbound_message_id = str(inbound.unwrap().message_id)
-
-                await wait_for_context_state(
-                    host,
-                    context_id=started.context_id,
-                    predicate=lambda current: current.runs[-1].phase is RunPhase.WAITING
-                    and len(current.steps) == 2,
-                    what="the Run Step holding the inbound reply Handle to suspend",
-                    run_id=run_id,
-                )
-                wake = await client.channels.send_message(
-                    PublicContextId(started.context_id),
-                    ChannelId(started.channel_id),
-                    MessageRequest(
-                        message="Wake the Handle-holding Run Step for sandbox death."
-                    ),
-                    idempotency_key=IdempotencyKey("reply-handle-death-second-inbound"),
-                )
-                assert isinstance(wake, Success), wake
-
-                state = await wait_for_context_state(
-                    host,
-                    context_id=started.context_id,
-                    predicate=lambda current: current.record.goal_outcome is not None,
-                    what="the Run to reply after its sandbox is recovered",
-                    run_id=run_id,
-                )
-                result = await client.contexts.completion(
-                    PublicContextId(started.context_id)
-                )
-                assert isinstance(result, Success), result
-                messages_result = await client.channels.list_messages(
-                    PublicContextId(started.context_id),
-                    ChannelId(started.channel_id),
-                    limit=200,
-                )
-
-    run = state.runs[-1]
-    steps = state.steps
-    assert result.unwrap().status is ContextGoalStatus.RETURNED
-    assert run.phase is RunPhase.SUCCEEDED
-    assert run.system_recovery_restarts == 0
-    assert len(steps) == 4, steps
-    assert steps[2].terminal is not None
-    assert steps[2].terminal.error is not None
-    assert steps[2].terminal.error.category is ErrorCategory.SANDBOX_FAILED
-    assert {int(step.attempt) for step in steps} == {1}
-    assert isinstance(messages_result, Success), messages_result
+    held, killed, replied = state.code_runs.settled
+    assert held.outcome is CodeRunOutcome.SUCCEEDED, held.traceback
+    assert killed.outcome is CodeRunOutcome.INTERRUPTED, killed
+    # The Handle came back from the committed namespace in a new process.
+    _assert_rechecked_in_a_new_process(replied)
+    assert _inference_phases(state) == [RunPhase.SUCCEEDED, RunPhase.SUCCEEDED]
+    assert conversation.inference.exhausted_requests == 0, (
+        conversation.inference.refused_observations
+    )
+    endpoint = context_endpoint_id(ContextId(conversation.context_id))
     replies = [
         message
-        for message in messages_result.unwrap().messages
-        if isinstance(message.data, ChannelTextMessageData)
-        and message.data.text == _REPLY_AFTER_SANDBOX_DEATH
+        for message in state.communication.all_messages()
+        if message.sender_endpoint_id == endpoint
+        and getattr(message.content, "text", None) == _REPLY_AFTER_SANDBOX_DEATH
     ]
     assert len(replies) == 1, replies
-    assert replies[0].meta.reply_parent is not None
-    assert replies[0].meta.reply_parent.message_id == inbound_message_id
+    assert str(replies[0].reply_to) == inbound

@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
 import anyio
-from perdura.abi.execution.agent_signal import AgentSignal
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.effect_admission import PreparedEffectAdmission
@@ -52,7 +49,6 @@ from perdura.kernel.vfs.policy.syscall_guard import (
     KernelOperationTimeoutError,
     ProviderEntry,
 )
-from perdura.kernel.vfs.rate_limits import OpLimiter, OpRateLimit
 
 
 class VFSDispatcher:
@@ -63,23 +59,17 @@ class VFSDispatcher:
     -> Instance chain.
     """
 
-    def __init__(
-        self,
-        rate_limit_fn: Callable[[str], OpRateLimit | None] | None = None,
-    ) -> None:
+    def __init__(self) -> None:
         self._providers: dict[PluginContributionOwner, dict[str, DeviceCallable]] = {}
         self._operation_registrations: dict[
             PluginContributionOwner, dict[str, KernelOperationRegistration]
         ] = {}
-        self._limiters: dict[PluginContributionOwner, dict[str, OpLimiter]] = {}
-        self._rate_limit_fn = rate_limit_fn
 
     def register_kernel_op(
         self,
         registration: KernelOperationRegistration,
         *,
         owner: PluginContributionOwner,
-        rate_limit: OpRateLimit | None = None,
     ) -> None:
         resource_type = registration.name
         self._require_available(resource_type, owner)
@@ -87,7 +77,6 @@ class VFSDispatcher:
         self._operation_registrations.setdefault(owner, {})[resource_type] = (
             registration
         )
-        self._set_rate_limit(resource_type, rate_limit, owner)
 
     def register_kernel_ops(
         self,
@@ -111,7 +100,6 @@ class VFSDispatcher:
             name = operation.name
             self._providers.setdefault(owner, {})[name] = operation.provider
             self._operation_registrations.setdefault(owner, {})[name] = operation
-            self._set_rate_limit(name, None, owner)
 
     def unregister_kernel_ops(
         self,
@@ -122,7 +110,6 @@ class VFSDispatcher:
         for resource_type in resource_types:
             self._providers.get(owner, {}).pop(resource_type, None)
             self._operation_registrations.get(owner, {}).pop(resource_type, None)
-            self._remove_policy(resource_type, owner)
 
     def has_provider(
         self,
@@ -140,21 +127,6 @@ class VFSDispatcher:
                 "VFSDispatcher provider already registered; "
                 f"name={name!r} owner={format_contribution_owner(owner)!r}"
             )
-
-    def _set_rate_limit(
-        self,
-        name: str,
-        rate_limit: OpRateLimit | None,
-        owner: PluginContributionOwner,
-    ) -> None:
-        resolved = rate_limit
-        if resolved is None and self._rate_limit_fn is not None:
-            resolved = self._rate_limit_fn(name)
-        if resolved is not None:
-            self._limiters.setdefault(owner, {})[name] = OpLimiter(resolved)
-
-    def _remove_policy(self, name: str, owner: PluginContributionOwner) -> None:
-        self._limiters.get(owner, {}).pop(name, None)
 
     def _resolve_operation(
         self,
@@ -190,7 +162,7 @@ class VFSDispatcher:
             request = request.model_copy(
                 update={"arguments": io_request.model_dump(mode="json")}
             )
-        owner, declaration = self._resolve_operation(
+        _, declaration = self._resolve_operation(
             name,
             contribution_owner_chain(context_lineage=ctx.context_lineage),
         )
@@ -253,31 +225,21 @@ class VFSDispatcher:
                 display=prepared.display,
             )
             entry = ProviderEntry()
-            limiter = self._limiters.get(owner, {}).get(name)
-            if limiter is not None and AgentSignal.SIGTERM not in ctx.pending_signals:
-                await limiter.acquire()
-            try:
-                await ctx.require_permissions(
-                    prepared.requirements,
-                    reason=f"Execute the frozen prepared effect for {name}",
-                    ownership=prepared.ownership,
-                    disclosure=prepared.disclosure,
-                    refusal_aliases=prepared.refusal_aliases,
-                    display=prepared.display,
+            await ctx.require_permissions(
+                prepared.requirements,
+                reason=f"Execute the frozen prepared effect for {name}",
+                ownership=prepared.ownership,
+                disclosure=prepared.disclosure,
+                refusal_aliases=prepared.refusal_aliases,
+                display=prepared.display,
+            )
+            with bound_secret_arguments(resolved):
+                return _masked_result(
+                    await self._call_masked(
+                        request, ctx, declaration, prepared, entry, resolved
+                    ),
+                    resolved,
                 )
-                with bound_secret_arguments(resolved):
-                    return _masked_result(
-                        await self._call_masked(
-                            request, ctx, declaration, prepared, entry, resolved
-                        ),
-                        resolved,
-                    )
-            finally:
-                if (
-                    limiter is not None
-                    and AgentSignal.SIGTERM not in ctx.pending_signals
-                ):
-                    limiter.release()
         finally:
             prepared.close()
 
@@ -309,7 +271,12 @@ class VFSDispatcher:
         prepared: PreparedEffectPort,
         entry: ProviderEntry,
     ) -> SyscallResult:
-        """Bound the provider by the smaller of its ceiling and the Step."""
+        """Bound the provider by the smaller of its limit and the Step.
+
+        Its limit is the Agent's `operation_timeout`, else the default its
+        class declares; a call's own `timeout=` is an argument its provider
+        reads.
+        """
 
         operation = str(request.name)
         entered_at = anyio.current_time()
@@ -317,6 +284,7 @@ class VFSDispatcher:
             _deadline_after_authorization(ctx.deadline),
             declaration.ceiling,
             entered_at,
+            setting=ctx.settings.operation_timeout,
         )
         if budget.refused:
             raise KernelOperationTimeoutError(

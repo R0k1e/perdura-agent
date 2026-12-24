@@ -23,6 +23,7 @@ from perdura.infra.config.paths import (
     reset_instance_selection,
     resolve_instance_selection,
 )
+from perdura.infra.plugin.python_dependencies import activate_plugin_python_site
 from perdura.infra.transport.remote_access.backend_state import (
     build_local_only_backend_server_state,
 )
@@ -71,6 +72,7 @@ def select_cli_instance(
         invocation_dir=invocation_dir,
     )
     token = bind_instance_selection(selection)
+    activate_plugin_python_site(selection.paths.instance_dir)
     return selection, lambda: reset_instance_selection(token)
 
 

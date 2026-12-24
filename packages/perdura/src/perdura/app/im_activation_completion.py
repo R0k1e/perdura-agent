@@ -64,7 +64,7 @@ async def im_activation_completion(
 ) -> Command | None:
     """Return one terminal transition; the delivery observer serializes catch-up."""
     for operation in state.operations.operations:
-        if operation.outcome is not None or operation.run_id is None:
+        if operation.outcome is not None:
             continue
         if not has_im_activation_delivery(state, operation):
             continue

@@ -15,9 +15,11 @@ from perdura.kernel.messaging.actor_current_state import (
     ActorStateStoredRecord,
     actor_state_record_key,
     digest_partition_descriptors,
+    forgetting_partition_kinds,
 )
 from perdura.kernel.messaging.actor_state_contracts import (
     ActorStateUpgradeFailed,
+    KindedPartitionDeclaration,
     contextual_partition_contract,
     keyed_partition_contract,
     singleton_partition_contract,
@@ -42,7 +44,7 @@ def _materialization(
     *,
     payload_json: str,
     record_key: str,
-    partition: ActorStatePartition = ActorStatePartition.CONTEXT_RUN,
+    partition: ActorStatePartition = ActorStatePartition.CONTEXT_LEGACY_EXECUTION,
 ) -> ActorCurrentStateMaterialization:
     stored = ActorStateStoredRecord(
         partition=partition,
@@ -75,7 +77,7 @@ def _materialization(
 
 def test_current_partition_decodes_and_checks_record_identity() -> None:
     contract = keyed_partition_contract(
-        ActorStatePartition.CONTEXT_RUN,
+        ActorStatePartition.CONTEXT_LEGACY_EXECUTION,
         _Payload,
         _key,
     )
@@ -110,7 +112,9 @@ def test_current_partition_decodes_and_checks_record_identity() -> None:
 def test_current_partition_rejects_a_payload_with_an_invalid_shape(
     case_value_1: str, case_value_2: str, case_value_3: str
 ) -> None:
-    contract = keyed_partition_contract(ActorStatePartition.CONTEXT_RUN, _Payload, _key)
+    contract = keyed_partition_contract(
+        ActorStatePartition.CONTEXT_LEGACY_EXECUTION, _Payload, _key
+    )
     with pytest.raises(ActorStateUpgradeFailed, match=case_value_1):
         contract.decode(
             _materialization(payload_json=case_value_2, record_key=case_value_3)
@@ -119,7 +123,7 @@ def test_current_partition_rejects_a_payload_with_an_invalid_shape(
 
 def test_contextual_partition_preserves_context_in_the_record_key() -> None:
     contract = contextual_partition_contract(
-        ActorStatePartition.CONTEXT_SECRET_BINDING,
+        ActorStatePartition.CONTEXT_DECLARATION,
         _Payload,
         lambda payload: (payload.identity,),
     )
@@ -144,3 +148,32 @@ def test_singleton_partition_requires_one_record() -> None:
     )
 
     assert contract.singleton(materialization) == _Payload(identity="singleton")
+
+
+def test_kinds_of_one_partition_keep_apart_by_their_key() -> None:
+    with forgetting_partition_kinds():
+        _kinds_keep_apart_by_their_key()
+
+
+def _kinds_keep_apart_by_their_key() -> None:
+    first = keyed_partition_contract(
+        ActorStatePartition.CONTEXT_WORK, _Payload, _key, kind="item"
+    )
+    second = singleton_partition_contract(
+        ActorStatePartition.CONTEXT_WORK, _Payload, kind="head"
+    )
+    declaration = KindedPartitionDeclaration(
+        ActorStatePartition.CONTEXT_WORK, (first, second)
+    )
+    materialization = _materialization(
+        payload_json='{"identity":"one"}',
+        record_key="item\0one",
+        partition=ActorStatePartition.CONTEXT_WORK,
+    )
+
+    assert first.key("one") == ActorStateRecordKey("item\0one")
+    assert first.payloads(materialization) == (_Payload(identity="one"),)
+    assert second.record_keys(materialization) == ()
+    assert declaration.kind_of(ActorStateRecordKey("item\0one")) is first
+    with pytest.raises(ValueError):
+        KindedPartitionDeclaration(ActorStatePartition.CONTEXT_WORK, (first, first))

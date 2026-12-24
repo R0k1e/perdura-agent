@@ -32,7 +32,7 @@ export function WorkHistoryRoute({ target, focus, onNavigate }: { target: Contex
   const owner = workspace ?? context.data;
   const parentTitle = parentFocus === null
     ? owner === undefined ? t("personal.navigation.work") : viewWorkspaceTitle(owner)
-    : receipt.receipt?.goal ?? t("personal.activityScopeItem");
+    : receipt.receipt?.workItem ?? t("personal.activityScopeItem");
   const parentHref = buildWorkspaceSearch({ center: "work", contextTarget: parentTarget, contextPage: "progress", contextFocus: parentFocus, searchQuery: "", settingsSection: null, pluginTarget: null });
   const recordFallback = receipt.receipt?.fullRecord.find(row => row.item !== undefined && activityIdentity(row.item) === selection.recordKey)?.item;
   const itemScope = selection.workItemId !== null || selection.eventId !== null;

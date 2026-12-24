@@ -8,7 +8,12 @@ from pathlib import Path
 import httpx
 import pytest
 from helpers.builtin_plugins import builtin_plugin_module
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import (
+    PARK_PROGRAM,
+    latest_inference_phase,
+    parked,
+    wait_for_context_state,
+)
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
@@ -31,7 +36,8 @@ from perdura.contracts.dashboard.context_permissions import (
     DashboardContextPermissionsView,
 )
 from perdura.contracts.dashboard.contexts import DashboardPersonalContextView
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.weixin.adapter import DEFAULT_WEIXIN_CDN_BASE_URL
 from perdura.plugins.builtin.weixin.permission_identity import (
     weixin_permission_identity,
@@ -86,11 +92,11 @@ async def test_manual_liveness_does_not_authenticate_an_account(
     )
     code = """report = {"refused": False}
 try:
-    handle = await comms.weixin.setup.begin(
+    handle = comms.weixin.setup.begin(
         name="main", scope="context", account_id="operator-configured-bot",
         token="isolated-manual-weixin-token", base_url="https://weixin.example.test/api/"
     )
-    report["status"] = await handle.get()
+    report["status"] = await handle
 except Exception as error:
     report["refused"] = True
     report["error_type"] = type(error).__name__
@@ -104,7 +110,8 @@ except Exception as error:
                 (
                     execute_python_turn(
                         "Wait for the operator to configure setup.",
-                        "await suspend(timeout=3600)",
+                        "await events.subscribe(source=events.source.timer.after(3600.0))\n"
+                        + PARK_PROGRAM,
                     ),
                 )
                 if source == "agent_none"
@@ -113,7 +120,7 @@ except Exception as error:
             execute_python_turn("Try manual setup", code),
             execute_python_turn(
                 "Report the observed setup outcome",
-                written_report_return().replace("return True", "return report"),
+                written_report_return(),
             ),
         )
     )
@@ -154,7 +161,7 @@ except Exception as error:
                     ) as client:
                         created = await client.contexts.create(
                             ContextCreateRequest(
-                                goal="Try manual account setup without operator admission.",
+                                instructions="Try manual account setup without operator admission.",
                                 spec=ContextCreateSpec(
                                     model_id="fake-model", mcp_servers=()
                                 ),
@@ -165,17 +172,14 @@ except Exception as error:
                         workspace = created.unwrap()
                         context_id = ContextId(workspace.context_id)
                     if source == "agent_none":
-                        # Each Run freezes its permission basis at admission.
-                        # Install the rule between Runs so this scenario exercises
+                        # Each inference freezes its permission basis at admission.
+                        # Install the rule between inferences so this scenario exercises
                         # a pre-existing NONE rule on the setup call.
                         await wait_for_context_state(
                             state,
                             context_id=str(context_id),
-                            predicate=lambda observed: (
-                                bool(observed.runs)
-                                and observed.runs[-1].phase is RunPhase.WAITING
-                            ),
-                            what="the initial Run to park",
+                            predicate=parked,
+                            what="the initial inference to park",
                         )
                         path = f"/ui-api/v1/contexts/{context_id}/permissions"
                         response = await dashboard.get(path)
@@ -216,14 +220,16 @@ except Exception as error:
                         state,
                         context_id=str(context_id),
                         predicate=lambda observed: (
-                            len(observed.runs) == (2 if source == "agent_none" else 1)
-                            and observed.record.goal_outcome is not None
+                            len(facts := inference_read_facts(observed))
+                            == (2 if source == "agent_none" else 1)
+                            and facts[-1].phase is RunPhase.SUCCEEDED
+                            and parked(observed)
                         ),
                         what="manual setup refusal and report completion",
                     )
                     completed = state.services.runtime.resident_state(context_id)
                     assert completed is not None
-                    assert completed.record.goal_outcome is not None, completed.runs
+                    assert latest_inference_phase(completed) is RunPhase.SUCCEEDED
                     report = await read_written_json_object(
                         root, context_id, context="manual provenance"
                     )

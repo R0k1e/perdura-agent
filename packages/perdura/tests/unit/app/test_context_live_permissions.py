@@ -8,7 +8,11 @@ from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from helpers.plugin_acquisition_context import context
 from perdura.abi.execution.network import NetworkDestinationRequirement
 from perdura.abi.execution.process_boundary import SandboxMode
-from perdura.abi.execution.sandbox_policy import ApprovalPolicy, EscalationKind
+from perdura.abi.execution.sandbox_policy import (
+    ApprovalPolicy,
+    EscalationKind,
+    RequestFlags,
+)
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.host_egress import NetworkEgressDenied
 from perdura.abi.plugin.network_permission import network_endpoint_requirement
@@ -29,9 +33,10 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.infra.runtime.sandbox.held_filesystem_view import HostFilesystemResources
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.primitive.identities import ContextId, OperationId
 
 _OWNER = ContextId("child")
@@ -65,7 +70,7 @@ def _lineage(parent_rules=(), child_rules=()):
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Parent",
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(
             permissions=PermissionConfiguration(rules=parent_rules)
         ),
@@ -75,7 +80,7 @@ def _lineage(parent_rules=(), child_rules=()):
         parent_context_id=_PARENT,
         layer=AgentRole.WORKSPACE,
         title="Child",
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(
             permissions=PermissionConfiguration(rules=child_rules)
         ),
@@ -125,8 +130,9 @@ async def test_current_parent_none_does_not_bound_a_sandbox_file_network_or_cont
         assert still.denied == still.missing == still.origins == ()
         source.current = _lineage()
         assert (await resolver.resolve(requirements)).allowed == requirements
+        source.current = _lineage().model_copy(update={"network": False})
         offline = await resolver.resolve(
-            requirements, network=False, approval=ApprovalPolicy.NEVER
+            requirements, flags=RequestFlags(approval=ApprovalPolicy.NEVER)
         )
         assert offline.allowed == (requirements[0], requirements[2])
         assert offline.denied == (requirements[1],)
@@ -199,8 +205,9 @@ async def test_live_file_directory_read_does_not_authorize_an_outside_write(
         refused_inside = await resolver.resolve(
             (inside,),
             workspace_root=workspace,
-            sandbox=SandboxMode.READ_ONLY,
-            approval=ApprovalPolicy.NEVER,
+            flags=RequestFlags(
+                sandbox=SandboxMode.READ_ONLY, approval=ApprovalPolicy.NEVER
+            ),
         )
         assert refused_inside.denied == (inside,)
         assert refused_inside.asks == ()
@@ -277,7 +284,7 @@ async def test_removing_a_file_rule_keeps_a_sandbox_read_and_a_protected_read_as
 
 
 def _network_never(boundary: NativeRunOperationBoundary) -> None:
-    run = boundary.state.run(boundary.template.run_id)
+    run = run_by_id(boundary.state, boundary.template.run_id)
     settings = run.configuration.settings.model_copy(
         update={"network": False, "approval": ApprovalPolicy.NEVER}
     )
@@ -321,16 +328,18 @@ async def test_network_follows_the_switch_and_a_stored_none_does_not(tmp_path: P
             "network.transport", {}, operation_id=OperationId("network-revocation")
         ),
     )
-    before = boundary.state.communication.messages
+    before = boundary.state.communication.all_messages()
     assert await authority.authorize(_DESTINATION, level=PermissionLevel.READ) is None
-    assert boundary.state.communication.messages == before
+    assert boundary.state.communication.all_messages() == before
     _network_never(boundary)
     with pytest.raises(NetworkEgressDenied) as refused:
         await authority.authorize(_DESTINATION, level=PermissionLevel.READ)
     assert refused.value.refusal is not None
     assert isinstance(refused.value.refusal.to_exception(), PermissionDeniedError)
     [explanation] = [
-        item for item in boundary.state.communication.messages if item not in before
+        item
+        for item in boundary.state.communication.all_messages()
+        if item not in before
     ]
     assert not explanation.content.request.waits_for_decision
     assert (

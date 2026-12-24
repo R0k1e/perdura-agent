@@ -7,6 +7,7 @@ import datetime
 import pytest
 from helpers.conversation_state import conversation_of
 from helpers.long_context_history import long_context
+from helpers.upgraded_history import upgraded_state
 from perdura.abi.execution.process_boundary import (
     FileEnforcementStrength,
     ProcessBoundaryDegradation,
@@ -81,17 +82,19 @@ def _context_state(
     steps: tuple[StepProjection, ...],
     operations: NativeOperationState,
 ) -> ContextState:
-    return ContextState(
-        record=_BASE.record,
-        communication=_BASE.communication,
-        runs=(
-            _BASE.runs[0].model_copy(
-                update={"step_ids": tuple(step.step_id for step in steps)}
+    return upgraded_state(
+        ContextState(
+            record=_BASE.record,
+            communication=_BASE.communication,
+            runs=(
+                _BASE.runs[0].model_copy(
+                    update={"step_ids": tuple(step.step_id for step in steps)}
+                ),
             ),
-        ),
-        steps=steps,
-        conversation=conversation_of(steps),
-        operations=operations,
+            steps=steps,
+            conversation=conversation_of(steps),
+            operations=operations,
+        )
     )
 
 
@@ -109,7 +112,7 @@ class _Runtime:
         return self._states[context_id]
 
 
-def _step(index: int, *, at: float) -> StepProjection:
+def _step(index: int, *, at: float, settled_at: float) -> StepProjection:
     return StepProjection(
         step_id=StepId(f"step-{index}"),
         context_id=_CONTEXT_ID,
@@ -123,7 +126,7 @@ def _step(index: int, *, at: float) -> StepProjection:
             kind=StepTerminalKind.COMPLETED, output=StepOutput(value=None), error=None
         ),
         terminal_message_id=MessageId(f"step-{index}:completed"),
-        terminal_at=OccurredAt(1.0),
+        terminal_at=OccurredAt(settled_at),
     )
 
 
@@ -160,14 +163,11 @@ def _an_hour_ago() -> float:
 
 
 @pytest.mark.anyio
-async def test_steps_are_counted_as_active_today_by_their_syscall_clocks() -> None:
-    """A Step's lifecycle clock dates its cause, so only syscalls can bucket it."""
+async def test_a_code_run_counts_on_the_day_it_settled() -> None:
     state = _context_state(
         steps=(
-            # Both Steps carry a stale lifecycle clock: the Message that
-            # enabled them is old, even though one ran its work today.
-            _step(0, at=_yesterday()),
-            _step(1, at=_yesterday()),
+            _step(0, at=_yesterday(), settled_at=_yesterday()),
+            _step(1, at=_yesterday(), settled_at=_an_hour_ago()),
         ),
         operations=NativeOperationState(
             operations=(
@@ -185,8 +185,8 @@ async def test_steps_are_counted_as_active_today_by_their_syscall_clocks() -> No
         _STARTUP,
     )
 
-    assert view.steps.total == 2
-    assert view.steps.active_today == 1
+    assert view.code_runs.total == 2
+    assert view.code_runs.settled_today == 1
 
 
 @pytest.mark.anyio
@@ -279,8 +279,8 @@ async def test_an_empty_instance_reports_zero_rather_than_failing() -> None:
     )
 
     assert view.contexts.total == 0
-    assert view.runs.total == 0
-    assert view.steps.total == 0
+    assert view.inferences.total == 0
+    assert view.code_runs.total == 0
 
 
 @pytest.mark.anyio

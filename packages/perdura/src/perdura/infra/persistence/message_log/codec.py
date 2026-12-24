@@ -12,7 +12,13 @@ from perdura.abi.notice.message import Message, MessageMeta, MessageSource
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_history import MessageHistoryRecord
 from perdura.abi.notice.message_name import MessageName, parse_message_name
-from perdura.kernel.context.messages import RUN_ADMITTED, RunAdmitted
+from perdura.kernel.context.code_run_state import InferenceAdmission
+from perdura.kernel.context.inference_admission import (
+    INFERENCE_ADMITTED,
+    InferenceAdmitted,
+)
+from perdura.kernel.context.inference_prompt_record import INFERENCE_PROMPT_RECORDED
+from perdura.kernel.context.messages import RunAdmitted
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.execution.models import StepExecutionRecord
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
@@ -20,6 +26,7 @@ from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
+from perdura.kernel.messaging.definition_publication_names import RUN_ADMITTED
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.message_log import MessageLogDecodeFailed
 from perdura.kernel.resource.errors import ResourceCorrupt
@@ -66,6 +73,8 @@ def persisted_message_payload(
 ) -> type[BaseModel]:
     if name == STEP_EXIT_RECORDED:
         return StoredStepExit
+    if name == INFERENCE_ADMITTED:
+        return InferenceAdmission
     return (
         StoredRunMessage if name in RUN_CONFIGURATION_MESSAGE_NAMES else logical_model
     )
@@ -75,6 +84,8 @@ def encode_message_payload(message: Message) -> str:
     data = message.data
     if isinstance(data, (RunAdmitted, RunChanged)):
         return canonical_json(StoredRunMessage(run=StoredRun.from_run(data.run)))
+    if isinstance(data, InferenceAdmitted):
+        return canonical_json(data.admission)
     if isinstance(data, StepExitRecorded):
         return canonical_json(StoredStepExit.from_exit(data))
     return canonical_json(data)
@@ -134,12 +145,14 @@ def decode_stored_message(
     owner_database: Path | None = None,
     run_configuration: Callable[[RunConfigurationRef], ResolvedContext] | None = None,
     step_exit: Callable[[StoredStepExit], StepExitRecorded] | None = None,
+    prompt_sections: Callable[[object], object] | None = None,
 ) -> Message:
     try:
         name = parse_message_name(row.name)
         if name in EXIT_RECEIPT_FIELDS:
             raise ValueError("Step receipts must be read through their Step exit")
-        definition = definitions.resolve(name, SchemaVersion(row.schema_version))
+        version = SchemaVersion(row.schema_version)
+        definition = definitions.resolve(name, version)
         if definition.scope != scope:
             raise ValueError(
                 "stored Message scope does not match opened log scope; "
@@ -150,26 +163,43 @@ def decode_stored_message(
             raw_payload = hydrate_result_payload(
                 raw_payload, database=path, owner_database=owner_database
             )
+        if name == INFERENCE_PROMPT_RECORDED:
+            if prompt_sections is None:
+                raise ValueError("A request record requires its owning section store")
+            raw_payload = prompt_sections(raw_payload)
         if name in RUN_CONFIGURATION_MESSAGE_NAMES:
             if run_configuration is None:
                 raise ValueError("Run history requires its owning configuration store")
-            stored = StoredRunMessage.model_validate(raw_payload).run
+            stored = StoredRunMessage.model_validate(
+                definition.current_json(raw_payload, from_version=version)
+            ).run
             run = stored.hydrate(run_configuration(stored.configuration_ref))
             payload = (
                 RunAdmitted(run=run) if name == RUN_ADMITTED else RunChanged(run=run)
             )
         elif name == STEP_EXIT_RECORDED:
-            exit_wire = StoredStepExit.model_validate(raw_payload)
+            exit_wire = StoredStepExit.model_validate(
+                definition.current_json(raw_payload, from_version=version)
+            )
             payload = (
                 exit_wire.hydrate(_missing_step_observation)
                 if step_exit is None
                 else step_exit(exit_wire)
             )
-        else:
-            payload = definition.decode_payload(
-                raw_payload,
-                from_version=SchemaVersion(row.schema_version),
+        elif name == INFERENCE_ADMITTED:
+            admission = InferenceAdmission.model_validate(
+                definition.current_json(raw_payload, from_version=version)
             )
+            configuration = (
+                None
+                if run_configuration is None
+                else run_configuration(admission.configuration_ref)
+            )
+            payload = InferenceAdmitted(
+                admission=admission, configuration=configuration
+            )
+        else:
+            payload = definition.decode_payload(raw_payload, from_version=version)
         return Message(
             meta=MessageMeta(
                 id=MessageId(row.message_id),

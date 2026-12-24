@@ -32,11 +32,11 @@ from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.syscall_reconciliation import settle_lost_outcome_as_unknown
 from perdura.infra.persistence.context.layout import context_app_data_dir
 from perdura.infra.runtime.context_host import ContextHostRuntime
+from perdura.infra.runtime.execution.context_shell_executor import (
+    ContextShellExecutor,
+)
 from perdura.infra.runtime.execution.subscription_shell_launch import (
     AppConfinementUnavailable,
-)
-from perdura.infra.runtime.execution.subscription_spawn_executor import (
-    ContextShellExecutor,
 )
 from perdura.kernel.context.app_shell import (
     app_shell_identity,
@@ -122,7 +122,7 @@ class AppShellExecutor:
                         )
                     member = invocation.command.script
                     script = (
-                        None if member is None else view.package_root(binding) / member
+                        None if member is None else view.package(binding).root / member
                     )
                     data_dir = context_app_data_dir(
                         self._instance_root, context_id, origin.name

@@ -5,10 +5,12 @@ from contextlib import asynccontextmanager
 import httpx
 import pytest
 from fastapi import FastAPI, Request
+from helpers.communication_state import with_messages
 from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _call
 from helpers.context_stream_reads import ContextStreamReads
 from helpers.conversation_state import validated_conversation_state
+from helpers.historical_step_commands import RECORD_STEP_EXIT
 from helpers.long_context_history import LONG_CONTEXT_ID
 from helpers.long_context_reads import call_context
 from helpers.native_external_runs import native_external_runs
@@ -89,7 +91,7 @@ from perdura.kernel.communication.queries import (
     message_by_id,
 )
 from perdura.kernel.communication.read_index import communication_index
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkState
 from perdura.kernel.execution.models import (
@@ -99,6 +101,7 @@ from perdura.kernel.execution.models import (
     StepTerminal,
     StepTerminalKind,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.run.commands import (
@@ -108,7 +111,7 @@ from perdura.kernel.run.commands import (
     RunFail,
     RunReturn,
 )
-from perdura.kernel.run.definitions import CANCEL_RUN, RECORD_STEP_EXIT
+from perdura.kernel.run.definitions import CANCEL_RUN
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
 from perdura.kernel.run.models import RunPhase
 from perdura.primitive.identities import (
@@ -133,7 +136,9 @@ def _http_boundary(runtime):
     app.include_router(interactions_router)
 
     class Services:
-        interactions = InteractionUseCases(runtime, goal_grants=GoalApprovalGrants())
+        interactions = InteractionUseCases(
+            runtime, approval_grants=HostApprovalGrants()
+        )
 
     app.dependency_overrides[get_application_services] = Services
 
@@ -251,16 +256,14 @@ def _confirmation(context, request_id):
 
 
 def _secrets(tmp_path):
-    backend = SecretOperationBackend(
-        tmp_path / "operations.json", LocalSecretBackend(tmp_path / "secrets.json")
-    )
+    backend = SecretOperationBackend(LocalSecretBackend(tmp_path / "secrets.json"))
     config = build_test_config_service(tmp_path, secret_backend=backend)
     return SettingsUseCases(backend, config), backend
 
 
 async def test_interaction_reply_uses_exact_request_message_identity(tmp_path):
     async with _requested(tmp_path) as (runtime, context, request_id):
-        service = InteractionUseCases(runtime, goal_grants=GoalApprovalGrants())
+        service = InteractionUseCases(runtime, approval_grants=HostApprovalGrants())
         reply = _confirmation(context, request_id)
         result = await service.respond(
             context.context_id, reply, call_context=_call("answer")
@@ -315,7 +318,7 @@ async def test_typed_permission_reply_commits_the_response_without_a_stored_rule
         request_id,
     ):
         result = await InteractionUseCases(
-            runtime, goal_grants=GoalApprovalGrants()
+            runtime, approval_grants=HostApprovalGrants()
         ).respond(
             context.context_id,
             InteractionReply(
@@ -418,7 +421,6 @@ async def test_secret_reply_persists_context_bindings_and_only_opaque_references
                 )
                 is None
             )
-        assert backend.pending_receipts() == ()
         serialized = (
             "".join(command.model_dump_json() for command in context.commands)
             + "".join(message.model_dump_json() for message in context.messages)
@@ -457,7 +459,6 @@ async def test_secret_reply_rejects_without_persisting_plaintext(tmp_path):
             ).content,
             InteractionResponseContent,
         )
-        assert backend.pending_receipts() == ()
         assert not (tmp_path / "secrets.json").exists()
 
 
@@ -485,7 +486,6 @@ async def test_secret_reply_validates_required_fields_before_backend_or_domain_w
         assert result.failure().kind.value == "validation"
         assert context.state == before
         assert context.commands == []
-        assert backend.pending_receipts() == ()
         assert not (tmp_path / "secrets.json").exists()
 
 
@@ -520,7 +520,7 @@ async def test_interaction_reply_survives_settlement_of_requesting_run(tmp_path,
                 context_id=context.context_id,
                 run_id=context.run_id,
                 step_id=context.step_id,
-                attempt=context.state.run(context.run_id).attempt,
+                attempt=run_by_id(context.state, context.run_id).attempt,
                 terminal=StepTerminal(
                     kind=StepTerminalKind.COMPLETED,
                     output=StepOutput(
@@ -538,24 +538,26 @@ async def test_interaction_reply_survives_settlement_of_requesting_run(tmp_path,
                 source=SOURCE,
             )
         await context.submit(Command(command_id=command_id, name=name, data=data))
-        assert context.state.run(context.run_id).phase is phase
+        assert run_by_id(context.state, context.run_id).phase is phase
         context.commands.clear()
         before = context.state
         result = await InteractionUseCases(
-            runtime, goal_grants=GoalApprovalGrants()
+            runtime, approval_grants=HostApprovalGrants()
         ).respond(
             context.context_id,
             _confirmation(context, request_id),
             call_context=_call("settled"),
         )
         assert isinstance(result, Success), result
-        assert context.state.run(context.run_id) == before.run(context.run_id)
+        assert run_by_id(context.state, context.run_id) == run_by_id(
+            before, context.run_id
+        )
         assert len(_answers(context)) == 1
 
 
 async def test_interaction_reply_refuses_a_second_resolution(tmp_path):
     async with _requested(tmp_path) as (runtime, context, request_id):
-        service = InteractionUseCases(runtime, goal_grants=GoalApprovalGrants())
+        service = InteractionUseCases(runtime, approval_grants=HostApprovalGrants())
         reply = _confirmation(context, request_id)
         first = await service.respond(
             context.context_id, reply, call_context=_call("first")
@@ -590,7 +592,7 @@ async def test_interaction_reply_refuses_unregistered_operator_membership(tmp_pa
         )
         before = context.state
         result = await InteractionUseCases(
-            runtime, goal_grants=GoalApprovalGrants()
+            runtime, approval_grants=HostApprovalGrants()
         ).respond(
             context.context_id,
             _confirmation(context, request_id),
@@ -615,7 +617,7 @@ async def test_closed_context_interaction_reply_refuses_before_command_submissio
         )
         before = context.state
         result = await InteractionUseCases(
-            runtime, goal_grants=GoalApprovalGrants()
+            runtime, approval_grants=HostApprovalGrants()
         ).respond(
             context.context_id,
             _confirmation(context, request_id),
@@ -647,19 +649,18 @@ async def test_interaction_reply_refuses_an_unavailable_exact_request_owner(
         changed = request.model_copy(update={"content": content})
         context.state = context.state.model_copy(
             update={
-                "communication": communication.model_copy(
-                    update={
-                        "messages": tuple(
-                            changed if item.message_id == request_id else item
-                            for item in communication.messages
-                        )
-                    }
+                "communication": with_messages(
+                    communication,
+                    tuple(
+                        changed if item.message_id == request_id else item
+                        for item in communication.all_messages()
+                    ),
                 )
             }
         )
         before = context.state
         result = await InteractionUseCases(
-            runtime, goal_grants=GoalApprovalGrants()
+            runtime, approval_grants=HostApprovalGrants()
         ).respond(
             context.context_id,
             _confirmation(context, request_id),
@@ -689,7 +690,7 @@ async def test_public_reply_survives_its_requesting_owner_cancelling(tmp_path):
                 ),
             )
         )
-        assert context.state.run(context.run_id).phase is RunPhase.CANCELLING
+        assert run_by_id(context.state, context.run_id).phase is RunPhase.CANCELLING
         before = context.state
         context.commands.clear()
         app = _http_boundary(runtime)
@@ -706,12 +707,14 @@ async def test_public_reply_survives_its_requesting_owner_cancelling(tmp_path):
                 json=_confirmation(context, request_id).model_dump(mode="json"),
             )
         assert response.status_code == 200, response.text
-        assert context.state.run(context.run_id) == before.run(context.run_id)
+        assert run_by_id(context.state, context.run_id) == run_by_id(
+            before, context.run_id
+        )
         assert len(_answers(context)) == 1
 
 
 def _queued_owner(context):
-    run = context.state.run(context.run_id).model_copy(
+    run = run_by_id(context.state, context.run_id).model_copy(
         update={
             "phase": RunPhase.QUEUED,
             "step_ids": (),
@@ -737,14 +740,16 @@ async def test_a_queued_owner_keeps_the_durable_reply_contract(tmp_path):
         _queued_owner(context)
         before = context.state
         result = await InteractionUseCases(
-            runtime, goal_grants=GoalApprovalGrants()
+            runtime, approval_grants=HostApprovalGrants()
         ).respond(
             context.context_id,
             _confirmation(context, request_id),
             call_context=_call("queued"),
         )
         assert isinstance(result, Success), result
-        assert context.state.run(context.run_id) == before.run(context.run_id)
+        assert run_by_id(context.state, context.run_id) == run_by_id(
+            before, context.run_id
+        )
         assert len(_answers(context)) == 1
 
 
@@ -761,7 +766,7 @@ async def test_request_lifecycle_and_attention_share_native_answerability(
             context.state = context.state.model_copy(
                 update={
                     "runs": (
-                        context.state.run(context.run_id).model_copy(
+                        run_by_id(context.state, context.run_id).model_copy(
                             update={"phase": phase}
                         ),
                     )
@@ -802,7 +807,7 @@ async def test_an_already_recorded_answer_outranks_unanswerable_owner_phase(
 ):
     async with _requested(tmp_path) as (runtime, context, request_id):
         result = await InteractionUseCases(
-            runtime, goal_grants=GoalApprovalGrants()
+            runtime, approval_grants=HostApprovalGrants()
         ).respond(
             context.context_id,
             _confirmation(context, request_id),
@@ -841,7 +846,7 @@ async def test_secret_reply_keeps_opaque_binding_across_execution_phase(
                     ),
                 )
             )
-            assert context.state.run(context.run_id).phase is RunPhase.CANCELLING
+            assert run_by_id(context.state, context.run_id).phase is RunPhase.CANCELLING
         before = context.state
         context.commands.clear()
         result = await SecretInteractionUseCases(runtime, settings).respond(
@@ -860,9 +865,10 @@ async def test_secret_reply_keeps_opaque_binding_across_execution_phase(
             call_context=_call("unanswerable-secrets"),
         )
         assert isinstance(result, Success), result
-        assert context.state.run(context.run_id) == before.run(context.run_id)
+        assert run_by_id(context.state, context.run_id) == run_by_id(
+            before, context.run_id
+        )
         assert len(_answers(context)) == 1
-        assert backend.pending_receipts() == ()
 
 
 @pytest.mark.parametrize(
@@ -1026,7 +1032,7 @@ async def test_reply_intent_mismatch_refuses_before_new_domain_facts(tmp_path):
     async with _requested(tmp_path) as (runtime, context, request_id):
         before = context.state
         result = await InteractionUseCases(
-            runtime, goal_grants=GoalApprovalGrants()
+            runtime, approval_grants=HostApprovalGrants()
         ).respond(
             context.context_id,
             InteractionReply(
@@ -1054,7 +1060,7 @@ async def test_reply_consumes_a_validated_waiting_owner_snapshot(tmp_path):
                     context_id=context.context_id,
                     run_id=context.run_id,
                     step_id=context.step_id,
-                    attempt=context.state.run(context.run_id).attempt,
+                    attempt=run_by_id(context.state, context.run_id).attempt,
                     terminal=StepTerminal(
                         kind=StepTerminalKind.COMPLETED,
                         output=StepOutput(value=None),
@@ -1069,16 +1075,16 @@ async def test_reply_consumes_a_validated_waiting_owner_snapshot(tmp_path):
         )
         # This unit case supplies a valid waiting read-model vector. Parking
         # admission and its durable waker evidence are tested separately.
-        run = context.state.run(context.run_id).model_copy(
+        run = run_by_id(context.state, context.run_id).model_copy(
             update={"phase": RunPhase.WAITING}
         )
         context.state = ContextState.model_validate(
             {**context.state.model_dump(mode="python"), "runs": (run,)}
         )
-        assert context.state.run(context.run_id).phase is RunPhase.WAITING
+        assert run_by_id(context.state, context.run_id).phase is RunPhase.WAITING
         context.commands.clear()
         result = await InteractionUseCases(
-            runtime, goal_grants=GoalApprovalGrants()
+            runtime, approval_grants=HostApprovalGrants()
         ).respond(
             context.context_id,
             _confirmation(context, request_id),
@@ -1141,19 +1147,21 @@ async def test_a_waiting_approval_no_answer_can_allow_leaves_every_pending_read(
                     update={"permission_goal_epoch": epoch}
                 ),
                 "runs": (
-                    context.state.run(context.run_id).model_copy(
+                    run_by_id(context.state, context.run_id).model_copy(
                         update={"phase": phase, "permission_goal_epoch": epoch}
                     ),
                 ),
             }
         )
         posted = message_by_id(context.state.communication, request_id)
-        assert approval_still_applies(context.state, posted.content) is applies
+        assert (
+            approval_still_applies(context.state, posted.content, request_id) is applies
+        )
         async with native_external_runs(tmp_path / "owners") as opened:
             pending = await opened.reads.pending_requests(call_context(), context.state)
         assert (request_id in {item.message_id for item in pending}) is applies
         result = await InteractionUseCases(
-            runtime, goal_grants=GoalApprovalGrants()
+            runtime, approval_grants=HostApprovalGrants()
         ).respond(
             context.context_id,
             InteractionReply(

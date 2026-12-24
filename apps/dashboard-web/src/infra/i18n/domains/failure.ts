@@ -20,7 +20,7 @@ const kind = {
 } as const satisfies Record<RemoteProblemKindOutput, string>;
 
 // Why a model request failed, one sentence per provider code, for a person
-// reading a failed Step or job. The provider's own words are shown beside it.
+// reading a failed code run or job. The provider's own words are shown beside it.
 const modelRequest = {
   authentication_failed: "The model provider did not accept this model's credential. Check its API key or login in Settings.",
   timeout: "The model provider took too long to answer.",
@@ -35,14 +35,14 @@ const modelRequest = {
 } as const satisfies Record<ProviderErrorCodeOutput, string>;
 
 export const failure = {
-  agentNote: "Note from Perdura: {note}",
-  step: {
-    inputValidation: "The step received invalid input.",
+  codeRun: {
+    inputValidation: "The code was given invalid input.",
     policyDenied: "Permission was denied.",
-    executionFailed: "The step's code raised an error.",
-    browserCrashed: "The browser crashed, so the step could not continue.",
+    executionFailed: "The code raised an error.",
+    raised: "The code raised {type}.",
+    browserCrashed: "The browser crashed, so the code could not continue.",
     sandboxFailed: "The execution environment failed.",
-    resourceExhausted: "The step reached a resource limit.",
+    resourceExhausted: "The code reached a resource limit.",
     unknown: "The failure cause was not recorded.",
   },
 
@@ -51,6 +51,11 @@ export const failure = {
   sourceUnavailable: "A work source is unavailable.",
   sourceRecovery: "Other sources may still be available. Retry to check this source again.",
   contextUnavailable: "This space is unavailable.",
+  agentClosed: "This Agent is closed, so this was not done.",
+  agentClosing: "This Agent is closing, so this was not done.",
+  parentAgentClosed: "The Agent this one works for is closed, so this was not done.",
+  parentAgentClosing: "The Agent this one works for is closing, so this was not done.",
+  closedAgentRecovery: "Send it a message to reopen it, then try again.",
   retainedSnapshot: "Showing the last loaded information. It may be out of date.",
   contextRecovery: "You can still switch workspaces. Retry to check for recovery; if this continues, restart the app or contact this connection’s administrator.",
   copyRequestId: "Copy request id",
@@ -69,7 +74,6 @@ export const failure = {
   },
   connectionRecovery: "Check that Perdura is running and this connection is reachable, then retry. For a remote connection, check Tailscale on both devices.",
   connectionDetails: "Connection details",
-  goalDetails: "Goal failure details",
   httpStatus: "HTTP {status}",
   contentTypeLabel: "Content-Type:",
   allowedMethodsLabel: "Allow:",

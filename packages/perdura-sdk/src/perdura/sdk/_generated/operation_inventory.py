@@ -103,12 +103,6 @@ CONTEXTS_CANCEL = PublicOperation(
     path="/api/v1/contexts/{context_id}:cancel",
 )
 
-CONTEXTS_COMPLETION = PublicOperation(
-    operation_id="contexts.completion",
-    method=HttpMethod.GET,
-    path="/api/v1/contexts/{context_id}/completion",
-)
-
 CONTEXTS_CREATE = PublicOperation(
     operation_id="contexts.create",
     method=HttpMethod.POST,
@@ -131,12 +125,6 @@ CONTEXTS_PAUSE = PublicOperation(
     operation_id="contexts.pause",
     method=HttpMethod.POST,
     path="/api/v1/contexts/{context_id}:pause",
-)
-
-CONTEXTS_RESULT = PublicOperation(
-    operation_id="contexts.result",
-    method=HttpMethod.GET,
-    path="/api/v1/contexts/{context_id}/result",
 )
 
 CONTEXTS_RESUME = PublicOperation(
@@ -197,6 +185,18 @@ UPLOAD_API_V1_CONTEXTS_CONTEXT_ID_UPLOAD_POST = PublicOperation(
     operation_id="upload_api_v1_contexts__context_id__upload_post",
     method=HttpMethod.POST,
     path="/api/v1/contexts/{context_id}/upload",
+)
+
+WORK_ITEMS_DELEGATE = PublicOperation(
+    operation_id="work_items.delegate",
+    method=HttpMethod.POST,
+    path="/api/v1/contexts/{context_id}/work-items",
+)
+
+WORK_ITEMS_GET = PublicOperation(
+    operation_id="work_items.get",
+    method=HttpMethod.GET,
+    path="/api/v1/contexts/{context_id}/work-items/{work_item_id}",
 )
 
 WORKSPACES_ARCHIVE = PublicOperation(

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
+from helpers.instance_rows import instance_rows
 from helpers.native_run_operation_boundary import (
     NativeProviderContext,
     NativeRunOperationBoundary,
@@ -45,20 +46,18 @@ from perdura.abi.tool.handle_ready import (
 from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
 from perdura.app.plugin_host.runtime_config_binding import ProjectedRuntimeConfigService
 from perdura.infra.runtime.execution.run_gateway_session_admission import (
-    RunGatewaySessionAdmission,
+    GatewaySessionAdmission,
 )
 from perdura.infra.runtime.gateway.im_adapter_coordinator import (
     RuntimeGatewaySessionProjection,
 )
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.communication.models import TextMessageContent
-from perdura.kernel.context.file_permissions import CurrentFilePolicy
-from perdura.kernel.context.permissions import GoalApprovalGrants
-from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.models import DeliveryPhase
-from perdura.kernel.execution.directives import RunActivation
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.instance.settings_models import InstanceSettingsState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.plugins.builtin.im.execution_provider import IMExecutionProvider
@@ -154,8 +153,8 @@ class _IngressRuntime:
     boundary: NativeRunOperationBoundary
 
     @property
-    def state(self) -> InstanceState:
-        return InstanceState(settings=InstanceSettingsState())
+    def state(self) -> InstanceRows:
+        return instance_rows(settings=InstanceSettingsState())
 
     async def read_instance_command_receipt(self, command_id):
         return None
@@ -208,25 +207,15 @@ def _pending_activation(
         connection_name="main",
     )
     sessions = _RunSessions(profiles_by_id={profile.profile_id: profile})
-    run = boundary.state.run(executor.run_id)
+    run = run_by_id(boundary.state, executor.run_id)
     executor = replace(
         executor,
         services=replace(
             executor.services,
-            im_admission=RunGatewaySessionAdmission(
-                RunActivation(
-                    file_policy=CurrentFilePolicy(
-                        instance_id=boundary.family.instance_id,
-                        context_id=boundary.state.record.context_id,
-                        goal_epoch=boundary.state.record.permission_goal_epoch,
-                        lineage=ContextLineage(nodes=(boundary.state.record,)),
-                    ),
-                    goal_signature=boundary.state.record.goal_signature,
-                    run=run,
-                    attempt=run.attempt,
-                    settings=run.configuration.settings,
-                ),
-                sessions,
+            im_admission=GatewaySessionAdmission(
+                context_id=run.invocation.context_id,
+                run_id=run.invocation.run_id,
+                sessions=sessions,
             ),
         ),
     )
@@ -270,7 +259,7 @@ async def test_first_discovery_requires_a_new_explicit_activation_call(
         _IngressRuntime(boundary),
         sessions=sessions,
         owner_context_id=boundary.state.record.context_id,
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
     )
     # This Context-only composition cannot preserve input in the Instance owner.
     with pytest.raises(InboundEventRefused):
@@ -311,7 +300,7 @@ async def test_first_discovery_requires_a_new_explicit_activation_call(
     assert routed is not None and routed.route_count == 1
     landed = [
         message
-        for message in boundary.state.communication.messages
+        for message in boundary.state.communication.all_messages()
         if isinstance(message.content, TextMessageContent)
         and message.content.text == "hello"
     ]
@@ -358,7 +347,7 @@ async def test_cancelling_an_owned_handle_does_not_attach_a_later_discovery(
         _IngressRuntime(boundary),
         sessions=sessions,
         owner_context_id=boundary.state.record.context_id,
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
     )
     with pytest.raises(InboundEventRefused):
         await ingress.ingest_provider_event(profile, _first_message())

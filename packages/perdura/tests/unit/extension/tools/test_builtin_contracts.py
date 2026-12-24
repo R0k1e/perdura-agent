@@ -20,13 +20,12 @@ def _registry() -> PluginRegistry:
 
 
 def _visible_tool_names(registry: PluginRegistry) -> set[str]:
-    names: set[str] = set()
-    for module_name, tool_classes in registry.discover_modules().items():
-        for tool_class in tool_classes:
-            names.add(f"{module_name}.{tool_class.contract.name}")
-    for tool_class in registry.discover_top_level_tools():
-        names.add(tool_class.contract.name)
-    return names
+    specs = registry.iter_tool_specs()
+    return {
+        f"{module.module_name}.{tool.contract.name}"
+        for module in registry.sandbox_modules(specs)
+        for tool in module.tools
+    } | {tool.contract.name for tool in registry.sandbox_top_level_tools(specs)}
 
 
 def _visible_handle_methods(registry: PluginRegistry) -> set[str]:
@@ -109,10 +108,11 @@ def test_mcp_builtin_contracts_declare_tool_effects() -> None:
 
     mcp_call_handle = handle_specs["MCPCallHandle"]
     call_handle_methods = {method.name: method for method in mcp_call_handle.methods}
-    assert set(call_handle_methods) == {"get", "state"}
-    # get() only reads an already-committed terminal result; it performs no
-    # new remote call and mutates nothing.
-    assert call_handle_methods["get"].effect is ToolEffect.OBSERVE
+    assert set(call_handle_methods) == {"state"}
+    # Awaiting the call only reads its committed terminal result; it performs
+    # no new remote call and mutates nothing.
+    reader = mcp_call_handle.result_reader()
+    assert reader is not None and reader.effect is ToolEffect.OBSERVE
 
 
 def test_im_builtin_contracts_declare_tool_effects() -> None:
@@ -196,15 +196,15 @@ def test_email_builtin_contracts_declare_tool_effects() -> None:
     message_handle = handle_specs["EmailMessageHandle"]
     message_methods = {method.name: method for method in message_handle.methods}
     assert set(message_methods) == {
-        "get",
+        "read",
         "mark_read",
         "move",
         "reply",
         "download_attachment",
         "state",
     }
-    # get() reads the headers, bodies and attachment metadata.
-    assert message_methods["get"].effect is ToolEffect.OBSERVE
+    # read() reads the headers, bodies and attachment metadata.
+    assert message_methods["read"].effect is ToolEffect.OBSERVE
     # mark_read() and move() both change persisted mailbox state.
     assert message_methods["mark_read"].effect is ToolEffect.MUTATE
     assert message_methods["move"].effect is ToolEffect.MUTATE

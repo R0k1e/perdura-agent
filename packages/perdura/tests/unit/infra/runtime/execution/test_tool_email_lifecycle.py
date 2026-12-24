@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 from helpers.direct_tool_invoker import direct_tool_invoker
 from helpers.email_delivery import email_delivery_account, email_delivery_credentials
+from helpers.instance_rows import instance_rows
 from helpers.instance_state import build_empty_instance_state
 from helpers.native_publication import NativePublication
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
@@ -61,13 +62,12 @@ from perdura.app.delivery_executor import (
 )
 from perdura.app.email_connection_use_cases import EmailConnectionUseCases
 from perdura.app.native_delivery_reference import NativeDeliveryReference
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
+from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.infra.runtime.provider_delivery import (
     ProductionProviderDeliveryPortResolver,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.communication.messages import (
     DeliveryTargetKind,
     EmailDeliveryTarget,
@@ -76,6 +76,7 @@ from perdura.kernel.communication.models import MessageContentKind, TextMessageC
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.delivery.commands import AcknowledgedDeliveryOutcome
 from perdura.kernel.instance.gateways import SetEmailBinding
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.plugins.builtin.email.execution_provider import (
@@ -215,12 +216,12 @@ async def test_opening_a_message_returns_its_detail() -> None:
     ctx = _MailboxSandboxCtx()
     handle = _message_handle()
 
-    detail = await _in_sandbox(ctx, handle.get)
+    detail = await _in_sandbox(ctx, handle.read)
 
     # da7e8adbf "fix(tools): return plain dict from every pure-data
     # agent-visible tool" made every pure-data Handle method dump its
     # pydantic model to a plain dict at the agent boundary -- including
-    # EmailMessageHandle.get() -- so a signature's inline `-> {"field":
+    # EmailMessageHandle.read() -- so a signature's inline `-> {"field":
     # type}` notation cannot be ambiguous between `result["field"]` and
     # `result.field`. This test predates that decision and asserted the
     # superseded model-instance contract.
@@ -234,7 +235,7 @@ async def test_opening_a_message_preserves_the_returned_unread_state() -> None:
     ctx = _MailboxSandboxCtx()
     handle = _message_handle()
 
-    await _in_sandbox(ctx, handle.get)
+    await _in_sandbox(ctx, handle.read)
 
     assert handle.unread is True
 
@@ -290,7 +291,7 @@ async def test_disconnect_releases_the_mailbox() -> None:
 
 
 class _ConnectionRuntime:
-    def __init__(self, state: InstanceState) -> None:
+    def __init__(self, state: InstanceRows) -> None:
         self.state = state
         self.submitted: list[Command] = []
 
@@ -403,7 +404,7 @@ class _EmailStepCtx:
                 context_id=self.context_id,
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
-                goal="Email unit boundary",
+                instructions="Email unit boundary",
             )
         )
         source.grant(
@@ -459,7 +460,7 @@ def _connected_runtime(
     *, bindings: tuple[EmailBinding, ...] = ()
 ) -> _ConnectionRuntime:
     return _ConnectionRuntime(
-        InstanceState(
+        instance_rows(
             settings=build_empty_instance_state().settings,
             gateways={
                 "email_connections": (_connection(),),

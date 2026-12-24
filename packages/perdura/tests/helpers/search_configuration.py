@@ -20,8 +20,8 @@ from perdura.abi.plugin.selected_model import selected_model_service_object
 from perdura.abi.plugin.web_search_configuration import web_search_api_key_env
 from perdura.app.configured_search_service import select_configured_search_service
 from perdura.infra.runtime.inference.registry import selected_provider_model_metadata
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings import instance_execution_settings_with_origin
 from perdura.plugins.builtin.web.config_provider import WebSearchPluginConfigProvider
 from perdura.primitive.identities import ContextId
@@ -143,16 +143,20 @@ async def configured_search_context(
                 raise TimeoutError("The actual Agent did not reach its first response")
             runtime = host_server_state(app).services.runtime
             snapshot = await runtime.snapshot(ContextId(str(created.context_id)))
-            if len(snapshot.runs) != 1:
+            admitted = snapshot.code_runs.admissions
+            if len(admitted) != 1:
                 raise ValueError(
-                    "The newly admitted search Context must have one actual Run"
+                    "The newly admitted search Context must have one actual Inference"
                 )
-            run = snapshot.runs[0]
+            (inference_admission,) = admitted
             model_id = (
-                run.driver.model_id or run.configuration.settings.default_model_id
+                inference_admission.model_id
+                or snapshot.inference_configuration(
+                    inference_admission.configuration_ref.sha256
+                ).settings.default_model_id
             )
             if model_id is None:
-                raise ValueError("The actual search Run has no selected model")
+                raise ValueError("The actual search Inference has no selected model")
             selected = selected_provider_model_metadata(
                 runtime.state.settings, model_id
             )

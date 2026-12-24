@@ -30,7 +30,7 @@ function FilesContent({ target, focus, onNavigate }: { target: ContextTarget; fo
   const memory = useContextMemoryQuery(api, target);
   const memoryRoot = memory.data?.available ? memory.data.memory_root ?? null : null;
   const requested = memoryAwareFocus(focus, memoryRoot);
-  const memoryResolving = target.runId === null && (focus?.kind === "memory_index" || focus?.kind === "memory") && memory.isPending;
+  const memoryResolving = target.inferenceId === null && (focus?.kind === "memory_index" || focus?.kind === "memory") && memory.isPending;
   const roots = rootsQuery.data?.roots;
   const selectedRoot = requested === null ? roots?.[0] ?? null : roots?.find((candidate) => candidate.root === requested.root) ?? null;
   const directoryPath = requested?.kind === "file" ? requested.path.includes("/") ? requested.path.slice(0, requested.path.lastIndexOf("/")) : "" : requested?.path ?? "";
@@ -40,7 +40,7 @@ function FilesContent({ target, focus, onNavigate }: { target: ContextTarget; fo
   const { openFile, dialog } = useFileOpen(api, (path) => navigate(path, "file"));
   const fileUrl = (path: string) => {
     if (directory === null || api === null) return null;
-    const scope = `/ui-api/v1/contexts/${encodeURIComponent(target.contextId)}${target.runId === null ? "" : `/runs/${encodeURIComponent(target.runId)}`}`;
+    const scope = `/ui-api/v1/contexts/${encodeURIComponent(target.contextId)}${target.inferenceId === null ? "" : `/inferences/${encodeURIComponent(target.inferenceId)}`}`;
     const params = new URLSearchParams({ root: directory.root, path });
     return api.url(`${scope}/files/content?${params}`);
   };
@@ -54,7 +54,7 @@ function FilesContent({ target, focus, onNavigate }: { target: ContextTarget; fo
   }, [openFile, selectedUrl, selectedPath]);
   const navigate = (path: string, kind: "file" | "directory") => {
     if (directory === null || api === null) return;
-    if (kind === "file" && directory.root === "workspace" && memoryRoot !== null && target.runId === null && path.startsWith(`${memoryRoot}/`) && path.toLowerCase().endsWith(".md")) { onNavigate(target, "files", { kind: "memory", path: path.slice(memoryRoot.length + 1) }); return; }
+    if (kind === "file" && directory.root === "workspace" && memoryRoot !== null && target.inferenceId === null && path.startsWith(`${memoryRoot}/`) && path.toLowerCase().endsWith(".md")) { onNavigate(target, "files", { kind: "memory", path: path.slice(memoryRoot.length + 1) }); return; }
     if (kind === "directory") { onNavigate(target, "files", { ...directory, path, kind }); return; }
     const url = fileUrl(path);
     if (url !== null) void openFile(url, path);

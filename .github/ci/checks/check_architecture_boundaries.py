@@ -414,7 +414,7 @@ ANY_BOUNDARY_INVENTORY = {
         "runtime-schema",
     ),
     "packages/perdura-abi/src/perdura/abi/execution/sandbox.py": (
-        6,
+        2,
         "external-protocol",
     ),
     "packages/perdura-abi/src/perdura/abi/notice/message.py": (1, "runtime-schema"),
@@ -436,24 +436,28 @@ ANY_BOUNDARY_INVENTORY = {
         "third-party",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/bootstrap.py": (
-        17,
+        16,
         "runtime-schema",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/bootstrap_commands.py": (
-        25,
+        24,
         "external-protocol",
     ),
-    "packages/perdura/src/perdura/infra/runtime/sandbox/exec_flow.py": (
-        37,
-        "runtime-schema",
+    "packages/perdura/src/perdura/infra/runtime/sandbox/code_run_flow.py": (
+        9,
+        "external-protocol",
     ),
-    "packages/perdura/src/perdura/infra/runtime/sandbox/exec_output.py": (
+    "packages/perdura/src/perdura/infra/runtime/sandbox/code_run_protocol.py": (
+        1,
+        "external-protocol",
+    ),
+    "packages/perdura/src/perdura/infra/runtime/sandbox/function_provenance.py": (
         4,
         "runtime-schema",
     ),
-    "packages/perdura/src/perdura/infra/runtime/sandbox/patches.py": (7, "third-party"),
+    "packages/perdura/src/perdura/infra/runtime/sandbox/patches.py": (5, "third-party"),
     "packages/perdura/src/perdura/infra/runtime/sandbox/process.py": (
-        26,
+        25,
         "external-protocol",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/process_env.py": (
@@ -461,22 +465,18 @@ ANY_BOUNDARY_INVENTORY = {
         "external-protocol",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/process_ipc.py": (
-        24,
+        16,
         "external-protocol",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py": (
-        11,
+        8,
         "external-protocol",
     ),
-    "packages/perdura/src/perdura/infra/runtime/sandbox/step_verdict.py": (
-        1,
-        "runtime-schema",
+    "packages/perdura/src/perdura/infra/runtime/sandbox/sandbox_channel.py": (
+        5,
+        "external-protocol",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/syscall_bus.py": (
-        10,
-        "external-protocol",
-    ),
-    "packages/perdura/src/perdura/infra/runtime/sandbox/zmq_hub.py": (
         10,
         "external-protocol",
     ),
@@ -522,7 +522,7 @@ ANY_BOUNDARY_INVENTORY = {
         "external-protocol",
     ),
     "packages/perdura-sdk/src/perdura/sdk/_generated/models.py": (
-        5,
+        4,
         "external-protocol",
     ),
 }
@@ -539,7 +539,8 @@ _PERMISSION_READERS = {
             "perdura/app/email_connection_use_cases.py",
             "perdura/app/email_delivery_use_cases.py",
             "perdura/app/im_delivery_use_cases.py",
-            "perdura/infra/runtime/execution/run_owned_operation_executor.py",
+            "perdura/infra/runtime/execution/operation_executor.py",
+            "perdura/infra/runtime/execution/web_transfer_operation.py",
         }
     ),
 }
@@ -1159,17 +1160,12 @@ def shape_doc_keys_match_returns(corpus: Corpus) -> Iterator[Finding]:
 
 # The modules that assemble what an Agent reads. Each states an error through
 # its `agent_sentence` alone (decision-constraints: the Agent reads the
-# sentence); developer text lives on `.developer` and in the boundary refusal
-# summary, which the import contract keeps out of these modules.
+# sentence); developer text lives on `.developer`, which the import contract
+# keeps out of these modules.
 _AGENT_TEXT_MODULES = (
     f"{PERDURA}/kernel/execution/agent_prompt_",
-    f"{PERDURA}/kernel/execution/step_report_transform.py",
     f"{PERDURA}/kernel/execution/code_history_entry.py",
     f"{PERDURA}/kernel/execution/code_history_state.py",
-    f"{PERDURA}/kernel/execution/step_failure_guide.py",
-    f"{PERDURA}/kernel/execution/return_not_taken.py",
-    f"{PERDURA}/kernel/run/boundary_refusal_guide.py",
-    f"{PERDURA}/kernel/run/parked_waker.py",
     f"{ABI}/abi/plugin/tool_result.py",
 )
 

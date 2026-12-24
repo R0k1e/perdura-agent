@@ -8,19 +8,21 @@ Context's goal; another Context still asks.
 from pathlib import Path
 
 import pytest
-from helpers.host_context_observation import wait_for_context_state
+from helpers.context_completion import RunOutcomeStatus, run_outcome
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
+    QueuedInferenceServer,
     execute_python_turn,
     scripted_inference,
 )
 from perdura.abi.execution.run_owned_operations import PluginOperation
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -36,40 +38,39 @@ _REFUSED = """except OperationFailure as failure:
     assert failure.error.details["pending_approvals"], failure
 else:
     raise AssertionError("The missing canonical permission did not refuse its call")
-await suspend()"""
+None"""
 
 
-async def _parked(host: LaneHost, context_id: str, previous_steps: set) -> ContextState:
-    def parked(snapshot: ContextState) -> bool:
-        new_steps = [
-            step for step in snapshot.steps if step.step_id not in previous_steps
-        ]
-        assert len(new_steps) <= 1
-        return (
-            bool(new_steps)
-            and new_steps[0].terminal is None
-            and any(
-                message.content.kind.value == "interaction_request"
-                for message in snapshot.communication.messages
-            )
+async def _held(host: LaneHost, context_id: str) -> ContextState:
+    def held(snapshot: ContextState) -> bool:
+        assert not snapshot.code_runs.settled, snapshot.code_runs.settled
+        return len(snapshot.code_runs.running) == 1 and any(
+            message.content.kind.value == "interaction_request"
+            for message in snapshot.communication.all_messages()
         )
 
     return await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
-        predicate=parked,
-        what="the explicit Plugin call ended its Step and parked with its goal active",
+        predicate=held,
+        what="the explicit Plugin call held its CodeRun for the approval",
     )
 
 
-async def _settled(host: LaneHost, context_id: str) -> ContextState:
+async def _settled(
+    host: LaneHost, context_id: str, inference: QueuedInferenceServer
+) -> ContextState:
     state = await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda snapshot: snapshot.record.goal_outcome is not None,
+        predicate=lambda snapshot: inference.unserved_turns == 0 and parked(snapshot),
         what="the approved Plugin work completed its goal",
     )
-    assert state.runs[-1].phase is RunPhase.SUCCEEDED, state.runs[-1]
+    assert run_outcome(state).status is RunOutcomeStatus.RETURNED, run_outcome(state)
+    assert all(
+        settled.outcome is CodeRunOutcome.SUCCEEDED
+        for settled in state.code_runs.settled
+    ), state.code_runs.settled
     return state
 
 
@@ -78,7 +79,7 @@ async def _workspace(host: LaneHost, goal: str, key: str) -> str:
         "/api/v1/contexts",
         headers=headers(key, key),
         json={
-            "goal": goal,
+            "instructions": goal,
             "spec": {
                 "model_id": SCRIPTED_MODEL_ID,
                 "mcp_servers": [],
@@ -145,7 +146,7 @@ assert installed["name"] == {_NAME!r}""",
                 )
             )
             books = await _workspace(host, "Make me a small bookkeeping app.", "books")
-            first = await _parked(host, books, set())
+            first = await _held(host, books)
             [binding_card] = await _approvals(host, books)
             [binding_requirement] = _requirements(binding_card)
             assert binding_requirement == {
@@ -174,7 +175,7 @@ assert installed["name"] == {_NAME!r}""",
             ]
             assert len(failed_installs) == 1
             assert failed_installs[0].error is None
-            assert first.steps[0].terminal is None
+            assert first.code_runs.running
             catalog = await host.http.get("/ui-api/v1/plugins/catalog")
             assert catalog.status_code == 200, catalog.text
             assert all(
@@ -189,7 +190,7 @@ import json
 path = (Path(me.agentdir) / "draft-path.txt").read_text(encoding="utf-8")
 installed = await workspace.plugins.install(path)
 assert (installed["name"], installed["version"]) == ({_NAME!r}, {_VERSION!r}), installed
-plugins = (await me.context.capabilities())["plugins"]
+plugins = (await me.capabilities())["plugins"]
 assert [(item["name"], item["version"]) for item in plugins if item["name"] == {_NAME!r}] == [({_NAME!r}, {_VERSION!r})], plugins
 again = await workspace.plugins.install(path)
 assert again["status"] == "already_installed", again
@@ -206,28 +207,29 @@ for source in Path(path).rglob("*"):
         target.write_bytes(content)
 upgraded = await workspace.plugins.install(str(later))
 assert upgraded["version"] == {_LATER!r}, upgraded
-plugins = (await me.context.capabilities())["plugins"]
+plugins = (await me.capabilities())["plugins"]
 assert [(item["name"], item["version"]) for item in plugins if item["name"] == {_NAME!r}] == [({_NAME!r}, {_LATER!r})], plugins""",
                 )
             )
             inference.enqueue_response(
                 execute_python_turn(
-                    "Finish the completed scenario stage.", "return True"
+                    "Finish the completed scenario stage.",
+                    "True  # perdura-test: report returned",
                 )
             )
             await _answer(host, books, binding_card, "approve-binding")
-            await _settled(host, books)
+            await _settled(host, books, inference)
             assert len(await _approvals(host, books)) == 1
 
             inference.enqueue_response(
                 execute_python_turn(
                     "Request a binding in a different Context.",
                     f"""await workspace.plugins.enable({_NAME!r}, {_LATER!r})
-return True""",
+True  # perdura-test: report returned""",
                 )
             )
             travel = await _workspace(host, "Track travel spending.", "travel")
-            await _parked(host, travel, set())
+            await _held(host, travel)
             [elsewhere] = await _approvals(host, travel)
             [requirement] = _requirements(elsewhere)
             assert requirement["object"] == {

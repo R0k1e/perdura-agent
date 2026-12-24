@@ -8,7 +8,7 @@ are behavior tests over the real, installed patches (not the private builder
 functions): each test drives the actual patched `open`/`os.*`/`shutil.rmtree`
 call an Agent's Python code would make, then reads
 `SandboxProcessContext.resolved_step_file_writes()` -- the same accessor
-`exec_flow.py` calls once per Step, at exec_result time.
+`code_run_flow.py` calls once per CodeRun, when it reports.
 """
 
 from __future__ import annotations
@@ -23,7 +23,6 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-from helpers.entropy_surface import preserved_entropy_surface
 from helpers.file_surface import restore_file_surface, snapshot_file_surface
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.file_write_capture import (
@@ -66,7 +65,6 @@ def _patch_config(workdir: Path, task_id: str) -> dict[str, object]:
             rlimit_as_mb=security_config.rlimit_as_mb,
             rlimit_cpu_seconds=security_config.rlimit_cpu_seconds,
         ),
-        high_water_mark=1000,
         builtin_module_specs=(),
         top_level_tool_specs=(),
         sandbox_ctx_setter_spec=None,
@@ -97,20 +95,19 @@ def agent_ctx(tmp_path: Path) -> Iterator[SandboxProcessContext]:
         run_id=RunId("w3c"),
         runtime_identity="sandbox-lease",
     )
-    with preserved_entropy_surface():
-        originals = snapshot_file_surface()
-        # MANAGED_PROCESS-shaped config (no FILESYSTEM_ISOLATION guarantee) so
-        # the Python confinement -- and therefore write capture -- installs.
-        install_patches(_patch_config(tmp_path, "w3c"), ctx)
-        ctx.begin_step_identity(
-            step_id=StepId("step-1"),
-            step_index=StepSeq(0),
-            first_operation_ordinal=2,
-        )
-        try:
-            yield ctx
-        finally:
-            restore_file_surface(originals)
+    originals = snapshot_file_surface()
+    # MANAGED_PROCESS-shaped config (no FILESYSTEM_ISOLATION guarantee) so
+    # the Python confinement -- and therefore write capture -- installs.
+    install_patches(_patch_config(tmp_path, "w3c"), ctx)
+    ctx.begin_step_identity(
+        step_id=StepId("step-1"),
+        step_index=StepSeq(0),
+        first_operation_ordinal=2,
+    )
+    try:
+        yield ctx
+    finally:
+        restore_file_surface(originals)
 
 
 def _one_write(ctx: SandboxProcessContext) -> dict[str, object]:
@@ -141,7 +138,7 @@ def test_existing_write_is_rejected_before_open_without_grounding(
 ) -> None:
     path = tmp_path / "existing.txt"
     path.write_text("before", encoding="utf-8")
-    agent_ctx.configure_grounded_write_grants(())
+    agent_ctx.extend_grounded_write_grants(())
     assert (
         agent_ctx.capture_write_before(str(path.resolve())).status.value == "captured"
     )
@@ -161,7 +158,7 @@ def test_existing_write_is_allowed_for_current_grounding_grant(
 ) -> None:
     path = tmp_path / "existing.txt"
     path.write_text("before", encoding="utf-8")
-    agent_ctx.configure_grounded_write_grants(
+    agent_ctx.extend_grounded_write_grants(
         (GroundedWriteGrant(path=str(path.resolve()), sha256=sha256_hex("before")),)
     )
     agent_ctx.in_agent_exec = True
@@ -177,7 +174,7 @@ def test_register_grounded_write_grant_allows_same_task_overwrite(
 ) -> None:
     path = tmp_path / "wiki-concept.md"
     path.write_text("before", encoding="utf-8")
-    agent_ctx.configure_grounded_write_grants(())
+    agent_ctx.extend_grounded_write_grants(())
     agent_ctx.register_grounded_write_grant(
         path=str(path.resolve()), sha256=sha256_hex("before")
     )
@@ -187,6 +184,21 @@ def test_register_grounded_write_grant_allows_same_task_overwrite(
         handle.write("after")
 
     assert path.read_text(encoding="utf-8") == "after"
+
+
+def test_new_code_binding_preserves_a_resident_read_grant(
+    tmp_path: Path, agent_ctx: SandboxProcessContext
+) -> None:
+    path = tmp_path / "observed.txt"
+    path.write_bytes(b"live")
+    agent_ctx.extend_grounded_write_grants(())
+    agent_ctx.in_agent_exec = True
+    assert path.read_bytes() == b"live"
+
+    # A concurrent CodeRun's binding can precede the commit of that read.
+    agent_ctx.extend_grounded_write_grants(())
+    path.write_bytes(b"edited")
+    assert path.read_bytes() == b"edited"
 
 
 def test_sandboxed_open_read_mode_ledgers_nothing(
@@ -230,7 +242,7 @@ def test_sandboxed_fileio_existing_write_is_rejected_before_open_without_groundi
     """
     path = tmp_path / "fileio_existing.txt"
     path.write_text("before", encoding="utf-8")
-    agent_ctx.configure_grounded_write_grants(())
+    agent_ctx.extend_grounded_write_grants(())
     agent_ctx.in_agent_exec = True
 
     with pytest.raises(PermissionError):
@@ -801,7 +813,7 @@ def test_unlink_of_an_ungrounded_existing_file_succeeds(
 ) -> None:
     path = tmp_path / "ungrounded_unlink.txt"
     path.write_text("will be gone", encoding="utf-8")
-    agent_ctx.configure_grounded_write_grants(())
+    agent_ctx.extend_grounded_write_grants(())
     agent_ctx.in_agent_exec = True
 
     os.unlink(str(path))
@@ -821,7 +833,7 @@ def test_rmtree_over_an_ungrounded_file_removes_the_tree(
     directory.mkdir()
     ungrounded = directory / "ungrounded.txt"
     ungrounded.write_text("must survive", encoding="utf-8")
-    agent_ctx.configure_grounded_write_grants(())
+    agent_ctx.extend_grounded_write_grants(())
     agent_ctx.in_agent_exec = True
 
     shutil.rmtree(str(directory))
@@ -840,7 +852,7 @@ def test_rmtree_over_a_fully_grounded_tree_still_removes_it_and_ledgers_once(
     directory.mkdir()
     grounded = directory / "grounded.txt"
     grounded.write_text("grounded", encoding="utf-8")
-    agent_ctx.configure_grounded_write_grants(
+    agent_ctx.extend_grounded_write_grants(
         (
             GroundedWriteGrant(
                 path=str(grounded.resolve()), sha256=sha256_hex("grounded")
@@ -926,7 +938,7 @@ def test_os_truncate_on_an_ungrounded_existing_file_is_denied(
 ) -> None:
     path = tmp_path / "ungrounded_truncate.txt"
     path.write_text("must not shrink", encoding="utf-8")
-    agent_ctx.configure_grounded_write_grants(())
+    agent_ctx.extend_grounded_write_grants(())
     agent_ctx.in_agent_exec = True
 
     with pytest.raises(PermissionError):
@@ -941,7 +953,7 @@ def test_os_truncate_ledgers_a_write_when_grounded(
 ) -> None:
     path = tmp_path / "grounded_truncate.txt"
     path.write_text("truncate me", encoding="utf-8")
-    agent_ctx.configure_grounded_write_grants(
+    agent_ctx.extend_grounded_write_grants(
         (
             GroundedWriteGrant(
                 path=str(path.resolve()), sha256=sha256_hex("truncate me")
@@ -971,7 +983,7 @@ def test_os_ftruncate_on_a_descriptor_from_a_grounded_open_succeeds(
     """
     path = tmp_path / "fd_truncate.txt"
     path.write_text("descriptor form", encoding="utf-8")
-    agent_ctx.configure_grounded_write_grants(
+    agent_ctx.extend_grounded_write_grants(
         (
             GroundedWriteGrant(
                 path=str(path.resolve()), sha256=sha256_hex("descriptor form")
@@ -992,7 +1004,7 @@ def test_a_python_read_grounds_a_same_step_overwrite(
 ) -> None:
     path = tmp_path / "observed.bin"
     path.write_bytes(original)
-    agent_ctx.configure_grounded_write_grants(())
+    agent_ctx.extend_grounded_write_grants(())
     agent_ctx.in_agent_exec = True
     assert path.read_bytes() == original
     path.write_bytes(b"changed")
@@ -1011,7 +1023,7 @@ def test_a_replaced_canonical_path_does_not_transfer_a_prior_observation(
     )
     observed.unlink()
     observed.symlink_to(unobserved)
-    agent_ctx.configure_grounded_write_grants((grant,))
+    agent_ctx.extend_grounded_write_grants((grant,))
     agent_ctx.in_agent_exec = True
     with pytest.raises(PermissionError):
         observed.write_bytes(b"must not overwrite")

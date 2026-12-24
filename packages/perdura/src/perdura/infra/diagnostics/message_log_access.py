@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import closing
 from pathlib import Path
 
@@ -28,7 +28,7 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.actor_current_state import (
     ActorStateOwnerId,
 )
-from perdura.primitive.identities import LogPosition
+from perdura.primitive.identities import LogPosition, MessageId
 from pydantic import BaseModel, ConfigDict, JsonValue
 
 type DiagnosticsMessageRecord = MessageHistoryRecord
@@ -79,6 +79,36 @@ class SqliteDiagnosticsMessageLogReader:
             )
             state = assemble_context_state(materialization)
         return state
+
+    def read_records(
+        self, message_ids: Sequence[MessageId]
+    ) -> dict[MessageId, DiagnosticsMessageRecord]:
+        """The committed Messages with these ids, those the log holds."""
+
+        validate_existing_store(self._path)
+        found: dict[MessageId, DiagnosticsMessageRecord] = {}
+        with closing(sqlite3.connect(readonly_uri(self._path), uri=True)) as connection:
+            connection.execute("PRAGMA query_only = ON")
+            connection.execute("BEGIN")
+            identity = connection.execute(CURRENT_STATE_ROOT_QUERY).fetchone()
+            if (
+                identity is None
+                or MessageScope(identity[0]) is not MessageScope.CONTEXT
+            ):
+                raise ValueError("Diagnostics requires a native Context store")
+            owner = ActorStateOwnerId(identity[1])
+            for row in connection.execute(
+                "SELECT * FROM message_log WHERE message_id IN "
+                "(SELECT value FROM json_each(?))",
+                (json.dumps(list(message_ids)),),
+            ):
+                record = decode_history_record(
+                    stored_row(row, path=self._path, scope=MessageScope.CONTEXT),
+                    scope=MessageScope.CONTEXT,
+                    owner_id=owner,
+                )
+                found[record.message_id] = record
+        return found
 
     def iter_records(
         self, *, through: LogPosition | None = None, owner_id: str | None = None
@@ -133,35 +163,36 @@ def iter_context_roots(store_root: Path) -> Iterator[Path]:
 def run_ids(records: tuple[DiagnosticsMessageRecord, ...]) -> tuple[str, ...]:
     found: set[str] = set()
     for record in records:
-        _collect_run_ids(record.data, found)
+        _collect_ids(record.data, "run_id", found)
     return tuple(sorted(found))
 
 
-def _collect_run_ids(value: JsonValue, found: set[str]) -> None:
+def inference_ids(records: tuple[DiagnosticsMessageRecord, ...]) -> tuple[str, ...]:
+    """The native Inference identities the records name."""
+
+    found: set[str] = set()
+    for record in records:
+        _collect_ids(record.data, "inference_id", found)
+    return tuple(sorted(found))
+
+
+def _collect_ids(value: JsonValue, key: str, found: set[str]) -> None:
     if isinstance(value, dict):
-        candidate = value.get("run_id")
+        candidate = value.get(key)
         if isinstance(candidate, str):
             found.add(candidate)
         for item in value.values():
-            _collect_run_ids(item, found)
+            _collect_ids(item, key, found)
         return
     if isinstance(value, list):
         for item in value:
-            _collect_run_ids(item, found)
-
-
-def render_jsonl(records: tuple[DiagnosticsMessageRecord, ...]) -> str:
-    return "".join(
-        json.dumps(record.model_dump(mode="json"), ensure_ascii=False, sort_keys=True)
-        + "\n"
-        for record in records
-    )
+            _collect_ids(item, key, found)
 
 
 __all__ = [
     "DiagnosticsMessageRecord",
     "SqliteDiagnosticsMessageLogReader",
+    "inference_ids",
     "iter_context_roots",
-    "render_jsonl",
     "run_ids",
 ]

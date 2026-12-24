@@ -28,7 +28,6 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
 )
 from perdura.abi.resource_attachment import ResourceAttachment
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.attention_queries import (
     AttentionKind,
     attention_for,
@@ -63,6 +62,7 @@ from perdura.kernel.communication.reducer import (
     CommunicationState,
     reduce_communication,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -220,7 +220,7 @@ def test_reducer_rebuilds_topology_messages_and_monotonic_cursors() -> None:
     assert rebuilt == reduce_communication(second_state, channel_cursor)
     assert rebuilt.endpoints[0].registered_at == OccurredAt(1.0)
     assert rebuilt.channels[0].created_at == OccurredAt(1.0)
-    assert rebuilt.messages[0].occurred_at == OccurredAt(1.0)
+    assert rebuilt.all_messages()[0].occurred_at == OccurredAt(1.0)
 
     after_stale_acknowledgement = reduce_communication(
         rebuilt,

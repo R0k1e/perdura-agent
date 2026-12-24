@@ -24,7 +24,7 @@ vi.mock("@/app/providers", () => ({
 }));
 
 function eventBase(overrides: Partial<ChannelChatEventViewModel>): ChannelChatEventViewModel {
-  return { interactionOwner: { context_id: "job-1", run_id: "run-1" },
+  return { interactionOwner: { context_id: "job-1", inference_id: "run-1" },
     attachments: [],
     body: "",
     id: "msg-1",
@@ -41,7 +41,7 @@ function eventBase(overrides: Partial<ChannelChatEventViewModel>): ChannelChatEv
     senderSourceLabel: null,
     sentAt: 1,
     sentAtLabel: "Jun 23, 10:00",
-    originatingStep: null,
+    originatingCodeRun: null,
     runInboxDeliveries: [],
     workItemIds: [],
     tagLabel: null,
@@ -248,7 +248,7 @@ describe("ChannelThread", () => {
     await act(async () => {
       root.render(
         <ChannelThread interactionContext={interactionContext}
-          events={[eventBase({ body: "see [report](report.md)", senderContextId: "context-42", originatingStep: { context_id: "context-42", run_id: "run-42", step_id: "step-42" } })]}
+          events={[eventBase({ body: "see [report](report.md)", senderContextId: "context-42", originatingCodeRun: { context_id: "context-42", inference_id: "run-42", code_run_id: "code-run-42" } })]}
           onJumpToSenderFile={onJumpToSenderFile}
         />,
       );
@@ -258,7 +258,7 @@ describe("ChannelThread", () => {
       container.querySelector<HTMLAnchorElement>(".markdown-block a")?.click();
     });
 
-    expect(onJumpToSenderFile).toHaveBeenCalledWith({ context_id: "context-42", run_id: "run-42", step_id: "step-42" }, "report.md");
+    expect(onJumpToSenderFile).toHaveBeenCalledWith({ context_id: "context-42", inference_id: "run-42", code_run_id: "code-run-42" }, "report.md");
     expect(container.querySelectorAll("button")).not.toContainEqual(expect.objectContaining({ textContent: "report.md" }));
     await act(async () => root.unmount());
   });
@@ -270,7 +270,7 @@ describe("ChannelThread", () => {
     await act(async () => {
       root.render(
         <ChannelThread interactionContext={interactionContext}
-          events={[eventBase({ body: "[x](../../etc/passwd)", senderContextId: "context-42", originatingStep: { context_id: "context-42", run_id: "run-42", step_id: "step-42" } })]}
+          events={[eventBase({ body: "[x](../../etc/passwd)", senderContextId: "context-42", originatingCodeRun: { context_id: "context-42", inference_id: "run-42", code_run_id: "code-run-42" } })]}
           onJumpToSenderFile={onJumpToSenderFile}
         />,
       );
@@ -307,7 +307,7 @@ describe("ChannelThread", () => {
     const markup = renderToStaticMarkup(
       <ChannelThread interactionContext={interactionContext}
         events={[
-          eventBase({ body: "[docs](https://example.com/a)", senderContextId: "context-42", originatingStep: { context_id: "context-42", run_id: "run-42", step_id: "step-42" } }),
+          eventBase({ body: "[docs](https://example.com/a)", senderContextId: "context-42", originatingCodeRun: { context_id: "context-42", inference_id: "run-42", code_run_id: "code-run-42" } }),
         ]}
         onJumpToSenderFile={vi.fn()}
       />,
@@ -324,7 +324,7 @@ describe("ChannelThread", () => {
     await act(async () => {
       root.render(
         <ChannelThread interactionContext={interactionContext}
-          events={[eventBase({ body: "done", senderContextId: "context-42", originatingStep: { context_id: "context-42", run_id: "run-42", step_id: "step-42" } })]}
+          events={[eventBase({ body: "done", senderContextId: "context-42", originatingCodeRun: { context_id: "context-42", inference_id: "run-42", code_run_id: "code-run-42" } })]}
           onJumpToSenderContext={onJumpToSenderContext}
         />,
       );
@@ -350,27 +350,27 @@ describe("ChannelThread", () => {
     expect(markup).not.toContain("button class=\"chat-bubble-avatar\"");
   });
 
-  it("renders step and multiple work-item navigation as icon controls that expose no raw id", () => {
+  it("renders CodeRun and multiple work-item navigation as icon controls that expose no raw id", () => {
     const markup = renderToStaticMarkup(
       <ChannelThread interactionContext={interactionContext}
         events={[
           eventBase({
-            originatingStep: { context_id: "job-1", run_id: "task-1", step_id: "step-7" },
+            originatingCodeRun: { context_id: "job-1", inference_id: "task-1", code_run_id: "code-run-7" },
             workItemIds: ["work:default-greeting:JOBHASH", "work:scope-code:JOBHASH"],
           }),
         ]}
-        onJumpToOriginatingStep={vi.fn()}
+        onJumpToOriginatingCodeRun={vi.fn()}
         onJumpToWorkItem={vi.fn()}
       />,
     );
 
     // Footer navigation converges on one icon-button treatment; the old pill is gone.
     expect(markup).toContain("chat-bubble-nav");
-    expect(markup).not.toContain("chat-bubble-step-link");
+    expect(markup).not.toContain("chat-bubble-code-run-link");
     // The label is delivered via tooltip, not painted inline.
     expect(markup).toContain("data-tooltip");
-    // No raw step id, work item id, job hash, or "work:" prefix is ever visible.
-    expect(markup).not.toContain("step-7");
+    // No raw CodeRun id, work item id, job hash, or "work:" prefix is ever visible.
+    expect(markup).not.toContain("code-run-7");
     expect(markup).not.toContain("JOBHASH");
     expect(markup).not.toContain("work:default-greeting");
     // Work IDs are opaque navigation identities. The presentation must not derive
@@ -384,17 +384,17 @@ describe("ChannelThread", () => {
       <ChannelThread interactionContext={interactionContext}
         events={[
           eventBase({
-            originatingStep: { context_id: "job-1", run_id: "task-1", step_id: "step-9" },
+            originatingCodeRun: { context_id: "job-1", inference_id: "task-1", code_run_id: "code-run-9" },
             workItemIds: ["work:default-greeting:JOBHASH"],
           }),
         ]}
-        onJumpToOriginatingStep={vi.fn()}
+        onJumpToOriginatingCodeRun={vi.fn()}
         onJumpToWorkItem={vi.fn()}
       />,
     );
 
     expect(markup).toContain("chat-bubble-nav");
-    expect(markup).not.toContain("step-9");
+    expect(markup).not.toContain("code-run-9");
     expect(markup).not.toContain("JOBHASH");
     // A single work item needs no operation name in its label.
     expect(markup).not.toContain("default-greeting");
@@ -496,7 +496,7 @@ describe("ChannelThread", () => {
     await act(async () => root.unmount());
   });
 
-  it("renders pending and receiving Step affordances only for user deliveries", () => {
+  it("renders pending and receiving affordances only for user deliveries", () => {
     const markup = renderToStaticMarkup(
       <ChannelThread interactionContext={interactionContext}
         events={[
@@ -504,24 +504,23 @@ describe("ChannelThread", () => {
             id: "user-delivery",
             kind: "user",
             runInboxDeliveries: [
-              { phase: "pending", stepId: null, contextId: "job-1", runId: "task-1", runFailed: false },
-              { phase: "consumed", stepId: "step-8", contextId: "job-1", runId: "task-2", runFailed: false },
+              { phase: "pending", contextId: "job-1", inferenceId: "task-1", runFailed: false },
+              { phase: "consumed", contextId: "job-1", inferenceId: "task-2", runFailed: false },
             ],
           }),
         ]}
-        onJumpToReceivingStep={vi.fn()}
+        onOpenReceivingInference={vi.fn()}
       />,
     );
 
     expect(markup).toContain("chat-bubble-delivery is-pending");
-    expect(markup).toContain("Waiting for a step to receive this message");
-    expect(markup).toContain("Jump to receiving step");
-    expect(markup).not.toContain("step-8");
+    expect(markup).toContain(t("chat.channelThread.deliveryPending"));
+    expect(markup).toContain(t("chat.channelThread.openReceivingInference"));
     expect(markup).not.toContain("task-2");
   });
 
-  it("passes the exact receiving Task and Step identities to navigation", async () => {
-    const onJumpToReceivingStep = vi.fn();
+  it("passes the exact receiving Inference to navigation", async () => {
+    const onOpenReceivingInference = vi.fn();
     const container = document.createElement("div");
     const root = createRoot(container);
     await act(async () => {
@@ -532,11 +531,11 @@ describe("ChannelThread", () => {
               id: "user-received",
               kind: "user",
               runInboxDeliveries: [
-                { phase: "reserved", stepId: "step-8", contextId: "job-1", runId: "task-2", runFailed: false },
+                { phase: "reserved", contextId: "job-1", inferenceId: "task-2", runFailed: false },
               ],
             }),
           ]}
-          onJumpToReceivingStep={onJumpToReceivingStep}
+          onOpenReceivingInference={onOpenReceivingInference}
         />,
       );
     });
@@ -544,12 +543,12 @@ describe("ChannelThread", () => {
     await act(async () => {
       container
         .querySelector<HTMLButtonElement>(
-          '[data-tooltip="Jump to receiving step"]',
+          `[data-tooltip="${t("chat.channelThread.openReceivingInference")}"]`,
         )
         ?.click();
     });
 
-    expect(onJumpToReceivingStep).toHaveBeenCalledWith({ context_id: "job-1", run_id: "task-2", step_id: "step-8" });
+    expect(onOpenReceivingInference).toHaveBeenCalledWith("job-1", "task-2");
     await act(async () => root.unmount());
   });
 
@@ -557,7 +556,7 @@ describe("ChannelThread", () => {
     const markup = renderToStaticMarkup(
       <ChannelThread interactionContext={interactionContext}
         events={[
-          eventBase({ interactionOwner: { context_id: "job-1", run_id: "run-1" },
+          eventBase({ interactionOwner: { context_id: "job-1", inference_id: "run-1" },
             id: "req-1",
             messageKind: "request",
             tagLabel: "request",
@@ -591,7 +590,7 @@ describe("ChannelThread", () => {
           eventBase({
             id: "choice-request",
             messageId: "choice-request",
-            originatingStep: { context_id: "job-1", run_id: "task-1", step_id: "step-9" },
+            originatingCodeRun: { context_id: "job-1", inference_id: "task-1", code_run_id: "code-run-9" },
             workItemIds: ["work:verify-contract:JOBHASH"],
             interactionRequest: {
               intent: "choose_one",
@@ -605,7 +604,7 @@ describe("ChannelThread", () => {
             },
           }),
         ]}
-        onJumpToOriginatingStep={vi.fn()}
+        onJumpToOriginatingCodeRun={vi.fn()}
         onJumpToWorkItem={vi.fn()}
       />,
     );
@@ -613,7 +612,7 @@ describe("ChannelThread", () => {
     expect(markup).toContain("chat-bubble--interaction");
     expect(markup).toContain("chat-bubble-copy");
     expect(markup.match(/chat-bubble-nav/g)?.length).toBe(2);
-    expect(markup).not.toContain("step-9");
+    expect(markup).not.toContain("code-run-9");
     expect(markup).not.toContain("JOBHASH");
   });
 

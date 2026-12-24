@@ -17,7 +17,6 @@ from perdura.kernel.context.scheduling.models import ScheduleState
 from perdura.kernel.context.work.commands import (
     decide_complete,
     decide_create,
-    decide_start,
     decide_update,
 )
 from perdura.kernel.context.work.messages import (
@@ -29,7 +28,6 @@ from perdura.kernel.context.work.messages import (
 from perdura.kernel.context.work.models import (
     CompleteWorkItem,
     CreateWorkItem,
-    StartWorkItem,
     UpdateWorkItem,
     WorkCreated,
     WorkItemRecord,
@@ -120,19 +118,7 @@ def _created_journal(
 
 
 def _active_journal(done_when: str | None) -> _WorkJournal:
-    journal = _created_journal(done_when)
-    journal.commit(
-        decide_start(
-            StartWorkItem(
-                work_item_id=_ITEM,
-                message_id=MessageId("work-started"),
-                occurred_at=OccurredAt(2.0),
-            ),
-            journal.work,
-            ScheduleState(),
-        )
-    )
-    return journal
+    return _created_journal(done_when)
 
 
 def _complete(journal: _WorkJournal, *, message_id: str = "work-completed") -> None:
@@ -235,7 +221,7 @@ def test_historical_string_claim_still_decodes() -> None:
             "context_id": str(_CONTEXT),
             "goal": "Ship the report",
             "done_when": _CLAIM,
-            "phase": "ready",
+            "phase": "active",
             "origin": "agent",
         }
     )

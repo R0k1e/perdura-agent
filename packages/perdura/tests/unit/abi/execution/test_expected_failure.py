@@ -18,7 +18,6 @@ from perdura.abi.execution.expected_failure import (
 )
 from perdura.abi.execution.syscall import SyscallError, SyscallErrorCategory
 from perdura.abi.execution.tool_outcome import ToolRaised
-from perdura.abi.tool.results import failure_was_reported, mark_failure_reported
 
 
 class _StatesItself(Exception):
@@ -95,19 +94,6 @@ def test_a_goal_is_named_quoted_and_bounded() -> None:
     assert quoted_goal("ship it") == '"ship it"'
     long_goal = "word " * 40
     assert quoted_goal(long_goal).endswith('…"')
-
-
-def test_a_reported_failure_is_proven_by_the_exception_object_itself() -> None:
-    reported = _StatesItself()
-    assert failure_was_reported(reported) is False
-
-    mark_failure_reported(reported)
-    assert failure_was_reported(reported) is True
-
-    try:
-        raise RuntimeError("wrapped") from reported
-    except RuntimeError as wrapper:
-        assert failure_was_reported(wrapper) is False
 
 
 def test_a_tool_raise_may_carry_the_sentence_a_sandbox_local_failure_states() -> None:

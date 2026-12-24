@@ -1,10 +1,10 @@
-"""A Step's namespace generation writes only what changed, and a restart reads it.
+"""A CodeRun's namespace generation writes only what changed, and a restart reads it.
 
-A real Host runs three Steps of one Context. The first binds a large value
-that no later Step changes, a list a later Step mutates in place through
-another name, a rebound text and an open file. The second Step's generation
+A real Host runs three CodeRuns of one Context. The first binds a large value
+that no later CodeRun changes, a list a later CodeRun mutates in place through
+another name, a rebound text and an open file. The second CodeRun's generation
 must reuse the large value's stored bytes and store the mutated list anew; a
-restarted Host's third Step must read every saved value as the second Step
+restarted Host's third CodeRun must read every saved value as the second CodeRun
 left it, with the shared list still one object and only the open file lost.
 """
 
@@ -16,8 +16,9 @@ import pytest
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationDiskManifest,
@@ -41,22 +42,21 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.namespace"
 
 _BIG_BYTES = 2 * 1024 * 1024
 
-_BIND = execute_python_turn(
-    "Binding the values the later Steps keep, change and lose.",
+_BIND = code_tool_turn(
+    "Binding the values the later CodeRuns keep, change and lose.",
     f"""big = bytes(range(256)) * {_BIG_BYTES // 256}
 rows = [[index] for index in range(4000)]
 holder = {{"rows": rows}}
 note = "first"
-stream = open("held.txt", "w")
-await suspend()""",
+stream = open("held.txt", "w")""",
 )
-_CHANGE = execute_python_turn(
+_CHANGE = code_tool_turn(
     "Mutating the list through another name and rebinding the text.",
     """holder["rows"][0].append(-1)
 note = "second"
-await suspend()""",
+""",
 )
-_CHECK = execute_python_turn(
+_CHECK = code_tool_turn(
     "Checking what the restarted Host restored.",
     f"""names = set(globals())
 checks = {{
@@ -67,9 +67,8 @@ checks = {{
     "stream": "stream" not in names,
 }}
 failed = sorted(name for name, passed in checks.items() if not passed)
-if failed:
-    raise RunFailed(f"restored namespace differs: {{failed}}")
-return True""",
+assert not failed, failed
+True""",
 )
 
 
@@ -97,16 +96,20 @@ def _stored_buffers(store_root: Path) -> dict[Path, dict[str, Path]]:
     return stored
 
 
-def _parked_after(steps: int):
+def _settled_after(code_runs: int):
     def predicate(snapshot: ContextState) -> bool:
-        failed = [run for run in snapshot.runs if run.phase is RunPhase.FAILED]
+        failed = [
+            item
+            for item in inference_read_facts(snapshot)
+            if item.phase is RunPhase.FAILED
+        ]
         if failed:
             raise AssertionError(f"a Run failed: {failed!r}")
         return (
-            len(snapshot.steps) == steps
-            and all(step.terminal is not None for step in snapshot.steps)
-            and bool(snapshot.runs)
-            and snapshot.runs[-1].phase is RunPhase.WAITING
+            len(snapshot.code_runs.settled) == code_runs
+            and len(snapshot.code_runs.notes) == code_runs
+            and not snapshot.code_runs.pending
+            and inference_read_facts(snapshot)[-1].phase is RunPhase.SUCCEEDED
         )
 
     return predicate
@@ -132,12 +135,14 @@ async def test_a_step_saves_only_what_changed_and_a_restart_reads_it(
 ) -> None:
     store_root = tmp_path / "instance"
     async with scripted_inference(
-        store_root, monkeypatch, (_BIND, _CHANGE, _CHECK)
+        store_root,
+        monkeypatch,
+        (_BIND, "Bound.", _CHANGE, "Changed.", _CHECK, "Checked."),
     ) as inference:
         async with open_lane_host(store_root) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Keep, change and lose namespace values across a restart",
+                    instructions="Keep, change and lose namespace values across a restart",
                     spec=ContextCreateSpec(
                         model_id="fake-model",
                         mcp_servers=(),
@@ -150,8 +155,8 @@ async def test_a_step_saves_only_what_changed_and_a_restart_reads_it(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=started.context_id,
-                predicate=_parked_after(1),
-                what="the binding Step to park",
+                predicate=_settled_after(1),
+                what="the binding code and inference to conclude",
             )
             first = _stored_buffers(store_root)
             assert len(first) == 1, first
@@ -169,8 +174,8 @@ async def test_a_step_saves_only_what_changed_and_a_restart_reads_it(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=started.context_id,
-                predicate=_parked_after(2),
-                what="the changing Step to park",
+                predicate=_settled_after(2),
+                what="the changing code and inference to conclude",
             )
             second = {
                 directory: buffers
@@ -189,9 +194,10 @@ async def test_a_step_saves_only_what_changed_and_a_restart_reads_it(
             finished = await wait_for_context_state(
                 host_server_state(reopened.app),
                 context_id=started.context_id,
-                predicate=lambda snapshot: bool(snapshot.runs)
-                and snapshot.runs[-1].phase in {RunPhase.SUCCEEDED, RunPhase.FAILED},
-                what="the checking Step to finish",
+                predicate=lambda snapshot: len(snapshot.code_runs.notes) == 3
+                or inference_read_facts(snapshot)[-1].phase is RunPhase.FAILED,
+                what="the checking inference to finish",
             )
-            assert finished.runs[-1].phase is RunPhase.SUCCEEDED, finished.runs[-1]
-        assert inference.request_count == 3
+            assert inference_read_facts(finished)[-1].phase is RunPhase.SUCCEEDED
+            assert finished.code_runs.settled[-1].value_excerpt == "True"
+        assert inference.request_count == 6

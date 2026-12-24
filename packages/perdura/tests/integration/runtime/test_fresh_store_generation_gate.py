@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import aiosqlite
@@ -44,7 +45,6 @@ from perdura.kernel.messaging.actor_state_partitions import (
 )
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import (
     DefinitionRegistryNotClosedError,
@@ -54,6 +54,7 @@ from perdura.kernel.messaging.message_log import (
     LegacyRuntimeStateDetected,
     MessageLogDecodeFailed,
 )
+from perdura.kernel.messaging.rows import RowStore
 from perdura.primitive.identities import ContextId, LogPosition, SchemaVersion
 from pydantic import BaseModel, ConfigDict, RootModel
 
@@ -64,7 +65,7 @@ class _FrozenMetadataPayload(RootModel[JsonValue]):
 
 _METADATA_BEFORE_TITLE_SOURCE = _FrozenMetadataPayload.model_validate_json(
     '{"context_id":"test-context","parent_context_id":"root","layer":"workspace",'
-    '"title":"Test Context","goal":"Exercise the Context message store format",'
+    '"title":"Test Context","instructions":"Exercise the Context message store format",'
     '"lifecycle":"open","revision":0,"responsible_endpoint_id":null,'
     '"opened_message_id":null,"provisioning_message_id":null}'
 )
@@ -139,7 +140,7 @@ def _resolver() -> EffectiveMessageDefinitionRegistry:
         )
     )
     bootstrap.close()
-    resolver, _installer = compose_effective_message_definition_registry(bootstrap)
+    resolver = EffectiveMessageDefinitionRegistry(bootstrap)
     return resolver
 
 
@@ -151,7 +152,7 @@ def _initial_context_state() -> ContextState:
             parent_context_id=ContextId("root"),
             layer=AgentRole.WORKSPACE,
             title="Test Context",
-            goal="Exercise the Context message store format",
+            instructions="Exercise the Context message store format",
         ),
     )
 
@@ -174,7 +175,7 @@ async def test_unclosed_definition_registry_is_rejected_before_filesystem_touch(
     unclosed = MessageDefinitionRegistry()
 
     with pytest.raises(DefinitionRegistryNotClosedError):
-        compose_effective_message_definition_registry(unclosed)
+        EffectiveMessageDefinitionRegistry(unclosed)
 
     assert not db_path.parent.exists()
 
@@ -432,10 +433,18 @@ async def test_exclusive_create_never_returns_a_replaced_final_inode(
     async def _initialize_then_replace(
         connection: aiosqlite.Connection,
         *,
-        plan: ActorStateInitialPlan,
+        owner_id: ActorStateOwnerId,
+        plan: ActorStateInitialPlan | None,
+        first_rows: Callable[[RowStore], object] | None,
         path: Path,
     ) -> None:
-        await real_initialize(connection, plan=plan, path=path)
+        await real_initialize(
+            connection,
+            owner_id=owner_id,
+            plan=plan,
+            first_rows=first_rows,
+            path=path,
+        )
         if db_path.exists():
             db_path.unlink()
         db_path.write_bytes(competitor_bytes)

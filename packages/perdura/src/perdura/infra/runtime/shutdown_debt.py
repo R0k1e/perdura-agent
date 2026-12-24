@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import stat
 from pathlib import Path
 from threading import Lock
 
@@ -13,7 +12,9 @@ from perdura.infra.persistence.instance.store_layout import instance_private_roo
 from perdura.infra.process.process_liveness import (
     ProcessIdentity,
     capture_process_identity,
+    same_process,
 )
+from perdura.infra.process.stored_process_identity import StoredProcessIdentity
 from perdura.infra.runtime.instance_root_lease import InstanceRootLease
 from perdura.infra.runtime.sandbox.process_home import (
     UnreleasedProcessHome,
@@ -25,7 +26,7 @@ from perdura.primitive.durable_io import (
     sync_directory,
     write_bytes,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 
 # A statement this process could not publish leaves the outstanding resources
 # unknown; the next start of the same Instance in this process refuses on it.
@@ -33,45 +34,24 @@ _unpublished: dict[Path, Exception] = {}
 _unpublished_lock = Lock()
 
 
-class OwnedSocketIdentity(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    path: str
-    device: int
-    inode: int
-
-    @classmethod
-    def capture(cls, path: Path) -> OwnedSocketIdentity:
-        observed = path.lstat()
-        if not stat.S_ISSOCK(observed.st_mode):
-            raise ValueError(
-                f"shutdown_debt: owned endpoint is not a socket; path={path}"
-            )
-        return cls(path=str(path), device=observed.st_dev, inode=observed.st_ino)
-
-    def reclaim(self) -> None:
-        path = Path(self.path)
-        try:
-            observed = path.lstat()
-        except FileNotFoundError:
-            return
-        if (observed.st_dev, observed.st_ino) != (self.device, self.inode):
-            return
-        if not stat.S_ISSOCK(observed.st_mode):
-            raise ValueError(f"shutdown_debt: owned endpoint changed type; path={path}")
-        path.unlink()
-
-
 class ShutdownDebtRecord(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    processes: tuple[ProcessIdentity, ...] = ()
-    hub_sockets: tuple[OwnedSocketIdentity, ...] = ()
+    processes: tuple[StoredProcessIdentity, ...] = ()
     entries: tuple[UnreleasedProcessHome, ...] = ()
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_shared_sockets(cls, value: object) -> object:
+        """A stop before each sandbox had its own channel also named two sockets."""
+
+        if not isinstance(value, dict):
+            return value
+        return {name: item for name, item in value.items() if name != "hub_sockets"}
 
     @property
     def is_clean(self) -> bool:
-        return not (self.processes or self.hub_sockets or self.entries)
+        return not (self.processes or self.entries)
 
 
 def shutdown_debt_path(instance_root: Path) -> Path:
@@ -131,17 +111,21 @@ class ShutdownDebtPublication:
         return True
 
 
-def _reclaim_process(identity: ProcessIdentity) -> None:
+def _reclaim_process(identity: ProcessIdentity) -> bool:
+    """End the recorded process; False when a live one may or may not be it."""
     try:
         process = psutil.Process(identity.pid)
-        if capture_process_identity(identity.pid) != identity:
-            return
-        if process.status() == psutil.STATUS_ZOMBIE:
-            return
+        live = capture_process_identity(identity.pid)
+        same = False if live is None else same_process(identity, live)
+        if same is False or process.status() == psutil.STATUS_ZOMBIE:
+            return True
+        if same is None:
+            return False
         process.kill()
         process.wait(timeout=5.0)
     except psutil.NoSuchProcess:
-        return
+        pass
+    return True
 
 
 async def reclaim_shutdown_debt(
@@ -158,10 +142,20 @@ async def reclaim_shutdown_debt(
     except FileNotFoundError:
         return ShutdownDebtRecord()
     record = ShutdownDebtRecord.model_validate_json(raw)
-    for identity in record.processes:
-        await to_thread.run_sync(_reclaim_process, identity)
-    for socket in record.hub_sockets:
-        await to_thread.run_sync(socket.reclaim)
+    undecided = [
+        identity
+        for identity in record.processes
+        if not await to_thread.run_sync(_reclaim_process, identity)
+    ]
+    if undecided:
+        # The record holds start times only, and the clock has moved since. The
+        # process may still use what the record names, and it may be a stranger,
+        # so neither is touched and the next start asks again.
+        logger.warning(
+            "[shutdown_debt] kept outstanding resources whose processes may live: {}",
+            undecided,
+        )
+        return record
     for home in record.entries:
         with fail_after(max(0.0, deadline_at - current_time())):
             await reclaim_process_home(home)

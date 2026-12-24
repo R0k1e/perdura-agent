@@ -13,6 +13,7 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_name import MessageName
+from perdura.kernel.context.history_not_loaded import ContextHistoryNotLoaded
 from perdura.kernel.messaging.actor_current_state import ActorStateCommitPlan
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -25,13 +26,7 @@ from perdura.kernel.messaging.command_refusal import (
     CommandRefusal,
 )
 from perdura.kernel.messaging.definition_installation import (
-    CommittedMessageDefinitionInstaller,
     EffectiveMessageDefinitionRegistry,
-)
-from perdura.kernel.messaging.definition_publication import (
-    MessageDefinitionPublicationLoader,
-    install_committed_definition_publications,
-    prepare_definition_publications,
 )
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
@@ -73,12 +68,14 @@ def _decision_phase(command: Command) -> Iterator[None]:
 
     Nothing is written while a Command is authorized, decided or pre-reduced,
     so an untyped ``ValueError`` or ``LookupError`` there refuses its request
-    instead of faulting the owner; a typed refusal keeps its own type.
+    instead of faulting the owner; a typed refusal keeps its own type. A
+    decision on a view that lacks history it reads stops with
+    ``ContextHistoryNotLoaded``: its owner reads that history and decides again.
     """
 
     try:
         yield
-    except CommandRefusal:
+    except (CommandRefusal, ContextHistoryNotLoaded):
         raise
     except (ValueError, LookupError) as error:
         raise CommandDecisionRefused(
@@ -145,10 +142,6 @@ class StateCommitPlanner[StateT: BaseModel](Protocol):
         *,
         resulting_position: LogPosition,
     ) -> ActorStateCommitPlan: ...
-
-
-class StateCommitObserver(Protocol):
-    def __call__(self, plan: ActorStateCommitPlan) -> None: ...
 
 
 class ReducedMessageProjector(Protocol):
@@ -264,13 +257,10 @@ async def _process_domain_command[StateT: BaseModel](
     message_scope: MessageScope,
     commands: CommandDefinitionRegistry,
     message_definitions: EffectiveMessageDefinitionRegistry,
-    publication_loader: MessageDefinitionPublicationLoader,
-    publication_installer: CommittedMessageDefinitionInstaller,
     message_log: MessageLog,
     state_commit_planner: StateCommitPlanner[StateT],
     reduced_message_projector: ReducedMessageProjector | None = None,
     install_state: StateInstaller[StateT],
-    committed_state: StateCommitObserver | None = None,
     prepare_state_for_new_command: Callable[[], Awaitable[StateT]] | None = None,
 ) -> DomainCommandResult:
     """Validate, pre-reduce, append, and install without owning state."""
@@ -347,12 +337,6 @@ async def _process_domain_command[StateT: BaseModel](
                 "its definition's payload; "
                 f"name={tombstone.name!r} message_id={tombstone.message_id!r}"
             )
-    publications = await prepare_definition_publications(
-        messages,
-        state,
-        publication_loader,
-        publication_installer,
-    )
     with _decision_phase(validated_command):
         reduced_state, committed_frames = _pre_reduce(
             state=state,
@@ -400,15 +384,7 @@ async def _process_domain_command[StateT: BaseModel](
             f"planned_position={resulting_position} "
             f"committed_position={receipt.last_position}"
         )
-    if committed_state is not None:
-        committed_state(state_plan)
     install_state(installed_state)
-    install_committed_definition_publications(
-        receipt=receipt,
-        messages=messages,
-        publications=publications,
-        installer=publication_installer,
-    )
     return receipt, CommittedDomainBatch(receipt=receipt, frames=committed_frames)
 
 

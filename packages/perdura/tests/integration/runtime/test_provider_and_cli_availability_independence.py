@@ -23,7 +23,10 @@ from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
 from helpers.runtime_registries import build_test_provider_registry
 from perdura.abi.execution.process_environment import HostExecutionPolicy
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
-from perdura.abi.plugin.ownership import INSTANCE_CONTRIBUTION_OWNER
+from perdura.abi.plugin.ownership import (
+    INSTANCE_CONFIGURATION_CHAIN,
+    INSTANCE_CONTRIBUTION_OWNER,
+)
 from perdura.abi.plugin.provider import (
     ILLMService,
     ModelListSource,
@@ -156,7 +159,12 @@ async def test_an_executable_on_path_is_not_a_provider(
     assert resolved == 0, f"{_PRESENT_EXECUTABLE!r} must exist on PATH"
 
     assert registry.resolve_provider_capability(_PRESENT_EXECUTABLE) is None
-    assert _PRESENT_EXECUTABLE not in registry.list_catalog_provider_names()
+    assert (
+        _PRESENT_EXECUTABLE
+        not in registry.provider_registry.list_catalog_provider_names(
+            chain=INSTANCE_CONFIGURATION_CHAIN
+        )
+    )
     models = await list_provider_models(
         _PRESENT_EXECUTABLE,
         resolve_capability=registry.resolve_provider_capability,
@@ -230,7 +238,9 @@ async def test_provider_registration_never_changes_the_shell_path(
     finally:
         await shell.stop()
 
-    provider_names = registry.list_catalog_provider_names()
+    provider_names = registry.provider_registry.list_catalog_provider_names(
+        chain=INSTANCE_CONFIGURATION_CHAIN
+    )
     directories = tuple(path_value.split(":"))
     assert all(
         not directory.rstrip("/").endswith(f"/{name}")

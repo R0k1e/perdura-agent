@@ -8,9 +8,15 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import (
+    wait_for_store_completion,
+)
 from helpers.http_sdk_lane_app import LaneHost
-from helpers.queued_inference import QueuedInferenceServer, execute_python_turn
+from helpers.queued_inference import (
+    QueuedInferenceServer,
+    execute_python_turn,
+    return_expression,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.infra.persistence.context.layout import (
     context_shared_root,
@@ -29,12 +35,13 @@ from perdura.sdk import (
     IdempotencyKey,
     MessageLogCursor,
     MessageRequest,
+    PublicContextControlRequest,
 )
 from returns.result import Failure, Success
 
 _OPEN_RUN = execute_python_turn(
     "Open a Run for the public Context capabilities.",
-    'return {"opened": True}',
+    return_expression('{"opened": True}'),
 )
 
 
@@ -46,7 +53,7 @@ async def test_context_channel_messages_replay_from_a_cursor_and_keep_receipts(
     lane_inference.load((_OPEN_RUN,))
     run_result = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="open the native Context channel",
+            instructions="open the native Context channel",
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey("run:context-channel"),
@@ -54,9 +61,19 @@ async def test_context_channel_messages_replay_from_a_cursor_and_keep_receipts(
     assert isinstance(run_result, Success), run_result
     created = run_result.unwrap()
     context_id = ContextId(created.context_id)
-    settled = await wait_for_context_result(host.sdk, context_id)
+    settled = await wait_for_store_completion(host.store_root, context_id)
     assert isinstance(settled, Success), settled
     channel_id = ChannelId(str(operator_channel_id(RuntimeContextId(context_id.root))))
+    # A paused Context queues the messages below instead of waking an
+    # inference the script does not answer.
+    state = await host.sdk.contexts.state(context_id)
+    assert isinstance(state, Success), state
+    paused = await host.sdk.contexts.pause(
+        context_id,
+        PublicContextControlRequest(expected_revision=state.unwrap().control_revision),
+        idempotency_key=IdempotencyKey("pause:context-channel"),
+    )
+    assert isinstance(paused, Success), paused
 
     first = await host.sdk.channels.send_message(
         context_id,
@@ -131,7 +148,7 @@ async def test_public_files_read_from_the_context_roots(
     lane_inference.load((_OPEN_RUN,))
     run_result = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="open the native Run filesystem",
+            instructions="open the native Run filesystem",
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey("run:context-files"),
@@ -139,7 +156,7 @@ async def test_public_files_read_from_the_context_roots(
     assert isinstance(run_result, Success), run_result
     created = run_result.unwrap()
     context_id = ContextId(created.context_id)
-    settled = await wait_for_context_result(host.sdk, context_id)
+    settled = await wait_for_store_completion(host.store_root, context_id)
     assert isinstance(settled, Success), settled
 
     workspace = context_workspace_root(store_root, RuntimeContextId(context_id.root))

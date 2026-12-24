@@ -75,17 +75,6 @@ class _SandboxContextBase:
         del tool_name
         yield None
 
-    def append_tool_call(
-        self,
-        *,
-        invocation: object,
-        args: object,
-        result: object,
-        duration_ms: float,
-        error: str | None,
-    ) -> None:
-        del invocation, args, result, duration_ms, error
-
     async def report_tool_outcome(self, report: ToolOutcomeReport) -> None:
         self.tool_outcome_reports.append(report)
 
@@ -240,9 +229,9 @@ async def _write_concept(
     name = path if path.endswith(".md") else f"{path}.md"
     return await _write_tool(context)(
         name,
-        MemoryConceptType.INSIGHT,
-        title,
         content,
+        type=MemoryConceptType.INSIGHT,
+        title=title,
         description=description,
         tags=tags,
     )

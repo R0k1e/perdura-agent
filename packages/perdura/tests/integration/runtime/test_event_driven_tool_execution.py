@@ -15,35 +15,36 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcome, wait_for_context_completion
 from helpers.http_app import (
     open_test_http_client,
+    read_test_context_state,
+    read_test_context_step_context,
+    read_test_context_step_detail,
     read_test_context_steps,
-    read_test_run_step_context,
-    read_test_run_step_detail,
 )
 from helpers.queued_inference import (
     execute_python_turn,
     scripted_inference,
     written_report_return,
 )
+from helpers.recorded_step import RecordedStep
 from helpers.tool_sandbox_lane_support import (
     observed_once,
     read_written_json_object,
 )
+from perdura.abi.context import ContextExecutionStatus
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.json import JsonObject, JsonValue
-from perdura.contracts.dashboard.steps import (
-    DashboardRunStepView,
-)
 from perdura.infra.persistence.context.layout import context_namespace_root
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     Client,
-    ContextCompletionReport,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
-    ContextGoalErrorCode,
     IdempotencyKey,
 )
 from perdura.sdk import ContextId as SdkContextId
@@ -133,7 +134,7 @@ _FILE_TOOL_PROGRAMS = (
 # line like every other scripted response in this file.
 _INVALID_OUTPUT_CORRECTION_CODE = execute_python_turn(
     "Correcting the previous invalid output.",
-    """return {"corrected_after_invalid_output": True}""",
+    """{"corrected_after_invalid_output": True}  # perdura-test: report returned""",
 )
 
 _INVALID_OUTPUT_CODE = execute_python_turn(
@@ -147,33 +148,34 @@ _MEMORY_LIFECYCLE_CODE = execute_python_turn(
     """from pathlib import Path
 
 memory_root = Path((me.workspace / 'memory')).resolve()
-lineage = (await me.context.capabilities())["lineage"]
-foreign_context = type(me.context)(context_id=lineage[-2]["context_id"])
+lineage = (await me.capabilities())["lineage"]
+own_context = me.get(me.context_id)
+foreign_context = type(own_context)(context_id=lineage[-2]["context_id"])
 
 def store_file(name):
     return memory_root / name
 
 entry = await wiki.write(
     "memory/event-runtime-memory.md",
-    "insight",
-    "Event runtime memory",
-    "alpha body",
+    type="insight",
+    title="Event runtime memory",
+    content="alpha body",
     description="Use when checking the event runtime memory lifecycle.",
     tags=["runtime", "event"],
 )
 entry_file = store_file(entry)
-initial = await wiki.read("memory/event-runtime-memory.md", context=me.context)
-path_read = await wiki.read("memory/event-runtime-memory.md", context=me.context)
+initial = await wiki.read("memory/event-runtime-memory.md", context=own_context)
+path_read = await wiki.read("memory/event-runtime-memory.md", context=own_context)
 diary = await wiki.write(
     "memory/diary/event-runtime.md",
-    "diary",
-    "Event runtime diary",
-    "recorded from the executable Agent lifecycle",
+    type="diary",
+    title="Event runtime diary",
+    content="recorded from the executable Agent lifecycle",
     description="Use when reading the event runtime diary.",
     sources=[{"resource": "memory/event-runtime-memory.md"}],
 )
 diary_file = store_file(diary)
-diary_matches = await wiki.search("Event runtime diary", context=me.context, limit=5)
+diary_matches = await wiki.search("Event runtime diary", context=own_context, limit=5)
 diary_contents = []
 hit_paths = []
 for diary_match in diary_matches:
@@ -181,7 +183,7 @@ for diary_match in diary_matches:
     diary_contents.append(diary_record["content"])
     hit_paths.append(
         diary_record["path"] == diary_match["path"]
-        and diary_record == await wiki.read(diary_match["path"], context=me.context)
+        and diary_record == await wiki.read(diary_match["path"], context=own_context)
     )
 diary_hit = {**diary_matches[0], "path": diary_matches[0]["path"]}
 original_hit = dict(diary_matches[0])
@@ -201,19 +203,19 @@ except OperationFailure:
 rewritten = entry_file.read_text(encoding="utf-8").replace("alpha body", "beta body", 1)
 rewritten = rewritten.replace("- event", "- replayed", 1)
 entry_file.write_text(rewritten, encoding="utf-8")
-replaced = await wiki.read("memory/event-runtime-memory.md", context=me.context)
-matches = await wiki.search("Event runtime memory", context=me.context, type="insight", limit=5)
+replaced = await wiki.read("memory/event-runtime-memory.md", context=own_context)
+matches = await wiki.search("Event runtime memory", context=own_context, type="insight", limit=5)
 match_count = len(matches)
 doomed = await wiki.write(
     "memory/doomed-target.md",
-    "insight",
-    "Doomed target",
-    "delete through ordinary file I/O on the returned Path",
+    type="insight",
+    title="Doomed target",
+    content="delete through ordinary file I/O on the returned Path",
     description="Use when a concept is deleted through its file.",
 )
 store_file(doomed).unlink()
 try:
-    await wiki.read("memory/doomed-target.md", context=me.context)
+    await wiki.read("memory/doomed-target.md", context=own_context)
     read_after_delete = {"decision": "no_failure_raised"}
 except OperationOutcomeUnknown as exc:
     read_after_delete = {
@@ -227,7 +229,7 @@ except OperationFailure as exc:
         "code": exc.error.code,
         "message": str(exc)[:400],
     }
-remaining = await wiki.search("Doomed target", context=me.context, limit=5)
+remaining = await wiki.search("Doomed target", context=own_context, limit=5)
 search_absent = doomed not in [hit["path"] for hit in remaining]
 foreign = memory_root / "memory" / "foreign-window.md"
 foreign.write_text(
@@ -241,7 +243,7 @@ foreign.write_text(
     "Counted elsewhere.\\n",
     encoding="utf-8",
 )
-foreign_record = await wiki.read("memory/foreign-window.md", context=me.context)
+foreign_record = await wiki.read("memory/foreign-window.md", context=own_context)
 foreign.unlink()
 paging = {}
 for label, arguments in (
@@ -251,7 +253,7 @@ for label, arguments in (
     try:
         paging[label] = {
             "decision": "returned",
-            "hits": len(await wiki.search("Event runtime", context=me.context, **arguments)),
+            "hits": len(await wiki.search("Event runtime", context=own_context, **arguments)),
         }
     except OperationFailure as exc:
         paging[label] = {
@@ -259,18 +261,18 @@ for label, arguments in (
             "category": exc.error.category.value,
             "code": exc.error.code,
         }
-unmatched = [str(hit["path"]) for hit in await wiki.search("zygomorphic", context=me.context, limit=5)]
+unmatched = [str(hit["path"]) for hit in await wiki.search("zygomorphic", context=own_context, limit=5)]
 under_the_diary_directory = [
     [hit["path"], hit["excerpt"]]
     for hit in await wiki.search(
-        "executable lifecycle", path_prefix="memory/diary/", context=me.context
+        "executable lifecycle", path_prefix="memory/diary/", context=own_context
     )
 ]
 rewritten_diary = await wiki.write(
     diary_file,
-    "diary",
-    "Event runtime diary",
-    "rewritten through the Path a write returned",
+    type="diary",
+    title="Event runtime diary",
+    content="rewritten through the Path a write returned",
     description="Use when reading the event runtime diary.",
 )
 written_through_its_path = {
@@ -283,9 +285,9 @@ files_before_refused_write = sorted(
 try:
     await wiki.write(
         Path(me.agentdir) / "not-a-store" / "note.md",
-        "insight",
-        "Outside",
-        "never written",
+        type="insight",
+        title="Outside",
+        content="never written",
         description="Use never.",
     )
     write_outside_a_store = {"decision": "returned"}
@@ -324,10 +326,10 @@ report = {
 )
 
 
-async def _run(client: Client, task: str) -> ContextCompletionReport:
+async def _run(client: Client, task: str) -> RunOutcome:
     result = await client.contexts.create(
         ContextCreateRequest(
-            goal=task,
+            instructions=task,
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=(),
@@ -343,9 +345,9 @@ async def _run(client: Client, task: str) -> ContextCompletionReport:
     return result.unwrap()
 
 
-def _tool_outcomes(steps: list[DashboardRunStepView]) -> set[tuple[str, str]]:
+def _tool_outcomes(steps: list[RecordedStep]) -> set[tuple[str, str]]:
     """Project the (tool name, status) pairs one Task's Steps recorded."""
-    return {(tool.name, tool.status) for step in steps for tool in step.tool_calls}
+    return {(tool.name, tool.outcome) for step in steps for tool in step.tool_calls}
 
 
 async def _file_tools_observation(
@@ -368,10 +370,8 @@ async def _file_tools_observation(
                 [name, status] for name, status in sorted(_tool_outcomes(steps))
             ]
             observation: JsonObject = {
-                "outcome": result.execution_status.value,
-                "error": None
-                if result.execution_error is None
-                else repr(result.execution_error),
+                "outcome": context_execution_status(result.state).value,
+                "error": None if result.error is None else result.error,
                 "report": report,
                 "tool_outcomes": tool_outcomes,
                 "statuses": [step.status for step in steps],
@@ -442,7 +442,7 @@ async def test_public_run_preserves_namespace_and_effects_after_partial_failure(
     assert observation["namespace_heads"] == 1
     # The file Step completes, the failed show fails its Step, and the
     # correction Step after it completes the Run.
-    assert observation["statuses"] == ["completed", "failed", "completed"]
+    assert observation["statuses"] == ["succeeded", "failed", "succeeded"]
     tool_outcomes = observation["tool_outcomes"]
     assert isinstance(tool_outcomes, list)
     assert ["show", "succeeded"] in tool_outcomes
@@ -460,13 +460,24 @@ async def test_public_run_exercises_the_durable_memory_lifecycle(
             memory_success = await _run(client, "exercise durable memory lifecycle")
             context_id = ContextId(memory_success.context_id)
 
-            assert memory_success.execution_status is ContextExecutionStatus.IDLE, (
-                memory_success.execution_error,
-                [
-                    step.model_dump(mode="json")
-                    for step in await read_test_context_steps(store_root, context_id)
-                ],
-            )
+            assert (
+                context_execution_status(memory_success.state)
+                is ContextExecutionStatus.IDLE
+            ), memory_success.error
+            memory_state = await read_test_context_state(store_root, context_id)
+            memory_runs = [
+                memory_state.code_runs.settlement(record.code_run_id)
+                for record in memory_state.code_runs.records
+            ]
+            assert all(
+                item is not None and item.outcome is CodeRunOutcome.SUCCEEDED
+                for item in memory_runs
+            ), [
+                None
+                if item is None
+                else (item.outcome, item.detail, item.exception_type, item.traceback)
+                for item in memory_runs
+            ]
             memory_output = dict(
                 await read_written_json_object(
                     store_root,
@@ -568,7 +579,7 @@ async def test_public_run_exercises_the_durable_memory_lifecycle(
 
 
 @pytest.mark.anyio
-async def test_invalid_model_output_opens_next_step_and_infers_again(
+async def test_invalid_code_fails_its_code_run_and_infers_again(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -582,49 +593,28 @@ async def test_invalid_model_output_opens_next_step_and_infers_again(
             result = await _run(client, "correct an invalid first model output")
             context_id = ContextId(result.context_id)
 
-            assert result.execution_status is ContextExecutionStatus.IDLE, (
-                result.execution_error
-            )
+            assert (
+                context_execution_status(result.state) is ContextExecutionStatus.IDLE
+            ), result.error
             assert result.output == {"corrected_after_invalid_output": True}
-            assert inference.request_count == 2
+            # The invalid code, its correction, and the closing reply.
+            assert inference.request_count == 3
+            # Code that does not parse runs nothing and records no CodeRun.
             steps = await read_test_context_steps(store_root, context_id)
-            assert len(steps) == 2
-            assert steps[0].status == "failed"
-            assert steps[1].status == "completed"
-            failed_detail = await read_test_run_step_detail(
-                store_root, context_id, steps[0].run_id, steps[0].step_id
+            (corrected,) = steps
+            assert corrected.status == "succeeded"
+            correction_context = await read_test_context_step_context(
+                store_root, context_id, corrected.step_id
             )
-            failed_context = await read_test_run_step_context(
-                store_root, context_id, steps[0].run_id, steps[0].step_id
-            )
-            correction_context = await read_test_run_step_context(
-                store_root, context_id, steps[1].run_id, steps[1].step_id
-            )
-            assert failed_detail.status == "failed"
-            # Inference succeeded with an invalid completion; Step Detail exposes the
-            # typed parser failure exactly once, through the persisted terminal_error
-            # (the query layer no longer recomputes a second, duplicate error string).
-            assert failed_detail.agent_summary is None
-            assert failed_detail.canonical_code is None
-            assert failed_detail.terminal_error is not None
-            assert failed_detail.terminal_error.category == "input_validation"
-            assert failed_detail.terminal_error.location == (
-                "LiveAgentStepExecution.run.parse_completion"
-            )
-            assert failed_context.full_context[-1].role == "user"
-            assert correction_context.full_context[-3].role == "assistant"
-            assert correction_context.full_context[-3].content == "Invalid Python body."
-            assert correction_context.full_context[-2].role == "tool"
-            assert correction_context.full_context[-1].role == "user"
-            assert correction_context.mailbox_items is not None
-            # The correction Step reads what the failed Step did as the replayed
-            # call's tool result, not as a Mailbox item.
-            assert [
-                item.message.meta.name for item in correction_context.mailbox_items
-            ] == []
-            result_text = correction_context.full_context[-2].content
-            assert isinstance(result_text, str)
-            assert "outcome: failed" in result_text
+            # The correction reads why the invalid code did not run as its
+            # tool result.
+            results = [
+                str(item.content)
+                for item in correction_context.full_context
+                if item.role == "tool"
+            ]
+            assert results
+            assert any("SyntaxError" in result for result in results)
 
 
 @pytest.mark.anyio
@@ -635,7 +625,7 @@ async def test_completion_postamble_is_hidden_at_the_public_agent_boundary(
     store_root = tmp_path / "instance"
     response = execute_python_turn(
         "Greeting sent.",
-        """return {'greeted': True}""",
+        """{'greeted': True}  # perdura-test: report returned""",
     )
     async with scripted_inference(store_root, monkeypatch, (response,)) as inference:
         async with open_test_http_client(store_root) as client:
@@ -644,18 +634,18 @@ async def test_completion_postamble_is_hidden_at_the_public_agent_boundary(
             )
             context_id = ContextId(result.context_id)
 
-            assert result.execution_status is ContextExecutionStatus.IDLE, (
-                result.execution_error
-            )
+            assert (
+                context_execution_status(result.state) is ContextExecutionStatus.IDLE
+            ), result.error
             assert result.output == {"greeted": True}
-            assert inference.request_count == 1
+            # The code and the reply that closes the inference after it.
+            assert inference.request_count == 2
 
             steps = await read_test_context_steps(store_root, context_id)
-            detail = await read_test_run_step_detail(
-                store_root, context_id, steps[0].run_id, steps[0].step_id
+            detail = await read_test_context_step_detail(
+                store_root, context_id, steps[0].step_id
             )
-            assert detail.agent_summary == "Greeting sent."
-            assert detail.canonical_code == "return {'greeted': True}"
+            assert detail.code == "{'greeted': True}  # perdura-test: report returned"
 
 
 @pytest.mark.anyio
@@ -670,23 +660,13 @@ async def test_provider_failure_terminalizes_without_agent_correction_turn(
             result = await _run(client, "recover after a provider outage")
             context_id = ContextId(result.context_id)
 
-            assert result.execution_error is not None
-            assert result.execution_error.code is ContextGoalErrorCode.INFRA_FAILURE
-            assert result.execution_error is not None
+            assert result.error is not None
+            (fact,) = inference_read_facts(result.state)
+            assert fact.phase is RunPhase.FAILED
             assert inference.request_count == 1
+            # The provider request itself failed, so no code ran.
             steps = await read_test_context_steps(store_root, context_id)
-            assert tuple(step.status for step in steps) == ("error",)
-            failed_detail = await read_test_run_step_detail(
-                store_root, context_id, steps[0].run_id, steps[0].step_id
-            )
-            assert failed_detail.status == "error"
-            # The provider request itself failed, so no completion was recorded.
-            assert failed_detail.agent_summary is None
-            assert failed_detail.canonical_code is None
-            assert failed_detail.terminal_error is not None
-            assert (
-                failed_detail.terminal_error.summary == result.execution_error.message
-            )
+            assert steps == []
 
 
 pytestmark = pytest.mark.contract_family("runtime.events")

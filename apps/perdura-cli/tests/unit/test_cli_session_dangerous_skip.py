@@ -64,9 +64,9 @@ class _RecordingRemoteContexts:
             )
         )
 
-    async def completion(self, context_id, *, wait_for_result=False):
-        del context_id, wait_for_result
-        return Success(Completion())
+    async def state(self, context_id):
+        del context_id
+        return Success(_State())
 
 
 class _SleepingChannels:
@@ -81,9 +81,10 @@ class _SleepingChannels:
         return Success(events())
 
 
-class Completion(BaseModel):
+class _State(BaseModel):
     context_id: str = "ctx-1"
-    status: str = "returned"
+    control_revision: int = 0
+    status: str = "idle"
 
 
 class _RecordingRemoteClient:
@@ -95,7 +96,7 @@ class _RecordingRemoteClient:
 async def _start_session(spec, *, monkeypatch, root, local=None, remote=None):
     class Contexts:
         async def scheduling(self, *args, **kwargs):
-            return Success(SimpleNamespace(control_revision=0))
+            return Success(_State())
 
         async def control(self, *args, **kwargs):
             return Success(None)
@@ -107,9 +108,6 @@ async def _start_session(spec, *, monkeypatch, root, local=None, remote=None):
                 context_creation=local,
                 channels=_SleepingChannels(),
                 contexts=Contexts(),
-                context_completion=SimpleNamespace(
-                    observe=lambda *args, **kwargs: _completion()
-                ),
             )
 
         @asynccontextmanager
@@ -135,11 +133,6 @@ async def _start_session(spec, *, monkeypatch, root, local=None, remote=None):
         backend_server_state=SimpleNamespace(),
         remote_client_factory=Factory(),
     )
-
-
-async def _completion(*args, **kwargs):
-    del args, kwargs
-    return Success(Completion())
 
 
 async def test_local_full_access_starts_with_no_capability(

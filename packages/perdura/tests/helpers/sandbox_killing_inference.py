@@ -67,20 +67,17 @@ def write_runtime_overlay(store_root: Path, runtime: dict[str, object]) -> None:
 def step_execution_overlay(
     *,
     operation_timeout_seconds: float,
-    max_steps_without_progress: int = 3,
-    max_system_recovery_restarts: int | None = None,
+    max_code_runs_without_progress: int = 3,
 ) -> dict[str, object]:
     """Build an explicit Step budget and recovery policy for a test Run."""
 
-    step_execution: dict[str, object] = {
+    execution: dict[str, object] = {
         "runtime_operation_timeout_seconds": operation_timeout_seconds,
         "decision_phase_timeout_seconds": operation_timeout_seconds,
-        "max_steps_without_progress": max_steps_without_progress,
+        "max_code_runs_without_progress": max_code_runs_without_progress,
         "max_kernel_recovery_attempts": 0,
     }
-    if max_system_recovery_restarts is not None:
-        step_execution["max_system_recovery_restarts"] = max_system_recovery_restarts
-    return {"step_execution": step_execution}
+    return {"execution": execution}
 
 
 @dataclass(frozen=True)

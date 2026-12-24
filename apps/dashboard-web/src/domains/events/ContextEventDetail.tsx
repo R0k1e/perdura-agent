@@ -17,14 +17,13 @@ import { AppDialog } from "@/primitives/dialog/AppDialog";
 import { ConfirmDialog } from "@/primitives/dialog/ConfirmDialog";
 import { EventRecentRuns } from "./EventRecentRuns";
 import { ContextQueryView, SourceUnavailable } from "@/domains/personal/ContextQueryView";
-import { useContextProgressQuery } from "@/domains/personal/contextQueries";
 import { useContextEvents, useContextEventActivity } from "./eventsQueries";
 import { EventFireRow } from "./EventFireRow";
 import { useResumeSubscription } from "./useResumeSubscription";
-import { actionBody, lastRunSummary, presentedSubscription, sourceReadinessNote, sourceRecordFields, triggerExecutionSummary, triggerScheduleFacts, triggerTitle } from "./eventsFormat";
+import { actionBody, pauseReasonNote, presentedSubscription, sourceReadinessNote, sourceRecordFields, triggerExecutionSummary, triggerScheduleFacts, triggerTitle } from "./eventsFormat";
 
-function EventActionBody({ action }: { action: DashboardContextEventOutput["action"] }) {
-  const body = actionBody(action);
+function EventActionBody({ rule }: { rule: DashboardContextEventOutput }) {
+  const body = actionBody(rule);
   const [expanded, setExpanded] = useState(false);
   const shown = expanded || !body.collapses;
   return <section>
@@ -46,7 +45,6 @@ export function ContextEventDetail({ target, eventId, activityId, onNavigate, on
   const { api } = useConnectionApi(target.connectionId);
   const client = useQueryClient();
   const events = useContextEvents(api, target);
-  const heldUntil = useContextProgressQuery(api, { ...target, runId: null }).data?.firings_held_until ?? null;
   const activity = useContextEventActivity(api, target, eventId, activityId !== null);
   const [confirming, setConfirming] = useState(false);
   const resume = useResumeSubscription(api, target, eventId);
@@ -61,8 +59,8 @@ export function ContextEventDetail({ target, eventId, activityId, onNavigate, on
     {api === null ? <SourceUnavailable /> : <ContextQueryView connectionId={target.connectionId} query={events}>{(rules) => {
       const rule = rules.find((candidate) => candidate.event_id === eventId);
       if (rule === undefined) return <p role="status">{t("personal.eventUnavailable")}</p>;
-      const status = presentedSubscription(rule, heldUntil);
-      const schedule = triggerScheduleFacts(status.rule);
+      const status = presentedSubscription(rule);
+      const schedule = triggerScheduleFacts(rule);
       const record = sourceRecordFields(rule);
       const readiness = sourceReadinessNote(rule);
       return <Grid as="article" columns="single" gap="loose" className="personal-event-detail">
@@ -76,23 +74,23 @@ export function ContextEventDetail({ target, eventId, activityId, onNavigate, on
               {schedule.nextAt == null ? null : <div><dt>{t("events.detail.nextFire")}</dt><dd>{schedule.nextAt}</dd></div>}
             </dl>}
           </section>
-          <EventActionBody key={rule.event_id} action={rule.action} />
+          <EventActionBody key={rule.event_id} rule={rule} />
           <section>
             <h3>{t("events.detail.execution")}</h3>
             <p>{triggerExecutionSummary(rule, { source: false })}</p>
-            {lastRunSummary(rule) == null ? null : <p className="personal-event-last-run">{lastRunSummary(rule)}</p>}
+            {pauseReasonNote(rule) == null ? null : <p className="personal-event-last-run">{pauseReasonNote(rule)}</p>}
             {activityId === null ? null : <ContextQueryView connectionId={target.connectionId} query={activity}>{(records) => {
               const recorded = records.filter((item) => item.activity_id === activityId);
               if (recorded.length === 0) return <p>{t("events.fireTimeline.empty")}</p>;
               return recorded.map((item) => <EventFireRow key={item.activity_id} item={item} />);
             }}</ContextQueryView>}
           </section>
-          {activityId === null && rule.action.kind !== "msg" ? <EventRecentRuns target={target} eventId={rule.event_id} /> : null}
+          {activityId === null && rule.action != null ? <EventRecentRuns target={target} eventId={rule.event_id} /> : null}
           <DisclosurePanel summary={t("events.detail.sourceRecord")}><dl>{record.map((field) => <div key={field.label}><dt>{field.label}</dt><dd>{field.value}</dd></div>)}</dl></DisclosurePanel>
         </Grid>
         {cancel.isError ? <FailureNote failure={cancel.error} /> : null}
         {resume.isError ? <FailureNote failure={resume.error} /> : null}
-        <Cluster as="footer" gap="loose" className="personal-event-actions">{rule.origin !== "runtime" && rule.status === "paused" ? <Button variant="primary" className="personal-event-resume" disabled={resume.isPending} onClick={() => resume.mutate()}>{t("events.row.resume")}</Button> : null}<Button variant="secondary" onClick={() => onNavigate({ ...target, runId: null }, "records", { kind: "history", filter: "events", range: "all", workItemId: null, eventId })}>{t("events.row.viewRecords")}</Button>{rule.origin === "runtime" ? <span>{t("personal.runtimeEventReadOnly")}</span> : rule.status !== "active" && rule.status !== "paused" ? null : <Button variant="danger" onClick={() => setConfirming(true)}>{t("events.row.stopTrigger")}</Button>}</Cluster>
+        <Cluster as="footer" gap="loose" className="personal-event-actions">{rule.origin !== "runtime" && rule.status === "paused" ? <Button variant="primary" className="personal-event-resume" disabled={resume.isPending} onClick={() => resume.mutate()}>{t("events.row.resume")}</Button> : null}<Button variant="secondary" onClick={() => onNavigate({ ...target, inferenceId: null }, "records", { kind: "history", filter: "events", range: "all", workItemId: null, eventId })}>{t("events.row.viewRecords")}</Button>{rule.origin === "runtime" ? <span>{t("personal.runtimeEventReadOnly")}</span> : rule.status !== "active" && rule.status !== "paused" ? null : <Button variant="danger" onClick={() => setConfirming(true)}>{t("events.row.stopTrigger")}</Button>}</Cluster>
       </Grid>;
     }}</ContextQueryView>}
   </AppDialog>;

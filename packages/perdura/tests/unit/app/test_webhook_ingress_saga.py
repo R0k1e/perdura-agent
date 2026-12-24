@@ -1,17 +1,13 @@
 from __future__ import annotations
 
 from helpers.actor_deadline import actor_test_deadline
+from helpers.instance_rows import after_commands, run_command, with_views
 from helpers.instance_state import (
-    build_empty_instance_settings,
     build_empty_instance_state,
 )
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.driver_spec import LlmDriverSpec
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.run_wait_reason import RunWaitReason, RunWaitReasonKind
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
-    context_endpoint_id,
     im_session_endpoint_id,
 )
 from perdura.abi.plugin.events import RECORD_EXTERNAL_EVENT_FIRE
@@ -33,12 +29,6 @@ from perdura.app.webhook_ingress_saga import (
     CommittedWebhookIngressSaga,
     WebhookIngressFailureKind,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
-from perdura.kernel.communication.messages import (
-    DeliveryTargetKind,
-    ImDeliveryTarget,
-    PreparedAccountDeliveryBinding,
-)
 from perdura.kernel.communication.models import (
     ChannelDefinition,
     ChannelName,
@@ -52,30 +42,11 @@ from perdura.kernel.communication.reducer import (
     EndpointProjection,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.permissions import GoalApprovalGrants
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.scheduling.models import SubscriptionId
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.commands import RECORD_REPLY_REFUSAL
-from perdura.kernel.context.work.models import (
-    WorkItemRecord,
-    WorkPhase,
-    WorkState,
-    WorkWaitRegistration,
-)
-from perdura.kernel.context.work.origin import WorkItemOrigin
-from perdura.kernel.context.work.reply_refusal import (
-    InboundReplyRefusalReason,
-    RecordInboundReplyRefusal,
-)
-from perdura.kernel.context.work.wait import MessageMatch, MessageWorkWait
-from perdura.kernel.delivery.models import (
-    DeliveryPhase,
-    DeliveryRecord,
-    DeliveryState,
-    ProviderReceipt,
-)
 from perdura.kernel.instance.gateways import InstanceGatewayState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.instance.webhooks import (
     ReceiveWebhookDelivery,
     RecordWebhookTargetOutcome,
@@ -85,27 +56,19 @@ from perdura.kernel.instance.webhooks import (
     WebhookEndpointId,
     WebhookEventTarget,
     WebhookSecretRef,
-    decide_receive_webhook_delivery,
-    decide_record_webhook_target_outcome,
-    decide_register_webhook_endpoint,
-    reduce_webhook_message,
 )
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
-    DeliveryId,
     LogPosition,
     MessageId,
     OccurredAt,
-    OperationId,
     ResourceId,
     RunId,
     SecretBindingId,
-    WorkItemId,
 )
 
 
@@ -174,21 +137,21 @@ def _committed(
             }
         ),
     )
-    initial = build_empty_instance_state().model_copy(
-        update={"gateways": InstanceGatewayState(profiles=(profile,))}
+    initial = with_views(
+        build_empty_instance_state(), gateways=InstanceGatewayState(profiles=(profile,))
     )
-    registered_message = decide_register_webhook_endpoint(
+    registered = after_commands(
+        initial,
         RegisterWebhookEndpoint(
             config=config,
             message_id=MessageId("registered"),
             occurred_at=OccurredAt(1.0),
         ),
-        initial.webhooks,
     )
-    registered = reduce_webhook_message(initial.webhooks, registered_message)
     binding = config.credential_binding
     assert binding is not None
-    delivery_message = decide_receive_webhook_delivery(
+    delivered, (delivery_message,) = run_command(
+        registered,
         ReceiveWebhookDelivery(
             endpoint_id=config.endpoint_id,
             im_source=None
@@ -213,17 +176,8 @@ def _committed(
             message_id=MessageId("delivery"),
             occurred_at=OccurredAt(2.0),
         ),
-        registered,
     )
-    delivered = reduce_webhook_message(registered, delivery_message)
-    return (
-        InstanceState(
-            settings=build_empty_instance_settings(),
-            gateways=InstanceGatewayState(profiles=(profile,)),
-            webhooks=delivered,
-        ),
-        delivery_message,
-    )
+    return delivered, delivery_message
 
 
 class _Runtime:
@@ -238,12 +192,9 @@ class _Runtime:
     ) -> None:
         self._state, self.committed = _committed(targets, deliver_only=deliver_only)
         if drop_endpoint:
-            self._state = self._state.model_copy(
-                update={
-                    "webhooks": self._state.webhooks.model_copy(
-                        update={"endpoints": ()}
-                    )
-                }
+            self._state = with_views(
+                self._state,
+                webhooks=self._state.webhooks.model_copy(update={"endpoints": ()}),
             )
         self.failing_contexts = failing_contexts
         self.commands: list[tuple[ContextId, Command]] = []
@@ -294,89 +245,13 @@ class _Runtime:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Webhook ingress",
-                goal="Route committed provider webhook events",
+                instructions="Route committed provider webhook events",
             ),
             communication=communication,
         )
 
-    def with_waited_outbound(self, outbound: MessageId) -> _Runtime:
-        endpoint_id = im_session_endpoint_id("chat_vendor", "main", "100")
-        lineage = ContextLineage(nodes=(self.context.record,))
-        run = RunRecord(
-            permission_goal_epoch=0,
-            invocation=RunInvocation(
-                context_id=_CONTEXT_ID,
-                run_id=_RUN_ID,
-                operation_id=OperationId("operation-1"),
-            ),
-            responsible_endpoint_id=context_endpoint_id(_CONTEXT_ID),
-            driver=LlmDriverSpec(description="Webhook ingress fixture"),
-            configuration=resolve_context(lineage),
-            phase=RunPhase.WAITING,
-            wait_reason=RunWaitReason(kind=RunWaitReasonKind.REQUESTED),
-            system_recovery_ceiling=3,
-        )
-        self.context = self.context.model_copy(
-            update={
-                "delivery": DeliveryState(
-                    deliveries=(
-                        DeliveryRecord(
-                            delivery_id=DeliveryId("delivery-1"),
-                            message_id=outbound,
-                            endpoint_id=endpoint_id,
-                            provider_target=ImDeliveryTarget(
-                                kind=DeliveryTargetKind.IM,
-                                provider="chat_vendor",
-                                chat_id="100",
-                                profile_id=gateway_profile_id(
-                                    IMProfileOwner.instance(), "chat_vendor", "main"
-                                ),
-                                profile_owner=IMProfileOwner.instance(),
-                                binding=PreparedAccountDeliveryBinding(
-                                    account=MessagingAccountPermissionObject(
-                                        instance_id=LOCAL_INSTANCE_ID,
-                                        owner=IMProfileOwner.instance(),
-                                        platform="chat_vendor",
-                                        profile_name="main",
-                                        account_identity="fixture-authenticated-principal",
-                                        service_identity="fixture-configured-service",
-                                    )
-                                ),
-                            ),
-                            phase=DeliveryPhase.SUCCEEDED,
-                            completed_attempts=1,
-                            provider_receipt=ProviderReceipt(
-                                receipt_id="provider-parent-99"
-                            ),
-                        ),
-                    )
-                ),
-                "work": WorkState(
-                    items=(
-                        WorkItemRecord(
-                            work_item_id=WorkItemId("work-1"),
-                            context_id=_CONTEXT_ID,
-                            goal="await the operator's reply",
-                            phase=WorkPhase.ACTIVE,
-                            origin=WorkItemOrigin.AGENT,
-                            active_wait=WorkWaitRegistration(
-                                run_id=_RUN_ID,
-                                registration_id=MessageId("wait-1"),
-                                registration_position=LogPosition(1),
-                                wait=MessageWorkWait(
-                                    matches=(MessageMatch(reply_to=outbound),),
-                                ),
-                            ),
-                        ),
-                    )
-                ),
-                "runs": (run,),
-            }
-        )
-        return self
-
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self._state
 
     def context_ids(self) -> tuple[ContextId, ...]:
@@ -415,17 +290,7 @@ class _Runtime:
     async def submit_instance(self, command: Command) -> AppendReceipt:
         self.instance_commands.append(command)
         if isinstance(command.data, RecordWebhookTargetOutcome):
-            outcome_message = decide_record_webhook_target_outcome(
-                command.data,
-                self._state.webhooks,
-            )
-            self._state = self._state.model_copy(
-                update={
-                    "webhooks": reduce_webhook_message(
-                        self._state.webhooks, outcome_message
-                    )
-                }
-            )
+            self._state = after_commands(self._state, command.data)
         return AppendReceipt(
             first_position=LogPosition(1),
             last_position=LogPosition(1),
@@ -487,7 +352,7 @@ async def test_committed_provider_webhook_submits_one_communication_command() ->
     runtime = _Runtime(bound=True)
 
     result = await CommittedWebhookIngressSaga(
-        _Planner(), enrich=_unchanged_event, goal_grants=GoalApprovalGrants()
+        _Planner(), enrich=_unchanged_event, approval_grants=HostApprovalGrants()
     ).execute(runtime, runtime.committed)
 
     assert result.submitted_effect_count == 1
@@ -504,7 +369,7 @@ async def test_historical_unverified_webhook_fails_closed_without_submit() -> No
     committed = runtime.committed.model_copy(update={"data": historical})
 
     result = await CommittedWebhookIngressSaga(
-        _Planner(), enrich=_unchanged_event, goal_grants=GoalApprovalGrants()
+        _Planner(), enrich=_unchanged_event, approval_grants=HostApprovalGrants()
     ).execute(runtime, committed)
 
     assert runtime.commands == []
@@ -528,7 +393,7 @@ async def test_one_target_failure_does_not_block_sibling_and_is_terminal() -> No
         failing_contexts=frozenset({ContextId("context-failed")}),
     )
     saga = CommittedWebhookIngressSaga(
-        _Planner(), enrich=_unchanged_event, goal_grants=GoalApprovalGrants()
+        _Planner(), enrich=_unchanged_event, approval_grants=HostApprovalGrants()
     )
 
     first = await saga.execute(runtime, runtime.committed)
@@ -574,44 +439,11 @@ class _ControlCommandReplyPlanner:
         )
 
 
-async def test_a_refused_webhook_reply_mints_the_waiter_fact() -> None:
-    outbound = MessageId("canonical-parent-1")
-    runtime = _Runtime(bound=True).with_waited_outbound(outbound)
-
-    result = await CommittedWebhookIngressSaga(
-        _ControlCommandReplyPlanner(),
-        enrich=_unchanged_event,
-        goal_grants=GoalApprovalGrants(),
-    ).execute(runtime, runtime.committed)
-
-    assert result.failures[0].kind is WebhookIngressFailureKind.INGRESS_POLICY_REJECTED
-    assert result.submitted_effect_count == 1
-    assert len(runtime.commands) == 1
-    assert runtime.commands[0][1].name == RECORD_REPLY_REFUSAL
-    payload = RecordInboundReplyRefusal.model_validate(runtime.commands[0][1].data)
-    assert payload.outbound_message_id == outbound
-    assert payload.reason is InboundReplyRefusalReason.CONTROL_COMMAND
-
-
-async def test_an_unrelated_webhook_control_command_mints_no_waiter_fact() -> None:
-    runtime = _Runtime(bound=True)
-
-    result = await CommittedWebhookIngressSaga(
-        _ControlCommandReplyPlanner(),
-        enrich=_unchanged_event,
-        goal_grants=GoalApprovalGrants(),
-    ).execute(runtime, runtime.committed)
-
-    assert result.failures[0].kind is WebhookIngressFailureKind.INGRESS_POLICY_REJECTED
-    assert result.submitted_effect_count == 0
-    assert runtime.commands == []
-
-
 async def test_deliver_only_endpoint_skips_im_planning() -> None:
     runtime = _Runtime(bound=True, deliver_only=True)
 
     result = await CommittedWebhookIngressSaga(
-        _Planner(), enrich=_unchanged_event, goal_grants=GoalApprovalGrants()
+        _Planner(), enrich=_unchanged_event, approval_grants=HostApprovalGrants()
     ).execute(runtime, runtime.committed)
 
     assert result.submitted_effect_count == 0
@@ -629,7 +461,7 @@ async def test_deliver_only_endpoint_fires_attached_targets() -> None:
     runtime = _Runtime(bound=True, deliver_only=True, targets=targets)
 
     result = await CommittedWebhookIngressSaga(
-        _Planner(), enrich=_unchanged_event, goal_grants=GoalApprovalGrants()
+        _Planner(), enrich=_unchanged_event, approval_grants=HostApprovalGrants()
     ).execute(runtime, runtime.committed)
 
     assert result.submitted_effect_count == 1
@@ -643,7 +475,7 @@ async def test_removed_endpoint_is_routed_with_no_effect() -> None:
     runtime = _Runtime(bound=True, drop_endpoint=True)
 
     result = await CommittedWebhookIngressSaga(
-        _Planner(), enrich=_unchanged_event, goal_grants=GoalApprovalGrants()
+        _Planner(), enrich=_unchanged_event, approval_grants=HostApprovalGrants()
     ).execute(runtime, runtime.committed)
 
     assert result.submitted_effect_count == 0

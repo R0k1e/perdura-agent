@@ -7,14 +7,16 @@ cancellation and Context release are the shared async Handle mechanisms; this
 driver adds only the session bookkeeping.
 
 Cancellation stops the driver that owns the session. A later Run reaches that
-driver through the source Run's frozen contribution chain. When the chain
-identifies no acquired owner, a still-pending Handle stays pending.
+driver through the source Run's frozen contribution chain; a CodeRun's call,
+which reads the Context's current configuration, reaches it among the drivers
+the Context's views already acquired. When neither identifies an acquired
+owner, a still-pending Handle stays pending.
 
 A "round" is one wait with one clock. The challenge round -- submitted by
 ``begin`` and ``refresh`` -- completes when the session first needs a person
 or ends. The settlement round -- submitted by ``IMSetupHandle.settle()`` --
 completes when the session needs a follow-up browser confirmation or ends.
-A session ending is a value of ``get()``; only a cancel and a round bound
+A session ending is a value the awaited Handle returns; only a cancel and a round bound
 expiring are non-success outcomes.
 """
 
@@ -71,6 +73,7 @@ from perdura.abi.plugin.gateway_setup_rounds import (
 )
 from perdura.abi.plugin.gateway_setup_state import im_setup_state_output
 from perdura.abi.plugin.host_ports import (
+    ContextExecutionRegistrarSource,
     FrozenExecutionRegistrarSource,
     KernelOperationRegistration,
     KernelPreparationBinding,
@@ -152,7 +155,7 @@ class _Round:
     operation: str
     kind: SetupRoundKind
     context_id: ContextId
-    run_id: RunId
+    run_id: RunId | None
     operations: RunOwnedOperationPort
     bound: asyncio.Task[None] | None = None
     after_operation_id: OperationId | None = None
@@ -189,7 +192,7 @@ class _Session:
 
     session_id: str
     context_id: ContextId
-    run_id: RunId
+    run_id: RunId | None
     operations: IMOperationPort
     lifecycle_operation_id: OperationId
     lifecycle_operations: RunOwnedOperationPort
@@ -275,8 +278,48 @@ class IMSetupDriver:
 
     async def shutdown(self) -> None:
         for session_id in tuple(self._sessions):
-            await self._stop_session(session_id, outcome=OperationOutcome.CANCELLED)
+            await self._release_session(session_id)
         await self._completions.shutdown()
+
+    async def _release_session(self, session_id: str) -> None:
+        """Let go of one session as its Host or Context stops.
+
+        A setup code started stays open while its Context does: its records
+        wait for the next start of the Context, which ends them. Every other
+        session is cancelled.
+        """
+
+        session = self._sessions.get(session_id)
+        if session is None:
+            return
+        try:
+            outlives = await session.lifecycle_operations.im_setup_outlives_release()
+        except Exception as error:
+            # The Context is already going; its stop settles what is left.
+            logger.warning(
+                "IM setup release could not read its Context; session_id={} "
+                "exception_type={}",
+                session_id,
+                type(error).__name__,
+            )
+            outlives = False
+        if not outlives:
+            await self._stop_session(session_id, outcome=OperationOutcome.CANCELLED)
+            return
+        watcher = session.watcher
+        if watcher is not None and not watcher.done():
+            watcher.cancel()
+            await asyncio.wait({watcher})
+        try:
+            await session.operations.cancel_setup_session_and_wait(session_id)
+        except Exception as error:
+            logger.warning(
+                "Failed to stop IM setup provider worker; session_id={} "
+                "exception_type={}",
+                session_id,
+                type(error).__name__,
+            )
+        self._forget(session)
 
     # ── Kernel operations ────────────────────────────────────────────────────
 
@@ -657,10 +700,25 @@ class IMSetupDriver:
     ) -> "IMSetupDriver | None":
         if _context_session(self, session_id, ctx.context_id) is not None:
             return self
+        operations = require_run_owned_operations(ctx)
         source_run_id = record.run_id
         if source_run_id is None:
-            return None
-        operations = require_run_owned_operations(ctx)
+            # A CodeRun's call reads the configuration current when it is
+            # made, so the session may be held by an earlier view's driver.
+            if not isinstance(operations, ContextExecutionRegistrarSource):
+                return None
+            return next(
+                (
+                    registrar
+                    for registrar in operations.acquired_execution_registrars(
+                        IMOperation.SETUP_CANCEL.value
+                    )
+                    if isinstance(registrar, IMSetupDriver)
+                    and _context_session(registrar, session_id, ctx.context_id)
+                    is not None
+                ),
+                None,
+            )
         if not isinstance(operations, FrozenExecutionRegistrarSource):
             return None
         registrar = operations.resolve_frozen_execution_registrar(
@@ -1091,9 +1149,7 @@ class IMSetupDriver:
             and lifecycle_bound is not asyncio.current_task()
         ):
             lifecycle_bound.cancel()
-        self._completions.forget_work(
-            session.work_key, context_id=session.context_id, run_id=session.run_id
-        )
+        self._completions.forget_work(session.work_key, context_id=session.context_id)
 
     @staticmethod
     def _forget_round(session: _Session, round_: _Round) -> None:
@@ -1192,7 +1248,7 @@ def _session_closer(
     session_id: str,
 ) -> Callable[[], Awaitable[None]]:
     async def close() -> None:
-        await driver._stop_session(session_id, outcome=OperationOutcome.CANCELLED)
+        await driver._release_session(session_id)
 
     return close
 

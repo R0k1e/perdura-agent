@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       linux_only:
-        description: "Run Linux jobs only"
+        description: "Run Linux jobs only, without the live mail job"
         required: false
         default: false
         type: boolean
@@ -202,7 +202,6 @@ jobs:
           --slice-index ${{ matrix.slice }} --slices ${{ matrix.slices }}
           --coverage-dir /tmp/perdura-coverage
           --metrics /tmp/perdura-coverage/unit-${{ matrix.slice }}-metrics.json
-          --receipt-output /tmp/perdura-coverage/unit-${{ matrix.slice }}-receipt.json
         env:
           HYPOTHESIS_PROFILE: ci
           COLUMNS: "120"
@@ -218,7 +217,6 @@ jobs:
           path: |
             /tmp/perdura-coverage/.coverage*
             /tmp/perdura-coverage/unit-${{ matrix.slice }}-metrics.json
-            /tmp/perdura-coverage/unit-${{ matrix.slice }}-receipt.json
           include-hidden-files: true
           retention-days: 7
 
@@ -294,9 +292,11 @@ jobs:
           --slice-index ${{ matrix.slice }} --slices ${{ matrix.slices }}
           --coverage-dir /tmp/perdura-coverage
           --metrics /tmp/perdura-coverage/integration-${{ matrix.slice }}-metrics.json
-          --receipt-output /tmp/perdura-coverage/integration-${{ matrix.slice }}-receipt.json
         env:
           HYPOTHESIS_PROFILE: ci
+
+      - name: Check integration shard budget
+        run: uv run python .github/ci/checks/check_budgets.py /tmp/perdura-coverage/integration-${{ matrix.slice }}-metrics.json
 
       - name: Upload integration coverage artifact
         uses: actions/upload-artifact@v4
@@ -305,7 +305,6 @@ jobs:
           path: |
             /tmp/perdura-coverage/.coverage*
             /tmp/perdura-coverage/integration-${{ matrix.slice }}-metrics.json
-            /tmp/perdura-coverage/integration-${{ matrix.slice }}-receipt.json
           include-hidden-files: true
           retention-days: 7
 
@@ -352,21 +351,19 @@ jobs:
           --shard compatibility
           --coverage-dir /tmp/perdura-coverage
           --metrics /tmp/perdura-coverage/compatibility-metrics.json
-          --receipt-output /tmp/perdura-coverage/compatibility-receipt.json
         env:
           HYPOTHESIS_PROFILE: ci
 
       - name: Check compatibility shard budget
         run: uv run python .github/ci/checks/check_budgets.py /tmp/perdura-coverage/compatibility-metrics.json
 
-      - name: Upload compatibility evidence
+      - name: Upload compatibility coverage
         uses: actions/upload-artifact@v4
         with:
           name: perdura-coverage-compatibility
           path: |
             /tmp/perdura-coverage/.coverage*
             /tmp/perdura-coverage/compatibility-metrics.json
-            /tmp/perdura-coverage/compatibility-receipt.json
           include-hidden-files: true
           retention-days: 7
 
@@ -407,6 +404,7 @@ jobs:
           --marker environment_install
 
   test-environment-install-macos:
+    if: ${{ !inputs.linux_only }}
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
@@ -444,9 +442,6 @@ jobs:
         run: uv run --no-sync python .github/ci/checks/run_pip_audit.py
 
   test-final-coverage:
-    permissions:
-      contents: read
-      actions: read
     if: always()
     runs-on: ubuntu-latest
     needs:
@@ -469,6 +464,8 @@ jobs:
           DEAD_STYLE_RESULT: ${{ needs.dead-style.result }}
           INSTALL_LINUX_RESULT: ${{ needs.test-environment-install-linux.result }}
           INSTALL_MACOS_RESULT: ${{ needs.test-environment-install-macos.result }}
+          # Only a Linux-only dispatch skips the macOS job; a skip elsewhere fails.
+          INSTALL_MACOS_EXPECTED: ${{ inputs.linux_only && 'skipped' || 'success' }}
           AUDIT_RESULT: ${{ needs.dependency-audit.result }}
           PLATFORM_LINUX_RESULT: ${{ needs.test-platform-package-manager-linux.result }}
         run: |
@@ -478,7 +475,7 @@ jobs:
           test "$STATIC_RESULT" = success
           test "$DEAD_STYLE_RESULT" = success
           test "$INSTALL_LINUX_RESULT" = success
-          test "$INSTALL_MACOS_RESULT" = success
+          test "$INSTALL_MACOS_RESULT" = "$INSTALL_MACOS_EXPECTED"
           test "$AUDIT_RESULT" = success
           test "$PLATFORM_LINUX_RESULT" = success
 
@@ -508,54 +505,33 @@ jobs:
           pattern: perdura-coverage-integration-*
           path: /tmp/perdura-coverage/integration
 
-      - name: Download compatibility evidence
+      - name: Download compatibility coverage
         uses: actions/download-artifact@v4
         with:
           name: perdura-coverage-compatibility
           path: /tmp/perdura-coverage/compatibility
 
-      - name: Download static gate evidence
-        uses: actions/download-artifact@v4
-        with:
-          name: perdura-static-receipt
-          path: /tmp/perdura-coverage/static
-
-      - name: Prepare exact-tree validation inputs
-        run: mise exec -- just prepare
-
-      - name: Combine coverage and enforce final budget
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
+      - name: Require every slice and combine coverage
         run: |
-          uv run python tools/perdura_development/scripts/validation/test_gate.py combine-slices --shard unit --slices 6 --receipts /tmp/perdura-coverage/unit --output /tmp/unit-receipt.json --metrics /tmp/unit-metrics.json
-          uv run python tools/perdura_development/scripts/validation/test_gate.py combine-slices --shard integration --slices 24 --receipts /tmp/perdura-coverage/integration --output /tmp/integration-receipt.json --metrics /tmp/integration-metrics.json
-          uv run python .github/ci/checks/check_budgets.py /tmp/unit-metrics.json
-          uv run python .github/ci/checks/check_budgets.py /tmp/integration-metrics.json
           uv run python - <<'PYCODE'
+          import json
           from pathlib import Path
           import coverage
-          directories = sorted({str(path.parent) for path in Path("/tmp/perdura-coverage").rglob(".coverage*") if path.is_file()})
+          root = Path("/tmp/perdura-coverage")
+          for shard, slices in (("unit", 6), ("integration", 24), ("compatibility", 1)):
+              reports = [json.loads(path.read_text()) for path in root.rglob(f"{shard}*-metrics.json")]
+              passed = sum(report[f"{shard}_final_passed_test_count"] for report in reports)
+              if len(reports) != slices or passed == 0:
+                  raise SystemExit(f"{shard}: expected {slices} slices, found {len(reports)}; passed tests: {passed}")
+          directories = sorted({str(path.parent) for path in root.rglob(".coverage*") if path.is_file()})
           coverage.Coverage().combine(data_paths=directories, strict=True)
           PYCODE
           uv run coverage report
-          uv run python tools/perdura_development/scripts/validation/validation_receipt.py combine-final \
-            --unit-receipt /tmp/unit-receipt.json \
-            --integration-receipt /tmp/integration-receipt.json \
-            --compatibility-receipt /tmp/perdura-coverage/compatibility/compatibility-receipt.json \
-            --static-receipt /tmp/perdura-coverage/static/perdura-static-receipt.json \
-            --ci-run-id "$GITHUB_RUN_ID" \
-            --output /tmp/perdura-final-receipt.json
-
-      - name: Upload final validation receipt
-        uses: actions/upload-artifact@v4
-        with:
-          name: perdura-final-validation-receipt
-          path: /tmp/perdura-final-receipt.json
 
   # Run on manual dispatch only: the Homebrew contract is occasional evidence,
   # not a per-push obligation.
   test-platform-package-manager-macos:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !inputs.linux_only
     runs-on: macos-latest
     timeout-minutes: 40
     env:
@@ -588,6 +564,16 @@ jobs:
     timeout-minutes: 40
     env:
       PYTEST_ADDOPTS: --capture=tee-sys
+      # What the channel between the Host and a sandbox needs from Linux: the
+      # launcher's descriptors, kernel credentials, end of stream and stops.
+      SANDBOX_CHANNEL_TESTS: >-
+        packages/perdura/tests/unit/infra/process/test_process_broker.py
+        packages/perdura/tests/unit/infra/process/test_process_liveness.py
+        packages/perdura/tests/unit/infra/runtime/sandbox/test_sandbox_channel.py
+        packages/perdura/tests/unit/host/sandbox/test_sandbox_process_lifecycle.py
+        packages/perdura/tests/integration/runtime/test_task_ipc_ownership.py
+        packages/perdura/tests/integration/runtime/test_sandbox_process_boundary.py
+        packages/perdura/tests/integration/runtime/test_sandbox_silence_is_not_death.py
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -722,6 +708,23 @@ jobs:
           packages/perdura/tests/integration/runtime/test_a_writable_mount_keeps_protected_storage_read_only.py::test_bwrap_keeps_protected_storage_read_only_under_a_writable_mount
           packages/perdura/tests/integration/runtime/test_linux_native_refusal_masks.py
 
+      - name: Prove the sandbox channel as the ordinary user
+        if: ${{ !cancelled() }}
+        working-directory: ${{ env.PERDURA_APT_SOURCE }}
+        run: >-
+          printf '%s' "$SANDBOX_CHANNEL_TESTS" | xargs
+          uv run --no-sync python tools/perdura_development/scripts/validation/test_gate.py targeted
+
+      - name: Prove the sandbox channel as a root Host
+        if: ${{ !cancelled() }}
+        working-directory: ${{ env.PERDURA_APT_SOURCE }}
+        env:
+          PATH: ${{ env.PERDURA_APT_PATH }}
+        run: |
+          printf '%s' "$SANDBOX_CHANNEL_TESTS" | xargs \
+            sudo --preserve-env=GITHUB_ACTIONS,PATH,PERDURA_TEST_RAMDISK,UV_CACHE_DIR,UV_PYTHON_INSTALL_DIR,UV_MANAGED_PYTHON,PYTEST_ADDOPTS,TEST_NODE_EXECUTABLE \
+            "${UV_EXECUTABLE}" run --no-sync python tools/perdura_development/scripts/validation/test_gate.py targeted
+
       - name: Prove project installation in the prepared sandbox
         working-directory: ${{ env.PERDURA_APT_SOURCE }}
         run: >-
@@ -745,7 +748,7 @@ jobs:
 
   # Run on manual dispatch only: live mail is occasional evidence.
   test-mail-live:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !inputs.linux_only
     runs-on: ubuntu-latest
     services:
       greenmail:
@@ -910,15 +913,6 @@ jobs:
         run: >-
           uv run python tools/perdura_development/scripts/validation/test_gate.py static
           --without dead-style
-          --receipt-output /tmp/perdura-static-receipt.json
-
-      - name: Upload static gate evidence
-        uses: actions/upload-artifact@v4
-        with:
-          name: perdura-static-receipt
-          path: /tmp/perdura-static-receipt.json
-          if-no-files-found: error
-          retention-days: 1
 
   # dead-style renders the whole Dashboard suite to judge style reachability,
   # longer than the static shard's bound on a hosted runner when its corpus is

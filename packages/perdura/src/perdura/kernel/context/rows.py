@@ -1,0 +1,741 @@
+"""The Context's objects as rows, and what they are found by.
+
+One object is one row. The lookup `live` holds the rows an owner may still act
+on: open Work, an unsettled CodeRun, an input whose consumer has not ended. A
+row leaves it by the Command that ends the object and stays in the table, so a
+Command reads what is open however long the Context has run. A kind without
+that lookup is one whose rows stay few, or one read only by key.
+"""
+
+from __future__ import annotations
+
+from hashlib import sha256
+
+from perdura.abi.context_reference import ReferenceRecord
+from perdura.abi.context_resources import ContextResourceGrant
+from perdura.abi.execution.context import ExecutionSettings
+from perdura.abi.execution.python_value import PythonValueRef
+from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationOutcome
+from perdura.abi.notice.message import Message, MessageMeta, MessageSource
+from perdura.abi.notice.message_name import MessageName
+from perdura.abi.plugin.interaction_protocol import ApprovalRequest
+from perdura.abi.plugin.ownership import PluginBinding
+from perdura.abi.plugin.permission import ObjectPermissionRule, PermissionConfiguration
+from perdura.abi.tool.handle_ready import CodeHandleIdentity
+from perdura.kernel.communication.models import (
+    InteractionRequestContent,
+    InteractionResponseContent,
+    MessageAddressing,
+    MessageFigures,
+    PostedCommunicationMessage,
+    TextMessageContent,
+)
+from perdura.kernel.communication.reducer import (
+    ChannelMembership,
+    ChannelProjection,
+    ChannelReadCursor,
+    EndpointProjection,
+)
+from perdura.kernel.context.archived_code_run import ArchivedCodeRun
+from perdura.kernel.context.code_run_state import (
+    CodeGoalRevision,
+    CodeRunClaim,
+    CodeRunFigures,
+    CodeRunRecord,
+    CodeRunSettlement,
+    CodeRunSubmission,
+    InferenceAdmission,
+    InferenceNote,
+    InferencePhase,
+    InferenceTurnRecord,
+    NamespaceView,
+    TurnFigures,
+)
+from perdura.kernel.context.context_sections import (
+    ContextSectionsHead,
+    StoredContextEntry,
+)
+from perdura.kernel.context.current_state_records import (
+    ContextPluginDisabled,
+    ContextReclaimArchive,
+    ContextSecretDisabled,
+    ContextWorkspaceGrants,
+    SourceReaders,
+)
+from perdura.kernel.context.delegation_records import DelegationRecord
+from perdura.kernel.context.events.models import (
+    EventSubscriptionRecord,
+    EventSubscriptionStatus,
+)
+from perdura.kernel.context.events.pending_firings import PendingEventFiring
+from perdura.kernel.context.interrupted_request import OpenModelRequest
+from perdura.kernel.context.models import (
+    ContextDeclarations,
+    ContextMetadata,
+    ContextPluginConfiguration,
+    ContextRecord,
+)
+from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.scheduling.models import (
+    EventTimerTarget,
+    SchedulePhase,
+    ScheduleRecord,
+)
+from perdura.kernel.context.unread_configuration import configuration_digest
+from perdura.kernel.context.value_index import (
+    ContextValue,
+    ResultBodyValue,
+    StoredValue,
+    message_values,
+    value_record_key,
+)
+from perdura.kernel.context.work.publications import (
+    ResultFigures,
+    StoredResultPublication,
+    StoredResultVersion,
+)
+from perdura.kernel.context.work.records import WorkItemRecord
+from perdura.kernel.execution.grounded_write_gate import GroundedWriteVersion
+from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
+from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.instance.settings_models import InstanceSecretBinding
+from perdura.kernel.messaging.actor_current_state import parse_actor_state_record_key
+from perdura.kernel.messaging.json_codec import canonical_json, canonical_model_json
+from perdura.kernel.messaging.rows import (
+    CONTEXT_ROW_KIND,
+    KindTable,
+    RowKind,
+    RowPage,
+    RowReader,
+    RowStore,
+    Transaction,
+)
+from perdura.kernel.operation.handle_terminal_command import handle_public_identity
+from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.resource.models import ResourceExportHead, ResourceRecord
+from perdura.kernel.run.configuration_parts import (
+    RunConfigurationPart,
+    StoredRunConfiguration,
+    stored_configuration_digest,
+)
+from perdura.primitive.identities import (
+    LogPosition,
+    MessageId,
+    OccurredAt,
+)
+from pydantic import BaseModel
+
+
+def _only(_row: object) -> tuple[str, ...]:
+    return ("singleton",)
+
+
+def _content(row: BaseModel) -> tuple[str, ...]:
+    return (sha256(canonical_model_json(row).encode()).hexdigest(),)
+
+
+def _text(value: object) -> str | None:
+    return None if value is None else str(value)
+
+
+def _figures(model: type[BaseModel], row: BaseModel) -> str:
+    return model.model_validate(row).model_dump_json(exclude_defaults=True)
+
+
+def _message_figures(row: PostedCommunicationMessage) -> str | None:
+    """A card, and an answer the Host gave from saved rules, count as neither."""
+
+    answers = isinstance(row.content, InteractionResponseContent)
+    if isinstance(row.content, InteractionRequestContent) or (
+        isinstance(row.content, InteractionResponseContent)
+        and row.content.answered_by_policy
+    ):
+        return None
+    figures = MessageFigures.model_validate(row).model_copy(update={"answers": answers})
+    return figures.model_dump_json(exclude_defaults=True)
+
+
+def _when(holds: bool) -> str | None:
+    return "1" if holds else None
+
+
+def _handle_value(row: NativeOperationRecord) -> str | None:
+    """The Python value a code Handle settled with, which its owner reads back."""
+
+    if row.outcome is not OperationOutcome.SUCCEEDED or not isinstance(
+        handle_public_identity(row), CodeHandleIdentity
+    ):
+        return None
+    value = row.succeeded_result.value
+    if not isinstance(value, dict) or not (
+        {"python_value_id"} <= value.keys() <= {"python_value_id", "digest"}
+    ):
+        return None
+    return str(PythonValueRef.model_validate(value).python_value_id)
+
+
+def _approval_goal(row: PostedCommunicationMessage) -> str | None:
+    """The goal an approval card belongs to; an older goal's card is over."""
+
+    content = row.content
+    return (
+        str(content.request.goal_epoch)
+        if isinstance(content, InteractionRequestContent)
+        and isinstance(content.request, ApprovalRequest)
+        else None
+    )
+
+
+def _sent_message(row: NativeOperationRecord) -> str | None:
+    value = None if row.result is None else row.result.value
+    named = value.get("message_id") if isinstance(value, dict) else None
+    return named if isinstance(named, str) else None
+
+
+# The call that saves a page's bytes: its file rests on that page.
+WEB_DOWNLOAD = "web.download"
+
+CONTEXT = RowKind(
+    CONTEXT_ROW_KIND, (ContextMetadata,), lambda row: (str(row.context_id),)
+)
+RECLAIM_ARCHIVE = RowKind("reclaim_archive", (ContextReclaimArchive,), _only)
+GOAL_REVISION = RowKind("goal_revision", (CodeGoalRevision,), _only)
+
+SETTINGS = RowKind("settings", (ExecutionSettings,), _only)
+PLUGIN_BINDING = RowKind(
+    "plugin_binding", (PluginBinding,), lambda row: (str(row.name),)
+)
+PLUGIN_CONFIGURATION = RowKind(
+    "plugin_configuration",
+    (ContextPluginConfiguration,),
+    lambda row: (str(row.name),),
+)
+PLUGIN_DISABLED = RowKind(
+    "plugin_disablement", (ContextPluginDisabled,), lambda row: (str(row.name),)
+)
+SECRET_BINDING = RowKind(
+    "secret_binding", (InstanceSecretBinding,), lambda row: (str(row.name),)
+)
+SECRET_DISABLED = RowKind(
+    "secret_disablement", (ContextSecretDisabled,), lambda row: (str(row.name),)
+)
+PERMISSION_RULE = RowKind(
+    "permission_rule", (ObjectPermissionRule,), lambda row: (row.id,)
+)
+RESOURCE_GRANT = RowKind("resource_grant", (ContextResourceGrant,), _content)
+WORKSPACE_GRANTS = RowKind("workspace_grants", (ContextWorkspaceGrants,), _only)
+
+SECTIONS = RowKind("sections", (ContextSectionsHead,), _only)
+SECTION_ENTRY = RowKind(
+    "section_entry",
+    (StoredContextEntry,),
+    lambda row: (row.entry.id,),
+    lookups={"segment": lambda row: row.segment.value},
+)
+
+NAMESPACE = RowKind("namespace", (NamespaceLineageEntry,), _only)
+NAMESPACE_VIEW = RowKind("namespace_view", (NamespaceView,), _only)
+
+ENDPOINT = RowKind(
+    "endpoint", (EndpointProjection,), lambda row: (str(row.endpoint.endpoint_id),)
+)
+CHANNEL = RowKind(
+    "channel", (ChannelProjection,), lambda row: (str(row.definition.channel_id),)
+)
+MEMBERSHIP = RowKind(
+    "membership",
+    (ChannelMembership,),
+    lambda row: (str(row.channel_id), str(row.endpoint_id)),
+    lookups={"channel": lambda row: str(row.channel_id)},
+)
+READ_CURSOR = RowKind(
+    "read_cursor",
+    (ChannelReadCursor,),
+    lambda row: (str(row.channel_id), str(row.reader_endpoint_id)),
+)
+MESSAGE = RowKind(
+    "message",
+    (PostedCommunicationMessage,),
+    lambda row: (str(row.message_id),),
+    lookups={
+        "channel": lambda row: str(row.channel_id),
+        "reply_to": lambda row: _text(row.reply_to),
+        "figures": _message_figures,
+        # Who wrote a text to the Agent, not beside the conversation.
+        "writer": lambda row: (
+            str(row.sender_endpoint_id)
+            if row.addressing is MessageAddressing.DIRECTED
+            and isinstance(row.content, TextMessageContent)
+            else None
+        ),
+        "request": lambda row: _when(
+            isinstance(row.content, InteractionRequestContent)
+        ),
+        "approval_goal": _approval_goal,
+        "waiting_call": lambda row: (
+            _text(row.content.in_flight_operation_id)
+            if isinstance(row.content, InteractionRequestContent)
+            else None
+        ),
+    },
+)
+
+INPUT = RowKind(
+    "input",
+    (InboxEntry,),
+    lambda row: (str(row.message_id),),
+    lookups={
+        "live": lambda row: _when(not row.ended),
+        "unclaimed": lambda row: _when(row.claimed_by is None and not row.ended),
+        "claimed_by": lambda row: (
+            None if row.claimed_by is None else str(row.claimed_by.consumer_id)
+        ),
+        "source": lambda row: str(row.source_message_id),
+        "name": lambda row: str(row.name),
+    },
+)
+
+CONFIGURATION = RowKind[ResolvedContext | StoredRunConfiguration](
+    "configuration",
+    (ResolvedContext, StoredRunConfiguration),
+    lambda row: (
+        configuration_digest(row)
+        if isinstance(row, ResolvedContext)
+        else str(stored_configuration_digest(row)),
+    ),
+    annotation=ResolvedContext | StoredRunConfiguration,
+)
+CONFIGURATION_PART = RowKind(
+    "configuration_part", (RunConfigurationPart,), lambda row: (row.sha256,)
+)
+
+INFERENCE = RowKind(
+    "inference",
+    (InferenceAdmission,),
+    lambda row: (str(row.origin.operation_id),),
+    lookups={
+        "live": lambda row: _when(
+            row.lifecycle is not None and row.lifecycle.phase is InferencePhase.QUEUED
+        ),
+        # The Agent's own turns that have ended; Maintenance is not one.
+        "ended_turn": lambda row: _when(
+            not row.maintenance
+            and row.lifecycle is not None
+            and row.lifecycle.settled_at is not None
+        ),
+        "input": lambda row: _text(row.origin.input_message_id),
+        "conversation": lambda row: (
+            None
+            if row.communication_origin is None
+            else str(row.communication_origin.message_id)
+        ),
+        "continues": lambda row: _text(row.continued_from),
+        "legacy_run": lambda row: _text(row.origin.run_id),
+        "ended_by": lambda row: (
+            None if row.lifecycle is None else _text(row.lifecycle.terminal_message_id)
+        ),
+    },
+)
+NOTE = RowKind("note", (InferenceNote,), lambda row: (str(row.inference_id),))
+TURN = RowKind(
+    "turn",
+    (InferenceTurnRecord,),
+    lambda row: (str(row.message_id),),
+    lookups={
+        "inference": lambda row: str(row.inference_id),
+        "legacy_run": lambda row: _text(row.run_id),
+        "chain": lambda row: _text(row.progress_chain),
+        "figures": lambda row: _figures(TurnFigures, row),
+    },
+)
+
+# A CodeRun that has not settled has its submission here, and its claim once
+# code runs. Settling deletes both; the settlement and the record stay.
+CODE_RUN = RowKind(
+    "code_run",
+    (CodeRunSubmission,),
+    lambda row: (str(row.code_run_id),),
+    lookups={
+        "inference": lambda row: (
+            None
+            if row.inference_origin is None
+            else str(row.inference_origin.operation_id)
+        )
+    },
+)
+CODE_RUN_CLAIM = RowKind(
+    "code_run_claim",
+    (CodeRunClaim,),
+    lambda row: (str(row.claim_id),),
+    lookups={"code_run": lambda row: str(row.code_run_id)},
+)
+CODE_RUN_SETTLEMENT = RowKind(
+    "code_run_settlement",
+    (CodeRunSettlement,),
+    lambda row: (str(row.claim.code_run_id),),
+    lookups={
+        "chain": lambda row: _text(row.progress_chain),
+        "value": lambda row: (
+            str(row.result.python_value_id)
+            if isinstance(row.result, PythonValueRef)
+            else None
+        ),
+    },
+)
+CODE_RUN_RECORD = RowKind(
+    "code_run_record",
+    (CodeRunRecord,),
+    lambda row: (str(row.code_run_id),),
+    lookups={
+        "live": lambda row: _when(row.settled_at is None),
+        "claim": lambda row: _text(row.claim_id),
+        "inference": lambda row: _text(row.inference_id),
+        "settled": lambda row: _text(row.settled_message_id),
+        "figures": lambda row: _figures(CodeRunFigures, row),
+    },
+)
+CODE_RUN_ARCHIVE = RowKind(
+    "code_run_archive", (ArchivedCodeRun,), lambda row: (str(row.code_run_id),)
+)
+
+OPERATION = RowKind(
+    "operation",
+    (NativeOperationRecord,),
+    lambda row: (str(row.operation_id),),
+    lookups={
+        "open": lambda row: _when(row.outcome is None),
+        "claim": lambda row: (
+            str(row.origin.claim_message_id)
+            if isinstance(row.origin, CodeRunOperationOrigin)
+            else None
+        ),
+        "value": _handle_value,
+        # The Message a call posted, which another Agent's store may keep alone.
+        "sent": _sent_message,
+    },
+)
+
+WORK_ITEM = RowKind(
+    "work_item",
+    (WorkItemRecord,),
+    lambda row: (str(row.work_item_id),),
+    lookups={
+        "live": lambda row: _when(not row.phase.is_terminal),
+        "request": lambda row: (
+            None if row.delegation is None else str(row.delegation.request_message_id)
+        ),
+    },
+)
+DELEGATION = RowKind(
+    "delegation",
+    (DelegationRecord,),
+    lambda row: (str(row.delegation_id),),
+    lookups={
+        "live": lambda row: _when(row.outcome is None),
+        "work_item": lambda row: str(row.work_item_id),
+        "request": lambda row: str(row.request_message_id),
+    },
+)
+RESULT_VERSION = RowKind(
+    "result_version",
+    (StoredResultVersion,),
+    lambda row: (str(row.version.work_item_id), str(row.version.ref.version_id)),
+    lookups={
+        "work_item": lambda row: _text(row.version.work_item_id),
+        "path": lambda row: row.version.file.path,
+        "figures": lambda row: _figures(ResultFigures, row.version),
+    },
+)
+RESULT_PUBLICATION = RowKind(
+    "result_publication",
+    (StoredResultPublication,),
+    lambda row: (str(row.publication.work_item_id), str(row.seq)),
+    lookups={"work_item": lambda row: _text(row.publication.work_item_id)},
+)
+
+SUBSCRIPTION = RowKind(
+    "subscription",
+    (EventSubscriptionRecord,),
+    lambda row: (str(row.subscription.subscription_id),),
+    lookups={
+        "live": lambda row: _when(row.status is EventSubscriptionStatus.ACTIVE),
+        "source": lambda row: row.subscription.source.kind.value,
+    },
+)
+PENDING_FIRING = RowKind(
+    "pending_firing", (PendingEventFiring,), lambda row: (str(row.message_id),)
+)
+SCHEDULE = RowKind(
+    "schedule",
+    (ScheduleRecord,),
+    lambda row: (str(row.schedule_id),),
+    lookups={
+        "live": lambda row: _when(row.phase is SchedulePhase.PENDING),
+        "subscription": lambda row: (
+            str(row.target.subscription_id)
+            if isinstance(row.target, EventTimerTarget)
+            else None
+        ),
+    },
+)
+
+RESOURCE = RowKind(
+    "resource",
+    (ResourceRecord,),
+    lambda row: (str(row.resource_id),),
+    lookups={"digest": lambda row: str(row.digest)},
+)
+RESOURCE_EXPORT = RowKind(
+    "resource_export", (ResourceExportHead,), lambda row: (str(row.export_id),)
+)
+REFERENCE = RowKind(
+    "reference", (ReferenceRecord,), lambda row: (str(row.reference_id),)
+)
+SOURCE_READERS = RowKind("source_readers", (SourceReaders,), lambda row: (row.source,))
+GROUNDED_WRITE_VERSION = RowKind(
+    "grounded_write_version",
+    (GroundedWriteVersion,),
+    lambda row: (sha256(canonical_json([row.path, row.sha256]).encode()).hexdigest(),),
+)
+VALUE = RowKind[ResultBodyValue | StoredValue](
+    "value",
+    (ResultBodyValue, StoredValue),
+    lambda row: parse_actor_state_record_key(value_record_key(row)),
+    annotation=ContextValue,
+    lookups={
+        "kind": lambda row: row.kind.value,
+        "digest": lambda row: str(row.digest),
+    },
+)
+
+CONTEXT_KINDS = KindTable(
+    CONTEXT,
+    RECLAIM_ARCHIVE,
+    GOAL_REVISION,
+    SETTINGS,
+    PLUGIN_BINDING,
+    PLUGIN_CONFIGURATION,
+    PLUGIN_DISABLED,
+    SECRET_BINDING,
+    SECRET_DISABLED,
+    PERMISSION_RULE,
+    RESOURCE_GRANT,
+    WORKSPACE_GRANTS,
+    SECTIONS,
+    SECTION_ENTRY,
+    NAMESPACE,
+    NAMESPACE_VIEW,
+    ENDPOINT,
+    CHANNEL,
+    MEMBERSHIP,
+    READ_CURSOR,
+    MESSAGE,
+    INPUT,
+    CONFIGURATION,
+    CONFIGURATION_PART,
+    INFERENCE,
+    NOTE,
+    TURN,
+    CODE_RUN,
+    CODE_RUN_CLAIM,
+    CODE_RUN_SETTLEMENT,
+    CODE_RUN_RECORD,
+    CODE_RUN_ARCHIVE,
+    OPERATION,
+    WORK_ITEM,
+    DELEGATION,
+    RESULT_VERSION,
+    RESULT_PUBLICATION,
+    SUBSCRIPTION,
+    PENDING_FIRING,
+    SCHEDULE,
+    RESOURCE,
+    RESOURCE_EXPORT,
+    REFERENCE,
+    SOURCE_READERS,
+    GROUNDED_WRITE_VERSION,
+    VALUE,
+)
+
+
+def context_of(rows: RowReader) -> ContextMetadata:
+    """The Context itself, which every Command but its creation needs."""
+
+    held = rows.all(CONTEXT)
+    if not held:
+        raise LookupError("The Context does not exist")
+    (context,) = held
+    return context
+
+
+def context_record(rows: RowReader) -> ContextRecord:
+    """The Context with everything it declares, as a lineage names it."""
+
+    return ContextRecord(
+        **context_of(rows).model_dump(mode="python"),
+        declarations=ContextDeclarations(
+            settings=rows.get(SETTINGS, "singleton") or ExecutionSettings(),
+            plugin_bindings=rows.all(PLUGIN_BINDING),
+            plugin_configurations=rows.all(PLUGIN_CONFIGURATION),
+            disabled_plugins=tuple(row.name for row in rows.all(PLUGIN_DISABLED)),
+            secret_bindings=rows.all(SECRET_BINDING),
+            disabled_secrets=tuple(row.name for row in rows.all(SECRET_DISABLED)),
+            permissions=PermissionConfiguration(rules=rows.all(PERMISSION_RULE)),
+            resource_grants=rows.all(RESOURCE_GRANT),
+        ),
+    )
+
+
+def latest[RowT: BaseModel](rows: RowReader, kind: RowKind[RowT]) -> RowT | None:
+    """The row of a kind that was put last."""
+
+    page = rows.page(kind, RowPage(limit=1, newest_first=True))
+    return page[0][1] if page else None
+
+
+class ContextTransaction(Transaction):
+    """One Command on one Context: its rows, and the facts that say why."""
+
+    kinds = CONTEXT_KINDS
+
+    def __init__(
+        self,
+        store: RowStore,
+        position: LogPosition,
+        *,
+        open_request: OpenModelRequest | None = None,
+    ) -> None:
+        super().__init__(store, position)
+        # The model request that is running, as the Host saw it when it sent
+        # the Command. Ending its Inference records it.
+        self.open_request = open_request
+
+    @property
+    def context(self) -> ContextMetadata:
+        return context_of(self)
+
+    def put(self, *rows: BaseModel) -> None:
+        """Store each row; an Operation becomes the last reader of its sources."""
+
+        for row in rows:
+            if (
+                isinstance(row, NativeOperationRecord)
+                and row.sources
+                and (
+                    (held := self.get(OPERATION, str(row.operation_id))) is None
+                    or not held.sources
+                )
+            ):
+                self._read_last_by(row)
+            super().put(row)
+
+    def _read_last_by(self, operation: NativeOperationRecord) -> None:
+        for source in {read.source for read in operation.sources}:
+            earlier = self.get(SOURCE_READERS, source)
+            super().put(
+                SourceReaders(
+                    source=source,
+                    read_by=operation.operation_id,
+                    downloaded_by=operation.operation_id
+                    if operation.request.name == WEB_DOWNLOAD
+                    else None
+                    if earlier is None
+                    else earlier.downloaded_by,
+                )
+            )
+
+    def append(self, message: Message) -> LogPosition:
+        """Append one fact, and index the bodies it is the first to name."""
+
+        self.put(
+            *(
+                value
+                for value in message_values(message.data)
+                # One body can be named as a text and as a Python value. It
+                # stays what it was first, or cleanup would delete it.
+                if self.get(VALUE, *VALUE.identity(value)) is None
+            )
+        )
+        return super().append(message)
+
+    def fact(
+        self,
+        message_id: MessageId,
+        name: MessageName,
+        data: BaseModel,
+        *,
+        at: OccurredAt,
+        source: MessageSource,
+        caused_by: MessageId | None = None,
+        reply_to: MessageId | None = None,
+    ) -> LogPosition:
+        """Append one fact; the position it is committed at."""
+
+        return self.append(
+            Message(
+                meta=MessageMeta(
+                    id=message_id,
+                    name=name,
+                    source=source,
+                    at=at,
+                    caused_by=caused_by,
+                    reply_to=reply_to,
+                ),
+                data=data,
+            )
+        )
+
+
+__all__ = [
+    "CHANNEL",
+    "CODE_RUN",
+    "CODE_RUN_ARCHIVE",
+    "CODE_RUN_CLAIM",
+    "CODE_RUN_RECORD",
+    "CODE_RUN_SETTLEMENT",
+    "CONFIGURATION",
+    "CONFIGURATION_PART",
+    "CONTEXT",
+    "CONTEXT_KINDS",
+    "DELEGATION",
+    "ENDPOINT",
+    "GOAL_REVISION",
+    "GROUNDED_WRITE_VERSION",
+    "INFERENCE",
+    "INPUT",
+    "MEMBERSHIP",
+    "MESSAGE",
+    "NAMESPACE",
+    "NAMESPACE_VIEW",
+    "NOTE",
+    "OPERATION",
+    "PENDING_FIRING",
+    "PERMISSION_RULE",
+    "PLUGIN_BINDING",
+    "PLUGIN_CONFIGURATION",
+    "PLUGIN_DISABLED",
+    "READ_CURSOR",
+    "RECLAIM_ARCHIVE",
+    "REFERENCE",
+    "RESOURCE",
+    "RESOURCE_EXPORT",
+    "RESOURCE_GRANT",
+    "RESULT_PUBLICATION",
+    "RESULT_VERSION",
+    "SCHEDULE",
+    "SECRET_BINDING",
+    "SECRET_DISABLED",
+    "SECTIONS",
+    "SECTION_ENTRY",
+    "SETTINGS",
+    "SOURCE_READERS",
+    "SUBSCRIPTION",
+    "TURN",
+    "VALUE",
+    "WORKSPACE_GRANTS",
+    "WORK_ITEM",
+    "ContextTransaction",
+    "context_of",
+    "context_record",
+    "latest",
+]

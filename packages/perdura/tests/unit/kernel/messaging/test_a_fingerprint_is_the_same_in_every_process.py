@@ -39,15 +39,15 @@ sys.path.insert(0, sys.argv[1])
 
 from helpers.context_definitions import context_commands
 from perdura.abi.notice.message import MessageAuthority, MessageSourceKind, RuntimeMessageSource
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.execution.models import AttemptOrdinal, StepOutput, StepTerminal, StepTerminalKind
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.run.commands import RecordStepExit, RunContinue
-from perdura.kernel.run.definitions import RECORD_STEP_EXIT
+from helpers.historical_step_commands import RECORD_STEP_EXIT
 from perdura.primitive.identities import CommandId, ContextId, MessageId, OccurredAt, RunId, RuntimeComponentId, StepId
 
 registry = CommandDefinitionRegistry()
-for definition in context_commands(StepExecutionConfig(runtime_operation_timeout_seconds=5)):
+for definition in context_commands(ExecutionConfig(runtime_operation_timeout_seconds=5)):
     registry.register(definition)
 registry.close()
 step_exit = RecordStepExit(

@@ -15,7 +15,6 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.definitions import ADMIT_RUN, context_command_definitions
@@ -65,7 +64,7 @@ def test_a_continued_skill_is_rebound_only_when_current_package_declares_it(
                 context_id=owner,
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
-                goal="Retain selected skills",
+                instructions="Retain selected skills",
                 opened_message_id=MessageId("opened"),
                 declarations=ContextDeclarations(plugin_bindings=(old_binding,)),
             ),
@@ -115,13 +114,12 @@ def test_a_continued_skill_is_rebound_only_when_current_package_declares_it(
     configuration = resolve_context(ContextLineage(nodes=(state.record,)))
     definitions = context_message_registry()
     commands = context_command_definitions(
-        StepExecutionConfig(runtime_operation_timeout_seconds=5),
         message_definitions=definitions,
-        skill_is_effective=lambda run, plugin, name: available
+        skill_is_effective=lambda resolved, plugin, name: available
         and name == "review"
         and any(
             item.name == plugin and item.binding == new_binding
-            for item in run.configuration.plugins
+            for item in resolved.plugins
         ),
         delivery_policies=fixture_delivery_policy,
     )

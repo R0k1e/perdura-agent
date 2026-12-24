@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-agent-text-native"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. Make every Agent-visible text describe the native interfaces."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "165e0c2984d9ab7ee9f3574a3c3881d73992d116" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "No Skill, man page, tool description or notice text visible to an Agent mentions suspend(), wait(), me.mailbox, Steps or other retired interfaces."
+acceptance = ["A search over Agent-visible text finds no retired interface, and the prompt reference check passes."]
+
+[change.contract.autonomy]
+allowed = ["Change product code, docs and tests needed for this outcome"]
+requires_confirmation = ["Changing a decision listed in decision-constraints"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Find and rewrite each retired mention."

@@ -10,7 +10,6 @@ from perdura.app.config.derive import (
     project_inference_config,
     project_model_settings_view,
 )
-from perdura.app.config.provider_app_registry import ProviderAppConfigRegistry
 from perdura.app.config.service import ConfigService
 from perdura.app.provider_configuration_service import build_provider_list_result
 from perdura.cli.composition.state_snapshot import read_instance_state
@@ -20,7 +19,6 @@ from perdura.infra.config.paths import (
     PerduraPaths,
     default_base_config_path,
     instance_secrets_dir,
-    instance_secrets_operations_path,
 )
 from perdura.infra.config.sdk_environment import configure_host_sdk_environment
 from perdura.infra.config.store import ConfigStore
@@ -62,7 +60,7 @@ from perdura.plugins.builtin.openai_codex_provider.metadata import (
 )
 
 if TYPE_CHECKING:
-    pass
+    from perdura.contracts.dashboard.setup import ProviderTestResponse
 
 
 @contextmanager
@@ -71,12 +69,9 @@ def build_cli_provider_dependencies(
     paths: PerduraPaths,
 ) -> Iterator[CliProviderDependencies]:
     configure_host_sdk_environment()
-    providers = ProviderAppConfigRegistry()
-    providers.close()
     bootstrap_config = read_merged_final_bootstrap_config(
         default_base_config_path(),
         paths.config_path,
-        providers=providers,
     )
     # Rebuild the committed instance state once, at composition, from the
     # durable log. ConfigService calls this source per secret read from inside
@@ -101,13 +96,12 @@ def build_cli_provider_dependencies(
             },
         ) as instance_cache,
         open_builtin_provider_packages(
-            PluginPackageRootStore.for_user(instance_cache),
+            PluginPackageRootStore(instance_cache),
             builtin_sources,
         ) as provider_packages,
     ):
         plugin_registry = build_builtin_plugin_registry(provider_packages)
         secret_backend = SecretOperationBackend(
-            instance_secrets_operations_path(paths.instance_dir),
             build_secret_backend(
                 bootstrap_config.runtime.security.secret_backend,
                 instance_secrets_dir(paths.instance_dir),
@@ -120,19 +114,29 @@ def build_cli_provider_dependencies(
             instance_state=lambda: committed_instance_state,
             plugin_registry=plugin_registry,
         )
+        settings = committed_instance_state.settings
+        smoke_tester = ProviderSmokeTester(
+            plugin_registry=plugin_registry,
+            inference_config_reader=lambda: project_inference_config(
+                bootstrap=bootstrap_config,
+                settings=settings,
+            ),
+            read_secret_values=config_service.read_secret_values,
+        )
+
+        async def test_default_model() -> ProviderTestResponse:
+            return await smoke_tester.test_saved_default_model(
+                project_model_settings_view(settings),
+                temperature=settings.temperature,
+                secret_values=config_service.read_secret_values(),
+            )
+
         yield CliProviderDependencies(
             configuration=build_provider_list_result(
-                plugin_registry,
-                project_model_settings_view(committed_instance_state.settings),
+                plugin_registry, project_model_settings_view(settings)
             ),
-            smoke_tester=ProviderSmokeTester(
-                plugin_registry=plugin_registry,
-                inference_config_reader=lambda: project_inference_config(
-                    bootstrap=bootstrap_config,
-                    settings=committed_instance_state.settings,
-                ),
-                read_secret_values=config_service.read_secret_values,
-            ),
+            smoke_tester=smoke_tester,
+            test_default_model=test_default_model,
         )
 
 

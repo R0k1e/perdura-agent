@@ -1,0 +1,541 @@
+"""A Context whose rows come from what happened in it.
+
+A person writes, the Agent answers with an Inference, its code runs, reads files
+and ends: each is the Command the Host sends, on one real store. A test says
+what happened and reads what the Context then holds, so no test decides which
+rows an event leaves.
+
+Three things have no Command on rows yet, and only this file may write them:
+`_open` (the rest of `context.open`), `closes` (`context.finalize_close`) and
+`calls` (the record of a call). Each is replaced here, once, when its Command
+exists.
+"""
+
+from collections.abc import Mapping
+from pathlib import Path
+
+from perdura.abi.context import ContextLifecycle
+from perdura.abi.context_resources import ContextResourceGrant
+from perdura.abi.execution.context import ExecutionSettings
+from perdura.abi.execution.file_read_capture import CapturedSourceReads
+from perdura.abi.execution.source_version import SourceRead
+from perdura.abi.execution.syscall import OperationPhase
+from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.abi.plugin.ownership import PluginBinding
+from perdura.abi.plugin.permission import ObjectPermissionRule, PermissionConfiguration
+from perdura.abi.plugin.provider import ModelCompletion
+from perdura.abi.plugin.provider_usage import UsageMetrics
+from perdura.abi.tool.availability import AgentRole
+from perdura.kernel.communication.channel_rows import (
+    CHANNEL_COMMANDS,
+    open_own_channels,
+)
+from perdura.kernel.communication.interaction_rows import INTERACTION_COMMANDS
+from perdura.kernel.communication.message_commands import POST_MESSAGE
+from perdura.kernel.communication.message_rows import MESSAGE_COMMANDS
+from perdura.kernel.context.admission_commands import (
+    admission_commands,
+    resolve_inference_configuration,
+)
+from perdura.kernel.context.code_run_commands import CODE_RUN_COMMANDS
+from perdura.kernel.context.code_run_definitions import (
+    CLAIM_CODE_RUN,
+    END_INFERENCE,
+    SETTLE_CODE_RUN,
+    ClaimCodeRun,
+    EndInference,
+    InferenceEnded,
+    SettleCodeRun,
+    SubmitCodeRun,
+)
+from perdura.kernel.context.code_run_state import (
+    SUBMIT_CODE_RUN,
+    CodeRunClaim,
+    CodeRunId,
+    CodeRunOutcome,
+    CodeRunSettlement,
+    CodeRunSubmission,
+    InferenceAdmission,
+    InferencePhase,
+)
+from perdura.kernel.context.commands import (
+    ADMIT_CONVERSATION_INFERENCE,
+    ADMIT_INFERENCE,
+    AdmitConversationInference,
+    AdmitInference,
+    OpenContext,
+)
+from perdura.kernel.context.context_sections import ContextEdit
+from perdura.kernel.context.control_commands import CONTROL_COMMANDS
+from perdura.kernel.context.conversation import (
+    InferenceInvocation,
+    RunCommunicationOrigin,
+)
+from perdura.kernel.context.declaration_commands import DECLARATION_COMMANDS
+from perdura.kernel.context.events.firing_rows import FIRING_COMMANDS
+from perdura.kernel.context.events.subscription_rows import SUBSCRIPTION_COMMANDS
+from perdura.kernel.context.inference_admission import (
+    TERMINATE_INFERENCE,
+    TerminateInference,
+)
+from perdura.kernel.context.inference_commands import INFERENCE_COMMANDS
+from perdura.kernel.context.lifecycle_commands import CONTEXT_CLOSED, ContextClosed
+from perdura.kernel.context.metadata_commands import (
+    CHANGE_CONTEXT_METADATA,
+    ChangeContextMetadata,
+)
+from perdura.kernel.context.received_rows import RECEIVED_COMMANDS
+from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.context.rows import (
+    INFERENCE,
+    ContextTransaction,
+    context_record,
+)
+from perdura.kernel.context.security_commands import (
+    CHANGE_CONTEXT_PERMISSIONS,
+    CHANGE_CONTEXT_RESOURCE_GRANTS,
+    ChangeContextPermissions,
+    ChangeContextResourceGrants,
+)
+from perdura.kernel.context.work.item_rows import WORK_COMMANDS
+from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
+from perdura.kernel.inbox.claims import goal_revision
+from perdura.kernel.instance.settings_models import ResolvedSettings
+from perdura.kernel.messaging.row_commands import RowCommand
+from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.run.failure import RunFailure
+from perdura.kernel.run.maintenance_round import idle_maintenance_inference_id
+from perdura.primitive.identities import (
+    CommandName,
+    ContextId,
+    MessageId,
+    OccurredAt,
+    OperationId,
+)
+from pydantic import BaseModel
+
+from helpers.context_execution import responsible_descriptor
+from helpers.context_store import CONTEXT, SOURCE, ContextStore, open_context_store
+from helpers.conversation_rows import CONVERSATION, code_call, post
+from helpers.python_values import encoded_python_value
+from helpers.stored_context import StoredContext
+
+CONTEXT_COMMANDS: Mapping[CommandName, RowCommand[ContextTransaction]] = {
+    **CHANNEL_COMMANDS,
+    **MESSAGE_COMMANDS,
+    **INTERACTION_COMMANDS,
+    **RECEIVED_COMMANDS,
+    **CONTROL_COMMANDS,
+    **DECLARATION_COMMANDS,
+    **admission_commands(lambda _configuration, _plugin, _name: True),
+    **INFERENCE_COMMANDS,
+    **CODE_RUN_COMMANDS,
+    **SUBSCRIPTION_COMMANDS,
+    **FIRING_COMMANDS,
+    **WORK_COMMANDS,
+}
+PROVISIONED = MessageId("provisioned")
+_DEFAULTS = ResolvedSettings(values=ExecutionSettings(), origin={})
+
+
+class LivedContext(StoredContext):
+    """One Context and what happened in it, in the order it was told."""
+
+    def __init__(self, store: ContextStore) -> None:
+        super().__init__(store, commands=CONTEXT_COMMANDS, time=1.0)
+        self._sent = 0
+
+    async def happens(self, name: CommandName, data: BaseModel) -> None:
+        """Send one Command as the Host does. Time goes on by a second."""
+
+        self._sent += 1
+        self.time += 1.0
+        await self.store.run(
+            dict(CONTEXT_COMMANDS), name, data, command_id=f"lived-{self._sent}"
+        )
+
+    async def hears(self, text: str) -> MessageId:
+        """The person writes in the Agent's own conversation."""
+
+        await self.happens(POST_MESSAGE, post(text, at=self.time))
+        return MessageId(text)
+
+    async def answers(
+        self,
+        message_id: MessageId,
+        *,
+        claims: tuple[MessageId, ...] = (),
+        inference_id: str | None = None,
+    ) -> InferenceAdmission:
+        """An Inference is admitted to answer one message."""
+
+        context_id = self.store.context_id
+        lineage = ContextLineage(nodes=(await self.store.read(context_record),))
+        identity = OperationId(inference_id or f"answers-{message_id}")
+        await self.happens(
+            ADMIT_CONVERSATION_INFERENCE,
+            AdmitConversationInference(
+                invocation=InferenceInvocation(
+                    context_id=context_id,
+                    operation_id=identity,
+                    communication_origin=RunCommunicationOrigin(
+                        channel_id=CONVERSATION,
+                        source_context_id=context_id,
+                        message_id=message_id,
+                    ),
+                ),
+                configuration=await self.store.read(
+                    lambda rows: resolve_inference_configuration(
+                        rows, lineage, defaults=_DEFAULTS, input_message_id=message_id
+                    )
+                ),
+                responsible=responsible_descriptor(context_id),
+                claimed_input_ids=claims,
+                message_id=MessageId(f"{identity}:admitted"),
+                occurred_at=OccurredAt(self.time),
+                source=SOURCE,
+            ),
+        )
+        return await self._admitted(identity)
+
+    async def maintains(self, wake: MessageId) -> InferenceAdmission:
+        """A Maintenance is admitted because of `wake`, and stages the context."""
+
+        identity = idle_maintenance_inference_id(self.store.context_id, wake)
+        return await self._wakes(identity, wake, maintenance=True)
+
+    async def goes_on(self, wake: MessageId) -> InferenceAdmission:
+        """An Inference is admitted for something other than a message."""
+
+        return await self._wakes(OperationId(f"answers-{wake}"), wake)
+
+    async def _wakes(
+        self, identity: OperationId, wake: MessageId, *, maintenance: bool = False
+    ) -> InferenceAdmission:
+        context_id = self.store.context_id
+        lineage = ContextLineage(nodes=(await self.store.read(context_record),))
+        await self.happens(
+            ADMIT_INFERENCE,
+            AdmitInference(
+                invocation=InferenceInvocation(
+                    context_id=context_id,
+                    operation_id=identity,
+                    wake_message_id=wake,
+                    maintenance=maintenance,
+                ),
+                lineage=lineage,
+                configuration=await self.store.read(
+                    lambda rows: resolve_inference_configuration(
+                        rows, lineage, defaults=_DEFAULTS, input_message_id=wake
+                    )
+                ),
+                responsible=responsible_descriptor(context_id),
+                message_id=MessageId(f"{identity}:admitted"),
+                occurred_at=OccurredAt(self.time),
+                source=SOURCE,
+            ),
+        )
+        return await self._admitted(identity)
+
+    async def _admitted(self, identity: OperationId) -> InferenceAdmission:
+        admitted = await self.store.read(lambda rows: rows.get(INFERENCE, identity))
+        assert admitted is not None
+        return admitted
+
+    async def runs(
+        self,
+        name: str,
+        inference: InferenceAdmission | None = None,
+        *,
+        code: str = "pass",
+        turn: int = 0,
+        **submitted: object,
+    ) -> CodeRunClaim:
+        """Code is submitted, by an Inference or by nobody, and starts to run."""
+
+        revision = await self.store.read(goal_revision)
+        submission = CodeRunSubmission.model_validate(
+            {
+                "code_run_id": CodeRunId(name),
+                "context_id": self.store.context_id,
+                "canonical_code": code,
+                "inputs": CodeRuntimePreparation(args=encoded_python_value({})),
+                "goal_revision": revision,
+                "inference_origin": None if inference is None else inference.origin,
+                "inference_turn": None if inference is None else turn,
+                **submitted,
+            }
+        )
+        await self.happens(
+            SUBMIT_CODE_RUN,
+            SubmitCodeRun(
+                submission=submission,
+                provider_completion=None
+                if inference is None
+                else _said("", "tool_calls"),
+                requested_at=None if inference is None else OccurredAt(self.time),
+                message_id=MessageId(f"{name}:submitted"),
+                occurred_at=OccurredAt(self.time),
+                source=SOURCE,
+            ),
+        )
+        claim = CodeRunClaim(
+            code_run_id=submission.code_run_id,
+            context_id=submission.context_id,
+            claim_id=MessageId(f"{name}:claimed"),
+            goal_revision=revision,
+        )
+        await self.happens(
+            CLAIM_CODE_RUN,
+            ClaimCodeRun(
+                claim=claim,
+                message_id=claim.claim_id,
+                occurred_at=OccurredAt(self.time),
+                source=SOURCE,
+            ),
+        )
+        return claim
+
+    async def ends(
+        self,
+        claim: CodeRunClaim,
+        *,
+        reads: tuple[SourceRead, ...] = (),
+        edit: ContextEdit | None = None,
+        outcome: CodeRunOutcome = CodeRunOutcome.SUCCEEDED,
+        awaited: bool = True,
+        **reported: object,
+    ) -> MessageId:
+        """Code ends, with the files it read and the edit it left."""
+
+        settled = MessageId(f"{claim.code_run_id}:settled")
+        await self.happens(
+            SETTLE_CODE_RUN,
+            SettleCodeRun(
+                settlement=CodeRunSettlement.model_validate(
+                    {
+                        "claim": claim,
+                        "outcome": outcome,
+                        "source_reads": CapturedSourceReads(
+                            operation_id=OperationId(f"{claim.code_run_id}:read"),
+                            reads=reads,
+                        )
+                        if reads
+                        else None,
+                        "context_edit": edit,
+                        **reported,
+                    }
+                ),
+                awaited=awaited,
+                message_id=settled,
+                occurred_at=OccurredAt(self.time),
+                source=SOURCE,
+            ),
+        )
+        return settled
+
+    async def calls(
+        self,
+        claim: CodeRunClaim,
+        name: str,
+        arguments: dict[str, object],
+        *,
+        phase: OperationPhase = OperationPhase.EXECUTING,
+        **recorded: object,
+    ) -> NativeOperationRecord:
+        """Running code makes a call. Its record has no Command on rows yet."""
+
+        self._sent += 1
+        call = code_call(f"{claim.code_run_id}-{self._sent}", name, arguments)
+        call = NativeOperationRecord.model_validate(
+            {
+                **{key: getattr(call, key) for key in type(call).model_fields},
+                "context_id": self.store.context_id,
+                "origin": {"kind": "code_run", "claim_message_id": claim.claim_id},
+                "requested_at": OccurredAt(self.time),
+                "phase": phase,
+                **recorded,
+            }
+        )
+        await self.store.step(lambda tx: tx.put(call))
+        return call
+
+    async def concludes(
+        self, inference: InferenceAdmission, text: str = "Done.", *, turn: int = 0
+    ) -> None:
+        """The model's last turn calls no tool, which ends its Inference."""
+
+        origin = inference.origin
+        await self.happens(
+            END_INFERENCE,
+            EndInference(
+                ended=InferenceEnded(
+                    context_id=self.store.context_id,
+                    inference_id=origin.operation_id,
+                    goal_revision=await self.store.read(goal_revision),
+                    inference_origin=origin,
+                    provider_completion=_said(text, "stop"),
+                    inference_turn=turn,
+                    requested_at=OccurredAt(self.time),
+                ),
+                message_id=MessageId(f"{origin.operation_id}:ended"),
+                occurred_at=OccurredAt(self.time),
+                source=SOURCE,
+            ),
+        )
+
+    async def fails(self, inference: InferenceAdmission, failure: RunFailure) -> None:
+        """The active Inference ends with a failure."""
+
+        inference_id = inference.origin.operation_id
+        await self.happens(
+            TERMINATE_INFERENCE,
+            TerminateInference(
+                context_id=self.store.context_id,
+                inference_id=inference_id,
+                phase=InferencePhase.FAILED,
+                failure=failure,
+                message_id=MessageId(f"{inference_id}:failed"),
+                occurred_at=OccurredAt(self.time),
+                source=SOURCE,
+            ),
+        )
+
+    async def closes(self) -> None:
+        """The Context closes. The Command that closes it is not on rows yet."""
+
+        self.time += 1.0
+        at = OccurredAt(self.time)
+
+        def close(tx: ContextTransaction) -> None:
+            context = tx.context
+            tx.put(
+                context.model_copy(
+                    update={
+                        "lifecycle": ContextLifecycle.CLOSED,
+                        "revision": context.revision + 1,
+                    }
+                )
+            )
+            tx.fact(
+                MessageId("context-closed"),
+                CONTEXT_CLOSED,
+                ContextClosed(
+                    context_id=context.context_id, expected_revision=context.revision
+                ),
+                at=at,
+                source=SOURCE,
+            )
+
+        await self.store.step(close)
+
+    async def is_told(self, instructions: str) -> None:
+        """The person replaces the instructions, which ends the work under them."""
+
+        held = await self.store.read(context_record)
+        await self.happens(
+            CHANGE_CONTEXT_METADATA,
+            ChangeContextMetadata(
+                context_id=held.context_id,
+                expected_revision=held.revision,
+                instructions=instructions,
+                message_id=MessageId(f"told-{held.revision}"),
+                occurred_at=OccurredAt(self.time),
+                source=SOURCE,
+            ),
+        )
+
+    async def permits(self, *rules: ObjectPermissionRule) -> None:
+        """The operator replaces the permission rules of this Context."""
+
+        held = await self.store.read(context_record)
+        await self.happens(
+            CHANGE_CONTEXT_PERMISSIONS,
+            ChangeContextPermissions(
+                edit_intent_digest=None,
+                context_id=held.context_id,
+                expected_revision=held.revision,
+                permissions=PermissionConfiguration(rules=rules),
+                message_id=MessageId(f"permitted-{held.revision}"),
+                occurred_at=OccurredAt(self.time),
+                source=SOURCE,
+            ),
+        )
+
+    async def shares(self, *grants: ContextResourceGrant) -> None:
+        """The operator replaces what other Contexts may read here."""
+
+        held = await self.store.read(context_record)
+        await self.happens(
+            CHANGE_CONTEXT_RESOURCE_GRANTS,
+            ChangeContextResourceGrants(
+                context_id=held.context_id,
+                expected_revision=held.revision,
+                resource_grants=grants,
+                message_id=MessageId(f"shared-{held.revision}"),
+                occurred_at=OccurredAt(self.time),
+                source=SOURCE,
+            ),
+        )
+
+    async def close(self) -> None:
+        await self.store.log.close()
+
+
+async def open_lived_context(
+    path: Path,
+    *declared: PluginBinding,
+    context_id: ContextId = CONTEXT,
+    parent: ContextId | None = None,
+    layer: AgentRole = AgentRole.PERSONAL,
+    provisioned_by: MessageId = PROVISIONED,
+) -> LivedContext:
+    """A Context that was just opened: it can talk, and nothing was said."""
+
+    store = await open_context_store(path, *declared, context_id=context_id)
+    await store.step(lambda tx: _open(tx, parent, layer, provisioned_by))
+    return LivedContext(store)
+
+
+def _open(
+    tx: ContextTransaction,
+    parent: ContextId | None,
+    layer: AgentRole,
+    provisioned_by: MessageId,
+) -> None:
+    context = tx.context
+    tx.put(
+        context.model_copy(
+            update={
+                "layer": layer,
+                "provisioning_message_id": provisioned_by,
+                "parent_context_id": parent,
+                "responsible_endpoint_id": context_endpoint_id(context.context_id),
+            }
+        )
+    )
+    open_own_channels(
+        tx,
+        OpenContext(
+            context_id=context.context_id,
+            provisioning_message_id=provisioned_by,
+            initial_responsible=responsible_descriptor(context.context_id),
+            parent_endpoint=None if parent is None else responsible_descriptor(parent),
+            message_id=MessageId("opening"),
+            occurred_at=OccurredAt(0.5),
+            source=SOURCE,
+        ),
+    )
+
+
+def _said(text: str, reason: str) -> object:
+    """One answer of the model, which cost three tokens to ask and one to give."""
+
+    return ModelCompletion(
+        content=text,
+        usage=UsageMetrics(input_tokens=3, output_tokens=1, total_tokens=4),
+        finish_reason=reason,
+    ).model_dump(mode="json")
+
+
+__all__ = ["CONTEXT_COMMANDS", "LivedContext", "open_lived_context"]

@@ -35,18 +35,18 @@ _HOST_WITH_ALLOCATION = """
 import sys
 from pathlib import Path
 import anyio
-from perdura.app.config.final_bootstrap import FinalBootstrapConfig, FinalRuntimeBootstrapConfig
+from perdura.app.config.final_bootstrap import FinalBootstrapConfig
 from perdura.bootstrap.application_host import DefaultApplicationServicesFactory
 from perdura.infra.persistence.instance.store_layout import instance_shared_blob_owners_root
 from perdura.infra.runtime.sandbox.blob_store import SharedBlobStore, create_shared_blob_journal, decode_uid
 from perdura.infra.transport.remote_access.backend_state import build_local_only_backend_server_state
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig, RuntimeConfig
 
 async def main():
     root = Path(sys.argv[1])
     async with DefaultApplicationServicesFactory().open(
-        config=FinalBootstrapConfig(runtime=FinalRuntimeBootstrapConfig(
-            step_execution=StepExecutionConfig(runtime_operation_timeout_seconds=float(sys.argv[2]))
+        config=FinalBootstrapConfig(runtime=RuntimeConfig(
+            execution=ExecutionConfig(runtime_operation_timeout_seconds=float(sys.argv[2]))
         )),
         store_root=root,
         shutdown_deadline=1.0,
@@ -76,7 +76,7 @@ async def test_host_sigkill_retains_unreleased_names_and_reclaims_before_reopen(
                 _HOST_WITH_ALLOCATION,
                 str(root),
                 str(
-                    build_test_bootstrap_config().runtime.step_execution.runtime_operation_timeout_seconds
+                    build_test_bootstrap_config().runtime.execution.runtime_operation_timeout_seconds
                 ),
             ],
             stdout=subprocess.PIPE,

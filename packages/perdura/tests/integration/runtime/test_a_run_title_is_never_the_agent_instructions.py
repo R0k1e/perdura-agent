@@ -19,6 +19,8 @@ from helpers.http_sdk_lane_app import open_lane_host
 from helpers.instance_settings import set_instance_settings
 from helpers.queued_inference import ProviderRefusal, scripted_inference
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.context.state import ContextState
 
 pytestmark = [
     pytest.mark.anyio,
@@ -30,6 +32,12 @@ _REFUSED = ProviderRefusal(
     body={"error": {"message": "Request refused.", "type": "invalid_request_error"}},
 )
 _REQUEST = "整理一下下载文件夹里的发票"
+
+
+def _failed(state: ContextState, count: int) -> bool:
+    """Whether exactly `count` inferences ran and the latest failed."""
+    facts = inference_read_facts(state)
+    return len(facts) == count and facts[-1].phase is RunPhase.FAILED
 
 
 async def test_a_retried_personal_run_is_named_after_the_persons_request(
@@ -48,8 +56,7 @@ async def test_a_retried_personal_run_is_named_after_the_persons_request(
             await wait_for_context_state(
                 server,
                 context_id=personal_id,
-                predicate=lambda snapshot: bool(snapshot.runs)
-                and snapshot.runs[-1].phase is RunPhase.FAILED,
+                predicate=lambda snapshot: _failed(snapshot, 1),
                 what="the person's request to fail on its model request",
             )
             state = await host.http.get(f"/ui-api/v1/contexts/{personal_id}/state")
@@ -63,8 +70,7 @@ async def test_a_retried_personal_run_is_named_after_the_persons_request(
             settled = await wait_for_context_state(
                 server,
                 context_id=personal_id,
-                predicate=lambda snapshot: len(snapshot.runs) == 2
-                and snapshot.runs[-1].phase is RunPhase.FAILED,
+                predicate=lambda snapshot: _failed(snapshot, 2),
                 what="the retried request to fail again",
             )
 
@@ -72,11 +78,11 @@ async def test_a_retried_personal_run_is_named_after_the_persons_request(
             assert attention.status_code == 200, attention.text
             failed = [
                 run
-                for run in attention.json()["failed_runs"]
+                for run in attention.json()["failed_inferences"]
                 if run["context_id"] == personal_id
             ]
-            assert [run["run_id"] for run in failed] == [
-                str(settled.runs[-1].invocation.run_id)
+            assert [run["inference_id"] for run in failed] == [
+                str(inference_read_facts(settled)[-1].inference_id)
             ]
             assert [(run["name"], run["trigger_excerpt"]) for run in failed] == [
                 (_REQUEST, _REQUEST)
@@ -86,5 +92,5 @@ async def test_a_retried_personal_run_is_named_after_the_persons_request(
                 f"/ui-api/v1/contexts/{personal_id}/progress"
             )
             assert progress.status_code == 200, progress.text
-            names = {run["name"] for run in progress.json()["runs"]}
+            names = {run["name"] for run in progress.json()["inferences"]}
             assert names == {_REQUEST}
