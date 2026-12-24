@@ -907,21 +907,21 @@ async def _delivered_waits_facet(
 
     async def release_after_settlement() -> None:
         def expected_waits_settled(current):
-            children = tuple(
+            waits = tuple(
                 item
                 for item in current.operations.operations
-                if item.host_handle_source_operation_id is not None
-                and str(item.request.name).startswith("browser.")
+                if item.returned_handle
+                and str(item.request.name) in _DELIVERED_WAIT_CALLS.values()
             )
             return (
-                len(children) == len(_DELIVERED_WAIT_CALLS) - 2
-                and all(item.phase is OperationPhase.SETTLED for item in children)
-                and sum(item.outcome is OperationOutcome.TIMED_OUT for item in children)
+                len(waits) == len(_DELIVERED_WAIT_CALLS) - 2
+                and all(item.phase is OperationPhase.SETTLED for item in waits)
+                and sum(item.outcome is OperationOutcome.TIMED_OUT for item in waits)
                 == 1
                 and all(
                     item.outcome
                     in {OperationOutcome.SUCCEEDED, OperationOutcome.TIMED_OUT}
-                    for item in children
+                    for item in waits
                 )
             )
 
