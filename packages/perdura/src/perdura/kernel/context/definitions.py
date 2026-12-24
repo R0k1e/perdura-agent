@@ -66,6 +66,9 @@ from perdura.kernel.context.code_run_definitions import (
     code_run_message_definitions,
 )
 from perdura.kernel.context.commands import (
+    ADMIT_CONVERSATION_INFERENCE,
+    ADMIT_INFERENCE,
+    OPEN_CONTEXT,
     AdmitConversationInference,
     AdmitConversationRun,
     AdmitInference,
@@ -281,10 +284,7 @@ from perdura.primitive.identities import (
 )
 from pydantic import BaseModel
 
-OPEN_CONTEXT = CommandName("context.open")
 ADMIT_RUN = CommandName("context.admit_run")
-ADMIT_INFERENCE = CommandName("context.admit_inference")
-ADMIT_CONVERSATION_INFERENCE = CommandName("context.admit_conversation_inference")
 ADMIT_CONVERSATION_RUN = CommandName("context.admit_conversation_run")
 
 

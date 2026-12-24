@@ -37,9 +37,11 @@ class _DriverFactory(Protocol):
 
 def test_example_gateway_factory_keeps_typed_delivery_and_setup_contracts() -> None:
     package = build_canonical_plugin_package(_EXAMPLES_ROOT / "example_gateway")
-    document, identity = PluginPackageRootStore(
-        instance_cache_for_tests()
-    ).declaration_document(package)
+    opened = PluginPackageRootStore(instance_cache_for_tests()).open(
+        package, holds=None
+    )
+    document, identity = opened.declarations, opened.module
+    assert document is not None
     (declaration,) = document.gateways
     factory = PLUGIN_MODULE_LOADER.resolve(identity, declaration.factory)
     assert isinstance(factory, _GatewayFactory)
@@ -70,9 +72,11 @@ async def test_example_configuration_is_read_from_its_runtime_owner(
     example: str,
 ) -> None:
     package = build_canonical_plugin_package(_EXAMPLES_ROOT / example)
-    document, identity = PluginPackageRootStore(
-        instance_cache_for_tests()
-    ).declaration_document(package)
+    opened = PluginPackageRootStore(instance_cache_for_tests()).open(
+        package, holds=None
+    )
+    document, identity = opened.declarations, opened.module
+    assert document is not None
     (surface,) = document.tools
     (registrar,) = surface.kernel_op_registrars
     factory = PLUGIN_MODULE_LOADER.resolve(identity, registrar.factory)

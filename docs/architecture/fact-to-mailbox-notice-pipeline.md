@@ -105,10 +105,9 @@ receives only the current input Messages' delivery-to-model bindings, derived
 from their actual delivery records and canonical requests; provider error text
 cannot reintroduce the private card into an Agent observation.
 
-A Plugin package still declares a presentation and message guides for its
-Messages. Admission stores them with the package and the Dashboard lists the
-guides; the registration that reaches the Context keeps only the declared
-visibility, and no prompt runs a declared presentation or guide.
+A Plugin package may declare Messages, a presentation and message guides.
+Admission stores them with the package and the Dashboard lists them; no Context
+registers them, and no prompt runs a declared presentation or guide.
 
 `AgentVisibleMessage.meta.message_id` is the sole traceability key back to the
 original durable Message.

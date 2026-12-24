@@ -7,12 +7,11 @@ from collections.abc import Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from functools import partial
-from pathlib import Path
 from types import TracebackType
 from typing import Protocol
 
 from anyio import Lock, move_on_after, to_thread
-from perdura.abi.context import ContextRevision
+from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.abi.plugin.ownership import (
     OwnerScopeKind,
     PluginBinding,
@@ -21,15 +20,11 @@ from perdura.abi.plugin.ownership import (
 from perdura.abi.plugin.security import ContextSecretResolverFactory
 from perdura.abi.plugin.ui import PluginUiResolver
 from perdura.app.plugin.package import PortablePluginPackage
-from perdura.app.plugin_host.activation import PluginActivationRuntimeContext
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
+from perdura.app.plugin_host.registry_contracts import PluginPackage
 from perdura.app.plugin_host.status import PluginLoadStatus
-from perdura.infra.plugin.manager import PluginManager, PluginPackage
-from perdura.infra.plugin.package_archive import (
-    CanonicalPluginPackage,
-    read_plugin_package_contents,
-)
+from perdura.infra.plugin.manager import PluginManager
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.stop_budget import unwind_seconds
@@ -96,16 +91,16 @@ class ContextPluginRuntimeView:
     registry: PluginRegistry
     driver_registry: RuntimeDriverRegistry
     dispatcher: IVFSDispatcher
-    package_roots: tuple[tuple[PluginBinding, Path], ...]
+    packages: tuple[tuple[PluginBinding, PluginModulePackage], ...]
 
     @property
     def resource_authority_index(self) -> ResourceAuthorityIndex:
         return self.driver_registry
 
-    def package_root(self, binding: PluginBinding) -> Path:
-        for admitted, root in self.package_roots:
+    def package(self, binding: PluginBinding) -> PluginModulePackage:
+        for admitted, package in self.packages:
             if admitted == binding:
-                return root
+                return package
         raise ValueError("Plugin pin is absent from this materialized configuration")
 
 
@@ -199,30 +194,18 @@ class ContextPluginRuntime:
             if self._plugin_ui_resolver is not None:
                 drivers.bind_plugin_ui_resolver(self._plugin_ui_resolver)
             resources = AsyncExitStack()
-            package_roots: list[tuple[PluginBinding, Path]] = []
+            packages: list[tuple[PluginBinding, PluginModulePackage]] = []
             try:
-                loaded = await to_thread.run_sync(
+                await to_thread.run_sync(
                     partial(
                         self._load,
                         configuration,
                         registry=registry,
                         drivers=drivers,
                         resources=resources,
-                        package_roots=package_roots,
+                        packages=packages,
                     )
                 )
-                for key, origin in loaded:
-                    await registry.activate_owner(
-                        key.registry_key,
-                        PluginActivationRuntimeContext(
-                            owner_kind=key.owner_kind,
-                            owner_id=key.owner_id,
-                            name=key.name,
-                            plugin_version=key.plugin_version,
-                            context_origin=origin,
-                        ),
-                    )
-                    registry.mark_owner_loaded(key.registry_key)
             except BaseException as error:
                 try:
                     await self._close_resources(
@@ -239,7 +222,7 @@ class ContextPluginRuntime:
                 resources,
             )
             self._views[configuration_key] = ContextPluginRuntimeView(
-                registry, drivers, dispatcher, tuple(package_roots)
+                registry, drivers, dispatcher, tuple(packages)
             )
 
     async def bind_plugin_ui(self, resolver: PluginUiResolver) -> None:
@@ -335,79 +318,25 @@ class ContextPluginRuntime:
         if view is not None:
             await view.driver_registry.release_run(context_id, run_id)
 
-    def _host_package(self, binding: PluginBinding) -> PluginPackage:
-        """A core plugin as the Host loaded it, held for the Host's lifetime."""
-
-        loaded = self._registry.plugin_package(str(binding.name), str(binding.version))
-        if loaded is None or loaded.content_digest != binding.content_digest:
-            raise ValueError("Core plugin binding is not the one this Host ships")
-        return PluginPackage(
-            manifest=loaded.manifest,
-            root=loaded.root,
-            lease_lock=self._package_roots.module_package(
-                name=loaded.manifest.name,
-                content_digest=loaded.content_digest,
-                root=loaded.root,
-            ).lease_lock,
-            content=loaded.content,
-            content_digest=loaded.content_digest,
-            declarations=loaded.declarations,
-        )
-
-    def _catalog_package(self, binding: PluginBinding) -> PortablePluginPackage:
-        registration = self._resolve_package(binding)
-        if (
-            registration.manifest.name != binding.name
-            or registration.manifest.version != binding.version
-            or registration.content_digest != binding.content_digest
-        ):
-            raise ValueError("Context Plugin pin is absent from the exact Catalog")
-        return registration
-
-    def _hold_package(
-        self,
-        binding: PluginBinding,
-        registration: PortablePluginPackage,
-        resources: AsyncExitStack,
+    def _open_package(
+        self, binding: PluginBinding, resources: AsyncExitStack
     ) -> PluginPackage:
-        """Hold one package's verified root for as long as its view lives."""
+        """The package of one binding; the Host holds its Builtins itself."""
 
-        contents = read_plugin_package_contents(
-            registration.content,
-            expected_digest=registration.content_digest,
-        )
-        if contents.canonical_manifest() != registration.manifest:
-            raise ValueError("Context Plugin Catalog manifest differs from its bytes")
-        builtin = self._registry.plugin_package(str(binding.name), str(binding.version))
-        trusted_builtin = (
-            builtin is not None
-            and builtin.content_digest == binding.content_digest
+        shipped = self._registry.plugin_package(str(binding.name), str(binding.version))
+        if (
+            shipped is not None
+            and shipped.content_digest == binding.content_digest
             and self._registry.has_owner(str(binding.name))
-        )
-        package = CanonicalPluginPackage(
-            manifest=registration.manifest,
-            content=registration.content,
-            content_digest=registration.content_digest,
-        )
-        root = resources.enter_context(self._package_roots.hold(package))
-        return PluginPackage(
-            manifest=registration.manifest,
-            root=root,
-            lease_lock=self._package_roots.module_package(
-                name=registration.manifest.name,
-                content_digest=registration.content_digest,
-                root=root,
-            ).lease_lock,
-            content=registration.content,
-            content_digest=registration.content_digest,
-            declarations=self._package_roots.declaration_document(
-                package,
-                trusted_builtin=trusted_builtin,
-                workspace_authored=(
-                    self._workspace_authored is not None
-                    and self._workspace_authored(binding)
-                ),
-            )[0],
+        ):
+            return shipped
+        if binding.name in CORE_PLUGINS:
+            raise ValueError("Core plugin binding is not the one this Host ships")
+        return self._package_roots.open(
+            self._resolve_package(binding),
+            holds=resources,
+            workspace_authored=self._workspace_authored is not None
+            and self._workspace_authored(binding),
         )
 
     def _load(
@@ -417,9 +346,8 @@ class ContextPluginRuntime:
         registry: PluginRegistry,
         drivers: RuntimeDriverRegistry,
         resources: AsyncExitStack,
-        package_roots: list[tuple[PluginBinding, Path]],
-    ) -> tuple[tuple[PluginInstanceKey, ContextRevision], ...]:
-        loaded: list[tuple[PluginInstanceKey, ContextRevision]] = []
+        packages: list[tuple[PluginBinding, PluginModulePackage]],
+    ) -> None:
         for selected in configuration.plugins:
             binding = selected.binding
             if binding is None:
@@ -430,16 +358,9 @@ class ContextPluginRuntime:
                 name=binding.name,
                 plugin_version=binding.version,
             )
-            if binding.name in CORE_PLUGINS:
-                if registry.has_owner(key.registry_key):
-                    continue
-                plugin = self._host_package(binding)
-            else:
-                registration = self._catalog_package(binding)
-                if registry.has_owner(key.registry_key):
-                    continue
-                plugin = self._hold_package(binding, registration, resources)
-            root = plugin.root
+            if registry.has_owner(key.registry_key):
+                continue
+            plugin = self._open_package(binding, resources)
             manager = PluginManager(
                 self._context_factory(
                     key,
@@ -449,7 +370,7 @@ class ContextPluginRuntime:
                         configuration
                     ),
                 ),
-                package_loader=lambda package=plugin: (package,),
+                package_loader=lambda: (),
             )
             status = manager.load_package(plugin)
             manager.record_package(plugin, status=status)
@@ -460,23 +381,9 @@ class ContextPluginRuntime:
             resources.push_async_callback(
                 self._shutdown_owner, registry, key.registry_key
             )
-            invalid_ui = tuple(
-                item
-                for item in registry.list_plugin_ui_contributions()
-                if item.instance_key == key
-                and (
-                    item.plugin_root is None
-                    or item.plugin_root.resolve() != root.resolve()
-                )
-            )
-            if invalid_ui:
-                raise ValueError(
-                    "Context Plugin UI asset root must be its verified package root"
-                )
-            loaded.append((key, selected.origin))
-            package_roots.append((binding, root))
+            registry.mark_owner_loaded(key.registry_key)
+            packages.append((binding, plugin.module))
         registry.validate_contract_references()
-        return tuple(loaded)
 
 
 __all__ = ["ContextPluginRuntime", "ContextPluginRuntimeView"]

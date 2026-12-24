@@ -29,7 +29,7 @@ from perdura.kernel.messaging.command import (
     CommandFingerprint,
 )
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.message_log import AppendReceipt
@@ -103,7 +103,7 @@ async def _open(path: Path) -> SQLiteMessageLog:
         )
     )
     registry.close()
-    definitions, _installer = compose_effective_message_definition_registry(registry)
+    definitions = EffectiveMessageDefinitionRegistry(registry)
     return await SQLiteMessageLog.open(
         path,
         definitions=definitions,

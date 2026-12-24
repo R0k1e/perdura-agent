@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from helpers.tool_surfaces import register_tool_classes
 from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.syscall import SyscallName, SyscallRequest
 from perdura.abi.json import JsonObject
@@ -79,7 +80,9 @@ def test_secret_call_uses_the_same_existing_record_redaction(tmp_path: Path) -> 
         arguments=arguments,
     )
     registry = PluginRegistry()
-    registry.register_tool(WorkspaceStoreSecretTool, module="workspace.secrets")
+    register_tool_classes(
+        registry, "workspace.secrets", tools=(WorkspaceStoreSecretTool,)
+    )
     secret_parameters = registry.resolve_syscall_secret_parameters(
         ContextHostOperation.STORE_SECRET.value
     )
@@ -113,7 +116,7 @@ def test_mcp_source_keeps_public_target_and_opaque_provenance_without_uri_secret
         arguments=arguments,
     )
     registry = PluginRegistry()
-    registry.register_tool(MCPRegisterTool, module="mcp")
+    register_tool_classes(registry, "mcp", tools=(MCPRegisterTool,))
     secret_parameters = registry.resolve_syscall_secret_parameters(str(request.name))
     assert "url" in secret_parameters
     recorded = redact_syscall_request(request, secret_parameters)

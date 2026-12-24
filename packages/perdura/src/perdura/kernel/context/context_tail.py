@@ -128,7 +128,7 @@ def _note_entry(note: InferenceNote) -> ContextEntry:
     )
 
 
-def _code_entry(submission: CodeRunSubmission) -> ContextEntry:
+def code_entry(submission: CodeRunSubmission) -> ContextEntry:
     head = str(submission.code_run_id)
     if submission.title is not None:
         head += f" {json.dumps(submission.title, ensure_ascii=False)}"
@@ -169,7 +169,7 @@ def settlement_text(settlement: CodeRunSettlement) -> str:
     return "\n".join(lines)
 
 
-def _settlement_entry(settlement: CodeRunSettlement) -> ContextEntry:
+def settlement_entry(settlement: CodeRunSettlement) -> ContextEntry:
     return ContextEntry(
         id=fact_entry_id(SETTLEMENT_KIND, str(settlement.claim.code_run_id)),
         kind=SETTLEMENT_KIND,
@@ -384,11 +384,11 @@ def record_context_section_facts(state: ContextState, message: Message) -> Conte
     elif name == _SUBMITTED and isinstance(data, CodeRunSubmission):
         origin = data.inference_origin
         if origin is not None and not _is_maintenance_inference(state, origin):
-            sections = sections.appended(_code_entry(data))
+            sections = sections.appended(code_entry(data))
     elif name == _SETTLED and isinstance(data, CodeRunSettlement):
-        code_entry = fact_entry_id(CODE_KIND, str(data.claim.code_run_id))
-        if data.wakes or any(entry.id == code_entry for entry in sections.tail):
-            sections = sections.appended(_settlement_entry(data))
+        shown = fact_entry_id(CODE_KIND, str(data.claim.code_run_id))
+        if data.wakes or any(entry.id == shown for entry in sections.tail):
+            sections = sections.appended(settlement_entry(data))
     elif isinstance(data, InferenceContextFull):
         sections = sections.requested(
             MaintenanceRequest(
@@ -446,10 +446,12 @@ __all__ = [
     "MESSAGE_KIND",
     "SETTLEMENT_KIND",
     "THOUGHT_KIND",
+    "code_entry",
     "discard_maintenance",
     "fact_entry_id",
     "message_entry",
     "record_context_section_facts",
     "seeded_sections",
+    "settlement_entry",
     "settlement_text",
 ]

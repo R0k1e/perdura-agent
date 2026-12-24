@@ -111,7 +111,7 @@ class RunBoundCapabilities:
             declarations = contents.mcp_servers().declarations
             apps = package.manifest.perdura_extension.codex_apps
             if declarations:
-                root = view.package_root(binding)
+                root = view.package(binding).root
                 data_root = self.plugin_data_root(context_id, binding.name)
                 servers.extend(
                     McpPackageServer(

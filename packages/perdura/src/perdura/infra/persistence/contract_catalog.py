@@ -438,9 +438,6 @@ _PYTHON_VALUE_CONTRACT_PATTERNS = (
 )
 _PLUGIN_DECLARATION_WRITER_PATTERNS = (
     "packages/perdura/src/perdura/infra/plugin/declaration_store.py",
-    # The user-level copy of the same documents, shared by the Instances of one
-    # user: the same bytes under the same key, so the same class.
-    "packages/perdura/src/perdura/infra/plugin/user_declaration_cache.py",
     "packages/perdura/src/perdura/infra/plugin/builtin_declaration_documents.py",
 )
 _PLUGIN_DECLARATION_CONTRACT_PATTERNS = (

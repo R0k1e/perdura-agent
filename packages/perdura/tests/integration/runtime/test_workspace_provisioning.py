@@ -28,11 +28,10 @@ from perdura.infra.persistence.context.layout import (
     runtime_environment_root,
 )
 from perdura.infra.plugin.artifact_materializer import (
-    PinnedPluginArtifactBinding,
     materialize_pinned_plugin_artifacts,
 )
-from perdura.infra.plugin.message_definition_package import VerifiedPluginPackage
 from perdura.infra.plugin.package_archive import (
+    CanonicalPluginPackage,
     build_canonical_plugin_package,
 )
 from perdura.infra.process.managed_process import ProcessRegistry
@@ -43,17 +42,12 @@ from perdura.infra.runtime.sandbox.process_launch import find_venv_python
 from perdura.primitive.identities import (
     ContextId,
     PluginContentDigest,
-    PluginName,
-    PluginVersion,
-    ResourceId,
 )
 
 PLUGIN_TARGET = "plugin-notes"
 
 
-def build_plugin_package(
-    *, seed_files: dict[str, bytes]
-) -> tuple[PinnedPluginArtifactBinding, VerifiedPluginPackage]:
+def build_plugin_package(*, seed_files: dict[str, bytes]) -> CanonicalPluginPackage:
     """Build one canonical plugin package declaring a per-Task artifact copy."""
 
     manifest_payload = {
@@ -88,31 +82,16 @@ def build_plugin_package(
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(value)
         canonical = build_canonical_plugin_package(source)
-    content_bytes = canonical.content
-    digest = canonical.content_digest
-    binding = PinnedPluginArtifactBinding(
-        name=PluginName("workspace-notes"),
-        version=PluginVersion("1.0.0"),
-        content_digest=digest,
-        manifest=canonical.manifest,
-    )
-    package = VerifiedPluginPackage(
-        resource_id=ResourceId("resource-workspace-notes"),
-        content=content_bytes,
-        content_digest=digest,
-    )
-    return binding, package
+    return canonical
 
 
 def apply_plugin_artifacts(
-    binding: PinnedPluginArtifactBinding,
-    package: VerifiedPluginPackage,
+    package: CanonicalPluginPackage,
     workdir: Path,
     request: pytest.FixtureRequest,
 ) -> tuple[ArtifactCopyDisposition, ...]:
     results = materialize_pinned_plugin_artifacts(
         storage_guard=directory_storage_guard(workdir.parent, request=request),
-        binding=binding,
         package=package,
         scope=ArtifactCopyScope.RUN,
         target_root=workdir,
@@ -125,7 +104,7 @@ def test_a_matching_digest_does_not_admit_noncanonical_package_bytes(
     tmp_path: Path,
     request: pytest.FixtureRequest,
 ) -> None:
-    binding, package = build_plugin_package(seed_files={"guide.md": b"guide"})
+    package = build_plugin_package(seed_files={"guide.md": b"guide"})
     buffer = BytesIO()
     with ZipFile(BytesIO(package.content)) as source:
         with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
@@ -133,10 +112,9 @@ def test_a_matching_digest_does_not_admit_noncanonical_package_bytes(
                 archive.writestr(name, source.read(name))
     content = buffer.getvalue()
     digest = PluginContentDigest(sha256(content).hexdigest())
-    binding = binding.model_copy(update={"content_digest": digest})
     package = package.model_copy(update={"content": content, "content_digest": digest})
     with pytest.raises(ValueError, match="canonical"):
-        apply_plugin_artifacts(binding, package, tmp_path / "workdir", request=request)
+        apply_plugin_artifacts(package, tmp_path / "workdir", request=request)
 
 
 async def _seed_git_repository(workdir: Path) -> None:
@@ -190,15 +168,15 @@ def test_reapplying_unchanged_artifacts_preserves_the_existing_destination(
 ) -> None:
     workdir = tmp_path / "workdir"
     workdir.mkdir()
-    binding, package = build_plugin_package(
+    package = build_plugin_package(
         seed_files={"guide.md": b"packaged-guide", "nested/detail.md": b"detail"}
     )
 
-    first = apply_plugin_artifacts(binding, package, workdir, request=request)
+    first = apply_plugin_artifacts(package, workdir, request=request)
     destination_before = tree_snapshot(
         workdir / "plugins/workspace-notes" / PLUGIN_TARGET
     )
-    second = apply_plugin_artifacts(binding, package, workdir, request=request)
+    second = apply_plugin_artifacts(package, workdir, request=request)
     destination_after = tree_snapshot(
         workdir / "plugins/workspace-notes" / PLUGIN_TARGET
     )

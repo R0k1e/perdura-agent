@@ -78,7 +78,6 @@ from perdura.kernel.instance.context_provisioning import (
 )
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
@@ -136,7 +135,7 @@ def _message_definitions() -> EffectiveMessageDefinitionRegistry:
 
     bootstrap = MessageDefinitionRegistry()
     bootstrap.close()
-    definitions, _installer = compose_effective_message_definition_registry(bootstrap)
+    definitions = EffectiveMessageDefinitionRegistry(bootstrap)
     return definitions
 
 

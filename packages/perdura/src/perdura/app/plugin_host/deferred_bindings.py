@@ -18,8 +18,6 @@ from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.handle_work import HandleWork, PreparedHandleWork
 from perdura.abi.execution.syscall import SyscallResult
 from perdura.abi.json import JsonObject, JsonValue
-from perdura.abi.notice.message import Message
-from perdura.abi.notice.message_transform import AgentViewContext
 from perdura.abi.plugin.browser import BrowserConfig, project_browser_config_values
 from perdura.abi.plugin.config_provider import PluginConfigProvider
 from perdura.abi.plugin.configuration import (
@@ -876,31 +874,6 @@ class DeferredContent:
         if result is not None and not isinstance(result, str):
             raise TypeError("Plugin data-plane provider must return text or None")
         return result
-
-
-class DeferredGuide:
-    def __init__(
-        self,
-        package: PluginModulePackage,
-        reference: PluginCallableReference,
-        resolve_reference: Callable[
-            [PluginModulePackage, PluginCallableReference], object
-        ],
-    ) -> None:
-        self._package = package
-        self._reference = reference
-        self._resolve_reference = resolve_reference
-
-    def __call__(self, message: Message, context: AgentViewContext) -> tuple[str, ...]:
-        callback = self._resolve_reference(self._package, self._reference)
-        if not isinstance(callback, _ReferenceCallable):
-            raise TypeError("Plugin message guide is not callable")
-        result = callback(message, context)
-        if not isinstance(result, tuple) or not all(
-            isinstance(item, str) for item in result
-        ):
-            raise TypeError("Plugin message guide must return a tuple of strings")
-        return tuple(str(item) for item in result)
 
 
 class DeferredBrowserReader:
