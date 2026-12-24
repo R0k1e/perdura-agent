@@ -481,7 +481,7 @@ async def _binding(root: Path, *, enabled: bool):
             media_inputs_root=context_media_inputs_root(root, OWNER),
             shared_dir=filesystem.shared_root,
             effective_sandbox_profile=profile,
-            process_boundary=ResolvedProcessBoundary(
+            process_boundary_resolver=lambda: ResolvedProcessBoundary(
                 kind=ProcessBoundaryKind.MANAGED_PROCESS,
                 guarantees=(ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,),
             ),

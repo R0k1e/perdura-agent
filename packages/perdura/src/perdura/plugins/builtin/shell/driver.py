@@ -2437,7 +2437,12 @@ class ShellDriver(ResourceDriver):
             directory.require_current()
             if task_environment is not None:
                 task_environment.require_current()
-            if self._execution_environment(kind, current) != principal:
+            # The name of a sudo command's principal follows the sandbox, and
+            # the command runs in the sandbox in force now.
+            if (
+                kind is ShellInvocationExecutionKind.EXTERNAL
+                and self._execution_environment(kind, current) != principal
+            ):
                 raise PermissionError("Prepared Shell principal has changed")
 
         lease = _ShellLaunchLease(

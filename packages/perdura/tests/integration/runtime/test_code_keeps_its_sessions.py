@@ -6,6 +6,8 @@ real code on a real Host.
 """
 
 import json
+import os
+import tempfile
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -52,7 +54,24 @@ from perdura.sdk import ContextId as SdkContextId
 from perdura.sdk import IdempotencyKey, PublicWorkspaceArchiveRequest
 from returns.result import Success
 
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Quotes one temporary path into a fixed shell command, run only in this test.",
+)
+def _write_outside(path: str) -> str:
+    """Ask to write one file, and return what the command printed."""
+
+    command = f"echo command-$(echo started)-as-$(id -u); echo x > {path}"
+    asked = f"await shell.sudo(['/bin/sh', '-c', {command!r}], 'Write a file')"
+    return f"({asked})['stdout']"
 
 
 @dataclass(frozen=True)
@@ -89,9 +108,9 @@ class _Conversation:
             for card in sorted(unanswered):
                 answered.add(card)
                 self.asked.append(_asking(state)[card])
-                await self._answer(card, decision)
+                await self.answer(card, decision)
 
-    async def _answer(self, card: MessageId, decision: str) -> None:
+    async def answer(self, card: MessageId, decision: str) -> None:
         answered = await self.host.http.post(
             f"/ui-api/v1/contexts/{self.context_id}/channels/messages/respond",
             json={
@@ -104,10 +123,15 @@ class _Conversation:
         assert answered.status_code == 200, answered.text
 
     async def turn_network_off(self) -> None:
+        await self.configure(
+            {"network": False, "approval": "on-request"}, "network-off"
+        )
+
+    async def configure(self, execution: dict[str, object], key: str) -> None:
         response = await self.host.http.patch(
             "/ui-api/v1/settings/instance",
-            json={"execution": {"network": False, "approval": "on-request"}},
-            headers=headers("network-off", "network-off"),
+            json={"execution": execution},
+            headers=headers(key, key),
         )
         assert response.status_code == 200, response.text
 
@@ -366,6 +390,58 @@ async def test_code_runs_one_command_in_and_outside_the_sandbox(
         assert ran.outcome is CodeRunOutcome.SUCCEEDED, ran.traceback
         assert ran.value_excerpt == "(True, True)"
         assert conversation.asked == ["shell.sudo", "shell.external"]
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [("full-access", "read-only"), ("read-only", "full-access")],
+    ids=["narrowed", "widened"],
+)
+async def test_an_approved_command_runs_once_in_the_sandbox_of_that_moment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: str, after: str
+) -> None:
+    with tempfile.TemporaryDirectory(dir="/var/tmp") as directory:
+        written = Path(directory).resolve() / "written"
+        async with _conversation(tmp_path, monkeypatch) as conversation:
+            await conversation.configure(
+                {"sandbox": before, "approval": "on-request"}, "sandbox-before"
+            )
+            conversation.inference.answer_when(
+                "write-it",
+                execute_python_turn("Run it.", _write_outside(str(written))),
+            )
+            await post_directed_message(
+                conversation.host, conversation.context_id, "write-it"
+            )
+            asked = await conversation.wait(
+                lambda state: bool(_asking(state)), "the card of the command"
+            )
+            await conversation.configure({"sandbox": after}, "sandbox-after")
+            ((card, name),) = _asking(asked).items()
+            assert name == "shell.sudo"
+            await conversation.answer(card, "approve")
+            ended = await conversation.wait(
+                lambda state: (
+                    not _asking(state)
+                    and bool(state.code_runs.settled)
+                    and all(
+                        operation.phase is OperationPhase.SETTLED
+                        for operation in state.operations.operations
+                    )
+                ),
+                "the command to end",
+            )
+            # The card is answered once; whether the sandbox let the command
+            # write or not, it ran once and as the Host's own account.
+            assert _asking(ended) == {}
+            commands = [
+                operation.model_dump_json()
+                for operation in ended.operations.operations
+                if str(operation.request.name) == "shell.invocation"
+            ]
+            assert len(commands) == 1, commands
+            assert f"command-started-as-{os.getuid()}" in commands[0]
+            assert written.exists() is (after == "full-access"), commands[0]
 
 
 def _counting_server() -> FastMCP:

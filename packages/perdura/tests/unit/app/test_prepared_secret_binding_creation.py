@@ -450,7 +450,7 @@ async def _fixture(
             shared_dir=root / "shared",
             settings=run_by_id(family.state, caller.run_id).configuration.settings,
             effective_sandbox_profile=profile,
-            process_boundary=SHARED_LOOPBACK_BOUNDARY,
+            process_boundary_resolver=lambda: SHARED_LOOPBACK_BOUNDARY,
             pending_signals=frozenset(),
             runtime_config_resolver=MagicMock(),
             memory_runtime_resolver=MagicMock(),

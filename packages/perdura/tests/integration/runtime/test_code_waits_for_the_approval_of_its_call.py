@@ -140,6 +140,27 @@ def _start_download(url: str) -> str:
     return f"download = web.download({url!r})\nawait download.state()\n"
 
 
+def _strings(value: object) -> list[str]:
+    """Every text in one JSON answer."""
+
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [text for item in value.values() for text in _strings(item)]
+    if isinstance(value, list):
+        return [text for item in value for text in _strings(item)]
+    return []
+
+
+async def _set_sandbox(host: LaneHost, mode: str) -> None:
+    changed = await host.http.patch(
+        "/ui-api/v1/settings/instance",
+        json={"execution": {"sandbox": mode, "approval": "on-request"}},
+        headers={"Idempotency-Key": f"sandbox-{mode}"},
+    )
+    assert changed.status_code == 200, changed.text
+
+
 def _cards(state: ContextState) -> tuple[PostedCommunicationMessage, ...]:
     return tuple(
         message
@@ -250,6 +271,7 @@ class _Chat:
         decision: str,
         *,
         termination: str | None = None,
+        attempt: str = "answer",
     ) -> tuple[int, str]:
         answered = await self.host.http.post(
             f"/api/v1/contexts/{self.chat.context_id}/channels/messages/respond",
@@ -262,7 +284,9 @@ class _Chat:
                     **({} if termination is None else {"termination": termination}),
                 },
             },
-            headers=headers(f"answer-{card.message_id}", f"answer-{card.message_id}"),
+            headers=headers(
+                f"{attempt}-{card.message_id}", f"{attempt}-{card.message_id}"
+            ),
         )
         return answered.status_code, answered.text
 
@@ -304,15 +328,26 @@ class _Chat:
         runtime = host_server_state(self.host.app).services.runtime
         # A Host that just started opens the Context here.
         await runtime.contexts.snapshot(ContextId(self.chat.context_id))
-        state = await self.wait(
-            lambda current: _send_call(current).phase is OperationPhase.SETTLED
+        await self.wait(
+            # An unsettled call is current state, which a Context that has
+            # dropped its history holds as well.
+            lambda current: all(
+                operation.phase is OperationPhase.SETTLED
+                for operation in current.current_operations.operations
+                if operation.request.name == ChannelOperation.SEND.value
+                and operation.run_id is None
+            )
             and all(
                 fact.phase in SETTLED_RUN_PHASES
                 for fact in inference_read_facts(current)
             ),
             "the code's call to end",
         )
-        return _send_call(state)
+        call = _send_call(
+            await runtime.contexts.snapshot(ContextId(self.chat.context_id))
+        )
+        assert call.phase is OperationPhase.SETTLED
+        return call
 
     async def expect_the_model_was_told(self, call: OperationRecord) -> None:
         """One inference reads the end of a call whose code had ended before."""
@@ -627,6 +662,56 @@ async def test_an_approval_does_not_restore_a_withdrawn_account(
         state = await chat.wait(lambda _: True, "the cards")
         assert len(_cards(state)) == 1
         assert chat.sent() == 0
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "name"),
+    [
+        ("full-access", "workspace-write", ".aws/credentials"),
+        ("workspace-write", "full-access", "bill.txt"),
+    ],
+    ids=["narrowed", "widened"],
+)
+async def test_an_approved_send_reads_its_file_under_the_sandbox_of_that_moment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: str, after: str, name: str
+) -> None:
+    file = tmp_path / "home" / name
+    file.parent.mkdir(parents=True)
+    file.write_text("synthetic")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    async with _chat(tmp_path, monkeypatch) as chat:
+        await _set_sandbox(chat.host, before)
+        await chat.ask(
+            "send-it", _send(chat.chat.channel_id, options=f", files=[{str(file)!r}]")
+        )
+        card = await chat.asked()
+        await _set_sandbox(chat.host, after)
+        await chat.decide(card, "approve")
+        call = await chat.call_ended()
+        if after == "full-access":
+            assert call.outcome is OperationOutcome.SUCCEEDED, call.model_dump_json()
+            await chat.arrived(1)
+        else:
+            assert call.outcome is OperationOutcome.FAILED, call.model_dump_json()
+            assert call.error is not None
+            assert call.error.category is SyscallErrorCategory.POLICY, (
+                call.error.model_dump_json()
+            )
+            assert name in call.error.agent_sentence
+            # The person reads the same reason in the Dashboard, and the Agent
+            # is told although the narrower sandbox ended its code.
+            shown = await chat.host.http.get(
+                f"/ui-api/v1/contexts/{chat.chat.context_id}/activity"
+            )
+            assert shown.status_code == 200, shown.text
+            assert call.error.agent_sentence in _strings(shown.json()), shown.text
+            await chat.expect_the_model_was_told(call)
+        assert await chat.card_state(card) == "answered"
+        assert (await chat.answer(card, "approve", attempt="again"))[0] == 409
+        state = await chat.wait(lambda _: True, "the cards")
+        assert len(_cards(state)) == 1
+        assert _waiting(state) == ()
+        assert chat.sent() == (1 if after == "full-access" else 0)
 
 
 async def test_a_new_goal_ends_the_wait_for_the_person(

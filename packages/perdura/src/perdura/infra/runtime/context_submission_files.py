@@ -10,6 +10,7 @@ from perdura.abi.execution.filesystem_identity import FilesystemIdentity
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.permission import (
     FilesystemObjectExtent,
+    PermissionDeniedError,
 )
 from perdura.abi.plugin.resource import MediaType
 from perdura.abi.resource_attachment import ResourceLocation, ResourceLocationRoot
@@ -75,7 +76,16 @@ class ManagedPublicationFileSource:
                 revision=policy,
             )
             if not isinstance(result, Success):
-                raise filesystem_refusal_error(result.failure())
+                refusal = result.failure()
+                if refusal.approval is not None:
+                    # The call may have been approved before the permission
+                    # changed, so the refusal says what is missing now.
+                    raise PermissionDeniedError(
+                        refusal.approval.requirements,
+                        refusal=f"Reading {path} is not permitted now without the "
+                        "person's approval, so the call did nothing.",
+                    )
+                raise filesystem_refusal_error(refusal)
             grant = result.unwrap()
             try:
                 actual_path = target.actual_path(grant.route)
