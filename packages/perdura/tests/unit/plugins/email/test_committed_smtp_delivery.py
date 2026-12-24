@@ -66,6 +66,7 @@ from perdura.abi.plugin.secret_binding_permission import secret_binding_object
 from perdura.abi.plugin.security import SecretLocalDecision
 from perdura.abi.plugin.surfaces import PluginSurface
 from perdura.abi.resource_attachment import ResourceAttachment
+from perdura.app.context_secret_writes import ContextSecretWriter
 from perdura.app.context_settings_use_cases import (
     ContextSecretDecisionRequest,
     ContextSettingsUseCases,
@@ -164,6 +165,7 @@ from perdura.primitive.identities import (
     PluginVersion,
     ResourceId,
     RunId,
+    RuntimeComponentId,
 )
 from pydantic import SecretStr
 from returns.result import Success
@@ -626,7 +628,13 @@ async def test_retained_email_authority_follows_the_microsoft_sign_in(tmp_path, 
             coordinator=host.coordinator,
             instance=host,
             contexts=context_writes,
-            writer=context_writes,
+            writer=ContextSecretWriter(
+                instance=host,
+                contexts=context_writes,
+                commands=context_writes,
+                settings=settings,
+                component=RuntimeComponentId("email"),
+            ),
             settings=settings,
             backend=backend,
         ).select(

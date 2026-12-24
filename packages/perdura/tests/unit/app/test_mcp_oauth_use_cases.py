@@ -18,6 +18,8 @@ from perdura.infra.persistence.security.mcp_oauth_state import (
     JsonFileMcpOAuthStateStore,
 )
 
+_HOST = "http://127.0.0.1:8420"
+
 
 class _Runtime:
     pass
@@ -39,8 +41,9 @@ class _Resolver:
         runtime: object,
         descriptor: McpOAuthServerDescriptor,
         reference: OpaqueSecretRef,
+        idempotency_key: object,
     ) -> None:
-        del runtime
+        del runtime, idempotency_key
         self.bound.append((descriptor.connect_id, reference))
 
 
@@ -48,6 +51,15 @@ class _Secrets:
     def __init__(self) -> None:
         self.writes: list[tuple[str, str]] = []
         self.values: dict[str, str] = {}
+        self.commands: list[object] = []
+
+    async def store(self, name: str, value: str, command_id: object) -> None:
+        self.commands.append(command_id)
+        self.writes.append((name, value))
+        self.values[name] = value
+
+    async def holds(self, name: str) -> bool:
+        return name in self.values
 
     async def write_instance_secret(
         self,
@@ -98,6 +110,7 @@ def _service(
             state_store=state,
             resolver=resolver,
             secrets=secrets,
+            access_tokens=secrets,
             client_factory=build_client,
         ),
         resolver,
@@ -172,12 +185,14 @@ async def test_begin_discovers_issuer_and_builds_pkce_resource_authorization_url
         "linear/cloud",
         scopes=("issues:read",),
         client=ClientRegistration(client_id="linear-client"),
+        host_url=_HOST,
     )
 
     query = parse_qs(urlsplit(view.authorization_url).query)
     assert query["resource"] == ["https://mcp.example.test/mcp"]
     assert query["code_challenge_method"] == ["S256"]
     assert query["scope"] == ["issues:read"]
+    assert query["redirect_uri"] == [f"{_HOST}/mcp/oauth/callback"]
     assert query["state"] == [_state(view.authorization_url)]
     assert view.expires_at > view.created_at
 
@@ -192,6 +207,7 @@ async def test_callback_exchanges_code_stores_opaque_grant_and_binds_header(
         "linear/cloud",
         scopes=("issues:read",),
         client=ClientRegistration(client_id="linear-client"),
+        host_url=_HOST,
     )
 
     result = await service.callback(
@@ -199,6 +215,7 @@ async def test_callback_exchanges_code_stores_opaque_grant_and_binds_header(
         state=_state(start.authorization_url),
         code="authorization-code",
         issuer="https://issuer.example.test",
+        host_url=_HOST,
     )
 
     assert result.status == "authorized"
@@ -225,6 +242,7 @@ async def test_callback_error_is_issuer_bound_and_single_use(tmp_path: Path) -> 
         "linear/cloud",
         scopes=(),
         client=ClientRegistration(client_id="linear-client"),
+        host_url=_HOST,
     )
 
     result = await service.callback(
@@ -232,6 +250,7 @@ async def test_callback_error_is_issuer_bound_and_single_use(tmp_path: Path) -> 
         state=_state(start.authorization_url),
         code=None,
         issuer="https://issuer.example.test",
+        host_url=_HOST,
         error="access_denied",
         error_description="operator denied",
     )
@@ -243,6 +262,7 @@ async def test_callback_error_is_issuer_bound_and_single_use(tmp_path: Path) -> 
             state=_state(start.authorization_url),
             code="late-code",
             issuer="https://issuer.example.test",
+            host_url=_HOST,
         )
 
 
@@ -260,6 +280,7 @@ async def test_stdio_is_not_an_oauth_server(tmp_path: Path) -> None:
             "linear/cloud",
             scopes=(),
             client=ClientRegistration(client_id="linear-client"),
+            host_url=_HOST,
         )
 
 
@@ -273,12 +294,14 @@ async def test_refresh_replaces_access_secret_without_changing_grant_identity(
         "linear/cloud",
         scopes=("issues:read",),
         client=ClientRegistration(client_id="linear-client"),
+        host_url=_HOST,
     )
     await service.callback(
         _Runtime(),
         state=_state(start.authorization_url),
         code="authorization-code",
         issuer="https://issuer.example.test",
+        host_url=_HOST,
     )
     before = secrets.writes[0][0]
 
@@ -286,6 +309,9 @@ async def test_refresh_replaces_access_secret_without_changing_grant_identity(
 
     assert result.status == "authorized"
     assert secrets.writes[-2][0] == before
+    await service.refresh(_Runtime(), "linear/cloud")
+    # Each refresh is its own write: a repeated key would keep the older token.
+    assert len(set(secrets.commands)) == len(secrets.commands) == 3
     assert resolver.bound[-1] == ("linear/cloud", OpaqueSecretRef(name=before))
 
 
@@ -299,18 +325,21 @@ async def test_scope_step_up_requests_one_union_without_old_scope_loss(
         "linear/cloud",
         scopes=("issues:read",),
         client=ClientRegistration(client_id="linear-client"),
+        host_url=_HOST,
     )
     await service.callback(
         _Runtime(),
         state=_state(start.authorization_url),
         code="authorization-code",
         issuer="https://issuer.example.test",
+        host_url=_HOST,
     )
 
     step_up = await service.begin_step_up(
         _Runtime(),
         "linear/cloud",
         ("teams:read",),
+        host_url=_HOST,
     )
 
     assert step_up.scopes == ("issues:read", "teams:read")
@@ -338,12 +367,14 @@ async def test_invalid_grant_removes_authorization_and_projects_needs_authorizat
         "linear/cloud",
         scopes=(),
         client=ClientRegistration(client_id="linear-client"),
+        host_url=_HOST,
     )
     await service.callback(
         _Runtime(),
         state=_state(start.authorization_url),
         code="authorization-code",
         issuer="https://issuer.example.test",
+        host_url=_HOST,
     )
 
     result = await service.refresh(_Runtime(), "linear/cloud")

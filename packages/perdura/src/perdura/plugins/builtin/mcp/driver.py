@@ -1660,13 +1660,8 @@ class MCPDriver(ResourceDriver):
         credentials = {binding.connect_id: binding for binding in settings.credentials}
         if len(credentials) != len(settings.credentials):
             raise ValueError("MCP credentials require unique server identities")
-        package_names = {
-            server.connect_id
-            for server in packages
-            if isinstance(server, McpPackageServer)
-        }
-        if set(credentials) - package_names:
-            raise ValueError("MCP credential binding has no matching package server")
+        # An Instance credential also reaches Contexts that did not enable its
+        # package; there it names no server and is not used.
         prepared: list[PreparedMCPConnection] = []
         names: set[str] = set()
         for server in (*settings.servers, *packages):
