@@ -1,65 +1,10 @@
-"""Remove records from one current-state partition inside an upgrade step."""
+"""Seal the root of a released store after an upgrade changed its records."""
 
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Collection
 
 from perdura.kernel.messaging.actor_current_state import digest_partition_rows
-
-_UPDATE_BATCH = 10_000
-
-
-def delete_partition_records(
-    connection: sqlite3.Connection, partition: str, released: Collection[str]
-) -> None:
-    """Delete records by key, keep ordinals gapless and reseal the root.
-
-    The partition's count and last-changed position are rewritten, and the
-    root digest is recomputed from the descriptors.
-    """
-
-    if not released:
-        return
-    rows = connection.execute(
-        "SELECT record_key FROM actor_state_record WHERE partition = ? "
-        "ORDER BY ordinal",
-        (partition,),
-    ).fetchall()
-    released_keys = set(released)
-    kept = [key for (key,) in rows if key not in released_keys]
-    connection.executemany(
-        "DELETE FROM actor_state_record WHERE partition = ? AND record_key = ?",
-        ((partition, key) for key in released_keys),
-    )
-    # Only rows after the first removal move.
-    first_moved = next(
-        (ordinal for ordinal, (key,) in enumerate(rows) if key in released_keys),
-        len(kept),
-    )
-    moved = [
-        (new_ordinal, key)
-        for new_ordinal, key in enumerate(kept)
-        if new_ordinal >= first_moved
-    ]
-    for start in range(0, len(moved), _UPDATE_BATCH):
-        connection.executemany(
-            "UPDATE actor_state_record SET ordinal = ? "
-            "WHERE partition = ? AND record_key = ?",
-            [
-                (ordinal, partition, key)
-                for ordinal, key in moved[start : start + _UPDATE_BATCH]
-            ],
-        )
-    position = connection.execute(
-        "SELECT position FROM actor_state_root WHERE singleton = 1"
-    ).fetchone()[0]
-    connection.execute(
-        "UPDATE actor_state_partition SET record_count = ?, "
-        "last_changed_position = ? WHERE partition = ?",
-        (len(kept), position, partition),
-    )
-    reseal_partition_root(connection)
 
 
 def reseal_partition_root(connection: sqlite3.Connection) -> None:
@@ -82,4 +27,4 @@ def reseal_partition_root(connection: sqlite3.Connection) -> None:
     )
 
 
-__all__ = ["delete_partition_records", "reseal_partition_root"]
+__all__ = ["reseal_partition_root"]
