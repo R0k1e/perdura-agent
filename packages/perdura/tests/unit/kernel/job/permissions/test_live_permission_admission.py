@@ -61,9 +61,10 @@ class _Projection(CurrentRunFilesystem):
     refreshes: int = 0
 
     def context_projection_held(
-        self, configuration: ContextState
+        self, configuration: object
     ) -> ContextFilesystemProjection:
         self.coordinator.require_held()
+        assert isinstance(configuration, ContextState)
         assert configuration.record.context_id == self.projection.context_id
         self.refreshes += 1
         return self.projection

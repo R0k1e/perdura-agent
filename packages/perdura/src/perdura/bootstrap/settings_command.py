@@ -231,7 +231,7 @@ async def open_settings_command(
                 approval=bootstrap.runtime.security.approval,
                 network=bootstrap.runtime.security.network,
                 capability_factory=(
-                    lambda _lifecycle: nullcontext(
+                    lambda runtime: nullcontext(
                         SettingsUseCases(secret_backend, config_service)
                     )
                 ),
