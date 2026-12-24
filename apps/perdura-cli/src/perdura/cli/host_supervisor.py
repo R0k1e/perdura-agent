@@ -136,8 +136,8 @@ class _StopRequest:
             ready, _, _ = select.select([self._wake_read, *lifeline], [], [], remaining)
             if not ready:
                 break
-            if self._lifeline in ready and not os.read(
-                self._lifeline, _LIFELINE_READ_BYTES
+            if any(
+                fd in ready and not os.read(fd, _LIFELINE_READ_BYTES) for fd in lifeline
             ):
                 self.requested = True
             elif self._wake_read in ready:
