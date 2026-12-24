@@ -66,6 +66,7 @@ from helpers.communication_state import (
 from helpers.context_execution import responsible_descriptor
 from helpers.dated_receipt_history import dated_workspace
 from helpers.long_context_history import long_context
+from helpers.upgraded_history import upgraded_state
 
 PERSONAL = ContextId("search-personal")
 WORKSPACE = ContextId("search-workspace")
@@ -211,7 +212,7 @@ def search_scenario(root: Path) -> SearchScenario:
     (personal_dir / "unrelated.txt").write_text("other")
 
     fixture = long_context(runs=5, steps_per_run=3, messages_per_run=7)
-    base = dated_workspace(fixture, WORKSPACE, 3)[0]
+    base = upgraded_state(dated_workspace(fixture, WORKSPACE, 3)[0])
     personal = ContextRecord(
         context_id=PERSONAL,
         parent_context_id=None,
