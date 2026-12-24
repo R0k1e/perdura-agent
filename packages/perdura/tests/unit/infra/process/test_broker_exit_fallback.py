@@ -27,6 +27,7 @@ from perdura.infra.process.protocol import (
     ProcessExited,
     ProcessSpawned,
     ProcessStdin,
+    ProcessStdinDrained,
     ProcessStreamMode,
     ReapSource,
     SpawnProcess,
@@ -174,6 +175,7 @@ async def test_an_exit_whose_notice_is_withheld_still_reaches_the_owner(
     withheld = _WithheldExitNotices(monkeypatch)
     async with _peer() as peer:
         await peer.release()
+        await peer.response(ProcessStdinDrained)
         try:
             with held_loop_clock() as clock:
                 for _ in range(10):
