@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from bisect import bisect_left
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
@@ -106,6 +107,7 @@ from perdura.kernel.messaging.command import Command, default_fingerprint_projec
 from perdura.kernel.messaging.command_registry import hash_command_fingerprint
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
+    derive_intent_digest,
     derive_message_id,
 )
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
@@ -133,12 +135,14 @@ from perdura.primitive.json import JsonObject, JsonValue
 from pydantic import BaseModel, ConfigDict
 
 from ..codec import encode_message_payload
-from ..payload_bytes import encode_payload_bytes
+from ..payload_bytes import decode_payload_bytes, encode_payload_bytes
 from ..record_payload import pack_record_payload, unpack_record_payload
 from .namespace_owner import give_generation_to_code_run, store_directory
 from .retired import captured_payload, drop_retired, stored_under, write_retired
 
 _LEGACY = "context.legacy_execution"
+_RUN_CONFIGURATION = "context.run_configuration"
+_CONFIGURATION_PART = "context.run_configuration_part"
 # Where a released build kept Operations: the current ones, and every one.
 _CURRENT_OPERATIONS = stored_under(CONTEXT_CURRENT_OPERATION)
 _OPERATION_PARTITIONS = (_CURRENT_OPERATIONS, stored_under(CONTEXT_OPERATION))
@@ -480,6 +484,8 @@ def _admission(
     name: JsonObject | None,
     *,
     asked_a_model: bool,
+    goal_revision: int,
+    interaction_mode: str | None,
 ) -> InferenceAdmission | None:
     invocation = run.invocation
     request = invocation.input_message_id
@@ -505,7 +511,9 @@ def _admission(
             ),
             "request_flags": NO_REQUEST_FLAGS,
             "permission_goal_epoch": run.permission_goal_epoch,
-            "goal_revision": 0,
+            "goal_revision": goal_revision,
+            "maintenance": _idle_maintenance(invocation),
+            "interaction_mode": interaction_mode,
             "responsible_endpoint_id": run.responsible_endpoint_id,
             "execution_skills": run.execution_skills,
             "lifecycle": ending.lifecycle,
@@ -515,6 +523,15 @@ def _admission(
             "owes_results": ending.settlement is not None,
             "released_started_at": None if asked_a_model else run.started_at,
         }
+    )
+
+
+def _idle_maintenance(invocation: _Invocation) -> bool:
+    """Whether the released build ran this Run as an idle Maintenance round."""
+
+    wake = invocation.wake_message_id
+    return wake is not None and invocation.run_id == derive_intent_digest(
+        "context.idle-maintenance", str(invocation.context_id), wake
     )
 
 
@@ -865,6 +882,8 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
         key.partition("\0")[0] for key, _payload in _payloads(connection, _ADMISSIONS)
     }
     control = _pending_control(connection)
+    revisions = _goal_revisions(connection)
+    modes = _interaction_modes(connection)
     settlements: list[tuple[Command, tuple[Message, ...]]] = []
     step_by_id = {step.step_id: step for step in steps}
     models: dict[str, NativeOperationRecord] = {}
@@ -982,6 +1001,8 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
                     endings[run_id],
                     names.get(run_id),
                     asked_a_model=run_id in per_run,
+                    goal_revision=revisions(run),
+                    interaction_mode=modes(run),
                 )
             )
             is not None
@@ -1037,6 +1058,81 @@ def _settled(
         else (_UPGRADED if goes_on and outcome is CodeRunOutcome.INTERRUPTED else ""),
         stdout_tail=archived.stdout[-OUTPUT_TAIL_CHARS:],
         wakes=False,
+    )
+
+
+def _goal_revisions(connection: sqlite3.Connection) -> Callable[[_Run], int]:
+    """How often the instructions had been replaced when a Run was admitted.
+
+    A released fact that replaced them names the text it replaced, under
+    `previous_goal`; the Context reads its revision as their count.
+    """
+
+    replaced = [
+        int(seq)
+        for seq, data in connection.execute(
+            "SELECT seq, data_json FROM message_log WHERE name = ? ORDER BY seq",
+            ("context.metadata_changed",),
+        )
+        if _replaces_instructions(json.loads(decode_payload_bytes(data)))
+    ]
+
+    def revision(run: _Run) -> int:
+        admitted = run.admitted_message_id or run.transition_message_id
+        found = connection.execute(
+            "SELECT seq FROM message_log WHERE message_id = ?", (admitted,)
+        ).fetchone()
+        if found is None:
+            # The log holds no admission of it: it works under the
+            # instructions in force now, as a restart of the release ran it.
+            return len(replaced)
+        at = int(found[0])
+        return bisect_left(replaced, at)
+
+    return revision
+
+
+def _interaction_modes(connection: sqlite3.Connection) -> Callable[[_Run], str | None]:
+    """The mode each released Run's Inferences were admitted under.
+
+    A Run whose configuration states none is interactive, as a native
+    admission records it; one whose configuration the store does not hold
+    states nothing that can be proven.
+    """
+
+    stored = {key: record for key, record in _payloads(connection, _RUN_CONFIGURATION)}
+    parts = {
+        key: record.get("value")
+        for key, record in _payloads(connection, _CONFIGURATION_PART)
+    }
+
+    def mode(run: _Run) -> str | None:
+        digest = run.configuration_ref.get("sha256")
+        record = stored.get(str(digest))
+        if record is None:
+            return None
+        settings: JsonValue = None
+        if "reference" in record:
+            fields = record.get("fields")
+            named = record.get("parts")
+            if isinstance(fields, dict) and "settings" in fields:
+                settings = fields["settings"]
+            elif isinstance(named, dict) and isinstance(named.get("settings"), str):
+                settings = parts.get(str(named["settings"]))
+        else:
+            settings = record.get("settings")
+        chosen = (
+            settings.get("interaction_mode") if isinstance(settings, dict) else None
+        )
+        return str(chosen) if isinstance(chosen, str) else "interactive"
+
+    return mode
+
+
+def _replaces_instructions(payload: object) -> bool:
+    return isinstance(payload, dict) and (
+        payload.get("previous_goal") is not None
+        or payload.get("previous_instructions") is not None
     )
 
 

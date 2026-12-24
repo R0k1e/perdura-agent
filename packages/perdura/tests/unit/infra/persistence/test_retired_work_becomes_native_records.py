@@ -99,27 +99,29 @@ _SETTLEMENT_NAMES = {
     SYSCALL_OUTCOME_UNKNOWN,
 }
 
-# How the Host that stopped left each scenario's Inferences, once settled.
+# How the Host that stopped left each scenario's Inferences, once settled. A
+# Run with a restart left stays queued and goes on, as a restart of the
+# release went on with it; `killed_last` had none left.
 _ENDED = {
-    "awaiting_approval": {InferencePhase.FAILED},
+    "awaiting_approval": {InferencePhase.QUEUED},
     "card_held": {InferencePhase.SUCCEEDED},
-    "child_published": {InferencePhase.FAILED, InferencePhase.SUCCEEDED},
-    "child_unpublished": {InferencePhase.FAILED, InferencePhase.SUCCEEDED},
+    "child_published": {InferencePhase.QUEUED, InferencePhase.SUCCEEDED},
+    "child_unpublished": {InferencePhase.QUEUED, InferencePhase.SUCCEEDED},
     "children_told": {InferencePhase.SUCCEEDED},
     "delegated": {InferencePhase.SUCCEEDED},
     "instance_settings": set(),
     "killed_cancel": {InferencePhase.CANCELLED},
-    "killed_effect": {InferencePhase.FAILED},
+    "killed_effect": {InferencePhase.QUEUED},
     "killed_last": {InferencePhase.FAILED},
     "killed_pause": {InferencePhase.PAUSED},
-    "killed_python": {InferencePhase.FAILED},
-    "model_never_answered": {InferencePhase.FAILED},
+    "killed_python": {InferencePhase.QUEUED},
+    "model_never_answered": {InferencePhase.QUEUED},
     "namespace_kinds": {InferencePhase.SUCCEEDED},
     "retired_subscriptions": {InferencePhase.SUCCEEDED},
-    "stopped_between_steps": {InferencePhase.FAILED},
+    "stopped_between_steps": {InferencePhase.QUEUED},
     "three_steps": {InferencePhase.SUCCEEDED},
     "two_steps": {InferencePhase.SUCCEEDED},
-    "work_fact_before_receipt": {InferencePhase.FAILED},
+    "work_fact_before_receipt": {InferencePhase.QUEUED},
 }
 
 
