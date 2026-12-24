@@ -103,7 +103,7 @@ async def test_a_committed_attachment_is_shown_once_after_restart(
             resource.raise_for_status()
             assert resource.text == "# Inspection notes"
             # Storing the Message is what shows it on the Dashboard.
-            assert not sends(state.operations)
+            assert not sends(state.current_operations)
             assert [
                 path.read_text()
                 for path in root.glob("contexts/*/shared/send-code-count")

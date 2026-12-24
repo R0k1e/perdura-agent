@@ -162,7 +162,7 @@ async def _accepted_mail(
     def email_records(state: ContextState):
         return tuple(
             item
-            for item in sends(state.operations).values()
+            for item in sends(state.current_operations).values()
             if isinstance(item.delivery.provider_target, EmailDeliveryTarget)
         )
 

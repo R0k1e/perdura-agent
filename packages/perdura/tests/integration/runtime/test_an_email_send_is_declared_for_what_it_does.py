@@ -220,7 +220,7 @@ async def test_a_send_returns_while_the_smtp_server_is_stalled(
             assert smtp.accepted_connections == 2
             assert smtp.data_exchanges_begun == 1
             assert smtp.accepted_messages == ()
-            (delivery,) = sends(child_snapshot.operations).values()
+            (delivery,) = sends(child_snapshot.current_operations).values()
             assert not delivery.delivered
 
             before_results = child_snapshot.results
@@ -263,11 +263,12 @@ async def test_a_send_returns_while_the_smtp_server_is_stalled(
                 state,
                 context_id=started.context_id,
                 predicate=lambda snapshot: all(
-                    record.delivered for record in sends(snapshot.operations).values()
+                    record.delivered
+                    for record in sends(snapshot.current_operations).values()
                 ),
                 what="every durable delivery succeeded",
             )
-            delivered = tuple(sends(settled.operations).values())
+            delivered = tuple(sends(settled.current_operations).values())
             assert settled.results == before_results
             assert settled.resources == child_snapshot.resources
             assert resource_store.read(frozen_resource) == bytes(range(256)) * 4096

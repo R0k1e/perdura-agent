@@ -550,8 +550,11 @@ async def _verify_mail_round_trip(
     await wait_for_context_state(
         state,
         context_id=context_id.root,
-        predicate=lambda snapshot: len(sends(snapshot.operations)) == 2
-        and all(delivery.delivered for delivery in sends(snapshot.operations).values()),
+        predicate=lambda snapshot: len(sends(snapshot.current_operations)) == 2
+        and all(
+            delivery.delivered
+            for delivery in sends(snapshot.current_operations).values()
+        ),
         what="Graph to accept the outbound message and reply",
     )
     assert smtp.accepted_connections == 0
@@ -834,7 +837,7 @@ async def test_a_microsoft_mailbox_can_require_a_second_browser_confirmation(
                 context_id=started.context_id,
                 predicate=lambda snapshot: any(
                     delivery.delivered
-                    for delivery in sends(snapshot.operations).values()
+                    for delivery in sends(snapshot.current_operations).values()
                 ),
                 what="Graph to accept mail after the second confirmation",
             )
@@ -921,7 +924,7 @@ async def test_microsoft_mailbox_setup_restarts_between_browser_confirmations(
                 context_id=started.context_id,
                 predicate=lambda snapshot: any(
                     delivery.delivered
-                    for delivery in sends(snapshot.operations).values()
+                    for delivery in sends(snapshot.current_operations).values()
                 ),
                 what="Graph to accept mail after the replacement setup",
             )
@@ -980,11 +983,11 @@ async def test_graph_response_drives_the_recorded_email_outcome(
                     context_id=started.context_id,
                     predicate=lambda snapshot: any(
                         item.progress == "retry_wait"
-                        for item in sends(snapshot.operations).values()
+                        for item in sends(snapshot.current_operations).values()
                     ),
                     what="the Graph throttle to schedule a delivery retry",
                 )
-                (waiting,) = sends(retry.operations).values()
+                (waiting,) = sends(retry.current_operations).values()
                 assert waiting.error is not None
                 assert waiting.error.category is DeliveryErrorCategory.RATE_LIMITED
                 assert not waiting.error.possibly_delivered
@@ -992,11 +995,11 @@ async def test_graph_response_drives_the_recorded_email_outcome(
                 state,
                 context_id=started.context_id,
                 predicate=lambda snapshot: any(
-                    item.settled for item in sends(snapshot.operations).values()
+                    item.settled for item in sends(snapshot.current_operations).values()
                 ),
                 what="the Graph delivery to settle",
             )
-            (record,) = sends(finished.operations).values()
+            (record,) = sends(finished.current_operations).values()
             if status == 429:
                 assert record.delivered
                 assert len(posts) == record.delivery.attempts == 2
@@ -1122,11 +1125,11 @@ async def test_graph_acceptance_before_host_kill_is_never_resent(
                     context_id=evidence["context_id"],
                     predicate=lambda snapshot: any(
                         item.progress == "abandoned"
-                        for item in sends(snapshot.operations).values()
+                        for item in sends(snapshot.current_operations).values()
                     ),
                     what="the interrupted Graph delivery to become uncertain",
                 )
-                (record,) = sends(recovered.operations).values()
+                (record,) = sends(recovered.current_operations).values()
                 assert record.error is not None
                 assert record.error.possibly_delivered
                 assert record.operation.outcome is OperationOutcome.OUTCOME_UNKNOWN

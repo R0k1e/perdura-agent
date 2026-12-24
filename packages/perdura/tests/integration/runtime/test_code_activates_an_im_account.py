@@ -139,7 +139,7 @@ async def test_native_activation_finishes_from_its_canonical_greeting(
                     context,
                     lambda current: any(
                         record.progress == "abandoned"
-                        for record in sends(current.operations).values()
+                        for record in sends(current.current_operations).values()
                     )
                     and any(
                         operation.request.name == "im.activation"

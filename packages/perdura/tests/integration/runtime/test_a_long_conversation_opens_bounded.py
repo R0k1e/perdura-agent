@@ -93,7 +93,7 @@ async def test_a_long_conversation_opens_bounded_and_reads_old_messages(
             complete = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=personal_id,
-                predicate=lambda state: not open_sends(state.operations),
+                predicate=lambda state: not open_sends(state.current_operations),
                 what="every posted Message to be delivered",
             )
             before = await _history(host, personal_id)

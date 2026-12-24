@@ -351,7 +351,7 @@ async def _run(
                     ).services.runtime.resident_state(context_id)
                     deliveries = [
                         delivery
-                        for delivery in sends(verified.operations).values()
+                        for delivery in sends(verified.current_operations).values()
                         if delivery.message_id == verification_message_id
                     ]
                     assert len(deliveries) <= 1, deliveries

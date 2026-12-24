@@ -137,7 +137,7 @@ def _idle(state: ContextState) -> bool:
         )
         and not state.code_runs.pending
         and not state.code_runs.running
-        and not open_sends(state.operations)
+        and not open_sends(state.current_operations)
     )
 
 

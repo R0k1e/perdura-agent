@@ -375,7 +375,7 @@ async def _start_parked_activation(
     assert identity.delivery is not None
     [delivery] = [
         record
-        for record in sends(pending.operations).values()
+        for record in sends(pending.current_operations).values()
         if record.message_id == identity.delivery.message_id
     ]
     if source_held:
@@ -416,6 +416,21 @@ class _SourceCrashEvidence(BaseModel):
     source_key: str
 
 
+def _send_phase(
+    state: ContextState, operation_id: OperationId
+) -> OperationPhase | None:
+    """The phase of an open send, None for any other Operation."""
+
+    return next(
+        (
+            send.operation.phase
+            for send in open_sends(state.current_operations)
+            if send.operation.operation_id == operation_id
+        ),
+        None,
+    )
+
+
 def _host_at_delivery_cut(root: Path, connection: Connection, cut: str) -> None:
     async def run() -> None:
         monkeypatch = pytest.MonkeyPatch()
@@ -432,14 +447,19 @@ def _host_at_delivery_cut(root: Path, connection: Connection, cut: str) -> None:
                 and isinstance(command.data, RecordOperation)
                 and command.data.started is not None
                 and (snapshot := self.resident_state(context_id)) is not None
-                and command.data.operation_id
-                in {
-                    send.operation.operation_id
-                    for send in open_sends(snapshot.current_operations)
-                    if send.operation.phase is OperationPhase.REQUEST_COMMITTED
-                }
+                and _send_phase(snapshot, command.data.operation_id) is not None
             ):
                 # The greeting is committed, its send is open and has not started.
+                # The Agent first ends its turn, so the restart keeps its names.
+                while (
+                    len(snapshot.code_runs.settled) < 4
+                    or snapshot.code_runs.active_inference() is not None
+                ):
+                    await anyio.sleep(0.01)
+                    snapshot = self.resident_state(context_id)
+                assert _send_phase(snapshot, command.data.operation_id) is (
+                    OperationPhase.REQUEST_COMMITTED
+                )
                 hold_host_at_cut(
                     connection, _evidence(snapshot).model_dump_json().encode()
                 )
@@ -448,7 +468,10 @@ def _host_at_delivery_cut(root: Path, connection: Connection, cut: str) -> None:
                 cut == "acknowledged"
                 and (snapshot := self.resident_state(context_id)) is not None
                 and _activation(snapshot) is not None
-                and any(send.delivered for send in sends(snapshot.operations).values())
+                and any(
+                    send.delivered
+                    for send in sends(snapshot.current_operations).values()
+                )
             ):
                 hold_host_at_cut(
                     connection, _evidence(snapshot).model_dump_json().encode()
@@ -553,7 +576,7 @@ async def test_cancelling_a_pending_activation_cannot_be_overwritten_by_a_late_a
                     pending_activation = _activation(before_cancel)
                     assert pending_activation is not None
                     assert pending_activation.outcome is None
-                    [acknowledged] = sends(before_cancel.operations).values()
+                    [acknowledged] = sends(before_cancel.current_operations).values()
                     assert acknowledged.delivered
                 await post_directed_message(host, context_id, "Cancel this activation.")
                 cancelled = await wait_for_context_state(
@@ -574,9 +597,10 @@ async def test_cancelling_a_pending_activation_cannot_be_overwritten_by_a_late_a
                 final = await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=context_id,
-                    predicate=lambda state: len(sends(state.operations)) == 2
+                    predicate=lambda state: len(sends(state.current_operations)) == 2
                     and all(
-                        record.delivered for record in sends(state.operations).values()
+                        record.delivered
+                        for record in sends(state.current_operations).values()
                     ),
                     what="the observer to retain the confirmation acknowledgement and deliver the follow-up",
                 )
@@ -657,7 +681,7 @@ async def test_restart_uses_the_committed_delivery_outcome_without_resending(
             assert activation.outcome is outcome
             [delivery] = [
                 record
-                for record in sends(recovered.operations).values()
+                for record in sends(recovered.current_operations).values()
                 if record.message_id == evidence.message_id
             ]
             assert delivery.operation.outcome is outcome
