@@ -27,7 +27,7 @@ from perdura.abi.notice.message_definition import MessageDefinition, MessageScop
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.observability import InterruptedCallReason
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
-from perdura.abi.plugin.events import EventSourceKind, SubscriptionHoldReason
+from perdura.abi.plugin.events import SubscriptionHoldReason
 from perdura.abi.plugin.provider import (
     ModelCompletion,
     ProviderAttempt,
@@ -584,7 +584,7 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
         )
     queue = _with_records(state, queue, data, message)
     if isinstance(data, CodeRunSettlement):
-        state = _hold_stalled_subscription(state, submission, data)
+        state = _hold_failing_subscription(state, submission, data)
         state = _with_file_reads(state, data, message.meta)
     if isinstance(data, CodeRunSettlement) and data.namespace_commit is not None:
         committed = data.namespace_commit
@@ -1228,12 +1228,12 @@ def _require_open_inference(
     return run
 
 
-def _hold_stalled_subscription(
+def _hold_failing_subscription(
     state: ContextState,
     submission: CodeRunSubmission | None,
     settlement: CodeRunSettlement,
 ) -> ContextState:
-    """Pause a subscription whose CodeRuns reached the no-progress limit.
+    """Pause a subscription that failed too often in a row or ended unknown.
 
     A held timer keeps no pending schedule: resuming it arms the next one.
     """
@@ -1265,7 +1265,13 @@ def _hold_stalled_subscription(
     return state.model_copy(
         update={
             "events": state.events.replace(
-                record.model_copy(update={"hold": SubscriptionHoldReason.NO_PROGRESS})
+                record.model_copy(
+                    update={
+                        "hold": SubscriptionHoldReason.OUTCOME_UNKNOWN
+                        if _outcome_unknown(settlement)
+                        else SubscriptionHoldReason.CONSECUTIVE_FAILURES
+                    }
+                )
             ),
             "schedules": schedules,
         }
@@ -1429,20 +1435,35 @@ def _judged_request(
     )
 
 
-def _handles_outside_occurrence(
-    state: ContextState, submission: CodeRunSubmission
-) -> bool:
-    """Whether the action was given something that happened outside its trigger.
+def _outcome_unknown(settlement: CodeRunSettlement) -> bool:
+    """Whether code that ran ended without saying what it did."""
 
-    A timer only says that time passed.
-    """
+    return settlement.started and settlement.outcome is CodeRunOutcome.INTERRUPTED
 
-    if submission.subscription_id is None:
-        return False
-    record = state.events.get(submission.subscription_id)
-    return (
-        record is not None
-        and record.subscription.source.kind is not EventSourceKind.TIMER
+
+def _firing_progress(
+    state: ContextState, chain: str, settlement: CodeRunSettlement, *, succeeded: bool
+) -> StepProgress:
+    """A firing's verdict: only failures in a row since the last pause add up."""
+
+    last = next(
+        (
+            item
+            for item in reversed(state.code_runs.settled)
+            if item.progress_chain == chain and item.progress is not None
+        ),
+        None,
+    )
+    failures = (
+        0
+        if last is None or last.progress is None or last.progress_limited
+        else last.progress.streak
+    )
+    return StepProgress(
+        observation_digest=text_sha256(settlement.outcome.value),
+        new_input=False,
+        state_changed=False,
+        streak=0 if succeeded else failures + 1,
     )
 
 
@@ -1463,6 +1484,8 @@ def _settled_progress(
         CodeRunOutcome.SUCCEEDED,
         CodeRunOutcome.NEEDS_DECISION,
     }
+    if submission.subscription_id is not None:
+        return chain, _firing_progress(state, chain, settlement, succeeded=succeeded)
     digest = code_run_observation_digest(
         code=submission.canonical_code,
         outcome=settlement.outcome.value,
@@ -1473,14 +1496,11 @@ def _settled_progress(
         else settlement.stopped_at.line,
         printed=settlement.stdout_tail + settlement.stderr_tail,
         value_excerpt=settlement.value_excerpt,
-        # A firing's input names that firing and its time, never a finding.
-        inputs_digest=None
-        if submission.subscription_id is not None
-        else text_sha256(submission.inputs.model_dump_json()),
+        inputs_digest=text_sha256(submission.inputs.model_dump_json()),
         operations=operations,
     )
     return chain, execution_progress(
-        new_input=succeeded and _handles_outside_occurrence(state, submission),
+        new_input=False,
         state_changed=code_run_state_changed(
             succeeded=succeeded,
             namespace_written=settlement.namespace_commit is not None
@@ -1583,7 +1603,14 @@ def _settlement_fact(
             }
         )
     chain, progress = _settled_progress(state, submission, fact, operations)
-    limited = progress is not None and progress.streak >= data.progress_limit
+    limited = progress is not None and (
+        progress.streak >= data.progress_limit
+        or (
+            submission is not None
+            and submission.subscription_id is not None
+            and _outcome_unknown(fact)
+        )
+    )
     # A window that closed, or an inference that ended (a Host stop, a
     # Context cancel), leaves the result to wake the Agent as background code.
     inline = _inference_still_awaits(state, submission, awaited=data.awaited)

@@ -20,6 +20,7 @@ from perdura.abi.plugin.events import (
     SubscriptionHoldReason,
 )
 from perdura.kernel.context.code_run_state import (
+    FIRING_CODE_FOLLOWS,
     CodeRunId,
     CodeRunOutcome,
     CodeRunSettlement,
@@ -74,6 +75,8 @@ class AgentEventRecord(BaseModel, frozen=True):
     last_fired_at: float | None = None
     name: str | None = None
     pause_reason: SubscriptionHoldReason | None = None
+    # How the run that paused it failed.
+    pause_error: str | None = None
 
 
 class EventWakeExecutionRecord(BaseModel, frozen=True):
@@ -237,12 +240,30 @@ async def build_context_events(
                 last_fired_at=last_fired_at,
                 name=subscription.name,
                 pause_reason=record.hold,
+                pause_error=_pause_error(state, record),
             )
         )
     records.sort(
         key=lambda item: item.last_fired_at or item.registered_at, reverse=True
     )
     return records
+
+
+def _pause_error(state: ContextState, record: EventSubscriptionRecord) -> str | None:
+    """How the run that paused this subscription failed."""
+
+    if record.hold is None:
+        return None
+    runs = state.code_runs
+    for settlement in reversed(runs.settled):
+        run = runs.record(settlement.claim.code_run_id)
+        if (
+            settlement.progress_limited
+            and run is not None
+            and run.subscription_id == record.subscription.subscription_id
+        ):
+            return settlement.detail.partition(FIRING_CODE_FOLLOWS)[0] or None
+    return None
 
 
 async def build_context_event_activity(

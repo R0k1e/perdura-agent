@@ -64,7 +64,6 @@ _RETIRED_SUBSCRIPTION_FIELDS = (
     "active_spawn_fired_at",
     "spawn_failure_streak",
 )
-_KEPT_HOLDS = frozenset({"no_progress"})
 _UPDATE_BATCH = 10_000
 # The length a NeedsDecision reason may have, and the part of a webhook
 # delivery that is printed beside it.
@@ -115,7 +114,6 @@ def _subscription(record: _Payload) -> _Payload | None:
         return record
     action = subscription.get("action")
     kind = action.get("kind") if isinstance(action, dict) else None
-    hold = record.get("spawn_hold")
     cancels = _loses_its_command(record)
     if (
         kind is None
@@ -137,8 +135,6 @@ def _subscription(record: _Payload) -> _Payload | None:
         }
     if cancels:
         rewritten["cancelled"] = True
-    elif hold in _KEPT_HOLDS:
-        rewritten["hold"] = hold
     return rewritten
 
 

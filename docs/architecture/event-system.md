@@ -333,11 +333,20 @@ outstanding occurrences.
 
 A program an action runs through `shell` uses current Context authority, and
 a refusal is that Operation's result inside the action like in any other
-CodeRun. The
-consecutive no-progress ceiling, counted per subscription, pauses a
-subscription whose action keeps settling without progress and tells the person
-the source, the count and the latest error. An action that handles one outside
-occurrence after another makes progress; a timer's firing alone is none. One occurrence can wait while an
+CodeRun.
+
+A subscription pauses after as many failed firings in a row as the no-progress
+ceiling allows (`runtime.execution.max_code_runs_without_progress`, five by
+default). A firing that could not start counts as failed. A successful firing
+resets the count, whatever it printed: a watch that finds nothing for days does
+its work. A firing whose code started and was interrupted, by a lost process or
+a stopped Host, has an unknown outcome and pauses the subscription at once,
+because the next one could repeat an effect nobody has checked. A cancelled
+firing changes nothing. The settlement that pauses wakes the Agent whatever
+`notify` says and names the subscription and the count; the Dashboard shows the
+reason and the error beside the subscription. Resuming starts a new count.
+
+One occurrence can wait while an
 action CodeRun runs. The Context's CodeRun records keep each action
 settlement.
 

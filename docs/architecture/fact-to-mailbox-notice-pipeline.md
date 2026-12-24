@@ -57,9 +57,9 @@ also wake the model.
 | Maintenance due | Starts a Maintenance inference ([Context lifecycle](context-lifecycle-and-data-plane.md)) |
 | Idle with an open WorkItem it owns | One reminder listing those items |
 
-The consecutive no-progress ceiling counts CodeRuns per source and can stop a
-source from waking the model; [Context execution](context-execution-model.md)
-owns that rule.
+The consecutive no-progress ceiling can stop an inference's CodeRuns from
+waking the model ([Context execution](context-execution-model.md)), and failed
+firings pause their subscription ([Event system](event-system.md)).
 
 ### Inference claim
 

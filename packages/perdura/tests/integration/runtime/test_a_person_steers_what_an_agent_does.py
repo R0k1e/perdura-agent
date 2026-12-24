@@ -56,10 +56,20 @@ await events.subscribe(source=events.source.timer.every(3600), name="hourly")
 await events.subscribe(source=events.source.timer.every(86400), name="daily")
 await me.dashboard.send("Watching.")"""
 
-_WATCH_FOR_NOTHING = """async def look(event):
-    pass
+# One trigger that fails beside two that work, one of them finding nothing.
+_WATCH_DOORS = """async def look(event):
+    raise ValueError(f"the door is stuck at {event['fire_ordinal']}")
 
-await events.subscribe(source=events.source.timer.every(1), action=look, name="door")
+async def quiet(event):
+    return "nothing new"
+
+async def posts(event):
+    await me.dashboard.send("Still here.")
+
+for name, action in [("door", look), ("quiet", quiet), ("posts", posts)]:
+    await events.subscribe(
+        source=events.source.timer.every(1), action=action, name=name
+    )
 await me.dashboard.send("Watching.")"""
 
 _RESUME = """[door] = [s for s in await events.list_subscriptions() if s["name"] == "door"]
@@ -211,12 +221,7 @@ async def test_a_person_follows_and_cancels_the_triggers_of_an_agent(
             assert "The archive opens with the violet key." in str(concept["content"])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="A trigger never pauses: the no-progress rule compares what each firing "
-    "was given, and every firing carries its own time.",
-)
-async def test_a_trigger_that_finds_nothing_pauses_until_it_is_resumed(
+async def test_only_a_trigger_that_keeps_failing_pauses_until_it_is_resumed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = tmp_path / "instance"
@@ -224,25 +229,25 @@ async def test_a_trigger_that_finds_nothing_pauses_until_it_is_resumed(
     with AgentScript() as script:
         await configure_local_provider(store, script.port, monkeypatch)
         async with open_lane_host(store) as host:
-            person = Person(host)
+            person = Person(host, may_fail="door")
             context = await person.workspace("Archive")
 
             async def pauses(after: int) -> Json:
-                """The trigger, paused within five firings after `after`."""
+                """The trigger, paused after it fired more often than `after`."""
 
                 async def paused() -> Json | None:
                     row = await _trigger(person, context, "door")
-                    fired = row["fire_count"]
-                    assert isinstance(fired, int) and fired <= after + 5, row
-                    return row if row["status"] == "paused" else None
+                    held = row["status"] == "paused" and _count(row) > after
+                    return row if held else None
 
                 return await person.until(paused, "a pause", context=context)
 
-            script.when("Watch the door", _WATCH_FOR_NOTHING)
+            script.when("Watch the door", _WATCH_DOORS)
             await person.write(context, "Watch the door")
             await person.told(context, "Watching.")
             door = await pauses(0)
-            assert door["pause_reason"] == "no_progress"
+            assert door["pause_reason"] == "consecutive_failures"
+            assert "the door is stuck at 2" in str(door["pause_error"])
             await person.change(
                 "POST",
                 f"/ui-api/v1/contexts/{context}/events/{door['event_id']}/resume",
@@ -251,7 +256,17 @@ async def test_a_trigger_that_finds_nothing_pauses_until_it_is_resumed(
             script.when("Look again", _RESUME)
             await person.write(context, "Look again")
             assert await person.told(context, "Resumed: ") == "Resumed: active"
-            assert _count(await pauses(_count(door))) > _count(door)
+            await pauses(_count(door))
+
+            async def worked() -> bool | None:
+                rows = [
+                    await _trigger(person, context, name) for name in ("quiet", "posts")
+                ]
+                assert {row["status"] for row in rows} == {"active"}, rows
+                return min(map(_count, rows)) >= 10 or None
+
+            await person.until(worked, "ten firings that worked", context=context)
+        assert "subscription_paused" in script.asked()
 
 
 def _shown(card: Json) -> str:

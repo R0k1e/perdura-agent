@@ -329,14 +329,12 @@ changed file, a successful mutating Operation, or, on success, a changed
 namespace) or observed something new. A failure is judged by what it did,
 never by the values it left: the same code, failure category and location,
 and requests are the same failure, and dynamic exception text is not
-progress. Chains are counted per source: one per Subscription, and one per
-submitting inference for model code. A firing's own identity and time are not
-an observation. Its occurrence is new input when the action succeeds and the
-source is not a timer: a timer says only that time passed, and the same failure
-stays the same failure whatever occurrence it failed on. At the ceiling
-(`runtime.execution.max_code_runs_without_progress`, five by default) the
-Subscription pauses, or that chain stops waking the model, and the person is
-told the source, the count and the latest error; a confirmation resumes it.
+progress. Chains are counted per submitting inference. At the ceiling
+(`runtime.execution.max_code_runs_without_progress`, five by default) that
+chain stops waking the model. The same number of failed firings in a row
+pauses a Subscription, whatever its firings printed or found
+([Event system](event-system.md)). The person is told the source, the count and
+the latest error; a confirmation resumes it.
 One settlement with progress resets the count. A limit that is hit is
 reported as that limit, whatever kept failing.
 

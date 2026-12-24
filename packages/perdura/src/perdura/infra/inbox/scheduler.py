@@ -101,6 +101,7 @@ from perdura.kernel.context.code_run_definitions import (
 )
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_GOAL_CHANGED,
+    FIRING_CODE_FOLLOWS,
     CodeRunClaim,
     CodeRunLimit,
     CodeRunOrigin,
@@ -1033,7 +1034,7 @@ class ContextLanes:
                 # says what the firing was to do.
                 settlement = settlement.model_copy(
                     update={
-                        "detail": f"{settlement.detail}. Its code was:\n"
+                        "detail": f"{settlement.detail}{FIRING_CODE_FOLLOWS}"
                         f"{submission.canonical_code}"
                     }
                 )
@@ -1369,6 +1370,7 @@ class ContextLanes:
                                     claim=claim,
                                     outcome=CodeRunOutcome.INTERRUPTED,
                                     detail=f"This code did not start. {_FLAGS_LOST}",
+                                    started=False,
                                 )
                             )
                             continue
@@ -1450,6 +1452,7 @@ class ContextLanes:
                                         claim=claim,
                                         outcome=CodeRunOutcome.INTERRUPTED,
                                         detail=_start_failure_detail(error),
+                                        started=False,
                                     )
                                 )
                                 break

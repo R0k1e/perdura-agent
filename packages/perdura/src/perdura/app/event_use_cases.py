@@ -182,6 +182,7 @@ def _context_event(record: AgentEventRecord, public_base_url: str) -> ContextEve
         last_fired_at=record.last_fired_at,
         name=record.name,
         pause_reason=record.pause_reason,
+        pause_error=record.pause_error,
     )
 
 

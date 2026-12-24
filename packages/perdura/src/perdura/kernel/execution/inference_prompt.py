@@ -734,6 +734,7 @@ def _claimed_beside(
                     "code_run_settled": code_run,
                     "outcome": settlement.outcome.value,
                     "tail_entry": fact_entry_id(SETTLEMENT_KIND, code_run),
+                    **_subscription_pause(state, settlement),
                 }
             )
         else:
@@ -863,7 +864,34 @@ def _wake_input(
             )
             if operation.request.name != FILE_READ_OPERATION
         ]
+    current.update(_subscription_pause(state, settlement))
     return current
+
+
+def _subscription_pause(
+    state: ContextState, settlement: CodeRunSettlement
+) -> dict[str, object]:
+    """What the Agent tells the person when this run paused its subscription."""
+
+    record = state.code_runs.record(settlement.claim.code_run_id)
+    firing = (
+        None
+        if record is None or record.subscription_id is None
+        else state.events.get(record.subscription_id)
+    )
+    if not settlement.progress_limited or firing is None:
+        return {}
+    return {
+        "subscription_paused": {
+            "subscription_id": str(firing.subscription.subscription_id),
+            "name": firing.subscription.name,
+            "failures_in_a_row": None
+            if settlement.progress is None
+            else settlement.progress.streak,
+            "outcome_unknown": settlement.started
+            and settlement.outcome is CodeRunOutcome.INTERRUPTED,
+        }
+    }
 
 
 __all__ = [

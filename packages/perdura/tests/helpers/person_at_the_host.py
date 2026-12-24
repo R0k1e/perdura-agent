@@ -89,6 +89,8 @@ class AgentScript(QueuedInferenceServer):
 @dataclass
 class Person:
     host: LaneHost
+    # The title of a program that a test lets end in an error.
+    may_fail: str | None = None
     _keys: count[int] = field(default_factory=lambda: count(1))
 
     async def get(self, path: str, **query: object) -> object:
@@ -134,13 +136,17 @@ class Person:
         """Read again until there is an answer.
 
         With `context`, a program of that Agent that ended in an error ends the
-        wait at once: nothing it was asked for can follow.
+        wait at once, unless it `may_fail`: nothing it was asked for can follow.
         """
 
         deadline = anyio.current_time() + RUNTIME_OBSERVATION_BUDGET_SECONDS
         while (found := await read()) is None:
             runs = [] if context is None else await self.code_runs(context)
-            errors = [run for run in runs if run["status"] == "failed"]
+            errors = [
+                run
+                for run in runs
+                if run["status"] == "failed" and run["title"] != self.may_fail
+            ]
             if errors or anyio.current_time() > deadline:
                 raise AssertionError(f"Never observed: {what}. {errors or runs}")
             await anyio.sleep(0.05)

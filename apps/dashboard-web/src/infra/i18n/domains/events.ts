@@ -106,7 +106,9 @@ export const events = {
     cancelled: "Stopped",
   },
   pauseReason: {
-    no_progress: "Paused because its runs stopped making progress",
+    consecutive_failures: "Paused after several failed runs in a row",
+    outcome_unknown: "Paused because it is unknown how its last run ended",
+    withError: "{reason}: {error}",
   },
   timeline: {
     ruleSummary: "{source}: {sourceDetail} → {action}: {actionDetail}",

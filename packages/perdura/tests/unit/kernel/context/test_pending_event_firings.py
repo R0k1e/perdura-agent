@@ -168,6 +168,9 @@ async def _settle(
     context: AgingContext,
     claim: CodeRunClaim,
     outcome: CodeRunOutcome = CodeRunOutcome.FAILED,
+    *,
+    started: bool = True,
+    limit: int = 2,
 ) -> None:
     identity = MessageId(f"settle-{claim.code_run_id}")
     await context.ask(
@@ -178,36 +181,62 @@ async def _settle(
             occurred_at=context.tick(),
             source=SOURCE,
             settlement=CodeRunSettlement(
-                claim=claim, outcome=outcome, exception_type="ValueError"
+                claim=claim,
+                outcome=outcome,
+                exception_type="ValueError",
+                started=started,
             ),
-            progress_limit=1,
+            progress_limit=limit,
         ),
     )
 
 
 @pytest.mark.anyio
-async def test_an_action_that_handles_outside_occurrences_is_not_held(
+async def test_only_failed_and_unknown_firings_pause_a_subscription(
     tmp_path: Path,
 ) -> None:
-    """Each occurrence is new input, however alike what the action does with it."""
+    """A success resets the count, a pause starts a new one, unknown pauses at once."""
 
     async with open_aging_context(tmp_path) as context:
-        await _register(context, tmp_path, "handled")
+        await _register(context, tmp_path, "watch")
+        subscription = SubscriptionId("watch")
+        rounds = iter(range(100))
 
-        async def round_ends(label: str, outcome: CodeRunOutcome) -> object:
-            firing = await _fire(context, "handled", label)
+        async def ends(outcome: CodeRunOutcome, *, started: bool = True) -> object:
+            firing = await _fire(context, "watch", f"round-{next(rounds)}")
             claim = await _claim(context, await _submit(context, firing))
-            await _settle(context, claim, outcome)
-            return context.state.events.require(SubscriptionId("handled")).hold
+            await _settle(context, claim, outcome, started=started, limit=3)
+            return context.state.events.require(subscription).hold
 
-        for label in ("first", "second", "third"):
-            assert await round_ends(label, CodeRunOutcome.SUCCEEDED) is None
-        # The same failure is not made progress by the occurrence it failed on.
-        assert await round_ends("fourth", CodeRunOutcome.FAILED) is None
-        assert (
-            await round_ends("fifth", CodeRunOutcome.FAILED)
-            is SubscriptionHoldReason.NO_PROGRESS
-        )
+        async def resume() -> None:
+            await context.ask(
+                f"resume-{next(rounds)}",
+                RESUME_EVENT_SUBSCRIPTION,
+                ResumeEventSubscription(
+                    subscription_id=subscription,
+                    event_message_id=MessageId(f"resumed-{next(rounds)}"),
+                    schedule_message_id=None,
+                    occurred_at=context.tick(),
+                ),
+            )
+
+        failed, unknown = CodeRunOutcome.FAILED, CodeRunOutcome.INTERRUPTED
+        for _ in range(10):
+            assert await ends(CodeRunOutcome.SUCCEEDED) is None
+        assert [await ends(failed) for _ in range(2)] == [None, None]
+        assert await ends(CodeRunOutcome.SUCCEEDED) is None
+        assert [await ends(failed) for _ in range(2)] == [None, None]
+        # Neither a success nor a failure.
+        assert await ends(CodeRunOutcome.CANCELLED) is None
+        assert await ends(failed) is SubscriptionHoldReason.CONSECUTIVE_FAILURES
+        await resume()
+        assert await ends(failed) is None
+        # Code that never ran did nothing that could be unknown.
+        assert await ends(unknown, started=False) is None
+        assert await ends(CodeRunOutcome.SUCCEEDED) is None
+        assert await ends(unknown) is SubscriptionHoldReason.OUTCOME_UNKNOWN
+        await resume()
+        assert await ends(CodeRunOutcome.SUCCEEDED) is None
 
 
 def _raw_history(database: Path) -> list[tuple[object, ...]]:
@@ -236,7 +265,7 @@ async def test_held_firing_waits_while_another_subscription_dispatches(
         await _settle(context, running)
         assert (
             context.state.events.require(SubscriptionId("held")).hold
-            is SubscriptionHoldReason.NO_PROGRESS
+            is SubscriptionHoldReason.CONSECUTIVE_FAILURES
         )
         active = await _fire(context, "active", "fourth")
         assert context.state.pending_event_firings == (held, active)
