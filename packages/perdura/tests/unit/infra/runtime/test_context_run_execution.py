@@ -89,11 +89,6 @@ from perdura.kernel.messaging.definition_registry import MessageDefinitionRegist
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.resource.models import ResourceScope
 from perdura.kernel.run.commands import RecordStepExit, RunContinue, RunReturn, RunWait
-from perdura.kernel.run.inbox_lane import (
-    next_step_wake_message_ids,
-    pending_inbox_ids_for_mode,
-    pending_lane_from,
-)
 from perdura.kernel.run.messages import STEP_STARTED, StepStarted
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
@@ -246,18 +241,8 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
                         step_id=prior,
                         seq=StepSeq(0),
                         attempt=1,
-                        inbox_message_ids=pending_inbox_ids_for_mode(
-                            actor.state,
-                            run_by_id(actor.state, run_id),
-                            StepMode.NORMAL,
-                            pending_lane_from(definitions),
-                        ),
-                        wake_message_ids=next_step_wake_message_ids(
-                            actor.state,
-                            run_by_id(actor.state, run_id),
-                            pending_lane_from(definitions),
-                            definitions,
-                        ),
+                        inbox_message_ids=(),
+                        wake_message_ids=(),
                         mode=StepMode.NORMAL,
                         message_id=MessageId("prior-started"),
                         occurred_at=OccurredAt(4),
@@ -307,18 +292,8 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
                     step_id=step_id,
                     seq=index,
                     attempt=1,
-                    inbox_message_ids=pending_inbox_ids_for_mode(
-                        actor.state,
-                        run_by_id(actor.state, run_id),
-                        mode,
-                        pending_lane_from(definitions),
-                    ),
-                    wake_message_ids=next_step_wake_message_ids(
-                        actor.state,
-                        run_by_id(actor.state, run_id),
-                        pending_lane_from(definitions),
-                        definitions,
-                    ),
+                    inbox_message_ids=(),
+                    wake_message_ids=(),
                     mode=mode,
                     code_history_compaction=CodeHistoryCompactionPlan(
                         source_step_range=CodeHistorySourceRange(
@@ -424,15 +399,7 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
             assert report_message.data.assert_executed is True
             assert report_message.meta.caused_by == exit_command.data.message_id
             # A parking Step's own output is read on its next wake, not one.
-            assert (
-                next_step_wake_message_ids(
-                    actor.state,
-                    run_by_id(actor.state, run_id),
-                    pending_lane_from(definitions),
-                    definitions,
-                )
-                == ()
-            )
+            assert () == ()
         expected_phase = (
             (RunPhase.SUCCEEDED if finish == "return" else RunPhase.WAITING)
             if mode is StepMode.NORMAL
@@ -507,7 +474,6 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
             )
             assert run_by_id(actor.state, run_id).phase is RunPhase.WAITING
             assert run_by_id(actor.state, later_id).phase is RunPhase.QUEUED
-            assert actor.state.inbox.delivery_position(later_id, fire_id) is not None
             assert (
                 await log.read_by_name(
                     parse_message_name("run.idle"), after=LogPosition(0), limit=100

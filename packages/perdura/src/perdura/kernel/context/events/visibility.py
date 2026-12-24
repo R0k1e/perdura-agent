@@ -12,11 +12,9 @@ from perdura.abi.notice.message import (
     require_closed_frozen_model_instance,
 )
 from perdura.abi.notice.message_visibility import (
-    ContextBroadcastAudience,
     MessageVisibility,
     MessageVisibilityCondition,
     MessageVisibilityContext,
-    OwnerContextAudience,
     WakeAlways,
 )
 from perdura.abi.plugin.events import (
@@ -65,7 +63,7 @@ def _addresses_owner_task(
 
 
 EVENT_FIRED_VISIBILITY = MessageVisibility(
-    audience=ContextBroadcastAudience(),
+    inbox=True,
     admit=MessageVisibilityCondition(
         predicate=_addresses_owner_task,
         rule=(
@@ -81,7 +79,7 @@ EVENT_FIRED_VISIBILITY = MessageVisibility(
 # A missed-firings fact reaches its subscription's owner whatever the action,
 # because no firing ran to report anything, and wakes it the way a firing does.
 EVENT_TIMER_MISSED_VISIBILITY = MessageVisibility(
-    audience=OwnerContextAudience(field="owner_context_id"),
+    inbox=False,
     wake=WakeAlways(),
 )
 

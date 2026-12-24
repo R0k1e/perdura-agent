@@ -6,6 +6,7 @@ from helpers.communication_state import (
     context_endpoint,
     with_messages,
 )
+from helpers.inbox_entries import inbox_entry
 from helpers.long_context_history import long_context
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
 from perdura.abi.execution.sandbox_policy import RequestFlags
@@ -35,9 +36,9 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
 )
 from perdura.kernel.context.conversation import (
-    ContextConversationInput,
     RunCommunicationOrigin,
 )
+from perdura.kernel.inbox.models import InboxState
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.primitive.identities import (
@@ -102,7 +103,7 @@ def _source():
                 ),
                 messages=(message,),
             ),
-            "conversation_inputs": (),
+            "inbox": InboxState(),
         }
     )
     state = state.with_execution(
@@ -215,15 +216,19 @@ def test_unproven_requester_routes_do_not_select_an_im_destination(change, asker
     else:
         state = state.model_copy(
             update={
-                "conversation_inputs": (
-                    ContextConversationInput(
-                        message_id=MessageId("another-input"),
-                        source_context_id=state.record.context_id,
-                        source_message_id=MessageId("another-message"),
-                        channel_id=ChannelId("another-channel"),
-                        position=LogPosition(2),
-                        assigned_run_id=run_id,
-                    ),
+                "inbox": InboxState(
+                    entries=(
+                        inbox_entry(
+                            MessageId("another-input"),
+                            source_context_id=state.record.context_id,
+                            source_message_id=MessageId("another-message"),
+                            channel_id=ChannelId("another-channel"),
+                            position=LogPosition(2),
+                            claimed_by=InputClaim(
+                                kind=InputClaimKind.RUN, consumer_id=str(run_id)
+                            ),
+                        ),
+                    )
                 )
             }
         )
@@ -285,30 +290,32 @@ def test_native_requester_uses_only_its_exact_inference_claims(
             "code_runs": CodeRunState(
                 admissions=(original, current) if continued else (current,)
             ),
-            "conversation_inputs": (
-                ContextConversationInput(
-                    message_id=communication_origin.message_id,
-                    source_context_id=owner,
-                    source_message_id=communication_origin.message_id,
-                    channel_id=channel,
-                    position=LogPosition(1),
-                    claimed_by=claim,
-                ),
-                ContextConversationInput(
-                    message_id=MessageId("unrelated-input"),
-                    source_context_id=owner,
-                    source_message_id=MessageId("another-message"),
-                    channel_id=ChannelId("another-channel"),
-                    position=LogPosition(2),
-                    claimed_by=(
-                        InputClaim(
-                            kind=InputClaimKind.INFERENCE,
-                            consumer_id=str(current.origin.operation_id),
-                        )
-                        if foreign_claimed
-                        else None
+            "inbox": InboxState(
+                entries=(
+                    inbox_entry(
+                        communication_origin.message_id,
+                        source_context_id=owner,
+                        source_message_id=communication_origin.message_id,
+                        channel_id=channel,
+                        position=LogPosition(1),
+                        claimed_by=claim,
                     ),
-                ),
+                    inbox_entry(
+                        MessageId("unrelated-input"),
+                        source_context_id=owner,
+                        source_message_id=MessageId("another-message"),
+                        channel_id=ChannelId("another-channel"),
+                        position=LogPosition(2),
+                        claimed_by=(
+                            InputClaim(
+                                kind=InputClaimKind.INFERENCE,
+                                consumer_id=str(current.origin.operation_id),
+                            )
+                            if foreign_claimed
+                            else None
+                        ),
+                    ),
+                )
             ),
         }
     )

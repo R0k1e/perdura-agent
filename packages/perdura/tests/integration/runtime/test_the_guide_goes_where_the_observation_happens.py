@@ -14,6 +14,7 @@ from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.inbox.entries import inbox_entries_named
 from perdura.primitive.identities import ContextId
 
 pytestmark = pytest.mark.contract_family("runtime.mailbox")
@@ -100,6 +101,6 @@ entries""",
             assert not parent.work.items and not child.work.items
             parent = await runtime.context_snapshot(parent_id)
             assert len(inference_read_facts(parent)) == 1
-            assert not parent.inbox.frames_named(CONTEXT_RESULT_DELIVERED)
+            assert not inbox_entries_named(parent, CONTEXT_RESULT_DELIVERED)
             assert inference.request_count == 4
             assert inference.exhausted_requests == 0

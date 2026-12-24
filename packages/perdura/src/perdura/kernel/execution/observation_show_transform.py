@@ -10,14 +10,13 @@ from perdura.abi.notice.message_transform import (
 )
 from perdura.abi.notice.message_visibility import (
     MessageVisibility,
-    OperationOriginRunAudience,
     WakeNever,
 )
 from perdura.abi.plugin.observation_shown import OBSERVATION_SHOWN, ObservationShownFact
 from pydantic import BaseModel, ConfigDict
 
 OBSERVATION_SHOWN_VISIBILITY = MessageVisibility(
-    audience=OperationOriginRunAudience(operation_field="operation_id"),
+    inbox=False,
     wake=WakeNever(),
 )
 

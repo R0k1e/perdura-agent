@@ -152,7 +152,7 @@ async def test_a_reply_sent_from_code_reaches_the_conversation(
             assert authority.lifecycle.terminal_message_id is None
             (input_record,) = (
                 item
-                for item in admitted.conversation_inputs
+                for item in admitted.inbox.all_entries()
                 if item.source_message_id == MessageId(str(asked))
             )
             assert input_record.claimed_by is not None

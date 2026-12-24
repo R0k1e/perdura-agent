@@ -1,21 +1,20 @@
-"""Who one canonical Message is for, declared beside its presentation.
+"""Whether one canonical Message is an Inbox input, declared beside its presentation.
 
 A `MessagePresentation` answers *how is this Message rendered*. The value
-here answers *which Tasks' mailboxes does it enter*, and the two are
-parameters of one registration. Nothing in this module reads state:
-it is the closed vocabulary a registration states, and the Runtime
-distribution owns the one function that resolves it against a Job's
+here answers *is it an input of its Context's Inbox, and does it wake the
+model*, and the two are parameters of one registration. Nothing in this
+module reads state: it is the closed vocabulary a registration states, and
+the Runtime distribution owns the functions that apply it to a Context's
 committed state.
 """
 
 from __future__ import annotations
 
 from enum import StrEnum, unique
-from typing import Annotated, Literal, Protocol, Self, assert_never, runtime_checkable
+from typing import Annotated, Literal, Protocol, Self, runtime_checkable
 
-from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.notice.message import Message
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -35,10 +34,10 @@ def _require_normalized(value: str, *, location: str) -> str:
 
 
 class MessageVisibilityContext(BaseModel):
-    """The one Task and committed Job state a visibility predicate may read.
+    """The Context and committed state a visibility predicate may read.
 
     Type-boundary rationale: the committed-state model
-    (`perdura.kernel.job.state.JobActorState`) lives in the Runtime
+    (`perdura.kernel.context.state.ContextState`) lives in the Runtime
     distribution, which this package must not import. The field is therefore
     the frozen-model supertype here, and exactly one Runtime helper narrows
     it to the concrete type before any predicate reads it.
@@ -51,7 +50,6 @@ class MessageVisibilityContext(BaseModel):
     )
 
     context_id: ContextId
-    run_id: RunId | None = None
     committed_state: SerializeAsAny[BaseModel]
 
 
@@ -88,116 +86,6 @@ class MessageVisibilityCondition(BaseModel):
 
 
 @unique
-class MessageAudienceKind(StrEnum):
-    """Discriminator for the closed set of ways a Message names its Tasks."""
-
-    OWN_RUN = "own_run"
-    OWNER_CONTEXT = "owner_context"
-    OPERATION_ORIGIN_RUN = "operation_origin_run"
-    DELIVERY_ORIGIN_RUN = "delivery_origin_run"
-    CHANNEL_MEMBERS = "channel_members"
-    CONTEXT_BROADCAST = "context_broadcast"
-    NO_RUN = "no_run"
-
-
-class OwnRunAudience(BaseModel):
-    """The Task this Message is about, named by a declared payload field."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    kind: Literal[MessageAudienceKind.OWN_RUN] = MessageAudienceKind.OWN_RUN
-    field: str = Field(min_length=1)
-
-
-class OwnerContextAudience(BaseModel):
-    """The Task that owns the thing this Message is about."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    kind: Literal[MessageAudienceKind.OWNER_CONTEXT] = MessageAudienceKind.OWNER_CONTEXT
-    field: str = Field(min_length=1)
-
-
-class OperationOriginRunAudience(BaseModel):
-    """The Task whose Step issued the Operation this payload names.
-
-    The one audience no payload field can express: the answer is the
-    recorded `OperationRecord`'s origin, never a value the producing code
-    could have restated (`a-tool-result-belongs-to-the-task-that-called-it`).
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    kind: Literal[MessageAudienceKind.OPERATION_ORIGIN_RUN] = (
-        MessageAudienceKind.OPERATION_ORIGIN_RUN
-    )
-    operation_field: str = Field(min_length=1)
-
-
-class DeliveryOriginRunAudience(BaseModel):
-    """The Task that originated the communication Message being delivered."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    kind: Literal[MessageAudienceKind.DELIVERY_ORIGIN_RUN] = (
-        MessageAudienceKind.DELIVERY_ORIGIN_RUN
-    )
-    delivery_field: str = Field(min_length=1)
-
-
-class ChannelMemberAudience(BaseModel):
-    """Every Task whose endpoint is a member of the declared Channel."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    kind: Literal[MessageAudienceKind.CHANNEL_MEMBERS] = (
-        MessageAudienceKind.CHANNEL_MEMBERS
-    )
-    channel_field: str = Field(min_length=1)
-
-
-class ContextBroadcastAudience(BaseModel):
-    """Every Task in the Job, deliberately."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    kind: Literal[MessageAudienceKind.CONTEXT_BROADCAST] = (
-        MessageAudienceKind.CONTEXT_BROADCAST
-    )
-
-
-class NoRunAudience(BaseModel):
-    """No Task: this projection exists for a Job-scope reader.
-
-    The member most at risk of becoming a silent default, and so the one that
-    carries a required reason. "No Task receives this" is a claim about the
-    system; an unexplained `NoRunAudience()` would be a shrug.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    kind: Literal[MessageAudienceKind.NO_RUN] = MessageAudienceKind.NO_RUN
-    reason: str
-
-    @model_validator(mode="after")
-    def _require_reason(self) -> Self:
-        _require_normalized(self.reason, location="NoRunAudience.reason")
-        return self
-
-
-MessageAudience = Annotated[
-    OwnRunAudience
-    | OwnerContextAudience
-    | OperationOriginRunAudience
-    | DeliveryOriginRunAudience
-    | ChannelMemberAudience
-    | ContextBroadcastAudience
-    | NoRunAudience,
-    Field(discriminator="kind"),
-]
-
-
-@unique
 class WakePolicyKind(StrEnum):
     """Discriminator for the closed set of wake policies."""
 
@@ -207,7 +95,7 @@ class WakePolicyKind(StrEnum):
 
 
 class WakeAlways(BaseModel):
-    """An eligible delivery of this Message is an independent wake event."""
+    """An input of this Message wakes the model by itself."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -215,7 +103,7 @@ class WakeAlways(BaseModel):
 
 
 class WakeNever(BaseModel):
-    """Inbox context only: this Message never runs a Step by itself."""
+    """This Message never wakes the model by itself."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -223,10 +111,10 @@ class WakeNever(BaseModel):
 
 
 class WakeWhen(BaseModel):
-    """Wake exactly the deliveries one named condition selects.
+    """Wake exactly the inputs one named condition selects.
 
-    Evaluated only for a (Message, Task) pair the audience already admitted,
-    so it narrows a wake and can never grant one to a Task with no delivery.
+    Evaluated only for an input the Inbox already holds, so it narrows a
+    wake and never makes an input of a Message.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -241,107 +129,27 @@ WakePolicy = Annotated[
 ]
 
 
-@unique
-class LanePolicyKind(StrEnum):
-    """Discriminator for the closed set of lane derivations."""
-
-    FIXED = "fixed"
-    PRODUCING_STEP = "producing_step"
-
-
-class FixedLane(BaseModel):
-    """This Message always belongs to one lane."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    kind: Literal[LanePolicyKind.FIXED] = LanePolicyKind.FIXED
-    mode: StepMode = StepMode.NORMAL
-
-
-class ProducingStepLane(BaseModel):
-    """This Message belongs to the lane of the Step that produced it.
-
-    A declaration is per Message name, and a failure's lane is not a property
-    of its name; the declaration therefore names the relation -- the Step this
-    payload field identifies -- and the resolver reads that Step's mode.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    kind: Literal[LanePolicyKind.PRODUCING_STEP] = LanePolicyKind.PRODUCING_STEP
-    step_field: str = Field(min_length=1)
-
-
-LanePolicy = Annotated[
-    FixedLane | ProducingStepLane,
-    Field(discriminator="kind"),
-]
-
-
 class MessageVisibility(BaseModel):
-    """Who one registered Message is for, and what a delivery of it does."""
+    """Whether one registered Message is an input of its Context, and what it wakes.
+
+    `inbox` states that a committed Message of this name is an input of the
+    Context whose store commits it; every other Message is read where it is
+    shown, never claimed.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
 
-    audience: MessageAudience
+    inbox: bool
     wake: WakePolicy
-    # Runs only after the audience matched, so it narrows and never widens.
+    # Narrows which committed Messages of an Inbox name become inputs.
     admit: MessageVisibilityCondition | None = None
-    lane: LanePolicy = FixedLane()
-
-
-def declared_payload_fields(visibility: MessageVisibility) -> tuple[str, ...]:
-    """Every payload attribute name this declaration reads.
-
-    Registration checks these against the target definition's payload model,
-    so a misspelled field fails where the registry closes rather than inside
-    a Job command transaction.
-    """
-
-    fields: list[str] = []
-    audience = visibility.audience
-    match audience:
-        case OwnRunAudience() | OwnerContextAudience():
-            fields.append(audience.field)
-        case OperationOriginRunAudience():
-            fields.append(audience.operation_field)
-        case DeliveryOriginRunAudience():
-            fields.append(audience.delivery_field)
-        case ChannelMemberAudience():
-            fields.append(audience.channel_field)
-        case ContextBroadcastAudience() | NoRunAudience():
-            pass
-        case _:
-            assert_never(audience)
-    lane = visibility.lane
-    match lane:
-        case FixedLane():
-            pass
-        case ProducingStepLane():
-            fields.append(lane.step_field)
-        case _:
-            assert_never(lane)
-    return tuple(fields)
 
 
 __all__ = [
-    "ChannelMemberAudience",
-    "ContextBroadcastAudience",
-    "DeliveryOriginRunAudience",
-    "FixedLane",
-    "LanePolicy",
-    "LanePolicyKind",
-    "MessageAudience",
-    "MessageAudienceKind",
     "MessageVisibility",
     "MessageVisibilityCondition",
     "MessageVisibilityContext",
     "MessageVisibilityPredicate",
-    "NoRunAudience",
-    "OperationOriginRunAudience",
-    "OwnRunAudience",
-    "OwnerContextAudience",
-    "ProducingStepLane",
     "WakeAlways",
     "WakeNever",
     "WakePolicy",

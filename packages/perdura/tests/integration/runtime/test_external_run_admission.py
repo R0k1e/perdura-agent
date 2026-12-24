@@ -252,10 +252,9 @@ async def test_full_external_request_commits_one_atomic_conversation_admission(
             "First directed input",
             "Second directed input",
         )
-        assert {item.message_id for item in state.conversation_inputs} == {
+        assert {item.message_id for item in state.inbox.all_entries()} == {
             message.message_id for message in directed
         }
-        assert all(item.assigned_run_id is None for item in state.conversation_inputs)
         retained = next(
             entry.intent
             for entry in opened.instance.state.contexts.entries

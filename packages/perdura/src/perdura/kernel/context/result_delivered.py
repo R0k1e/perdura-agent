@@ -19,7 +19,6 @@ from perdura.abi.notice.message_definition import MessageDefinition, MessageScop
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_visibility import (
     MessageVisibility,
-    OwnRunAudience,
     WakeAlways,
 )
 from perdura.kernel.context.aggregate_reduction import reduce_context_observation
@@ -140,7 +139,7 @@ def result_delivered_command_definition() -> CommandDefinition:
 
 
 RESULT_DELIVERED_VISIBILITY = MessageVisibility(
-    audience=OwnRunAudience(field="owner_run_id"),
+    inbox=False,
     wake=WakeAlways(),
 )
 

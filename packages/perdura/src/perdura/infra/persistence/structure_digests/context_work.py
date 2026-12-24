@@ -8,7 +8,7 @@ from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 
 STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
     ActorStatePartition.CONTEXT_WORK: PersistedStructure(
-        digest="d9ff4769ddc5da543bc380c0258254268d105cf14c01c85e02f0e3dffaa1a8c2"  # pragma: allowlist secret
+        digest="b4a89dc7e0082f12a14cea05d36396ed972cd585281b5ca52c68ce67400ceeb8"  # pragma: allowlist secret
     ),
     MessageName("work.delegated"): PersistedStructure(
         digest="b6eede1fc7b80eb9746932944d3263f3300afe95484eae525f5cd4f300805f91"  # pragma: allowlist secret

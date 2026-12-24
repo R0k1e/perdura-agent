@@ -32,13 +32,16 @@ class InputClaimKind(StrEnum):
     ROUTED = "routed"
     # The admitted model request is the one consumer of its input.
     INFERENCE = "inference"
+    # A Run recorded before native execution, which read it then.
+    RUN = "run"
 
 
 class InputClaim(BaseModel):
     """The one consumer that claimed an input, recorded with the claim.
 
     ``consumer_id`` is the awaiting Operation, the subscription, or the Agent
-    the input was routed to, or the admitted Inference identity.
+    the input was routed to, the admitted Inference identity, or the Run that
+    read it.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")

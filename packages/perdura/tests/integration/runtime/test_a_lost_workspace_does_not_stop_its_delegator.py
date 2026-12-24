@@ -32,6 +32,7 @@ from perdura.infra.plugin.message_definition_package import (
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.inbox.entries import inbox_entries_named
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextId as SdkContextId
@@ -176,7 +177,7 @@ def _notices(state: ContextState) -> list[JsonObject]:
     """The inputs that told this Context an owner of its delegated work is lost."""
 
     name = parse_message_name("work.delegation_owner_lost")
-    return [dict(frame.payload) for frame in state.inbox.frames_named(name)]
+    return [dict(frame.body) for frame in inbox_entries_named(state, name)]
 
 
 async def _continue_past_the_loss(

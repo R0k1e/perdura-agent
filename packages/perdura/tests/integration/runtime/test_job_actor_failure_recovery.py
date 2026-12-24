@@ -61,6 +61,7 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.inbox.entries import inbox_entries_named
 from perdura.kernel.messaging.command import Command
 from perdura.primitive.identities import (
     CommandId,
@@ -317,7 +318,7 @@ async def test_an_owner_fault_closes_its_code_then_recovery_settles_what_was_com
     assert not settlement.claimed_inline and settlement.wakes
     (recovered, reading) = settled.code_runs.admissions
     assert recovered.origin == before.code_runs.admissions[0].origin
-    (frame,) = settled.inbox.frames_named(CODE_RUN_SETTLED)
+    (frame,) = inbox_entries_named(settled, CODE_RUN_SETTLED)
     assert reading.origin.input_message_id == frame.meta.id
     assert settled.runs == ()
     # The code did not run again.

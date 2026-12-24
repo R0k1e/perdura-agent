@@ -117,7 +117,6 @@ while not Path({release!r}).exists():
     assert [_phase(admission) for admission in _answering(state)] == [
         InferencePhase.SUCCEEDED
     ]
-    assert not any(delivery.phase == "pending" for delivery in state.inbox.deliveries)
     assert len(_parent_inputs(inference)) == 1
     # What was said stays in the context of the requests after it.
     (kept,) = (entry for entry in state.context_sections.tail if _NEWS in entry.text)

@@ -28,7 +28,9 @@ from perdura.kernel.communication.stored_messages import (
     UnreadTally,
 )
 from perdura.kernel.context.held_messages import held_with
+from perdura.kernel.context.partitions.inbox import CONTEXT_INBOX_SETTLED
 from perdura.kernel.context.partitions.message import CONTEXT_COMMUNICATION_MESSAGE
+from perdura.kernel.inbox.models import InboxEntry, SettledKey
 from perdura.kernel.messaging.actor_current_state import (
     ActorStateStoredRecord,
 )
@@ -200,6 +202,11 @@ _BY_KEY = (
     " AND m.ordinal IN (SELECT ordinal FROM actor_state_record"
     " WHERE partition = ? AND record_key IN "
 )
+_SETTLED_INPUTS = (
+    "SELECT partition, record_key, ordinal, payload_json, payload_sha256, "
+    "last_changed_position FROM actor_state_record "
+    "WHERE partition = ? AND record_key IN "
+)
 _REQUEST = MessageContentKind.INTERACTION_REQUEST.value
 _RESPONSE = MessageContentKind.INTERACTION_RESPONSE.value
 # A host-policy explanation is an approval that waits for nobody.
@@ -267,6 +274,24 @@ class StoredMessageQueries:
             ):
                 found[stored.message.message_id] = stored
         return found
+
+    def settled_inputs(self, keys: Iterable[SettledKey]) -> tuple[InboxEntry, ...]:
+        """The settled Inbox entries these keys name; an absent one is left out."""
+
+        wanted = sorted(
+            {str(CONTEXT_INBOX_SETTLED.key(*map(str, key))) for key in keys}
+        )
+        found: list[InboxEntry] = []
+        for batch in _batches(wanted):
+            rows = self._connection.execute(
+                _SETTLED_INPUTS + "(" + _marks(len(batch)) + ")",
+                (CONTEXT_INBOX_SETTLED.partition.value, *batch),
+            )
+            found.extend(
+                CONTEXT_INBOX_SETTLED.decode_record(_stored_record(tuple(row)))
+                for row in rows
+            )
+        return tuple(found)
 
     def channel_page(
         self,

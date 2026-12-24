@@ -27,7 +27,6 @@ from helpers.native_external_runs import (
     historical_external_runs,
     native_external_runs,
 )
-from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneNamespaceObservation,
 )
@@ -62,11 +61,6 @@ from perdura.kernel.execution.namespace_transport import decode_generation
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.command_registry import CommandDefinitionNotFoundError
-from perdura.kernel.run.inbox_lane import (
-    next_step_wake_message_ids,
-    pending_inbox_ids_for_mode,
-    pending_lane_from,
-)
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
     CommandId,
@@ -179,10 +173,7 @@ async def _post(
         deadline=actor_test_deadline(),
     )
     state = await opened.contexts.snapshot(context_id)
-    assigned = next(
-        item for item in state.conversation_inputs if item.message_id == MessageId(name)
-    )
-    assert assigned.assigned_run_id == run_id
+    assert state.inbox.get(MessageId(name)) is not None
 
 
 async def _start_command(
@@ -195,9 +186,6 @@ async def _start_command(
     state = await opened.contexts.snapshot(context_id)
     run = run_by_id(state, run_id)
     index = state.next_step_seq()
-    lane = pending_lane_from(
-        opened.contexts.artifacts_for(context_id).message_definitions
-    )
     return Command(
         command_id=CommandId(f"start-step:{index}"),
         name=START_STEP,
@@ -207,15 +195,8 @@ async def _start_command(
             step_id=StepId(f"step-{index}"),
             seq=index,
             attempt=run.attempt,
-            inbox_message_ids=pending_inbox_ids_for_mode(
-                state, run, StepMode.NORMAL, lane
-            ),
-            wake_message_ids=next_step_wake_message_ids(
-                state,
-                run,
-                lane,
-                opened.contexts.artifacts_for(context_id).message_definitions,
-            ),
+            inbox_message_ids=(),
+            wake_message_ids=(),
             retained_turn_window=RetainedTurnWindow.bounded(window),
             message_id=MessageId(f"started:{index}"),
             occurred_at=OccurredAt(20 + int(index)),
@@ -308,7 +289,7 @@ def test_fork_boundary_lets_parent_and_child_context_evolve_independently(
     assert reopened.read(parent, run_id, (child_current,)) is None
 
 
-async def test_restart_preserves_each_frozen_message_identity_exactly_once(
+async def test_restart_preserves_a_recorded_step_and_each_input_exactly_once(
     tmp_path: Path,
 ) -> None:
     async with _running(tmp_path) as (opened, context_id, run_id):
@@ -332,9 +313,9 @@ async def test_restart_preserves_each_frozen_message_identity_exactly_once(
         with pytest.raises(CommandDefinitionNotFoundError):
             reopened.contexts.artifacts_for(context_id).commands.resolve(command.name)
         assert await reopened.contexts.snapshot(context_id) == recovered
-        frozen = recovered.step(command.data.step_id).inbox_message_ids
-        assert len(frozen) == len(set(frozen))
-        assert {MessageId("inbox-a"), MessageId("inbox-b")} <= set(frozen)
+        received = [entry.message_id for entry in recovered.inbox.all_entries()]
+        assert len(received) == len(set(received))
+        assert {MessageId("inbox-a"), MessageId("inbox-b")} <= set(received)
 
 
 pytestmark = [

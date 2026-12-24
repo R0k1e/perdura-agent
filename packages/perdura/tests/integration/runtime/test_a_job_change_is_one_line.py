@@ -135,13 +135,13 @@ def _command(name, data, *, command_id: str) -> Command:
 def _delivery_ids(state) -> frozenset[MessageId]:
     """The inputs a native Context holds for its own Inference."""
 
-    return frozenset(item.message_id for item in state.conversation_inputs)
+    return frozenset(item.message_id for item in state.inbox.all_entries())
 
 
 def _wake_ids(state) -> frozenset[MessageId]:
     return frozenset(
         item.message_id
-        for item in state.conversation_inputs
+        for item in state.inbox.all_entries()
         if context_input_wakes(state, item.message_id, context_message_registry())
     )
 

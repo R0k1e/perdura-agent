@@ -77,7 +77,7 @@ def test_a_notice_waits_for_the_next_input_once_the_steps_returned(
     assert not _wakes(during)
     assert not _wakes(after)
     for state in (during, after):
-        assert any(item.message_id == _NOTICE for item in state.conversation_inputs)
+        assert any(item.message_id == _NOTICE for item in state.inbox.all_entries())
 
 
 @pytest.mark.parametrize("handling", list(SourceHandling))

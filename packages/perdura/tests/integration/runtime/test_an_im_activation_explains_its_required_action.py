@@ -273,10 +273,10 @@ async def test_an_unsupported_bot_first_send_explains_its_pending_user_action(
                     assert not any(
                         frame.meta.name == HANDLE_READY
                         and decode_handle_ready(
-                            frame.payload, schema_version=frame.schema_version
+                            frame.body, schema_version=frame.schema_version
                         ).operation_id
                         == activation.operation_id
-                        for frame in pending.inbox.frames
+                        for frame in pending.inbox.all_entries()
                     )
                 work = next(
                     double for double in doubles if double.app_id == "cli_scanned"

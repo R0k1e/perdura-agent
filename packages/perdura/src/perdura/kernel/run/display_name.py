@@ -22,7 +22,7 @@ from dataclasses import dataclass, replace
 
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.queries import message_by_id
-from perdura.kernel.context.code_run_state import CodeRunId, InferenceAdmission
+from perdura.kernel.context.code_run_state import InferenceAdmission
 from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_projection import message_preview_text
@@ -87,17 +87,22 @@ def _input_text(
 def _answered_code_run_title(
     state: ContextState, wake_id: MessageId | None
 ) -> str | None:
-    """The title of the CodeRun whose end opened this Inference."""
+    """The title of the CodeRun whose end opened this Inference.
 
-    entry = None if wake_id is None else inbox_entry(state, wake_id)
-    if entry is None:
+    The CodeRun's record names the settlement that ended it, which stays
+    when that input has settled.
+    """
+
+    if wake_id is None:
         return None
-    payload = entry.body
-    claim = payload.get("claim") if isinstance(payload, dict) else None
-    code_run_id = claim.get("code_run_id") if isinstance(claim, dict) else None
-    if not isinstance(code_run_id, str):
-        return None
-    record = state.code_runs.record(CodeRunId(code_run_id))
+    record = next(
+        (
+            record
+            for record in reversed(state.code_runs.records)
+            if record.settled_message_id == wake_id
+        ),
+        None,
+    )
     return None if record is None else record.title
 
 

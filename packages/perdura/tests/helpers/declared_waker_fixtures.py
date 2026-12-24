@@ -2,7 +2,6 @@
 
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.python_value import PythonValueRef
-from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
@@ -16,14 +15,9 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
-    MessageMeta,
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_name import MessageName
-from perdura.abi.notice.message_transform import MESSAGE_POSTED
-from perdura.abi.plugin.channel import CommunicationOrigin
-from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
     EventFunctionAction,
     EventSubscription,
@@ -36,8 +30,6 @@ from perdura.abi.plugin.events import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.results import ToolCallRecord
-from perdura.kernel.communication.messages import MessagePosted
-from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.definitions import context_message_definitions
@@ -55,11 +47,6 @@ from perdura.kernel.context.work.models import (
     WorkItemRecord,
     WorkPhase,
 )
-from perdura.kernel.execution.code_history_compaction import (
-    CodeHistoryCompactionPlan,
-    CodeHistorySourceRange,
-    CompactablePrefixMode,
-)
 from perdura.kernel.execution.models import (
     ErrorCategory,
     StepError,
@@ -70,11 +57,6 @@ from perdura.kernel.execution.models import (
     StepTextOutput,
 )
 from perdura.kernel.execution.step_interruption import StepFailureOrigin
-from perdura.kernel.execution.step_report import (
-    STEP_REPORT,
-    StepReport,
-    StepReportOutcome,
-)
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import CommandDefinition
 from perdura.kernel.messaging.definition_installation import (
@@ -94,18 +76,8 @@ from perdura.kernel.run.commands import (
     RunTransition,
     RunWait,
 )
-from perdura.kernel.run.inbox_models import (
-    RunInboxDelivery,
-    RunInboxFrame,
-    RunInboxState,
-)
 from perdura.kernel.run.models import RunInvocation
-from perdura.kernel.run.special_requests import (
-    RUN_COMPRESSION_REQUESTED,
-    RunCompressionRequested,
-)
 from perdura.primitive.identities import (
-    ChannelId,
     CommandId,
     ContextId,
     LogPosition,
@@ -115,7 +87,6 @@ from perdura.primitive.identities import (
     RunId,
     RuntimeComponentId,
     ScheduleId,
-    SchemaVersion,
     StepId,
     StepSeq,
     WorkItemId,
@@ -148,84 +119,6 @@ SOURCE = RuntimeMessageSource(
     content_authority=MessageAuthority.RUNTIME,
     component_id=RuntimeComponentId("test"),
 )
-
-
-def delivery(
-    message_id: str,
-    *,
-    wake_eligible: bool,
-    position: int,
-    phase: RunInboxDeliveryPhase = RunInboxDeliveryPhase.PENDING,
-    name: MessageName = MESSAGE_POSTED,
-    run_id: RunId = RUN_ID,
-) -> tuple[RunInboxFrame, RunInboxDelivery]:
-    if name == MESSAGE_POSTED:
-        payload = MessagePosted(
-            channel_id=ChannelId("fixture-channel"),
-            sender_endpoint_id=context_endpoint_id(CONTEXT_ID),
-            content=TextMessageContent(kind=MessageContentKind.TEXT, text=message_id),
-            attachments=(),
-            origin=None
-            if wake_eligible
-            else CommunicationOrigin(
-                context_id=CONTEXT_ID, run_id=run_id, step_id=STEP_ID
-            ),
-        ).model_dump(mode="json")
-    elif name == STEP_REPORT:
-        payload = StepReport(
-            context_id=CONTEXT_ID,
-            run_id=run_id,
-            step_id=STEP_ID,
-            index=StepSeq(0),
-            mode=StepMode.NORMAL,
-            outcome=StepReportOutcome.COMPLETED,
-            text_output=message_id if wake_eligible else "",
-        ).model_dump(mode="json")
-    elif name == RUN_COMPRESSION_REQUESTED:
-        payload = RunCompressionRequested(
-            context_id=CONTEXT_ID,
-            run_id=run_id,
-            plan=CodeHistoryCompactionPlan(
-                mode=CompactablePrefixMode.CODE_HISTORY_INDEX,
-                source_characters=0,
-                source_step_range=CodeHistorySourceRange(
-                    start_step_index=StepSeq(0), end_step_index=StepSeq(0)
-                ),
-                keep_steps=0,
-            ),
-        ).model_dump(mode="json")
-    else:
-        payload = {}
-    return (
-        RunInboxFrame(
-            message_id=MessageId(message_id),
-            schema_version=SchemaVersion(1),
-            meta=MessageMeta(
-                id=MessageId(message_id),
-                name=name,
-                source=RuntimeMessageSource(
-                    kind=MessageSourceKind.RUNTIME,
-                    content_authority=MessageAuthority.RUNTIME,
-                    component_id=RuntimeComponentId(f"context:{CONTEXT_ID}"),
-                ),
-                at=OccurredAt(4.0),
-            ),
-            payload=payload,
-        ),
-        RunInboxDelivery(
-            run_id=run_id,
-            message_id=MessageId(message_id),
-            position=LogPosition(position),
-            phase=phase,
-        ),
-    )
-
-
-def inbox(*entries: tuple[RunInboxFrame, RunInboxDelivery]) -> RunInboxState:
-    return RunInboxState(
-        frames=tuple(frame for frame, _ in entries),
-        deliveries=tuple(row for _, row in entries),
-    )
 
 
 def work_item(

@@ -30,7 +30,6 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.abi.notice.message_visibility import (
     MessageVisibility,
-    OwnerContextAudience,
     WakeAlways,
 )
 from perdura.kernel.messaging.idempotency import derive_intent_digest
@@ -231,7 +230,7 @@ def decide_record_source_failure(command: RecordSourceFailure) -> tuple[Message,
 
 
 SOURCE_FAILURE_VISIBILITY = MessageVisibility(
-    audience=OwnerContextAudience(field="owner_context_id"),
+    inbox=False,
     wake=WakeAlways(),
 )
 

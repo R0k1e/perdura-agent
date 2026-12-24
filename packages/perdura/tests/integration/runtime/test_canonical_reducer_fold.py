@@ -90,11 +90,6 @@ from perdura.kernel.messaging.definition_installation import (
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.run.commands import RecordStepExit, RunContinue, RunReturn, RunWait
 from perdura.kernel.run.definitions import run_message_definitions
-from perdura.kernel.run.inbox_lane import (
-    next_step_wake_message_ids,
-    pending_inbox_ids_for_mode,
-    pending_lane_from,
-)
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED
 from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.run.reducer import reduce_run_message
@@ -248,7 +243,6 @@ def _start_step(
     if run.attempt is None:
         raise AssertionError("Started Run must have an attempt")
     index = state.next_step_seq()
-    lane = pending_lane_from(harness.message_definitions)
     step_id = StepId(f"canonical-step-{int(index)}")
     return _apply_command(
         harness,
@@ -260,12 +254,8 @@ def _start_step(
             step_id=step_id,
             seq=index,
             attempt=run.attempt,
-            inbox_message_ids=pending_inbox_ids_for_mode(
-                state, run, StepMode.NORMAL, lane
-            ),
-            wake_message_ids=next_step_wake_message_ids(
-                state, run, lane, harness.message_definitions
-            ),
+            inbox_message_ids=(),
+            wake_message_ids=(),
             mode=StepMode.NORMAL,
             message_id=MessageId(f"canonical-step-started-{int(index)}"),
             occurred_at=OccurredAt(10 + 2 * int(index)),

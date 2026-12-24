@@ -79,6 +79,29 @@ def test_an_upgraded_store_holds_one_partition_per_object(
     for declaration in CONTEXT_PARTITION_CONTRACTS:
         for record in materialization.records_for_partition(declaration.partition):
             declaration.decode_record(record)
+    # Inputs live as Inbox entries alone: no frame, Run delivery or result
+    # store kind is left.
+    with sqlite3.connect(database) as connection:
+        kinds = {
+            (str(partition), bytes(key).split(b"\0", 1)[0].decode())
+            for partition, key in connection.execute(
+                "SELECT partition, CAST(record_key AS BLOB) FROM actor_state_record"
+                " WHERE partition IN ('context.inbox', 'context.work',"
+                " 'context.legacy_execution')"
+            )
+        }
+    assert {kind for partition, kind in kinds if partition == "context.inbox"} <= {
+        "entry",
+        "settled",
+    }
+    assert not {kind for _, kind in kinds} & {
+        "frame",
+        "delivery",
+        "run_inbox_frame",
+        "run_inbox_delivery",
+        "conversation_input",
+        "result_store",
+    }
 
 
 def test_a_store_in_the_earlier_revision_6_shape_is_refused(tmp_path: Path) -> None:
