@@ -132,8 +132,9 @@ async def test_a_returned_workspace_is_read_and_answers_after_a_restart(
         async with open_lane_host(root) as host:
             runtime = host_server_state(host.app).services.runtime
             # The scenario: the kept workspace opens with current state only.
-            opened = await runtime.current(ContextId(workspace_id))
-            assert isinstance(opened, CurrentContextState)
+            state = await runtime.current(ContextId(workspace_id))
+            assert isinstance(state, CurrentContextState)
+            opened = ContextView(state)
             assert opened.record.lifecycle.value == "open"
             assert (
                 tuple(
@@ -146,7 +147,7 @@ async def test_a_returned_workspace_is_read_and_answers_after_a_restart(
             )
 
             asked = await converse(host, personal_id, "Is the reading list kept?")
-            personal = await runtime.current(ContextId(personal_id))
+            personal = ContextView(await runtime.current(ContextId(personal_id)))
             asked_fact = _inference(personal, asked)
             assert asked_fact.phase is RunPhase.SUCCEEDED, asked_fact
 
