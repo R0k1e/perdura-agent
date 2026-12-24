@@ -71,6 +71,7 @@ it("says that a message reopens an Agent Perdura closed, and offers what the Hos
 
 it("keeps a closing child Agent's message box usable", async () => {
   const agent = await openAgent({ layer: "child", lifecycle: "closing" });
+  expect(agent.status).toContain(t("personal.lifecycle.closing"));
   expect([agent.edits, agent.writable]).toEqual([2, true]);
   await agent.close();
 });

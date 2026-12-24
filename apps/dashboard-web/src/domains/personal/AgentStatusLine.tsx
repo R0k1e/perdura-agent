@@ -17,7 +17,7 @@ type WaitingStatus = Readonly<{ state: "waiting"; label: string; timer?: true }>
 export type PresentedAgentStatus =
   | Readonly<{ state: "working"; startedAt: number | null; observedAt: number; label: string }>
   | WaitingStatus
-  | Readonly<{ state: "needs_you" | "failed" | "idle" | "paused" | "archived" | "closed"; label: string }>;
+  | Readonly<{ state: "needs_you" | "failed" | "idle" | "paused" | "archived" | "closed" | "closing"; label: string }>;
 
 function waitStatus(progress: DashboardContextProgressViewOutput): WaitingStatus {
   const { timerPhrase, subject } = recordedWait(progress);
@@ -59,7 +59,7 @@ export function presentedDirectoryStatus(item: DashboardContextDirectoryItemView
 
 /** The tone of the dot beside a presented status, wherever a Work is listed. */
 export function presentedStatusTone(state: PresentedAgentStatus["state"]): StatusTone {
-  return { working: "active", needs_you: "attention", failed: "danger", waiting: "wait", idle: "neutral", paused: "wait", archived: "neutral", closed: "neutral" }[state] as StatusTone;
+  return { working: "active", needs_you: "attention", failed: "danger", waiting: "wait", idle: "neutral", paused: "wait", archived: "neutral", closed: "neutral", closing: "neutral" }[state] as StatusTone;
 }
 
 function codeActivity(code: DashboardCodeExecutionViewOutput): string {
@@ -81,6 +81,7 @@ export function closedAgentStatus(agent: AgentLifecycle): PresentedAgentStatus {
 
 function presentFacts({ agent, pendingDecisions, runs, needsAttention, observedAt, waitsOnlyForReply, waitStatus: describeWait, paused, providerAttempts, codeExecution }: AgentStatusFacts): PresentedAgentStatus {
   if (agent?.lifecycle === "closed") return closedAgentStatus(agent);
+  if (agent?.lifecycle === "closing") return { state: "closing", label: t("personal.lifecycle.closing") };
   const status = agentStatus({ available: true, pendingDecisions, runs, needsAttention });
   // A paused Agent does nothing until it is resumed, whatever its last Run recorded; only a question for the person comes first.
   if (paused && status !== "decision") return { state: "paused", label: t("personal.agentLine.paused") };
@@ -120,8 +121,9 @@ function Elapsed({ startedAt, observedAt, receivedAt }: { startedAt: number; obs
 
 /**
  * Beside the conversation's name, with the dot the page header and sidebar draw
- * for the same state. The seconds stay out of the announcement, which speaks once per state.
+ * for the same state. A closed Agent's label is shorter here, where the full one
+ * would be cut before it says what reopens it. The seconds stay out of the announcement, which speaks once per state.
  */
 export function AgentStatusLine({ status, receivedAt }: { status: PresentedAgentStatus | null; receivedAt: number }) {
-  return <Inline as="span" align="center" gap="tight" className="perdura-text-metadata perdura-text-regular agent-status-line" role="status" data-state={status?.state} data-timer={status?.state === "waiting" ? status.timer : undefined}>{status === null ? null : <><StatusDot tone={presentedStatusTone(status.state)} /><span className="agent-status-label" {...whenTruncated()}>{status.label}</span>{status.state === "working" && status.startedAt !== null ? <Elapsed startedAt={status.startedAt} observedAt={status.observedAt} receivedAt={receivedAt} /> : null}</>}</Inline>;
+  return <Inline as="span" align="center" gap="tight" className="perdura-text-metadata perdura-text-regular agent-status-line" role="status" data-state={status?.state} data-timer={status?.state === "waiting" ? status.timer : undefined}>{status === null ? null : <><StatusDot tone={presentedStatusTone(status.state)} /><span className="agent-status-label" {...whenTruncated()}>{status.state === "closed" ? t("personal.closedShortStatus") : status.label}</span>{status.state === "working" && status.startedAt !== null ? <Elapsed startedAt={status.startedAt} observedAt={status.observedAt} receivedAt={receivedAt} /> : null}</>}</Inline>;
 }
