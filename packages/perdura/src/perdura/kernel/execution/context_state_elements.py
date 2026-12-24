@@ -110,9 +110,9 @@ class WorkspaceStatus(StrEnum):
     """What one Workspace is doing, as its directory row says it."""
 
     IDLE = "idle"
-    INFERRING = "working"
+    INFERRING = "inferring"
     RUNNING_CODE = "running code"
-    WAITING_FOR_USER = "waiting for the person"
+    WAITING_FOR_USER = "waiting for the user"
     PAUSED = "paused"
     # Its owner cannot serve now; the reading says why.
     UNAVAILABLE = "unavailable"
