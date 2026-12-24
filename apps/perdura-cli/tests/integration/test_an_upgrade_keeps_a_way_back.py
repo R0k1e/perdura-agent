@@ -18,6 +18,7 @@ import inspect
 import json
 import os
 import shlex
+import shutil
 import socket
 import sqlite3
 import sys
@@ -32,11 +33,6 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.first_version_store import (
-    remove_grounded_write_projection,
-    remove_pending_event_projection,
-    remove_work_terminal_projection,
-)
 from helpers.queued_inference import reserve_local_port
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import (
@@ -73,8 +69,11 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = pytest.mark.contract_family("cli.public")
 
 _OBSERVATION_WINDOW_CEILING = 40
-# The revision the grounded write upgrade starts from.
-_BEFORE_GROUNDED_WRITES = 4
+# Stores the released v0.1.4 wrote, which every later build upgrades.
+_RELEASED = (
+    Path(__file__).parents[4]
+    / "packages/perdura/tests/fixtures/persisted/released_step_work_1/two_steps"
+)
 _GIT_IDENTITY = ("-c", "user.name=Test", "-c", "user.email=test@example.invalid")
 
 _INSTALLER = """#!/usr/bin/env bash
@@ -493,18 +492,23 @@ def test_damage_from_before_does_not_hide_a_context_the_new_build_cannot_open(
     assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
 
 
-def _previous_format(store: Path) -> None:
-    """A store the update upgrades: its steps rewrite what they read.
+def _previous_format(instance: Path) -> None:
+    """Stores the update upgrades: the ones the released v0.1.4 wrote.
 
-    It is marked before grounded write versions; the later steps rebuild the
-    projections removed here.
+    The Instance store and its one Context store are replaced by a released
+    pair, so the upgrade runs on every store the new build opens.
     """
 
-    with closing(sqlite3.connect(store)) as connection, connection:
-        remove_grounded_write_projection(connection)
-        remove_pending_event_projection(connection)
-        remove_work_terminal_projection(connection)
-        connection.execute(f"PRAGMA user_version = {_BEFORE_GROUNDED_WRITES}")
+    database = instance / "_instance/db/domain.db"
+    for suffix in ("", "-wal", "-shm"):
+        Path(f"{database}{suffix}").unlink(missing_ok=True)
+    shutil.copy2(_RELEASED / "instance/_instance/db/domain.db", database)
+    shutil.rmtree(instance / "contexts")
+    shutil.copytree(_RELEASED / "instance/contexts", instance / "contexts")
+    for context in (instance / "contexts").iterdir():
+        # The fixture's empty owned directories have no tracked files.
+        for name in ("workspace", "shared", "resources"):
+            (context / name).mkdir(exist_ok=True)
 
 
 # The last upgrade step of the new build fails on every Context store.
@@ -534,8 +538,8 @@ def test_a_context_that_cannot_be_upgraded_because_of_earlier_damage_passes(
 ) -> None:
     """The same failing step as below; only the earlier damage differs."""
 
+    _previous_format(source_fixture.instance)
     store = _context_store(source_fixture.instance)
-    _previous_format(store)
     _damage_record(store)
     before = _stored(store)
     new_revision = _commit(
@@ -557,7 +561,7 @@ def test_a_context_that_cannot_be_upgraded_because_of_earlier_damage_passes(
 def test_an_upgrade_step_that_fails_on_a_healthy_context_fails_the_update(
     source_fixture: SourceFixture,
 ) -> None:
-    _previous_format(_context_store(source_fixture.instance))
+    _previous_format(source_fixture.instance)
     _commit(
         source_fixture.publisher,
         {"launcher": _FAILING_CONTEXT_STEP_LAUNCHER},

@@ -665,29 +665,30 @@ async def test_old_steps_and_native_work_are_both_exported(
         received = len(inference.received_payloads)
     files = await _export(root, personal_id, tmp_path / "trajectory.zip")
 
-    assert set(files) >= _STEP_MEMBERS
-    # The old Steps keep their own rows, and their calls name them.
-    steps = _rows(files, "steps.jsonl")
-    assert [step["generated_code"] for step in steps] == [
-        code for code, _text in _OLD_STEPS
+    # The upgrade made each old Step a CodeRun of the Inference its Run
+    # became; no Step member is left.
+    assert not _STEP_MEMBERS & set(files)
+    inferences = _rows(files, "inferences.jsonl")
+    code_runs = _rows(files, "code_runs.jsonl")
+    old_runs = [row for row in code_runs if row["archived"] is not None]
+    assert [row["code"] for row in old_runs] == [code for code, _text in _OLD_STEPS]
+    old_turns = [row for row in inferences if row["run_id"] is not None]
+    assert [row["code_run_id"] for row in old_turns] == [
+        row["code_run_id"] for row in old_runs
     ]
-    step_ids = [step["step_id"] for step in steps]
-    completions = _rows(files, "completions.jsonl")
-    assert [row["step_id"] for row in completions] == step_ids
-    assert [row["assistant_text"] for row in completions] == [
-        text for _code, text in _OLD_STEPS
+    assert [row["inference_id"] for row in old_turns] == [
+        row["inference_id"] for row in old_runs
     ]
-    assert [row["step_id"] for row in _rows(files, "step_prompts.jsonl")] == step_ids
-    old_calls = [row for row in _rows(files, "operations.jsonl") if row["step_id"]]
-    assert {row["step_id"] for row in old_calls} <= set(step_ids)
-    assert {row["code_run_id"] for row in old_calls} == {None}
-    assert "workspace.open" in {_request_name(row) for row in old_calls}
+    assert {row["outcome"] for row in old_turns} == {"code"}
+    assert "workspace.open" in {
+        _request_name(row) for row in _rows(files, "operations.jsonl")
+    }
 
-    # The native work is one Inference with its CodeRun, beside the Step.
-    coded, ended = _rows(files, "inferences.jsonl")
+    # The native work is one Inference with its CodeRun, beside the old ones.
+    coded, ended = (row for row in inferences if row["run_id"] is None)
     assert [row["outcome"] for row in (coded, ended)] == ["code", "ended"]
     assert coded["inference_id"] == ended["inference_id"]
-    (code_run,) = _rows(files, "code_runs.jsonl")
+    (code_run,) = (row for row in code_runs if row["archived"] is None)
     assert code_run["code"] == "total = 4\ntotal"
     assert code_run["code_run_id"] == coded["code_run_id"]
     assert code_run["inference_id"] == coded["inference_id"]
@@ -706,7 +707,7 @@ async def test_old_steps_and_native_work_are_both_exported(
     assert received == 2
     # The native requests and the two the old Host recorded are counted once.
     assert usage["request_count"] == received + len(_OLD_STEPS)
-    assert usage["step_count"] == len(_OLD_STEPS)
-    assert usage["code_run_count"] == 1
-    assert usage["inference_count"] == 1
+    assert usage["step_count"] == 0
+    assert usage["code_run_count"] == 1 + len(_OLD_STEPS)
+    assert usage["inference_count"] == 1 + len(old_turns)
     assert (usage["input_tokens"], usage["output_tokens"]) == shown

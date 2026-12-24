@@ -103,9 +103,23 @@ async def test_an_agent_with_retired_records_opens_hears_its_files_and_answers(
                 and _reads_its_last_settlement(state),
                 what="the Agent to read what the upgrade cancelled",
             )
-            # The released Task's work is its first Inference; nothing ran
-            # it again, and the cancellation woke one more.
-            assert len(_inferences(opened)) == 2
+            # The released Task's work is its first Inference, and nothing ran
+            # it again: its CodeRuns are the ones the upgrade converted. The
+            # cancellation woke the Agent, and so may the WorkItem it left.
+            released, *woken = _inferences(opened)
+            assert released.origin.run_id is not None
+            assert woken
+            # The released Task ran one Step.
+            assert (
+                len(
+                    [
+                        record
+                        for record in opened.code_runs.records
+                        if record.inference_id == released.origin.operation_id
+                    ]
+                )
+                == 1
+            )
             assert latest_inference_phase(opened) is RunPhase.SUCCEEDED
             cancellation = inference.received_payloads[0]
             assert _reads(cancellation, " ".join((*_COMMAND, _SCHEDULE)))
