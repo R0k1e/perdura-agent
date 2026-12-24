@@ -20,6 +20,7 @@ from helpers.queued_inference import configure_local_provider, execute_python_tu
 from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.persistence.context.layout import context_store_root
+from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.delegation import DELEGATION_SETTLED
@@ -91,7 +92,11 @@ async def test_a_delivered_file_ends_the_delegation_without_a_second_wake(
                 execute_python_turn(
                     "Delegate it.",
                     f"app = await me.get({workspace_id!r}).delegate('build-' + 'tracker')\n"
-                    "print(await app, app.result)",
+                    "print(await app, app.result)\n"
+                    "from pathlib import Path\n"
+                    f"channel = me.get({str(operator_channel_id(ContextId(personal_id)))!r})\n"
+                    "(sent, *_) = (await channel.messages())['messages']\n"
+                    "print([Path(file['path']).read_text() for file in sent['attachments']])",
                 ),
             )
             for _ in range(3):
@@ -143,6 +148,8 @@ async def test_a_delivered_file_ends_the_delegation_without_a_second_wake(
                 if "built" in json.dumps(payload["messages"][-1])
             )
             assert "tracker.html" in answering
+            # The same code opened the file through the message that carries it.
+            assert "<h1>Tracker</h1>" in answering
             (receipt,) = (
                 message
                 for message in personal.communication.all_messages()
