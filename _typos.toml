@@ -49,4 +49,8 @@ DIRECTORYS = "DIRECTORYS"
 
 [files]
 # ISPDB hostnames and domain names are upstream data.
-extend-exclude = ["packages/perdura/src/perdura/plugins/builtin/email/ispdb_snapshot.json"]
+extend-exclude = [
+  "packages/perdura/src/perdura/plugins/builtin/email/ispdb_snapshot.json",
+  # Random revision tokens a released build stored.
+  "packages/perdura/tests/fixtures/persisted/released_secrets_1/instance/secrets/",
+]

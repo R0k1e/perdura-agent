@@ -64,6 +64,7 @@ from perdura.kernel.messaging.definition_publication import (
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.idempotency import derive_downstream_command_id
+from perdura.kernel.messaging.message_log import MessageLogError
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
 from perdura.primitive.identities import (
@@ -289,6 +290,8 @@ async def test_missing_ready_store_is_unavailable_without_fabricating_a_new_stor
         shutdown_timeout_seconds=5,
     )
     async with supervisor.running():
+        with pytest.raises(MessageLogError):
+            await supervisor.read_secret_bindings(owner)
         with pytest.raises(ContextRuntimeUnavailableError):
             await supervisor.snapshot(owner)
     assert tuple(tmp_path.iterdir()) == ()
