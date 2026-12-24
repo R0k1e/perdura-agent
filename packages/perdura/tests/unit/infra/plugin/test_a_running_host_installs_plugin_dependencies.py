@@ -1,7 +1,8 @@
 """A running Host installs a Plugin's dependencies and asks to start again.
 
-The installer is an executable `uv` on PATH that works offline: it fails while
-a marker file exists, and otherwise writes the distribution where it is told.
+The installer is an executable `uv` on PATH that works offline: it fails or
+hangs while a marker file exists, and otherwise writes the distribution where it
+is told.
 """
 
 from __future__ import annotations
@@ -21,16 +22,19 @@ from perdura.contracts.dashboard.plugins import (
 from perdura.infra.plugin.dependency_installation import (
     HostPluginDependencyInstallation,
 )
-from perdura.infra.process.managed_process import ProcessRegistry
+from perdura.infra.process.managed_process import ProcessOutput, ProcessRegistry
 
 _PACKAGE = "perdura-absent-sdk"
 _MODULE = "perdura_absent_sdk"
 _UV = f"""#!{sys.executable}
 import sys
+import time
 from pathlib import Path
 offline = Path(__file__).with_name("offline")
 if offline.exists():
     sys.exit("error: the package index cannot be reached")
+if Path(__file__).with_name("silent").exists():
+    time.sleep(3600)
 root = Path(sys.argv[sys.argv.index("--target") + 1])
 (root / "{_MODULE}.py").write_text("")
 info = root / "{_MODULE}-1.0.dist-info"
@@ -115,6 +119,40 @@ async def test_a_failed_installation_names_its_cause_and_a_retry_installs(
 
     started_again = _installation(tmp_path, process_registry, restarts.append)
     assert started_again.view(plugin).state is PluginDependencyState.READY
+
+
+async def test_an_installer_that_hangs_is_stopped_and_the_reason_says_what_to_do(
+    tmp_path: Path,
+    index: Path,
+    process_registry: ProcessRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (index / "silent").touch()
+    limits: list[float | None] = []
+    run = process_registry.run
+
+    async def run_briefly(
+        command: tuple[str, ...], *, env: dict[str, str] | None, timeout: float | None
+    ) -> ProcessOutput:
+        limits.append(timeout)
+        return await run(command, env=env, timeout=0.5)
+
+    monkeypatch.setattr(process_registry, "run", run_briefly)
+    installation = _installation(tmp_path, process_registry, lambda _: None)
+    plugin = _manifest("needs-sdk")
+
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(installation.run)
+        installation.start(plugin)
+        failed = await _settled(installation, plugin)
+        tasks.cancel_scope.cancel()
+
+    assert limits == [1800.0]
+    assert failed.state is PluginDependencyState.FAILED
+    assert failed.failure == (
+        f"installing {_PACKAGE}>=1.0 did not finish within 30 minutes and was "
+        "stopped. Check the network connection, then install again."
+    )
 
 
 async def test_a_second_plugin_waits_for_the_installation_underway(

@@ -672,6 +672,46 @@ def test_current_upstream_skips_snapshot_and_installer(
     assert _recorded_previous_version(source_fixture.checkout) is None
 
 
+def test_an_update_ends_when_the_git_server_does_not_answer(
+    source_fixture: SourceFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    git = shutil.which("git")
+    assert git is not None
+    silent = tmp_path / "silent-server" / "git"
+    silent.parent.mkdir()
+    silent.write_text(
+        "#!/bin/sh\n"
+        'case " $* " in *" ls-remote "*) trap "" TERM; exec sleep 600 ;; esac\n'
+        f'exec {shlex.quote(git)} "$@"\n'
+    )
+    silent.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{silent.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(cli_update, "installed_dashboard_issue", lambda: None)
+    fail_after = anyio.fail_after
+    limits: list[float] = []
+
+    def end_a_network_read_early(limit: float):
+        limits.append(limit)
+        return fail_after(0.5 if limit > limits[0] else limit)
+
+    monkeypatch.setattr(anyio, "fail_after", end_a_network_read_early)
+    returncode = _update(source_fixture)
+    monkeypatch.setattr(anyio, "fail_after", fail_after)
+
+    assert returncode == 1
+    reported = capsys.readouterr().err
+    assert f"git ls-remote did not answer within {max(limits):.0f} s" in reported
+    assert "Nothing was changed." in reported
+    assert (
+        _git(source_fixture.checkout, "rev-parse", "HEAD")
+        == source_fixture.old_revision
+    )
+    assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
+
+
 def test_a_stale_dashboard_is_reinstalled_at_the_same_revision(
     source_fixture: SourceFixture,
     monkeypatch: pytest.MonkeyPatch,
