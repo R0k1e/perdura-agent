@@ -46,9 +46,7 @@ from helpers.subprocess_environment import (
 from perdura import __main__ as cli_entrypoint
 from perdura.abi.execution.process_environment import PERDURA_DASHBOARD_PORT_ENV
 from perdura.app.update_models import GuidedUpgradePlan, ProductUpdateSummary
-from perdura.cli import app as cli
 from perdura.cli import version_switch
-from perdura.cli.composition import status as cli_status
 from perdura.cli.composition import update as cli_update
 from perdura.cli.version_switch import PREVIOUS_VERSION_REF
 from perdura.contracts.update_surface import ProductUpdateStatus
@@ -333,8 +331,10 @@ def source_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SourceFix
     )
     assert returncode == 0, stderr
     assert json.loads(stdout.splitlines()[-1])["opened"]
-    monkeypatch.setattr(cli, "__file__", str(checkout / "apps/perdura-cli/app.py"))
-    monkeypatch.setattr(cli_status, "resolve_cli_version", lambda: "1.0.0")
+    monkeypatch.setattr(
+        cli_update, "__file__", str(checkout / "apps/perdura-cli/app.py")
+    )
+    monkeypatch.setattr(cli_update, "resolve_cli_version", lambda: "1.0.0")
     monkeypatch.setattr(
         cli_update,
         "build_cli_product_update_summary",
