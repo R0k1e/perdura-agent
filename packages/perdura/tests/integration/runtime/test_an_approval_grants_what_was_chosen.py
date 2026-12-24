@@ -392,8 +392,8 @@ await me.dashboard.send(f"Then: {{await say()}}")
                 what="the command in other code to run after one answer",
             )
             assert len(_cards(beside)) == 1
-            settings = host_server_state(host.app).services.runtime.state
-            [held] = settings.settings.always_allow
+            runtime = host_server_state(host.app).services.runtime
+            [held] = runtime.state.settings.always_allow
             assert held.kind is EscalationKind.SHELL_EXTERNAL
             removed = await host.http.patch(
                 "/ui-api/v1/settings/instance",
@@ -401,7 +401,7 @@ await me.dashboard.send(f"Then: {{await say()}}")
                 headers=headers("remove-the-grant", "remove-the-grant"),
             )
             assert removed.status_code == 200, removed.text
-            assert settings.settings.always_allow == ()
+            assert runtime.state.settings.always_allow == ()
             answered = await host.http.post(
                 f"/api/v1/contexts/{context_id}/channels/{question.channel_id}/messages",
                 json={
