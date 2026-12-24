@@ -357,7 +357,7 @@ class ContextActor:
                 return
             self._state = (
                 state.current_view()
-                if state.communication.is_complete
+                if state.holds_whole_history
                 else await self._stored_view_locked(state)
             )
             self._history_loaded_at = None
