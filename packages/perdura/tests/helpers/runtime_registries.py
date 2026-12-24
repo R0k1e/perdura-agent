@@ -49,6 +49,6 @@ def build_test_provider_registry() -> ProviderRegistry:
             if str(package.manifest.name)
             in builtin_plugin_registry.BUILTIN_PROVIDER_PLUGIN_NAMES
         )
-    )
+    ).provider_registry
     register_test_mock_provider(registry)
     return registry
