@@ -214,6 +214,13 @@ class InboxState(BaseModel):
             return entry.name
         return _key_index(self).names.get(message_id)
 
+    def ids_named(self, name: MessageName) -> tuple[MessageId, ...]:
+        """The inputs of this fact name, live and settled, read without history."""
+
+        live = tuple(entry.message_id for entry in self.entries if entry.name == name)
+        settled = _key_index(self).names.items()
+        return (*live, *(item for item, named in settled if named == name))
+
     def source_of(self, message_id: MessageId) -> MessageId | None:
         """The Message this input carries, live or settled, read without history."""
 
