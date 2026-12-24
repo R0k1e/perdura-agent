@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from functools import partial
 from pathlib import Path
 
@@ -52,7 +52,6 @@ from perdura.infra.persistence.context.layout import (
     ContextDirectories,
     context_store_path,
 )
-from perdura.infra.persistence.instance.store_layout import instance_private_root
 from perdura.infra.persistence.message_log.run_configuration import (
     read_stored_run_configuration,
 )
@@ -61,10 +60,11 @@ from perdura.infra.process.managed_process import (
     ManagedProcessKind,
     ProcessRegistry,
 )
-from perdura.infra.process.process_broker import ProcessBroker
+from perdura.infra.process.process_broker import ProcessBroker, ProcessBrokerLost
 from perdura.infra.process.process_liveness import (
     ProcessIdentity,
     capture_process_identity,
+    process_identity_still_alive,
 )
 from perdura.infra.runtime import shutdown_debt
 from perdura.infra.runtime.builtin_plugin_packages import (
@@ -78,7 +78,6 @@ from perdura.infra.runtime.execution.memory_runtimes import (
 from perdura.infra.runtime.instance_lock import InstanceLockUnavailable
 from perdura.infra.runtime.sandbox.process_home import ProcessHomeRegistry
 from perdura.infra.runtime.sandbox.spare_sandbox import SpareSandboxProcesses
-from perdura.infra.runtime.sandbox.zmq_hub import ZMQHub
 from perdura.infra.runtime.shutdown_debt import shutdown_debt_path
 from perdura.infra.runtime.stop_budget import HOST_STOP_DEADLINE_SECONDS
 from perdura.infra.transport.remote_access.backend_state import (
@@ -249,13 +248,13 @@ async def test_host_shutdown_does_not_recreate_an_externally_removed_instance(
     replacement: bool,
 ) -> None:
     released = anyio.Event()
-    original_stop = ZMQHub.stop
+    original_close = ProcessHomeRegistry.aclose
 
-    async def stop(self: ZMQHub) -> None:
-        await original_stop(self)
+    async def close(self: ProcessHomeRegistry) -> None:
+        await original_close(self)
         released.set()
 
-    monkeypatch.setattr(ZMQHub, "stop", stop)
+    monkeypatch.setattr(ProcessHomeRegistry, "aclose", close)
     store_root = tmp_path / "instance"
     app = create_test_http_app(store_root)
     async with app.router.lifespan_context(app):
@@ -300,13 +299,13 @@ async def test_background_execution_detects_root_loss_and_releases_without_an_ht
     store_root = tmp_path / "instance"
     entered = threading.Event()
     released = anyio.Event()
-    original_stop = ZMQHub.stop
+    original_close = ProcessHomeRegistry.aclose
 
-    async def stop(self: ZMQHub) -> None:
-        await original_stop(self)
+    async def close(self: ProcessHomeRegistry) -> None:
+        await original_close(self)
         released.set()
 
-    monkeypatch.setattr(ZMQHub, "stop", stop)
+    monkeypatch.setattr(ProcessHomeRegistry, "aclose", close)
     turn = execute_python_turn(
         "Write a marker",
         "from pathlib import Path\nPath(me.agentdir).mkdir(parents=True, exist_ok=True)\n(Path(me.agentdir) / 'executed.txt').write_text('executed')\nreturn",
@@ -604,19 +603,22 @@ async def test_application_host_rejects_unknown_config_before_startup(
 
 
 @pytest.mark.anyio
-async def test_instance_lock_refusal_preserves_its_live_host_sockets(
+async def test_instance_lock_refusal_leaves_the_live_host_running(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    started_hubs: list[ZMQHub] = []
-    original_start = ZMQHub.ensure_started
+    brokers: list[ProcessBroker] = []
+    real_running = ProcessBroker.running
 
-    async def observe_started_hub(hub: ZMQHub) -> None:
-        await original_start(hub)
-        if hub not in started_hubs:
-            started_hubs.append(hub)
+    @asynccontextmanager
+    async def observe_running(
+        *, on_lost: Callable[[ProcessBrokerLost], None] | None = None
+    ) -> AsyncIterator[ProcessBroker]:
+        async with real_running(on_lost=on_lost) as broker:
+            brokers.append(broker)
+            yield broker
 
-    monkeypatch.setattr(ZMQHub, "ensure_started", observe_started_hub)
+    monkeypatch.setattr(ProcessBroker, "running", observe_running)
     factory = DefaultApplicationServicesFactory(
         plugin_package_roots=plugin_package_root_store_for_tests()
     )
@@ -626,19 +628,15 @@ async def test_instance_lock_refusal_preserves_its_live_host_sockets(
         shutdown_deadline=HOST_STOP_DEADLINE_SECONDS,
         backend_server_state=build_local_only_backend_server_state(),
     ):
-        assert len(started_hubs) == 1
-        first_hub = started_hubs[0]
-        owned_sockets = tuple(
-            Path(address.removeprefix("ipc://"))
-            for address in (first_hub.cmd_addr, first_hub.evt_addr)
-        )
+        owned = capture_process_identity(brokers[0].pid)
+        assert owned is not None
         async with factory.open(
             config=build_test_bootstrap_config(),
             store_root=tmp_path / "unrelated-instance",
             shutdown_deadline=HOST_STOP_DEADLINE_SECONDS,
             backend_server_state=build_local_only_backend_server_state(),
         ):
-            assert len(started_hubs) == 2
+            assert brokers[-1].pid != brokers[0].pid
         with pytest.raises(InstanceLockUnavailable):
             async with factory.open(
                 config=build_test_bootstrap_config(),
@@ -647,9 +645,8 @@ async def test_instance_lock_refusal_preserves_its_live_host_sockets(
                 backend_server_state=build_local_only_backend_server_state(),
             ):
                 raise AssertionError("contending application host unexpectedly opened")
-        assert len(started_hubs) == 2
-        assert all(path.is_socket() for path in owned_sockets)
-    assert all(not path.exists() for path in owned_sockets)
+        assert process_identity_still_alive(owned)
+    assert not process_identity_still_alive(owned)
 
 
 @pytest.mark.anyio
@@ -708,11 +705,13 @@ async def test_shutdown_exits_within_the_deadline_when_a_step_never_finishes(
 ) -> None:
     """A shutdown releases what it holds or states what it kept.
 
-    ``zmq_hub.stop()`` is wedged forever. An unbounded step would hang the
+    ``shutdown_all()`` is wedged forever. An unbounded step would hang the
     process past any declared deadline; the shared budget bounds the whole
     teardown.
     """
-    monkeypatch.setattr(ZMQHub, "stop", lambda self: anyio.sleep_forever())
+    monkeypatch.setattr(
+        ProcessRegistry, "shutdown_all", lambda self, *, grace_s: anyio.sleep_forever()
+    )
     factory = DefaultApplicationServicesFactory(
         plugin_package_roots=plugin_package_root_store_for_tests()
     )
@@ -739,13 +738,13 @@ async def test_shutdown_budget_is_shared_a_slow_first_step_shortens_the_rest(
     """
     shutdown_deadline = 1.0
     now = 0.0
-    hub_delay = 0.4
-    real_stop = ZMQHub.stop
+    first_step_delay = 0.4
+    real_spare_close = SpareSandboxProcesses.aclose
 
-    async def _slow_stop(self: ZMQHub) -> None:
+    async def _slow_close(self: SpareSandboxProcesses) -> None:
         nonlocal now
-        now += hub_delay
-        await real_stop(self)
+        now += first_step_delay
+        await real_spare_close(self)
 
     captured_grace_s: list[float] = []
     real_shutdown_all = ProcessRegistry.shutdown_all
@@ -754,7 +753,7 @@ async def test_shutdown_budget_is_shared_a_slow_first_step_shortens_the_rest(
         captured_grace_s.append(grace_s)
         await real_shutdown_all(self, grace_s=grace_s)
 
-    monkeypatch.setattr(ZMQHub, "stop", _slow_stop)
+    monkeypatch.setattr(SpareSandboxProcesses, "aclose", _slow_close)
     monkeypatch.setattr(ProcessRegistry, "shutdown_all", _capturing_shutdown_all)
     factory = DefaultApplicationServicesFactory(
         plugin_package_roots=plugin_package_root_store_for_tests()
@@ -772,7 +771,7 @@ async def test_shutdown_budget_is_shared_a_slow_first_step_shortens_the_rest(
             "perdura.bootstrap.application_host.current_time", lambda: now
         )
 
-    assert captured_grace_s == pytest.approx([shutdown_deadline - hub_delay])
+    assert captured_grace_s == pytest.approx([shutdown_deadline - first_step_delay])
 
 
 @pytest.mark.anyio
@@ -788,7 +787,9 @@ async def test_broker_close_uses_the_exhausted_host_shutdown_budget(
         await real_close(self, timeout=10.0 if timeout is None else timeout)
 
     monkeypatch.setattr(ProcessBroker, "aclose", close)
-    monkeypatch.setattr(ZMQHub, "stop", lambda self: anyio.sleep_forever())
+    monkeypatch.setattr(
+        ProcessRegistry, "shutdown_all", lambda self, *, grace_s: anyio.sleep_forever()
+    )
     async with DefaultApplicationServicesFactory().open(
         config=build_test_bootstrap_config(),
         store_root=tmp_path,
@@ -801,7 +802,7 @@ async def test_broker_close_uses_the_exhausted_host_shutdown_budget(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("failed_owner", ("hub", "registry", "snapshot", "publication"))
+@pytest.mark.parametrize("failed_owner", ("registry", "snapshot", "publication"))
 async def test_shutdown_release_failure_preserves_the_budget_and_other_owners(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -809,19 +810,11 @@ async def test_shutdown_release_failure_preserves_the_budget_and_other_owners(
 ) -> None:
     captured_timeouts: list[float] = []
     home_released = anyio.Event()
-    hubs: list[ZMQHub] = []
-    real_stop = ZMQHub.stop
     real_shutdown = ProcessRegistry.shutdown_all
     real_close = ProcessBroker.aclose
     real_home_close = ProcessHomeRegistry.aclose
     real_snapshot = ProcessBroker.snapshot_release_identities
     real_publish = shutdown_debt.ShutdownDebtPublication.publish
-
-    async def stop(self: ZMQHub) -> None:
-        hubs.append(self)
-        if failed_owner == "hub":
-            raise OSError("injected owned release failure")
-        await real_stop(self)
 
     async def shutdown(self: ProcessRegistry, *, grace_s: float) -> None:
         if failed_owner == "registry":
@@ -849,153 +842,76 @@ async def test_shutdown_release_failure_preserves_the_budget_and_other_owners(
             raise OSError("injected owned release failure")
         return real_publish(self, record)
 
-    monkeypatch.setattr(ZMQHub, "stop", stop)
     monkeypatch.setattr(ProcessRegistry, "shutdown_all", shutdown)
     monkeypatch.setattr(ProcessBroker, "aclose", close)
     monkeypatch.setattr(ProcessHomeRegistry, "aclose", close_homes)
     monkeypatch.setattr(ProcessBroker, "snapshot_release_identities", snapshot)
     monkeypatch.setattr(shutdown_debt.ShutdownDebtPublication, "publish", publish)
-    try:
-        with pytest.raises(OSError, match="injected owned release failure"):
-            async with DefaultApplicationServicesFactory().open(
-                config=build_test_bootstrap_config(),
-                store_root=tmp_path,
-                shutdown_deadline=1.0,
-                backend_server_state=build_local_only_backend_server_state(),
-            ):
-                pass
-
-        assert captured_timeouts[0] <= 1.0
-        assert home_released.is_set()
-        if failed_owner in ("hub", "registry"):
-            assert shutdown_debt_path(tmp_path).is_file()
-    finally:
-        for hub in hubs:
-            await real_stop(hub)
-
-
-@pytest.mark.anyio
-async def test_cancelled_host_shutdown_retains_owned_hub_recovery_evidence(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    hubs: list[ZMQHub] = []
-    real_start = ZMQHub.ensure_started
-    real_stop = ZMQHub.stop
-
-    async def start(self: ZMQHub) -> None:
-        await real_start(self)
-        if self not in hubs:
-            hubs.append(self)
-
-    monkeypatch.setattr(ZMQHub, "ensure_started", start)
-    monkeypatch.setattr(ZMQHub, "stop", lambda self: anyio.sleep_forever())
-    try:
-        with anyio.CancelScope() as lifetime:
-            async with DefaultApplicationServicesFactory().open(
-                config=build_test_bootstrap_config(),
-                store_root=tmp_path,
-                shutdown_deadline=0.05,
-                backend_server_state=build_local_only_backend_server_state(),
-            ):
-                lifetime.cancel()
-
-        # The stop starts the evidence write but joins it only within what is
-        # left of its deadline; a busy machine spends that on the unwind, so
-        # the record can land after the stop returns.
-        path = instance_private_root(tmp_path) / "process_home_debt.json"
-        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            while not path.exists():
-                await anyio.sleep(0.01)
-        debt = json.loads(path.read_text(encoding="utf-8"))
-        recorded_paths = {entry["path"] for entry in debt["hub_sockets"]}
-        owned_paths = {
-            address.removeprefix("ipc://")
-            for hub in hubs
-            for address in (hub.cmd_addr, hub.evt_addr)
-        }
-        assert recorded_paths == owned_paths
-        assert all(entry["inode"] > 0 for entry in debt["hub_sockets"])
-        monkeypatch.setattr(ZMQHub, "stop", real_stop)
+    with pytest.raises(OSError, match="injected owned release failure"):
         async with DefaultApplicationServicesFactory().open(
             config=build_test_bootstrap_config(),
             store_root=tmp_path,
             shutdown_deadline=1.0,
             backend_server_state=build_local_only_backend_server_state(),
         ):
-            assert all(not Path(path).exists() for path in recorded_paths)
-    finally:
-        for hub in hubs:
-            await real_stop(hub)
+            pass
+
+    assert captured_timeouts[0] <= 1.0
+    assert home_released.is_set()
+    if failed_owner == "registry":
+        assert shutdown_debt_path(tmp_path).is_file()
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("hub_stops", (False, True))
-async def test_hub_evidence_is_written_before_the_bounded_stop_begins(
+@pytest.mark.parametrize("budget_left", (False, True))
+async def test_release_evidence_is_written_before_the_bounded_stop_begins(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    hub_stops: bool,
+    budget_left: bool,
 ) -> None:
-    """A stop that exits during its release still leaves the hub evidence.
+    """A stop that exits during its release still leaves its evidence.
 
-    The hub stop is the first bounded release step: what is on disk when it is
-    entered is what an immediate process exit there leaves behind. A spent
-    budget must not keep the evidence from being there, and a confirmed stop
-    clears it.
+    The process shutdown is the first bounded release step: what is on disk
+    when it is entered is what an immediate process exit there leaves behind.
+    A spent budget must not keep the evidence from being there, and a
+    confirmed stop clears it.
     """
-    hubs: list[ZMQHub] = []
-    evidence_at_stop: list[set[str]] = []
-    real_start = ZMQHub.ensure_started
-    real_stop = ZMQHub.stop
+    owned: list[ProcessIdentity] = []
+    evidence_at_stop: list[tuple[ProcessIdentity, ...]] = []
     path = shutdown_debt_path(tmp_path)
+    real_snapshot = ProcessBroker.snapshot_release_identities
+    real_shutdown = ProcessRegistry.shutdown_all
 
-    async def start(self: ZMQHub) -> None:
-        await real_start(self)
-        if self not in hubs:
-            hubs.append(self)
+    def snapshot(self: ProcessBroker) -> tuple[ProcessIdentity, ...]:
+        identities = real_snapshot(self)
+        owned.extend(identities)
+        return identities
 
-    async def stop(self: ZMQHub) -> None:
-        evidence_at_stop.append(_recorded_hub_socket_paths(path))
-        if hub_stops:
-            await real_stop(self)
-        else:
-            await anyio.sleep_forever()
+    async def shutdown(self: ProcessRegistry, *, grace_s: float) -> None:
+        recorded = shutdown_debt.ShutdownDebtRecord.model_validate_json(
+            path.read_text(encoding="utf-8")
+        )
+        evidence_at_stop.append(recorded.processes)
+        await real_shutdown(self, grace_s=grace_s)
 
     async def spend_the_budget(self: SpareSandboxProcesses) -> None:
         await anyio.sleep_forever()
 
-    monkeypatch.setattr(ZMQHub, "ensure_started", start)
-    monkeypatch.setattr(ZMQHub, "stop", stop)
-    if not hub_stops:
+    monkeypatch.setattr(ProcessBroker, "snapshot_release_identities", snapshot)
+    monkeypatch.setattr(ProcessRegistry, "shutdown_all", shutdown)
+    if not budget_left:
         monkeypatch.setattr(SpareSandboxProcesses, "aclose", spend_the_budget)
-    try:
-        async with DefaultApplicationServicesFactory().open(
-            config=build_test_bootstrap_config(),
-            store_root=tmp_path,
-            shutdown_deadline=HOST_STOP_DEADLINE_SECONDS if hub_stops else 0.05,
-            backend_server_state=build_local_only_backend_server_state(),
-        ):
-            pass
+    async with DefaultApplicationServicesFactory().open(
+        config=build_test_bootstrap_config(),
+        store_root=tmp_path,
+        shutdown_deadline=HOST_STOP_DEADLINE_SECONDS if budget_left else 0.05,
+        backend_server_state=build_local_only_backend_server_state(),
+    ):
+        pass
 
-        owned_paths = {
-            address.removeprefix("ipc://")
-            for hub in hubs
-            for address in (hub.cmd_addr, hub.evt_addr)
-        }
-        assert evidence_at_stop == [owned_paths]
-        if hub_stops:
-            assert not path.exists()
-        else:
-            assert _recorded_hub_socket_paths(path) == owned_paths
-    finally:
-        for hub in hubs:
-            await real_stop(hub)
-        await shutdown_debt.reclaim_shutdown_debt(tmp_path)
-
-
-def _recorded_hub_socket_paths(path: Path) -> set[str]:
-    debt = json.loads(path.read_text(encoding="utf-8"))
-    return {entry["path"] for entry in debt["hub_sockets"]}
+    assert owned
+    assert evidence_at_stop == [tuple(owned)]
+    assert not path.exists()
 
 
 @pytest.mark.anyio
@@ -1003,18 +919,18 @@ async def test_resource_publication_failure_does_not_skip_owned_release(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    released_hubs: list[ZMQHub] = []
-    real_stop = ZMQHub.stop
+    released: list[ProcessHomeRegistry] = []
+    real_close = ProcessHomeRegistry.aclose
 
     def fail_publication() -> None:
         raise OSError("resource evidence storage unavailable")
 
-    async def stop(self: ZMQHub) -> None:
-        await real_stop(self)
-        released_hubs.append(self)
+    async def close(self: ProcessHomeRegistry) -> None:
+        await real_close(self)
+        released.append(self)
 
     _patch_debt_publication(monkeypatch, tmp_path, fail_publication)
-    monkeypatch.setattr(ZMQHub, "stop", stop)
+    monkeypatch.setattr(ProcessHomeRegistry, "aclose", close)
     factory = DefaultApplicationServicesFactory()
     async with factory.open(
         config=build_test_bootstrap_config(),
@@ -1024,7 +940,7 @@ async def test_resource_publication_failure_does_not_skip_owned_release(
     ):
         pass
 
-    assert len(released_hubs) == 1
+    assert len(released) == 1
     with pytest.raises(OSError, match="storage unavailable"):
         async with factory.open(
             config=build_test_bootstrap_config(),

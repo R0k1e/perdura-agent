@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 
+import httpx
 from perdura.abi.plugin.ownership import INSTANCE_CONFIGURATION_CHAIN
 from perdura.abi.plugin.provider import (
     ILLMService,
@@ -30,7 +31,10 @@ from perdura.contracts.dashboard.setup import (
     ProviderTestRequest,
     ProviderTestResponse,
 )
-from perdura.infra.runtime.inference.registry import LLMRegistry
+from perdura.infra.runtime.inference.registry import (
+    LLMRegistry,
+    project_provider_model_metadata,
+)
 from perdura.infra.setup.constants import (
     MODEL_API_KEY,
     SETUP_PROVIDER_TEST_BACKSTOP_SECONDS,
@@ -232,6 +236,9 @@ class ProviderSmokeTester:
                 protocol=protocol,
                 model=model_id,
                 message="Inference smoke test succeeded.",
+                request_url=_address_called(
+                    capability, model_config, [api_key, *secret_values.values()]
+                ),
             )
         error = result.failure()
         return ProviderTestResponse(
@@ -247,7 +254,7 @@ class ProviderSmokeTester:
             model_failure=_model_failure(
                 error,
                 capability,
-                api_base=entry.api_base,
+                model_config=model_config,
                 credentials=[api_key, *secret_values.values()],
             ),
         )
@@ -309,6 +316,11 @@ class ProviderSmokeTester:
                 model=model_entry.model_name,
                 message="Inference smoke test succeeded.",
                 output=completion.content.strip(),
+                request_url=_address_called(
+                    provider_capability,
+                    model_config,
+                    [api_key, *secret_values.values()],
+                ),
             )
         error = result.failure()
         return ProviderTestResponse(
@@ -326,7 +338,7 @@ class ProviderSmokeTester:
             model_failure=_model_failure(
                 error,
                 provider_capability,
-                api_base=model_entry.api_base,
+                model_config=model_config,
                 credentials=[api_key, *secret_values.values()],
             ),
         )
@@ -395,11 +407,49 @@ def _upstream_said(statement: str, error: ProviderError) -> str:
     return f"{statement} The provider said: {upstream.as_sentence()}"
 
 
+def _address_called(
+    capability: ProviderCapability,
+    model_config: ModelConfig,
+    credentials: Iterable[str | None],
+) -> str | None:
+    """The address a test request goes to, under the credential mask.
+
+    A provider that searches with its inference protocol resolves one endpoint
+    for both, so its own answer is used: it knows what an empty API base means.
+    """
+
+    address = ""
+    if (
+        capability.search_route_preparer is not None
+        and capability.search_protocol is capability.wire_protocol
+    ):
+        try:
+            route = capability.prepare_search_route(
+                project_provider_model_metadata(model_config)
+            )
+        except ValueError:
+            pass
+        else:
+            address = route.endpoint_identity
+    if not address:
+        base = (
+            model_config.api_base or ""
+        ).strip() or capability.resolve_default_base_url()
+        if not base:
+            return None
+        address = f"{base.rstrip('/')}/{capability.debug_request_path}"
+    try:
+        address = str(httpx.URL(address).copy_with(username=None, password=None))
+    except httpx.InvalidURL:
+        pass  # Shown as it was entered, which is what the person has to correct.
+    return masked_text(address, tuple(credentials))
+
+
 def _model_failure(
     error: ProviderError,
     capability: ProviderCapability,
     *,
-    api_base: str | None,
+    model_config: ModelConfig,
     credentials: Iterable[str | None],
 ) -> DashboardModelFailureView:
     """What the provider answered and the address called, under the credential mask."""
@@ -408,12 +458,6 @@ def _model_failure(
     stated = error.context.get(UPSTREAM_ERROR_KEY)
     upstream = (
         UpstreamErrorText.model_validate(stated) if isinstance(stated, dict) else None
-    )
-    base = (api_base or "").strip() or capability.resolve_default_base_url() or ""
-    request_url = (
-        masked_text(f"{base.rstrip('/')}/{capability.debug_request_path}", kept)
-        if base
-        else None
     )
     raw_status = error.context.get("status")
     status = upstream.status if upstream is not None else None
@@ -455,7 +499,7 @@ def _model_failure(
         cause=masked_text(cause, kept) if isinstance(cause, str) and cause else None,
         status=status,
         response_shape=shape if isinstance(shape, str) else None,
-        request_url=request_url,
+        request_url=_address_called(capability, model_config, kept),
     )
 
 
@@ -467,9 +511,11 @@ def _provider_capability(
     if capability is None:
         # An unregistered provider name: this stand-in carries no executor and
         # decides nothing, and states the Chat Completions protocol only so the
-        # test has a constructible capability to read.
+        # test has a constructible capability to read. It admits any API base, so
+        # the registry refuses the name and lists the providers to use instead.
         return ProviderCapability(
             provider_name=provider_name,
             wire_protocol=WireProtocol.OPENAI_CHAT_COMPLETIONS,
+            supports_custom_base_url=True,
         )
     return capability

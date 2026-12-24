@@ -8,17 +8,19 @@ whose endpoint is a local HTTP server, and reads what that server received.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
-from contextlib import nullcontext
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from unittest.mock import patch
 
 import anyio
+import httpx
 import pytest
 from helpers.config_service import build_test_runtime_config
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from litellm.llms.custom_httpx.aiohttp_transport import LiteLLMAiohttpTransport
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneNamespaceObservation,
     AgentPromptWindowPolicy,
@@ -401,6 +403,36 @@ class _TwoSteps:
     bodies: tuple[dict[str, object], ...]
 
 
+@contextmanager
+def _deepseek_answered_by(local_base: str) -> Iterator[None]:
+    """Keep DeepSeek the configured endpoint; only the connection is local."""
+
+    def locally[T: httpx.AsyncBaseTransport](
+        send: Callable[[T, httpx.Request], Awaitable[httpx.Response]],
+    ) -> Callable[[T, httpx.Request], Awaitable[httpx.Response]]:
+        async def handle(transport: T, request: httpx.Request) -> httpx.Response:
+            assert request.url.host == "api.deepseek.com"
+            local = httpx.URL(local_base)
+            request.url = local.copy_with(path=f"/v1{request.url.path}")
+            return await send(transport, request)
+
+        return handle
+
+    with (
+        patch.object(
+            httpx.AsyncHTTPTransport,
+            "handle_async_request",
+            locally(httpx.AsyncHTTPTransport.handle_async_request),
+        ),
+        patch.object(
+            LiteLLMAiohttpTransport,
+            "handle_async_request",
+            locally(LiteLLMAiohttpTransport.handle_async_request),
+        ),
+    ):
+        yield
+
+
 async def _run_two_steps(
     upstream: _Upstream,
     *,
@@ -414,14 +446,6 @@ async def _run_two_steps(
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     local_base = f"http://127.0.0.1:{server.server_address[1]}/v1"
-    original_completion = litellm.acompletion
-
-    async def local_transport(**kwargs):
-        # Keep the real configured endpoint for policy; redirect only transport
-        # to the owned local provider stub. Never contact the external service.
-        assert kwargs["api_base"] == "https://api.deepseek.com"
-        return await original_completion(**{**kwargs, "api_base": local_base})
-
     try:
         config = ExperimentConfig(
             observation_window_ceiling=40,
@@ -445,9 +469,7 @@ async def _run_two_steps(
             _MODEL_ID,
         )
         transport = (
-            patch.object(litellm, "acompletion", local_transport)
-            if deepseek_endpoint
-            else nullcontext()
+            _deepseek_answered_by(local_base) if deepseek_endpoint else nullcontext()
         )
         with transport:
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):

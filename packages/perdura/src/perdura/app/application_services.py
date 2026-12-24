@@ -103,7 +103,7 @@ class SettingsCommandServices:
     settings Command skips resident-runtime machinery. It keeps
     the exclusive instance lock, current-state validation, and the
     Command/Message append pipeline, and skips Task-execution-shaped
-    machinery (`ProcessBroker`'s subprocess, `ZMQHub`, full builtin-plugin
+    machinery (`ProcessBroker`'s subprocess, full builtin-plugin
     driver convergence, Job recovery/quarantine, resident Job-supervisor
     startup) that a settings write never needs.
 

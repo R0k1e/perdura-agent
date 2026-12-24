@@ -15,7 +15,6 @@ from perdura.infra.runtime.sandbox.code_run_protocol import (
     CodeRunFileLimit,
     SandboxCodeRunResult,
 )
-from perdura.infra.runtime.sandbox.zmq_hub import ZMQPeerUnreachable
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
     CodeRunOutcome,
@@ -40,6 +39,7 @@ from perdura.kernel.execution.python_value import (
 from perdura.kernel.execution.sandbox_errors import (
     SandboxComputeCeilingExceeded,
     SandboxCrashError,
+    SandboxUnreachable,
     sandbox_process_ending,
 )
 from perdura.primitive.identities import ContextId, OccurredAt
@@ -63,7 +63,7 @@ def code_run_interruption_detail(error: SandboxCrashError) -> str:
 def code_run_peer_loss_detail(error: SandboxCrashError) -> str | None:
     """Report the typed lost peer without its internal transport diagnostic."""
 
-    if isinstance(error.__cause__, ZMQPeerUnreachable):
+    if isinstance(error, SandboxUnreachable):
         return (
             "The CodeRun was interrupted because the sandbox process became unreachable"
         )

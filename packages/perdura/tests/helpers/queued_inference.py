@@ -292,6 +292,7 @@ class ProviderRefusal:
 
     status: int
     body: dict[str, object]
+    location: str = ""  # Where a redirect status sends the client.
 
 
 @dataclass(frozen=True)
@@ -990,6 +991,8 @@ class QueuedInferenceServer:
                 if isinstance(content, ProviderRefusal):
                     body = json.dumps(content.body).encode()
                     self.send_response(content.status)
+                    if content.location:
+                        self.send_header("Location", content.location)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()

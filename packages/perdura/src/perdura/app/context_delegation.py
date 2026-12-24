@@ -116,10 +116,6 @@ from perdura.kernel.context.work.records import (
 from perdura.kernel.context.work.result_reads import work_results
 from perdura.kernel.context.work.returns import require_return_schema
 from perdura.kernel.context.work.terminal import WorkTerminal
-from perdura.kernel.inbox.entries import (
-    inbox_entries_named,
-    inbox_entry,
-)
 from perdura.kernel.inbox.frame import RunInboxFrame
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.instance.context_provisioning import ContextDeletedError
@@ -342,6 +338,10 @@ class ContextDelegationActorPort(ContextCommandActorPort, Protocol):
 
     async def read_routing_metadata(self, context_id: ContextId) -> ContextMetadata: ...
 
+    async def read_work_end(
+        self, context_id: ContextId, work_item_id: WorkItemId
+    ) -> MessageId | None: ...
+
     async def first_work_terminal_after(
         self,
         context_id: ContextId,
@@ -379,6 +379,8 @@ class ContextDelegations:
         # Settled delegations of an owner that is not open with no later end to
         # record: such an owner commits none until its metadata changes.
         self._drained: set[tuple[MessageId, MessageId, int]] = set()
+        # Delegations whose delegator was found to have a loss of the owner.
+        self._loss_told: set[MessageId] = set()
 
     # -- delegation -------------------------------------------------------
 
@@ -577,6 +579,14 @@ class ContextDelegations:
                 )
                 if drained in self._drained:
                     return
+                if (
+                    await self._contexts.read_work_end(
+                        record.receiver_context_id, record.work_item_id
+                    )
+                    == record.outcome.terminal_message_id
+                ):
+                    self._drained.add(drained)
+                    return
         receiver = await self._contexts.current(record.receiver_context_id)
         item = receiver.work.get(record.work_item_id)
         if item is None:
@@ -755,7 +765,9 @@ class ContextDelegations:
         """Give the delegator one input per loss of an open delegation's owner.
 
         `episode` names one close of the owner. A deletion or a quarantine has
-        none and is reported only when no loss of this delegation was.
+        none and is reported only when no loss of this delegation was. An idle
+        delegator, or one just opened, holds only the ids and names of the
+        inputs it read, so what an earlier loss said is read from its log.
         """
 
         delegator = await self._contexts.current(delegator_id)
@@ -769,13 +781,8 @@ class ContextDelegations:
             )
         )
         message_id = derive_message_id(command_id, 0)
-        if inbox_entry(delegator, message_id) is not None or (
-            episode is None
-            and any(
-                DelegationOwnerLost.model_validate(entry.body).delegation_id
-                == record.delegation_id
-                for entry in inbox_entries_named(delegator, DELEGATION_OWNER_LOST)
-            )
+        if delegator.inbox.name_of(message_id) is not None or (
+            episode is None and await self._was_told_of_a_loss(delegator, record)
         ):
             return
         try:
@@ -801,6 +808,24 @@ class ContextDelegations:
             )
         except ContextCommandRefused:
             logger.debug("Delegation {} loss was not recorded", record.delegation_id)
+
+    async def _was_told_of_a_loss(
+        self, delegator: ContextState, record: DelegationRecord
+    ) -> bool:
+        if record.delegation_id in self._loss_told:
+            return True
+        for input_id in delegator.inbox.ids_named(DELEGATION_OWNER_LOST):
+            positioned = await self._contexts.get_message(
+                delegator.record.context_id, input_id
+            )
+            if (
+                positioned is not None
+                and isinstance(lost := positioned[2].data, DelegationOwnerLost)
+                and lost.delegation_id == record.delegation_id
+            ):
+                self._loss_told.add(record.delegation_id)
+                return True
+        return False
 
     async def _post_receipt(
         self,

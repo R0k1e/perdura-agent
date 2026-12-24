@@ -3,7 +3,7 @@
 ## Responsibility boundary
 
 This document is the detailed authority for the CodeRun protocol, the
-Agent's resident process, Host/Sandbox ZMQ responsibility, and external-effect
+Agent's resident process, Host/Sandbox channel responsibility, and external-effect
 idempotency. It does not own syscall operation catalogs, storage generations,
 or provider-specific transport.
 
@@ -792,12 +792,14 @@ MCP stdio explicitly requires a non-root Host principal through that port.
 Ordinary Shell execution permits a stable root Host principal; all launches
 retain the startup identity consistency check.
 
-The sandbox communicates with the Host through ZMQ request/reply IPC. A
-per-live-Task unguessable capability authenticates both the command routing
-identity and the event envelope before the Hub resolves a Task handler; a
-public Task ID cannot address another peer. Releasing the peer invalidates its
-capability. The semantic Task identity remains separate from that transport
-credential.
+The sandbox communicates with the Host over one connected Unix socketpair that
+its process inherits at spawn. The pair has no address, so no other process can
+connect to it, and holding the endpoint is the only credential. It first
+carries the bootstrap view and its acknowledgement; the same connection then
+carries length-prefixed JSON messages both ways. The sandbox keeps its end out
+of every program it starts. The Host queues a command without waiting for the
+sandbox to read it, and the sandbox sends from a thread of its own, so neither
+side's work holds the other's.
 
 Blob transfers carry Task-owned namespaces. The Host checks ownership before
 attaching, tracking, consuming or deleting a transferred blob. Strict macOS
@@ -806,7 +808,7 @@ Task-private file-backed mmap storage and exposes only that directory as the
 child's `/dev/shm`. These protocol and strict-platform controls do not claim
 native same-UID memory isolation when OS isolation is absent.
 
-ZMQ is stateless and cannot decide recovery, retry, Task lifecycle or
+The channel is stateless and cannot decide recovery, retry, Task lifecycle or
 persistence.
 Every `exec` produces one `exec_result`, including a message that fails
 runtime preparation: that fault is `exit=failure` rather than a missing
@@ -862,18 +864,15 @@ its namespaces before the interpreter starts, so no Linux launch binds a spare,
 and a spare is never kept for a Context between its CodeRun residencies.
 
 A subprocess that has not exited but has stopped answering is the third state,
-and the transport rather than elapsed time distinguishes it. ZMTP heartbeats on
-both ends of the command channel are serviced by libzmq's I/O thread, so they
-keep answering while the sandbox's reader loop is blocked dispatching a command
-inline, and `ZMQ_ROUTER_MANDATORY` makes a send to a peer libzmq has dropped
-fail with the routing identity, which is the Task. A control command unanswered
-for `sandbox_silence_timeout` therefore reads the subprocess's liveness and its
-peer's addressability rather than concluding from the clock: an exited
-subprocess is reported by its return code, an unreachable one is killed and
-named, and a running, addressable one is waited on until the caller's own
-operation budget expires. A command taking long is never itself the reason a
-subprocess is killed. Peer loss is attributed to one Task and never fails the
-channel every sandbox shares.
+and the kernel rather than elapsed time distinguishes it. The kernel closes a
+dead process's end of the channel at once, so an end of stream without an exit
+means the sandbox can no longer be reached, and the Host kills and names it. A
+control command unanswered for `sandbox_silence_timeout` reads the subprocess's
+state rather than concluding from the clock: an exited subprocess is reported
+by its return code, one the system holds stopped is killed and named, and a
+running one is waited on until the caller's own operation budget expires. A
+command taking long is never itself the reason a subprocess is killed. Every
+sandbox has its own channel, so the loss of one never touches another.
 
 Closing a sandbox is one operation with one entry, `SandboxProcess.aclose`, and
 it terminates. It runs shielded, so signalling and reaping the subprocess still
@@ -881,7 +880,7 @@ happen when the owner is being cancelled, and it therefore carries its own
 deadline: a shielded region admits no caller's timeout, and the code host's
 teardown that invokes it is shielded as well. Within that deadline the close
 kills and reaps the child, releases the process home and the egress endpoint,
-and only then drains the work it has already cancelled. Hub unregistration and
+and only then drains the work it has already cancelled. Closing the channel and
 pending-waiter settlement happen whether or not the drain finishes. `CLOSED`
 requires confirmed child exit and dependency release; unconfirmed or failed
 release retains ownership and leaves a `FAILED` lifecycle. A completed release
@@ -1427,8 +1426,8 @@ its concrete imports.
   and preserve acquisition, handshake and cleanup order.
 - [`perdura.infra.runtime.sandbox.patches`](../../packages/perdura/src/perdura/infra/runtime/sandbox/patches.py)
   builds the file-operation interceptors and installs them in one ordered scope.
-- [`perdura.infra.runtime.sandbox.zmq_hub`](../../packages/perdura/src/perdura/infra/runtime/sandbox/zmq_hub.py)
-  owns stateless Host/Sandbox IPC.
+- [`perdura.infra.runtime.sandbox.sandbox_channel`](../../packages/perdura/src/perdura/infra/runtime/sandbox/sandbox_channel.py)
+  owns the stateless channel between the Host and one Sandbox.
 - [`perdura.infra.runtime.sandbox.network_egress`](../../packages/perdura/src/perdura/infra/runtime/sandbox/network_egress.py)
   owns the egress owners, the Task network environment, and the transport they
   share.

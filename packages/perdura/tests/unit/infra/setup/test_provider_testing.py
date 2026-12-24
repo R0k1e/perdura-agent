@@ -452,6 +452,7 @@ async def test_provider_smoke_test_accepts_the_providers_declared_canonical_base
     )
     assert response.ok is True
     assert response.output == "hello"
+    assert response.request_url == "https://provider.example/v1/chat/completions"
     assert observed["canonical-model"].api_base == "https://provider.example/v1"
 
 

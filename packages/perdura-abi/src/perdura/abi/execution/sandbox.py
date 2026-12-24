@@ -1,12 +1,11 @@
 """Sandbox-boundary Protocol contracts (the sandbox ABI).
 
-Defines the structural Protocols for the sandbox boundary: subprocess surface,
-ZMQ hub, and execution context. These are cross-boundary contracts: the kernel
+Defines the structural Protocols for the sandbox boundary: subprocess surface
+and execution context. These are cross-boundary contracts: the kernel
 depends on them, and the concrete sandbox adapter under
 ``perdura.infra.runtime.sandbox`` implements them.
 
 Interfaces:
-  IZmqHub          -- ZMQ communication hub surface injected into SandboxProcess
   ISandboxCtx      -- sandbox execution context injected into Tool.setup()
 """
 
@@ -20,7 +19,6 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.file_read_capture import CapturedSourceReads
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.namespace import ITaskExecutionNamespace
@@ -649,76 +647,9 @@ class SandboxStartProfile(BaseModel, frozen=True):
     bootstrap_entry_ms: float = 0.0
     pre_main_ms: float = 0.0
     module_import_ms: float = 0.0
-    zmq_init_ms: float = 0.0
-    dealer_connect_ms: float = 0.0
-    connected_send_ms: float = 0.0
     spawn_ms: float = 0.0
     connected_wait_ms: float = 0.0
-    ready_send_ms: float = 0.0
     ready_wait_ms: float = 0.0
-
-
-class IZmqEndpoint(Protocol):
-    """Narrow ZMQ surface injected into Agent/TaskIO.
-
-    Exposes only send/await operations — NOT register/unregister.
-    Agents should not be able to unregister other Agents' ZMQ handlers.
-
-    Process-boundary invariant: ZMQHub is shared across parent and child Agents.
-    Sharing the full IZmqHub would let any Agent call unregister(other_task_id),
-    breaking another Agent's ZMQ channel.  IZmqEndpoint exposes only the subset
-    an Agent legitimately needs.  SandboxProcess still receives the full IZmqHub
-    because it must register/unregister on sandbox start/stop.
-    Rejected: per-Agent ZMQHub instance — prohibitively expensive; ZMQ sockets
-    must be multiplexed at the hub level.
-    """
-
-    cmd_addr: str
-    evt_addr: str
-
-    async def ensure_started(self) -> None: ...
-
-    async def await_connected(self, task_id: str, timeout: float) -> dict[str, Any]: ...
-
-    async def await_ready(self, task_id: str, timeout: float) -> dict[str, Any]: ...
-
-    async def send_to(
-        self,
-        task_id: str,
-        msg: dict[str, Any],
-        *,
-        deadline: LocalDeadline,
-    ) -> None: ...
-
-
-class SandboxPeerCapability(BaseModel):
-    """Private transport identity for exactly one live sandbox registration."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
-
-    token: str = Field(
-        repr=False, min_length=43, max_length=43, pattern=r"^[A-Za-z0-9_-]{43}$"
-    )
-
-
-class IZmqHub(IZmqEndpoint, Protocol):
-    """Full ZMQ communication hub surface injected into SandboxProcess.
-
-    Extends IZmqEndpoint with lifecycle (stop) and handler registration
-    methods needed by SandboxProcess to own its own ZMQ channel lifetime.
-    """
-
-    async def stop(self) -> None: ...
-
-    def register(
-        self, task_id: str, handler: Callable[[dict[str, Any]], None]
-    ) -> SandboxPeerCapability: ...
-
-    def unregister(self, task_id: str) -> None: ...
-
-    def probe_peer_addressable(self, task_id: str) -> None:
-        """Raise unless the channel can still route to this task's peer."""
-        ...
 
 
 class ISandboxCtx(Protocol):

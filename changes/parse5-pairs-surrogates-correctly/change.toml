@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "parse5-pairs-surrogates-correctly"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24, following the dependency audit of its Linux run."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized clearing the dependency advisories that block the batch's Linux run, as a member of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "6cbd0fdaccf74b30fee7d9bd82f359024e2591a6" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The locked parse5 release carries no open advisory and the Dashboard tests and builds as before."
+acceptance = ["The npm audit reports no parse5 advisory.", "The Dashboard type check, tests and build pass on the new release."]
+
+[change.contract.autonomy]
+allowed = ["Update the npm lock within the ranges already declared"]
+requires_confirmation = ["Ignoring an advisory", "Changing a locked package that parse5 does not require"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Update parse5 in the npm lock to its fixed release, then audit, test and build the Dashboard."

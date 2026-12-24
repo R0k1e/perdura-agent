@@ -67,8 +67,6 @@ def _python_environment(
     return build_sandbox_env(
         host_environment=snapshot,
         host_execution=policy,
-        cmd_addr="ipc://cmd",
-        evt_addr="ipc://evt",
         patch_config_path=workdir / "patch.json",
         runtime_identity=derive_run_runtime_identity(
             ContextId("context-host-execution-parity"), RunId("run-a"), 1

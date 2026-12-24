@@ -58,6 +58,7 @@ ResponsesAPIStreamEvents = _litellm_bind(
 def _config(
     *,
     provider: str,
+    api_base: str | None = None,
     default_model_id: str = "test-model",
     supports_image_input: bool | None = None,
     supports_pdf_input: bool | None = None,
@@ -70,6 +71,7 @@ def _config(
             default_model_id: ModelConfig(
                 model_name=default_model_id,
                 provider=provider,
+                api_base=api_base,
                 supports_image_input=supports_image_input,
                 supports_pdf_input=supports_pdf_input,
             )
@@ -80,12 +82,14 @@ def _config(
 def _service(
     *,
     provider: str,
+    api_base: str | None = None,
     default_model_id: str = "test-model",
     supports_image_input: bool | None = None,
     supports_pdf_input: bool | None = None,
 ) -> LiteLLMService:
     config = _config(
         provider=provider,
+        api_base=api_base,
         default_model_id=default_model_id,
         supports_image_input=supports_image_input,
         supports_pdf_input=supports_pdf_input,
@@ -518,7 +522,9 @@ async def test_pdf_media_ref_for_a_provider_that_reads_no_image_is_the_selected_
     """`custom` declares no media capability, so the PDF degrades to the
     selected page's extracted text."""
 
-    service = _service(provider="custom")
+    service = _service(
+        provider="custom", api_base="http://undeclared-provider.example/v1"
+    )
     messages = _media_ref_message(_two_page_pdf_media_ref(tmp_path, page=2))
 
     completion_kwargs = await _sent_request(
@@ -739,7 +745,9 @@ async def test_media_type_no_capability_declares_raises_media_boundary_error() -
     today, unlike `openai`/`anthropic`, which each name one real,
     vision-capable endpoint."""
 
-    service = _service(provider="custom")
+    service = _service(
+        provider="custom", api_base="http://undeclared-provider.example/v1"
+    )
     messages = _media_ref_message(
         {
             "type": "media_ref",
@@ -1436,7 +1444,9 @@ async def test_a_shown_pdf_page_reaches_the_native_document_request_alone(
 async def test_a_shown_pdf_page_reaches_the_extracted_text_request_alone(
     tmp_path: Path,
 ) -> None:
-    service = _service(provider="custom")
+    service = _service(
+        provider="custom", api_base="http://undeclared-provider.example/v1"
+    )
     messages = _media_ref_message(_shown_three_page_pdf_media_ref(tmp_path, page=3))
 
     completion_kwargs = await _sent_request(

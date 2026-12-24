@@ -48,12 +48,13 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 
 _BOOTSTRAP_PROGRAM = """
 import json, os, runpy, sys, threading
+endpoint = int(sys.argv.pop())
 if len(sys.argv) > 2:
     os.makedirs(sys.argv[2], exist_ok=True)
     with open(sys.argv[2] + '/owned.txt', 'wb') as output:
         output.write(b'constructor private bytes')
 entry = runpy.run_path(sys.argv[1])
-entry['export_initial_view']()
+entry['export_initial_view'](endpoint)
 sys.stderr.write(json.dumps({'uid': os.getuid(), 'euid': os.geteuid()}) + '\\n')
 sys.stderr.flush()
 threading.Event().wait()

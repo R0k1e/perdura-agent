@@ -20,6 +20,7 @@ from helpers.historical_step_commands import (
     opening_brief_message_ids,
 )
 from helpers.instance_state import build_empty_instance_state
+from perdura.abi.context_resources import ContextResourceGrant
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.notice.message import (
     MessageAuthority,
@@ -120,6 +121,12 @@ def _seed_concept(
 class _Snapshots:
     def __init__(self, state: ContextState) -> None:
         self.state = state
+
+    async def read_resource_grants(
+        self, context_id: ContextId
+    ) -> tuple[ContextResourceGrant, ...]:
+        state = await self.current(context_id)
+        return state.record.declarations.resource_grants
 
     async def current(self, context_id: ContextId) -> ContextState:
         return (await self.snapshot(context_id)).current_view()

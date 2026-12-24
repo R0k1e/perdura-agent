@@ -9,6 +9,7 @@ import sys
 from unittest.mock import Mock
 
 import anyio
+import psutil
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import subprocess_environment
@@ -25,6 +26,7 @@ from perdura.infra.process.process_broker import (
 )
 from perdura.infra.process.process_liveness import (
     capture_process_identity,
+    kill_process_identity,
     process_identity_still_alive,
 )
 from perdura.infra.process.protocol import ProcessStreamMode, ReapSource
@@ -34,7 +36,6 @@ from perdura.infra.runtime.sandbox.bootstrap_view import (
     bootstrap_view_channel,
     receive_bootstrap_view,
 )
-from perdura.infra.runtime.sandbox.zmq_hub import ZMQHub
 
 
 @pytest.mark.skipif(
@@ -44,8 +45,8 @@ def test_bootstrap_view_reports_eof_even_when_spawn_identity_was_not_captured() 
     process = Mock(spec=ManagedProcess)
     process.kind = ManagedProcessKind.AGENT_BOOTSTRAP
     process.identity = None
-    # Exercise the decoder's empty-read path. Linux Unix datagrams do not
-    # deliver EOF on peer close; production also watches the bootstrap process.
+    # Exercise the decoder's empty-read path; production also watches the
+    # bootstrap process.
     receiver, sender = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     with receiver:
         sender.close()
@@ -81,9 +82,7 @@ print(f"{payload}|{target}|{','.join(str(fd) for fd in visible)}")
 
 
 @pytest.mark.anyio
-async def test_process_broker_launches_after_zmq_without_blocking_the_host_loop() -> (
-    None
-):
+async def test_process_broker_launches_without_blocking_the_host_loop() -> None:
     heartbeat_count = 0
     heartbeat_stop = asyncio.Event()
 
@@ -95,8 +94,6 @@ async def test_process_broker_launches_after_zmq_without_blocking_the_host_loop(
 
     async with ProcessBroker.running() as broker:
         registry = ProcessRegistry(broker)
-        hub = ZMQHub()
-        await hub.ensure_started()
         heartbeat_task = asyncio.create_task(heartbeat())
         try:
             process = await registry.spawn(
@@ -111,7 +108,6 @@ async def test_process_broker_launches_after_zmq_without_blocking_the_host_loop(
         finally:
             heartbeat_stop.set()
             await heartbeat_task
-            await hub.stop()
 
     assert output.returncode == 0
     assert output.stdout == b"broker-ready\n"
@@ -434,7 +430,8 @@ async def test_bootstrap_private_export_transfers_a_descriptor_without_inheritin
     source.write_bytes(b"held-source-bytes")
     program = """
 import array, os, socket, stat, sys
-channel = socket.socket(fileno=1)
+endpoint = int(sys.argv.pop())
+channel = socket.socket(fileno=endpoint)
 open_sockets = [fd for fd in range(64)
                 if os.path.exists(f'/dev/fd/{fd}')
                 and stat.S_ISSOCK(os.fstat(fd).st_mode)]
@@ -444,16 +441,12 @@ os.close(source)
 if channel.recv(1) != b'x':
     raise RuntimeError('export was not acknowledged')
 channel.close()
-null = os.open(os.devnull, os.O_WRONLY)
-os.dup2(null, 1)
-if null != 1:
-    os.close(null)
 remaining_sockets = [fd for fd in range(64)
                      if os.path.exists(f'/dev/fd/{fd}')
                      and stat.S_ISSOCK(os.fstat(fd).st_mode)]
-print(repr((open_sockets, remaining_sockets)), file=sys.stderr)
+print(repr((open_sockets == [endpoint], endpoint > 2, remaining_sockets)), file=sys.stderr)
 """
-    receiver, sender = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+    receiver, sender = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     receiver.settimeout(RUNTIME_OBSERVATION_BUDGET_SECONDS)
     received: list[int] = []
     try:
@@ -483,7 +476,7 @@ print(repr((open_sockets, remaining_sockets)), file=sys.stderr)
             )
             assert output.returncode == 0
             assert output.stdout == b""
-            assert output.stderr == b"([1], [])\n"
+            assert output.stderr == b"(True, True, [])\n"
             assert registry.live_count == 0
     finally:
         for descriptor in received:
@@ -492,11 +485,121 @@ print(repr((open_sockets, remaining_sockets)), file=sys.stderr)
         sender.close()
 
 
+# bubblewrap's monitor and its pid 1 close every descriptor but the standard
+# streams and then wait for the program (close_extra_fds, bubblewrap 0.6 to 0.11).
+_LAUNCHER_THAT_WAITS = """
+import os, sys
+program = os.fork()
+if program:
+    os.closerange(3, 1024)
+    _, status = os.waitpid(program, 0)
+    raise SystemExit(os.waitstatus_to_exitcode(status))
+os.execv(sys.argv[1], sys.argv[1:])
+"""
+
+_SANDBOX_THAT_CLOSES_ITS_CHANNEL = """
+import os, runpy, sys, threading
+endpoint = int(sys.argv.pop())
+runpy.run_path(sys.argv[1])['export_initial_view'](endpoint)
+os.close(endpoint)
+threading.Event().wait()
+"""
+
+
+@pytest.mark.anyio
+async def test_only_the_sandbox_process_holds_its_channel_open() -> None:
+    """The Host sees a channel the sandbox closed, whatever its launcher keeps."""
+
+    receiver, sender = bootstrap_view_channel()
+    receiver.settimeout(RUNTIME_OBSERVATION_BUDGET_SECONDS)
+    try:
+        async with ProcessBroker.running() as broker:
+            process = await ManagedProcess.spawn_bootstrap(
+                (
+                    sys.executable,
+                    "-I",
+                    "-S",
+                    "-c",
+                    _LAUNCHER_THAT_WAITS,
+                    sys.executable,
+                    "-I",
+                    "-S",
+                    "-c",
+                    _SANDBOX_THAT_CLOSES_ITS_CHANNEL,
+                    isolated_bootstrap.__file__,
+                ),
+                view_export=sender,
+                registry=ProcessRegistry(broker),
+            )
+            sender.close()
+            try:
+                view = await asyncio.to_thread(receiver.recv, 128)
+                assert view
+                receiver.send(isolated_bootstrap.VIEW_EXPORT_ACK)
+                assert await asyncio.to_thread(receiver.recv, 1) == b""
+                assert process.is_alive
+            finally:
+                await process.hard_kill(wait_timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS)
+    finally:
+        receiver.close()
+        sender.close()
+
+
+_SANDBOX_THAT_EXITS = """
+import runpy, sys
+runpy.run_path(sys.argv[1])['export_initial_view'](int(sys.argv.pop()))
+raise SystemExit(17)
+"""
+
+
+@pytest.mark.anyio
+async def test_ending_a_dying_sandbox_keeps_the_status_its_launcher_reports() -> None:
+    """The channel ends before a launcher has reported the sandbox's own exit."""
+
+    receiver, sender = bootstrap_view_channel()
+    receiver.settimeout(RUNTIME_OBSERVATION_BUDGET_SECONDS)
+    try:
+        async with ProcessBroker.running() as broker:
+            process = await ManagedProcess.spawn_bootstrap(
+                (
+                    sys.executable,
+                    "-I",
+                    "-S",
+                    "-c",
+                    _LAUNCHER_THAT_WAITS,
+                    sys.executable,
+                    "-I",
+                    "-S",
+                    "-c",
+                    _SANDBOX_THAT_EXITS,
+                    isolated_bootstrap.__file__,
+                ),
+                view_export=sender,
+                registry=ProcessRegistry(broker),
+            )
+            sender.close()
+            try:
+                assert await asyncio.to_thread(receiver.recv, 128)
+                (sandbox,) = psutil.Process(process.pid).children()
+                identity = capture_process_identity(sandbox.pid)
+                assert identity is not None
+                receiver.send(isolated_bootstrap.VIEW_EXPORT_ACK)
+                assert await asyncio.to_thread(receiver.recv, 1) == b""
+                kill_process_identity(identity)
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    assert await process.wait() == 17
+            finally:
+                await process.hard_kill(wait_timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS)
+    finally:
+        receiver.close()
+        sender.close()
+
+
 @pytest.mark.anyio
 async def test_private_bootstrap_export_does_not_enable_arbitrary_stdout_descriptors() -> (
     None
 ):
-    receiver, sender = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+    receiver, sender = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         async with ProcessBroker.running() as broker:
             registry = ProcessRegistry(broker)
@@ -537,7 +640,7 @@ if sys.argv[2] == 'new-session':
         raise SystemExit(os.waitstatus_to_exitcode(status))
     os.setsid()
 entry = runpy.run_path(sys.argv[1])
-entry['export_initial_view']()
+entry['export_initial_view'](int(sys.argv.pop()))
 print('startup released', file=sys.stderr)
 """
     try:

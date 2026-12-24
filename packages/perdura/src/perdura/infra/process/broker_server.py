@@ -247,19 +247,7 @@ class BrokerServer:
             descriptor_pairs = await _receive_parent_descriptors(
                 request, self._descriptor_socket
             )
-            export_descriptor = next(
-                (
-                    source
-                    for source, target in descriptor_pairs
-                    if target == request.bootstrap_view_export_descriptor
-                ),
-                None,
-            )
-            source_descriptors = tuple(
-                source
-                for source, target in descriptor_pairs
-                if target != request.bootstrap_view_export_descriptor
-            )
+            source_descriptors = tuple(source for source, _target in descriptor_pairs)
             cwd_descriptor = next(
                 (
                     source
@@ -296,12 +284,8 @@ class BrokerServer:
                     None if request.environment is None else dict(request.environment)
                 ),
                 stdin=_stdio_value(request.stdin, self._inherited_standard_streams[0]),
-                stdout=(
-                    export_descriptor
-                    if export_descriptor is not None
-                    else _stdio_value(
-                        request.stdout, self._inherited_standard_streams[1]
-                    )
+                stdout=_stdio_value(
+                    request.stdout, self._inherited_standard_streams[1]
                 ),
                 stderr=_stdio_value(
                     request.stderr, self._inherited_standard_streams[2]

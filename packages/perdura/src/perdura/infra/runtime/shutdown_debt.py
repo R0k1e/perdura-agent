@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import stat
 from pathlib import Path
 from threading import Lock
 
@@ -27,7 +26,7 @@ from perdura.primitive.durable_io import (
     sync_directory,
     write_bytes,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 
 # A statement this process could not publish leaves the outstanding resources
 # unknown; the next start of the same Instance in this process refuses on it.
@@ -35,45 +34,24 @@ _unpublished: dict[Path, Exception] = {}
 _unpublished_lock = Lock()
 
 
-class OwnedSocketIdentity(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    path: str
-    device: int
-    inode: int
-
-    @classmethod
-    def capture(cls, path: Path) -> OwnedSocketIdentity:
-        observed = path.lstat()
-        if not stat.S_ISSOCK(observed.st_mode):
-            raise ValueError(
-                f"shutdown_debt: owned endpoint is not a socket; path={path}"
-            )
-        return cls(path=str(path), device=observed.st_dev, inode=observed.st_ino)
-
-    def reclaim(self) -> None:
-        path = Path(self.path)
-        try:
-            observed = path.lstat()
-        except FileNotFoundError:
-            return
-        if (observed.st_dev, observed.st_ino) != (self.device, self.inode):
-            return
-        if not stat.S_ISSOCK(observed.st_mode):
-            raise ValueError(f"shutdown_debt: owned endpoint changed type; path={path}")
-        path.unlink()
-
-
 class ShutdownDebtRecord(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     processes: tuple[StoredProcessIdentity, ...] = ()
-    hub_sockets: tuple[OwnedSocketIdentity, ...] = ()
     entries: tuple[UnreleasedProcessHome, ...] = ()
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_shared_sockets(cls, value: object) -> object:
+        """A stop before each sandbox had its own channel also named two sockets."""
+
+        if not isinstance(value, dict):
+            return value
+        return {name: item for name, item in value.items() if name != "hub_sockets"}
 
     @property
     def is_clean(self) -> bool:
-        return not (self.processes or self.hub_sockets or self.entries)
+        return not (self.processes or self.entries)
 
 
 def shutdown_debt_path(instance_root: Path) -> Path:
@@ -178,8 +156,6 @@ async def reclaim_shutdown_debt(
             undecided,
         )
         return record
-    for socket in record.hub_sockets:
-        await to_thread.run_sync(socket.reclaim)
     for home in record.entries:
         with fail_after(max(0.0, deadline_at - current_time())):
             await reclaim_process_home(home)

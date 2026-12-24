@@ -307,6 +307,10 @@ On HTTP 401 or 403, both subscription providers reread the selected sign-in
 and resend the same request once if the stored access token differs. They
 only read the sign-in. Native search rechecks its admitted model source
 before rereading the sign-in. Inference and search retain their original deadlines.
+LiteLLM forwards the Agent's tool even when its model table does not list
+`tools` for a model, so the endpoint takes it or refuses the request. A model
+argument that would send the request without the tool is refused before the call.
+Both fail the connection test.
 A stream event that is not valid JSON ends the attempt as a transport failure
 that keeps the usage already reported, because the lost part may be text or
 arguments of the reply.
@@ -477,6 +481,22 @@ inference. A cap there needs a recorded live acceptance first.
   `httpx.ConnectError`, and a response stream cut or timed out midway is the
   matching `httpx` transport error, so a streaming adapter classifies it as
   `transport_failed` or `timeout` and the shared retry retries it.
+- **A configured key reaches only the configured endpoint**: the model's API
+  base, else the one the provider's own variable states, else the provider's
+  own API. Codex and Claude Code send
+  through a Host client that is closed over that one endpoint and follows no
+  redirect. LiteLLM picks the host itself, from the model name, the request
+  parameters and the environment, so
+  `perdura.plugins.builtin.litellm.endpoint` checks the final scheme, host and
+  port of each request and redirect in the `httpx` clients LiteLLM sends
+  through. A request for another host is not sent: it ends as
+  `invalid_configuration`, naming both hosts. A redirect within the host is
+  followed. The check reads the request's own address, so an environment proxy
+  is unaffected. The `aiohttp_openai` route does not use `httpx` and is refused.
+  A model without a key uses the provider's own key variable at the provider's
+  own API or at the base from its variable. At any other base the request is
+  sent without a key, and one that would carry another provider's key is
+  refused.
 - **Server-side web search** is a provider capability. When a provider declares
   `search_executor` on its `ProviderCapability`, the web plugin runs it through
   the `ProviderSearchExecutor` contract in `perdura.abi.plugin.provider_search`,

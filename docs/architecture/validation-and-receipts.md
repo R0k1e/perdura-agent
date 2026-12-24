@@ -194,7 +194,10 @@ Dashboard sources. The final aggregation requires both jobs, and
 `check_validation_authority.py` refuses a check left out of the static job that
 no required job runs. Local `static` runs every check. The macOS Homebrew package-manager contract, live
 mail and concurrency stress replay run only when CI is dispatched by hand, as
-does the Performance workflow. No workflow runs on a schedule or on pushes to
+does the Performance workflow. A dispatch with `linux_only` starts neither the
+macOS jobs nor live mail, and only then does the final aggregation accept the
+skipped macOS installation job; a release counts only the CI run of its push,
+never a dispatch. No workflow runs on a schedule or on pushes to
 other branches.
 
 The persisted compatibility partition runs store admission, upgrade and JSON
