@@ -8,9 +8,9 @@ import httpx
 import pytest
 from fastapi import FastAPI, Request
 from helpers.config_service import build_test_config_service
-from helpers.context_execution import read_responsible
 from helpers.context_plugin_services import _Agent
 from helpers.external_context_bootstrap import bootstrap_harness
+from helpers.native_work import with_code, with_inference
 from httpx import ASGITransport, AsyncClient
 from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.plugin.configuration import PluginConfigEntryRemoval
@@ -25,15 +25,12 @@ from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.contracts.dashboard.context_plugins import (
     ContextPluginConfigPatchRequest,
 )
-from perdura.kernel.context.admission import admit_run
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.run.models import RunInvocation
+from perdura.kernel.context.resolution import ContextLineage
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ContextId,
     OperationId,
     PluginName,
-    RunId,
 )
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
@@ -312,18 +309,7 @@ async def test_context_agent_configuration_records_the_same_inherited_entry_remo
     parent = runtime.states[ContextId("parent")]
     leaf = runtime.states[ContextId("leaf")]
     lineage = ContextLineage(nodes=(parent.record, leaf.record))
-    runtime.states[ContextId("leaf")] = admit_run(
-        leaf,
-        RunInvocation(
-            context_id=ContextId("leaf"),
-            run_id=RunId("agent"),
-            operation_id=OperationId("agent-admission"),
-        ),
-        lineage,
-        configuration=resolve_context(lineage),
-        responsible=read_responsible(leaf),
-        system_recovery_ceiling=3,
-    )
+    runtime.states[ContextId("leaf")] = with_code(with_inference(leaf, lineage))
     config = build_test_config_service(
         tmp_path,
         secret_backend=backend,
@@ -342,7 +328,7 @@ async def test_context_agent_configuration_records_the_same_inherited_entry_remo
 
     caller = ContextCaller(
         context_id=ContextId("leaf"),
-        run_id=RunId("agent"),
+        run_id=None,
         operation_id=OperationId("configure"),
     )
     configured = await service.configure_agent(

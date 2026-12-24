@@ -13,21 +13,29 @@ from collections.abc import Iterable
 from contextlib import closing
 from dataclasses import replace
 
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import OperationPhase
 from perdura.infra.persistence.message_log.released_upgrade.retired_work import (
     read_retired_work,
 )
+from perdura.kernel.communication.models import ContextEndpointDescriptor
 from perdura.kernel.context.conversation_lineage import ConversationLineage
 from perdura.kernel.context.current_state import CONTEXT_PARTITION_PROJECTIONS
 from perdura.kernel.context.partitions.legacy_execution import CONTEXT_RUN
+from perdura.kernel.context.resolution import (
+    ContextLineage,
+    ResolvedContext,
+    resolve_context,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
+from perdura.kernel.execution.models import AttemptOrdinal
 from perdura.kernel.execution.prompt_definition_state import PromptDefinitionState
 from perdura.kernel.execution.step_prompt_state import StepPromptState
 from perdura.kernel.messaging.actor_state_planning import initial_partition_delta
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
-from perdura.kernel.run.models import RunRecord
-from perdura.primitive.identities import MessageId, OccurredAt
+from perdura.kernel.run.models import RunInvocation, RunRecord
+from perdura.primitive.identities import MessageId, OccurredAt, OperationId, RunId
 
 from helpers.long_context_history import LongContext
 
@@ -93,6 +101,46 @@ def _with_recorded_messages(run: RunRecord) -> RunRecord:
             or MessageId(f"{invocation.run_id}:transition"),
         }
     )
+
+
+def with_released_run(
+    state: ContextState,
+    run_id: RunId,
+    lineage: ContextLineage | None = None,
+    *,
+    configuration: ResolvedContext | None = None,
+    phase: RunPhase = RunPhase.SUCCEEDED,
+) -> ContextState:
+    """The Context with one more Run, as a released build stored it."""
+
+    record = state.record
+    if record.responsible_endpoint_id is None:
+        raise ValueError("A Run needs the endpoint that answers for it")
+    driver = state.communication.endpoint(
+        record.responsible_endpoint_id
+    ).endpoint.descriptor
+    if not isinstance(driver, ContextEndpointDescriptor):
+        raise ValueError("A Run is answered by its own Context")
+    run = RunRecord(
+        permission_goal_epoch=record.permission_goal_epoch,
+        invocation=RunInvocation(
+            context_id=record.context_id,
+            run_id=run_id,
+            operation_id=OperationId(f"{run_id}:admission"),
+        ),
+        responsible_endpoint_id=record.responsible_endpoint_id,
+        driver=driver.driver,
+        configuration=configuration
+        or resolve_context(lineage or ContextLineage(nodes=(record,))),
+        phase=phase,
+        attempt=AttemptOrdinal(1),
+        admitted_message_id=MessageId(f"{run_id}:admitted"),
+        admitted_at=OccurredAt(1),
+        started_at=OccurredAt(2),
+        settled_at=OccurredAt(3) if phase is RunPhase.SUCCEEDED else None,
+        system_recovery_ceiling=3,
+    )
+    return state.model_copy(update={"runs": (*state.runs, run)})
 
 
 def _last_recorded(state: ContextState) -> float:

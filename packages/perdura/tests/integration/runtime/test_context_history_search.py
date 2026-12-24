@@ -17,6 +17,7 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from helpers.runtime_context import runtime_context
+from helpers.upgraded_history import with_released_run
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import (
@@ -37,7 +38,7 @@ from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
 from perdura.kernel.communication.models import ContextEndpointDescriptor
-from perdura.kernel.context.admission import admit_run, resolve_run_configuration
+from perdura.kernel.context.admission import resolve_run_configuration
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.current_state import plan_context_state_commit
 from perdura.kernel.context.inference_reading import inference_read_facts
@@ -72,7 +73,6 @@ from perdura.kernel.run.messages import (
     StepExitRecorded,
     StepStarted,
 )
-from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
     CommandId,
@@ -81,7 +81,6 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
-    OperationId,
     RunId,
     RuntimeComponentId,
     StepId,
@@ -123,22 +122,17 @@ async def _seed_legacy_step(
             data=payload,
         )
 
-    admitted = admit_run(
+    admitted = with_released_run(
         initial,
-        RunInvocation(
-            context_id=context_id,
-            run_id=run_id,
-            operation_id=OperationId("archived-search-admission"),
-        ),
-        lineage,
+        run_id,
         configuration=resolve_run_configuration(
             initial, lineage, defaults=ExecutionSettings(default_model_id="fake-model")
         ),
-        responsible=responsible,
-        system_recovery_ceiling=3,
+        phase=RunPhase.QUEUED,
     )
     run = run_by_id(admitted, run_id).model_copy(
         update={
+            "started_at": None,
             "admitted_message_id": MessageId("archived-search-admitted"),
             "admitted_at": OccurredAt(now),
         }

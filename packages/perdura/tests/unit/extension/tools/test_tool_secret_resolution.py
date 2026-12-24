@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from perdura.abi.execution.context import ExecutionSettings
-from perdura.abi.execution.driver_spec import DriverKind, LlmDriverSpec
 from perdura.abi.plugin.security import OpaqueSecretRef
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.plugin_host.secret_resolver import SecretResolver
@@ -19,21 +17,13 @@ from perdura.infra.persistence.security.secrets.backend import LocalSecretBacken
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
-from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.execution.directives import RunActivation
-from perdura.kernel.execution.models import AttemptOrdinal
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
-from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
-    EndpointId,
-    InstanceId,
-    OperationId,
-    RunId,
     SecretName,
     SecretRevision,
 )
@@ -84,35 +74,6 @@ def _configuration(
     )
     lineage = ContextLineage(nodes=(root, leaf))
     return resolve_context(lineage), lineage
-
-
-def _activation(configuration, lineage: ContextLineage) -> RunActivation:
-    context_id = configuration.lineage[-1].context_id
-    run = RunRecord(
-        permission_goal_epoch=0,
-        invocation=RunInvocation(
-            context_id=context_id,
-            run_id=RunId("run-secret"),
-            operation_id=OperationId("secret-list"),
-        ),
-        responsible_endpoint_id=EndpointId("context:leaf"),
-        driver=LlmDriverSpec(
-            kind=DriverKind.LLM, model_id=None, description="Read visible names"
-        ),
-        configuration=configuration,
-        system_recovery_ceiling=3,
-    )
-    return RunActivation(
-        file_policy=CurrentFilePolicy(
-            instance_id=InstanceId("secret-resolution-fixture"),
-            context_id=lineage.nodes[-1].context_id,
-            goal_epoch=lineage.nodes[-1].permission_goal_epoch,
-            lineage=lineage,
-        ),
-        run=run,
-        attempt=AttemptOrdinal(1),
-        settings=ExecutionSettings(),
-    )
 
 
 def _operation_backend(tmp_path: Path) -> SecretOperationBackend:

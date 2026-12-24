@@ -1,30 +1,15 @@
-"""The no-progress verdict of one Step from its facts and earlier verdicts.
-
-Pure properties of `execution_progress` and the Step observation digest.
-"""
+"""Whether one CodeRun made progress, from its facts and earlier verdicts."""
 
 from __future__ import annotations
 
-from helpers.declared_waker_fixtures import (
-    RUN_ID,
-    STEP_ID,
-    continue_exit,
-    state_with_active_step,
-)
+from helpers.conversation_rows import code_call
 from hypothesis import given
 from hypothesis import strategies as st
-from perdura.abi.execution.syscall import (
-    OperationPhase,
-    StepOperationOrigin,
-    SyscallName,
-    SyscallRequest,
+from perdura.kernel.execution.models import StepProgress
+from perdura.kernel.execution.progress import (
+    code_run_observation_digest,
+    execution_progress,
 )
-from perdura.abi.notice.message import MessageAuthority
-from perdura.kernel.execution.models import StepProgress, text_sha256
-from perdura.kernel.execution.progress import execution_progress
-from perdura.kernel.execution.step_observation import step_observation_digest
-from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 
 _DIGESTS = st.sampled_from(("a" * 64, "b" * 64, "c" * 64))
 
@@ -110,7 +95,7 @@ def test_alternating_observations_without_change_are_no_progress() -> None:
     assert [verdict.streak for verdict in history] == [0, 0, 1, 2, 3]
 
 
-def test_a_step_with_no_recorded_verdict_bounds_the_window() -> None:
+def test_code_with_no_recorded_verdict_bounds_the_window() -> None:
     repeated = execution_progress(
         new_input=False,
         state_changed=False,
@@ -120,36 +105,22 @@ def test_a_step_with_no_recorded_verdict_bounds_the_window() -> None:
     assert repeated.streak == 0
 
 
-def _query(date: str) -> NativeOperationRecord:
-    """A read-only call asking for one date, as a Step issues it."""
+def _empty_result_digest(*dates: str, code: str = "pass", inputs: str = "none") -> str:
+    """Code that asked for `dates`, printed nothing and left no value."""
 
-    return NativeOperationRecord(
-        host_handle_source_operation_id=None,
-        operation_id=OperationId(f"query:{date}"),
-        context_id=state_with_active_step().record.context_id,
-        run_id=RUN_ID,
-        origin=StepOperationOrigin(step_id=STEP_ID),
-        request=SyscallRequest(
-            name=SyscallName("memory.search"),
-            result_authority=MessageAuthority.RUNTIME,
-            arguments={"date": date},
-        ),
-        request_message_id=MessageId(f"query:{date}:requested"),
-        requested_at=OccurredAt(1.0),
-        deadline_at=None,
-        phase=OperationPhase.EXECUTING,
-    )
-
-
-def _empty_result_digest(*dates: str, code: str | None = "pass") -> str:
-    """The observation of a Step that ran `code`, queried `dates` and printed nothing."""
-
-    terminal = continue_exit().terminal
-    return step_observation_digest(
-        terminal,
-        printed_sha256=text_sha256(""),
-        operations=tuple(_query(date) for date in dates),
+    return code_run_observation_digest(
         code=code,
+        outcome="succeeded",
+        failed=False,
+        exception_type=None,
+        failed_line=None,
+        printed="",
+        value_excerpt=None,
+        inputs_digest=inputs,
+        operations=tuple(
+            code_call(f"query-{date}", "memory.search", {"date": date})
+            for date in dates
+        ),
     )
 
 
@@ -167,7 +138,7 @@ def _verdicts(digests: tuple[str, ...]) -> list[StepProgress]:
     return history
 
 
-def test_querying_a_different_date_each_step_is_progress() -> None:
+def test_querying_a_different_date_each_time_is_progress() -> None:
     digests = tuple(
         _empty_result_digest(date)
         for date in ("2026-01-01", "2026-01-02", "2026-01-03")
@@ -189,6 +160,10 @@ def test_different_code_with_the_same_observation_is_progress() -> None:
     assert [verdict.streak for verdict in _verdicts(digests)] == [0, 0, 1, 0]
 
 
+def test_the_same_code_with_other_inputs_is_progress() -> None:
+    assert _empty_result_digest(inputs="one") != _empty_result_digest(inputs="two")
+
+
 def test_code_differing_only_in_whitespace_and_comments_is_identical() -> None:
     digests = _code_digests(
         "value = compute(1, 2)\nprint(value)",
@@ -205,61 +180,37 @@ def test_unparsable_code_is_compared_as_written() -> None:
 
 def _failure_digest(
     *,
-    message: str = "NotAvailableInCode: time.sleep is not available in code",
-    exception_type: str | None = "NotAvailableInCode",
-    location: str = "agent_code:3",
+    exception_type: str = "NotAvailableInCode",
+    line: int = 3,
     printed: str = "",
     code: str = "import time\nt0 = time.time()\ntime.sleep(5)",
 ) -> str:
-    """The observation of a Step whose code raised uncaught."""
+    """Code that raised and did not catch it."""
 
-    terminal = continue_exit(failed=True).terminal
-    error = terminal.error
-    assert error is not None
-    failed = terminal.model_copy(
-        update={
-            "error": error.model_copy(
-                update={
-                    "developer": error.developer.model_copy(
-                        update={"summary": f"Line 3: time.sleep(5)\n{message}"}
-                    ),
-                    "location": location,
-                    "exception_type": exception_type,
-                }
-            )
-        }
-    )
-    return step_observation_digest(
-        failed,
-        printed_sha256=text_sha256(printed),
-        operations=(),
+    return code_run_observation_digest(
         code=code,
+        outcome="failed",
+        failed=True,
+        exception_type=exception_type,
+        failed_line=line,
+        printed=printed,
+        value_excerpt=None,
+        inputs_digest="none",
+        operations=(),
     )
 
 
-def test_a_failed_step_is_its_attempt_not_what_it_printed_or_said() -> None:
-    """Printed text and the exception message vary on every attempt; the
-    attempt is the code, the failure's kind and place, and the requests."""
+def test_failed_code_is_its_attempt_not_what_it_printed() -> None:
+    """Printed text varies on every attempt; the attempt is the code, the
+    failure's kind and place, and the requests."""
 
     assert _failure_digest(printed="started 1.0") == _failure_digest(
         printed="started 2.0"
     )
-    assert _failure_digest(
-        message="ValueError: at 1.0", exception_type="ValueError"
-    ) == (_failure_digest(message="ValueError: at 2.0", exception_type="ValueError"))
 
 
 def test_a_different_raise_place_type_or_code_is_a_different_attempt() -> None:
     same = _failure_digest()
-    assert _failure_digest(location="agent_code:2") != same
+    assert _failure_digest(line=2) != same
     assert _failure_digest(exception_type="ValueError") != same
     assert _failure_digest(code="import time\ntime.sleep(5)") != same
-
-
-def test_a_failure_stated_without_a_raise_is_its_summary() -> None:
-    """A condition the Host states has no exception type; its fixed summary
-    tells one condition from another."""
-
-    assert _failure_digest(exception_type=None, message="one") != _failure_digest(
-        exception_type=None, message="two"
-    )
