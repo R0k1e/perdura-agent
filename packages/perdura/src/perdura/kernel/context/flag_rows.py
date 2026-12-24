@@ -141,6 +141,16 @@ def code_run_flags(rows: RowReader, record: CodeRunRecord) -> RequestFlags:
     return source if isinstance(source, RequestFlags) else source.request_flags
 
 
+def code_call_flags(rows: RowReader, operation: NativeOperationRecord) -> RequestFlags:
+    """The flags a call of code was made under, also after that code ended."""
+
+    origin = operation.origin
+    if not isinstance(origin, CodeRunOperationOrigin):
+        raise ValueError("Only a call of code has the flags of its CodeRun")
+    (record,) = rows.where(CODE_RUN_RECORD, "claim", str(origin.claim_message_id))
+    return code_run_flags(rows, record)
+
+
 def limit_beside_running_code(
     rows: RowReader, flags: RequestFlags, *, instance: RequestFlags
 ) -> CodeRunLimit | None:
@@ -494,6 +504,7 @@ INPUT_FLAGS = {
 __all__ = [
     "INPUT_FLAGS",
     "carried_flags",
+    "code_call_flags",
     "code_run_flags",
     "limit_beside_running_code",
     "posted_flags",

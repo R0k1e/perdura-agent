@@ -298,6 +298,7 @@ INPUT = RowKind(
             None if row.claimed_by is None else str(row.claimed_by.consumer_id)
         ),
         "source": lambda row: str(row.source_message_id),
+        "channel": lambda row: _text(row.channel_id),
         "name": lambda row: str(row.name),
     },
 )

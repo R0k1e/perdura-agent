@@ -86,10 +86,12 @@ from perdura.kernel.context.commands import ContextCommandRefused, OpenContext
 from perdura.kernel.context.rows import (
     CHANNEL,
     ENDPOINT,
+    INPUT,
     MEMBERSHIP,
     MESSAGE,
     READ_CURSOR,
     ContextTransaction,
+    context_of,
 )
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
@@ -171,6 +173,23 @@ def channel_members(
         endpoint_row(rows, member.endpoint_id).endpoint
         for member in rows.where(MEMBERSHIP, "channel", str(channel_id))
     )
+
+
+def channel_owner(rows: RowReader, channel_id: ChannelId) -> ContextId:
+    """The Context whose store holds a Channel this Context takes part in.
+
+    An owner that posted only inputs that ended still owns it.
+    """
+
+    own = context_of(rows).context_id
+    owners = {
+        item.source_context_id
+        for item in rows.where(INPUT, "channel", str(channel_id))
+        if item.source_context_id != own
+    }
+    if len(owners) > 1:
+        raise ValueError("A Channel requires one canonical owning Context")
+    return next(iter(owners), own)
 
 
 def state_communication(

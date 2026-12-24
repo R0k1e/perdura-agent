@@ -10,11 +10,13 @@ from perdura.abi.execution.context_operations import (
     ContextSendRequest,
     context_caller,
 )
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.channel import (
     ChannelSendIntent,
 )
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.host_ports import PreparedEffect, PreparedEffectPort
 from perdura.abi.plugin.permission import PermissionLevel, PermissionRequirement
 from perdura.abi.resource_attachment import ResourceAttachment
@@ -30,6 +32,12 @@ from perdura.app.reclaimed_workspace_reopening import (
 )
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.app.work_result_files import AgentSubmissionFiles
+from perdura.kernel.communication.channel_rows import (
+    channel_members,
+    channel_owner,
+    channel_row,
+    is_member,
+)
 from perdura.kernel.communication.context_opening import parent_context_channel_id
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
@@ -41,12 +49,12 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     TextMessageContent,
 )
-from perdura.kernel.communication.queries import message_by_id
-from perdura.kernel.context.operation_source import caller_endpoint
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.flag_rows import code_call_flags
+from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.rows import MESSAGE, OPERATION
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
-from perdura.kernel.run.runtime_projection import code_call_security
+from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ChannelId,
@@ -55,6 +63,7 @@ from perdura.primitive.identities import (
     EndpointId,
     MessageId,
     OccurredAt,
+    OperationId,
 )
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 
@@ -101,9 +110,34 @@ class PreparedContextSend(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     caller: ContextCaller
     request: ContextSendRequest
-    sender_endpoint_id: EndpointId
     delivery_targets: tuple[DirectDeliveryTarget, ...]
     expected_members: tuple[EndpointId, ...]
+
+
+def _members_for(
+    rows: RowReader,
+    channel_id: ChannelId,
+    sender: EndpointId,
+    *,
+    reply_to: MessageId | None = None,
+) -> tuple[CommunicationEndpoint, ...]:
+    """Who is in a Channel, for a sender that is one of them."""
+
+    channel_row(rows, channel_id)
+    if reply_to is not None:
+        anchor = rows.get(MESSAGE, str(reply_to))
+        if anchor is None or anchor.channel_id != channel_id:
+            raise PermissionError("A reply must answer a message of the same Channel")
+    if not is_member(rows, channel_id, sender):
+        raise PermissionError("Context sender is not a member of the Channel")
+    return channel_members(rows, channel_id)
+
+
+def _flags_of_call(rows: RowReader, operation_id: OperationId) -> RequestFlags:
+    operation = rows.get(OPERATION, str(operation_id))
+    if operation is None:
+        raise LookupError(f"The sending call is absent: {operation_id}")
+    return code_call_flags(rows, operation)
 
 
 class ContextAgentMessages:
@@ -136,8 +170,11 @@ class ContextAgentMessages:
         requirements: tuple[PermissionRequirement, ...],
         ownership: tuple[PermissionRequirement, ...],
     ) -> PreparedEffectPort:
-        async def admit() -> tuple[ContextState, ContextId]:
-            source = await self._access.validate_preparation(
+        channel_id = parent_context_channel_id(request.context_id, caller.context_id)
+        sender = context_endpoint_id(caller.context_id)
+
+        async def admit() -> tuple[None, ContextId]:
+            await self._access.validate_preparation(
                 caller,
                 ContextHostOperation.SEND,
                 {
@@ -146,36 +183,19 @@ class ContextAgentMessages:
                     "files": list(request.files),
                 },
             )
-            return source, request.context_id
+            return None, request.context_id
 
         async def read_target(
-            source: ContextState, _restored: ContextState | None
-        ) -> tuple[ChannelId, EndpointId, tuple[CommunicationEndpoint, ...]]:
-            target = await self._access.preparation_target(
+            _admitted: None, _restored: ContextNow | None
+        ) -> tuple[CommunicationEndpoint, ...]:
+            await self._access.preparation_target(
                 caller, request.context_id, FileAccess.READ_WRITE
             )
-            channel_id = parent_context_channel_id(
-                request.context_id, caller.context_id
-            )
-            target.communication.channel(channel_id)
-            sender = caller_endpoint(source, caller)
-            if not target.communication.is_member(channel_id, sender):
-                raise PermissionError(
-                    "Context sender is not a member of the target Channel"
-                )
-            return (
-                channel_id,
-                sender,
-                tuple(
-                    target.communication.endpoint(member.endpoint_id).endpoint
-                    for member in target.communication.memberships
-                    if member.channel_id == channel_id
-                ),
+            return await self._access.read(
+                request.context_id, lambda rows: _members_for(rows, channel_id, sender)
             )
 
-        channel_id, sender, endpoints = await self.deliver_to_workspace(
-            caller, admit, read_target
-        )
+        endpoints = await self.deliver_to_workspace(caller, admit, read_target)
         (
             channel_requirements,
             channel_ownership,
@@ -193,7 +213,6 @@ class ContextAgentMessages:
             provider_input=PreparedContextSend(
                 caller=caller,
                 request=request,
-                sender_endpoint_id=sender,
                 delivery_targets=targets,
                 expected_members=members,
             ),
@@ -215,7 +234,6 @@ class ContextAgentMessages:
             files=prepared.request.files,
             delivery_targets=prepared.delivery_targets,
             expected_members=prepared.expected_members,
-            expected_sender=prepared.sender_endpoint_id,
         )
 
     async def send(
@@ -227,22 +245,18 @@ class ContextAgentMessages:
         files: tuple[str, ...],
         delivery_targets: tuple[DirectDeliveryTarget, ...],
         expected_members: tuple[EndpointId, ...],
-        expected_sender: EndpointId,
     ) -> JsonObject:
-        async def admit() -> tuple[ContextState, ContextId]:
-            source = await self._access.validate_call(
+        async def admit() -> tuple[None, ContextId]:
+            await self._access.validate_call(
                 caller,
                 ContextHostOperation.SEND,
                 {"context_id": context_id, "message": message, "files": list(files)},
             )
-            return source, context_id
+            return None, context_id
 
-        async def deliver(
-            source: ContextState, _restored: ContextState | None
-        ) -> JsonObject:
+        async def deliver(_admitted: None, _restored: ContextNow | None) -> JsonObject:
             return await self._send_held(
                 caller,
-                source,
                 context_id=context_id,
                 channel_id=parent_context_channel_id(context_id, caller.context_id),
                 content=TextMessageContent(kind=MessageContentKind.TEXT, text=message),
@@ -250,7 +264,6 @@ class ContextAgentMessages:
                 reply_to=None,
                 delivery_targets=delivery_targets,
                 expected_members=expected_members,
-                expected_sender=expected_sender,
             )
 
         return await self.deliver_to_workspace(caller, admit, deliver)
@@ -266,7 +279,7 @@ class ContextAgentMessages:
         self,
         caller: ContextCaller,
         admit: Callable[[], Awaitable[tuple[A, ContextId | None]]],
-        deliver: Callable[[A, ContextState | None], Awaitable[T]],
+        deliver: Callable[[A, ContextNow | None], Awaitable[T]],
     ) -> T:
         return await deliver_to_workspace(
             self._coordinator.hold, self.workspace_sender(caller), admit, deliver
@@ -296,40 +309,29 @@ class ContextAgentMessages:
         expected_owner: ContextId,
     ) -> ReferencedChannelTarget:
         self._coordinator.require_held()
-        source = await self._access.validate_channel_send_preparation(caller, intent)
-        owners = {
-            item.source_context_id
-            # An owner that posted only inputs that ended still owns it.
-            for item in source.inbox.all_entries()
-            if item.channel_id == intent.channel_id
-            and item.source_context_id != caller.context_id
-        }
-        if owners != {expected_owner}:
+        await self._access.validate_channel_send_preparation(caller, intent)
+        owner = await self._access.read(
+            caller.context_id, lambda rows: channel_owner(rows, intent.channel_id)
+        )
+        if owner != expected_owner:
             raise ValueError("Referenced Channel changed its canonical owner")
-        target = await self._access.preparation_target(
+        await self._access.preparation_target(
             caller, expected_owner, FileAccess.READ_WRITE
         )
-        target.communication.channel(intent.channel_id)
-        if intent.reply_to_message_id:
-            anchor = message_by_id(
-                target.communication, MessageId(intent.reply_to_message_id)
-            )
-            if anchor is None or anchor.channel_id != intent.channel_id:
-                raise PermissionError(
-                    "A reply must answer a message of the same Channel"
-                )
-        sender = caller_endpoint(source, caller)
-        if not target.communication.is_member(intent.channel_id, sender):
-            raise PermissionError(
-                "Context sender is not a member of the referenced Channel"
-            )
+        sender = context_endpoint_id(caller.context_id)
         return ReferencedChannelTarget(
             owner_context_id=expected_owner,
             sender_endpoint_id=sender,
-            endpoints=tuple(
-                target.communication.endpoint(member.endpoint_id).endpoint
-                for member in target.communication.memberships
-                if member.channel_id == intent.channel_id
+            endpoints=await self._access.read(
+                expected_owner,
+                lambda rows: _members_for(
+                    rows,
+                    intent.channel_id,
+                    sender,
+                    reply_to=MessageId(intent.reply_to_message_id)
+                    if intent.reply_to_message_id
+                    else None,
+                ),
             ),
         )
 
@@ -373,24 +375,17 @@ class ContextAgentMessages:
         publications: AgentSubmissionFiles | None = None,
     ) -> JsonObject | None:
         self._coordinator.require_held()
-        source = await self._access.validate_channel_send(caller, intent)
-        owners = {
-            item.source_context_id
-            # An owner that posted only inputs that ended still owns it.
-            for item in source.inbox.all_entries()
-            if item.channel_id == intent.channel_id
-            and item.source_context_id != caller.context_id
-        }
-        if not owners:
+        await self._access.validate_channel_send(caller, intent)
+        owner = await self._access.read(
+            caller.context_id, lambda rows: channel_owner(rows, intent.channel_id)
+        )
+        if owner == caller.context_id:
             return None
-        if owners != {expected_owner}:
-            raise ValueError(
-                "A referenced Channel requires exactly one canonical owner"
-            )
+        if owner != expected_owner:
+            raise ValueError("Referenced Channel changed its canonical owner")
         return await self._send_held(
             caller,
-            source,
-            context_id=next(iter(owners)),
+            context_id=owner,
             channel_id=intent.channel_id,
             content=TextMessageContent(
                 kind=MessageContentKind.TEXT, text=str(intent.text)
@@ -408,7 +403,6 @@ class ContextAgentMessages:
     async def _send_held(
         self,
         caller: ContextCaller,
-        source: ContextState,
         *,
         context_id: ContextId,
         channel_id: ChannelId,
@@ -417,7 +411,6 @@ class ContextAgentMessages:
         reply_to: MessageId | None,
         delivery_targets: tuple[DirectDeliveryTarget, ...] = (),
         expected_members: tuple[EndpointId, ...] | None = None,
-        expected_sender: EndpointId | None = None,
         publications: AgentSubmissionFiles | None = None,
         alert: bool = False,
     ) -> JsonObject:
@@ -432,24 +425,14 @@ class ContextAgentMessages:
             )
         )
         message_id = derive_message_id(command_id, 0)
-        target = await self._access.target(caller, context_id, FileAccess.READ_WRITE)
-        target.communication.channel(channel_id)
-        sender = caller_endpoint(source, caller)
-        if expected_sender is not None and sender != expected_sender:
-            raise PermissionError("Context sender changed after preparation")
-        if not target.communication.is_member(channel_id, sender):
-            raise PermissionError(
-                "Context sender is not a member of the target Channel"
-            )
+        await self._access.target(caller, context_id, FileAccess.READ_WRITE)
+        sender = context_endpoint_id(caller.context_id)
+        members = await self._access.read(
+            context_id, lambda rows: _members_for(rows, channel_id, sender)
+        )
         if (
             expected_members is not None
-            and tuple(
-                sorted(
-                    member.endpoint_id
-                    for member in target.communication.memberships
-                    if member.channel_id == channel_id
-                )
-            )
+            and tuple(sorted(member.endpoint_id for member in members))
             != expected_members
         ):
             raise PermissionError(
@@ -466,8 +449,9 @@ class ContextAgentMessages:
             is not None
         ):
             return receipt
-        operation = source.operations.require(caller.operation_id)
-        flags = code_call_security(source, operation)
+        flags = await self._access.read(
+            caller.context_id, lambda rows: _flags_of_call(rows, caller.operation_id)
+        )
         occurred_at = self._clock()
         attachments = []
         seen = set()
