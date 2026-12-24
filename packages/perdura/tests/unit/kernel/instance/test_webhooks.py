@@ -245,7 +245,6 @@ def test_instance_definition_registry_reduces_webhook_slice_only() -> None:
         message_definitions=_effective_message_definitions(),
         resource_integrity_validator=_resource_invalid,
     )
-    build_instance_message_definitions()
     initial = build_empty_instance_state()
     registration = RegisterWebhookEndpoint(
         config=_config(),
