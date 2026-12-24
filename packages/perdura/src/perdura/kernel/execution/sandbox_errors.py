@@ -19,7 +19,6 @@ from perdura.kernel.execution.models import (
     ErrorCategory,
     StepExecutionRecord,
 )
-from perdura.kernel.run.failure import RunFailureClaimOrigin
 
 
 class WorkspaceFolderMissing(FileNotFoundError):
@@ -208,14 +207,6 @@ def runtime_failure_limit(error: BaseException) -> RunLimit | None:
     return None
 
 
-def runtime_failure_origin(error: BaseException) -> RunFailureClaimOrigin:
-    """Say which runtime ending a Task-ending exception is."""
-
-    if runtime_failure_limit(error) is not None:
-        return RunFailureClaimOrigin.SYSTEM_LIMIT
-    return RunFailureClaimOrigin.SYSTEM_TERMINAL
-
-
 __all__ = [
     "EXEC_DEADLINE_STEP_ERROR_LOCATION",
     "EXEC_DEADLINE_STEP_ERROR_SUMMARY",
@@ -229,6 +220,5 @@ __all__ = [
     "WorkspaceFolderMissing",
     "error_category",
     "runtime_failure_limit",
-    "runtime_failure_origin",
     "sandbox_process_ending",
 ]

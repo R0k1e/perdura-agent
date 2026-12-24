@@ -4,20 +4,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.driver_spec import DriverKind, LlmDriverSpec
-from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.abi.plugin.security import OpaqueSecretRef
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.plugin_host.secret_resolver import SecretResolver
 from perdura.app.secret_operations import (
-    RunSecretNameResolver,
     SecretBindingKey,
     SecretBindingOwnerKind,
     effective_secret_bindings,
     resolve_context_secrets,
-    resolve_required_context_secret,
 )
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
 from perdura.infra.persistence.security.secrets.operation_backend import (
@@ -140,28 +136,6 @@ def _require_revision(revision: SecretRevision | None) -> SecretRevision:
     return revision
 
 
-def test_run_secret_names_come_from_the_frozen_effective_context_configuration() -> (
-    None
-):
-    configuration, lineage = _configuration(
-        root_bindings=(
-            _binding("root", "parent_key"),
-            _binding("root", "shared_key"),
-            _binding("root", "hidden_key"),
-        ),
-        leaf_bindings=(_binding("leaf", "shared_key"),),
-        leaf_disabled=("hidden_key",),
-    )
-
-    scopes = RunSecretNameResolver()(activation=_activation(configuration, lineage))
-
-    assert scopes == {
-        "parent_key": OwnerScopeKind.CONTEXT,
-        "shared_key": OwnerScopeKind.CONTEXT,
-    }
-    assert all("revision" not in name for name in scopes)
-
-
 def test_nearer_context_secret_binding_owns_the_exact_stored_revision(
     tmp_path: Path,
 ) -> None:
@@ -213,10 +187,6 @@ def test_nearer_context_disablement_does_not_fall_through_to_an_ancestor(
         )
         == {}
     )
-    with pytest.raises(ValueError, match="no effective Context binding"):
-        resolve_required_context_secret(
-            backend=backend, configuration=configuration, name=_SECRET
-        )
 
 
 def test_opaque_secret_reference_remains_serializable() -> None:

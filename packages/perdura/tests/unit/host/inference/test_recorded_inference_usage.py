@@ -29,7 +29,6 @@ from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
 from perdura.kernel.execution.usage import (
     context_inference_totals,
     iter_inference_usage,
-    run_inference_totals,
     total_usage,
 )
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
@@ -173,7 +172,7 @@ def test_every_settled_inference_counts_what_its_provider_calls_measured() -> No
     assert total.output_tokens == 40
 
 
-def test_a_run_counts_its_provider_calls_and_its_settled_steps() -> None:
+def test_a_context_counts_its_provider_calls_and_its_settled_steps() -> None:
     state = _state(
         _operation(0),
         _operation(
@@ -186,12 +185,8 @@ def test_a_run_counts_its_provider_calls_and_its_settled_steps() -> None:
         _operation(0, run_id=_OTHER_RUN_ID),
     )
 
-    totals = run_inference_totals(state, _CONTEXT_ID, _RUN_ID)
     context_totals = context_inference_totals(state, _CONTEXT_ID)
 
-    assert totals.request_count == 3
-    assert totals.usage.input_tokens == 200
-    assert totals.step_count == 4
     assert context_totals.request_count == 4
     assert context_totals.usage.input_tokens == 300
     assert context_totals.step_count == 7

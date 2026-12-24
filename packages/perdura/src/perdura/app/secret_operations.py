@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
 
-from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.primitive.identities import (
     CommandId,
@@ -17,7 +14,7 @@ from perdura.primitive.secret_identity import canonical_secret_name
 from pydantic import BaseModel, ConfigDict, field_validator
 
 if TYPE_CHECKING:
-    from perdura.kernel.execution.directives import RunActivation
+    pass
 
 
 class SecretBindingOwnerKind(StrEnum):
@@ -156,30 +153,7 @@ def resolve_context_secrets(
     return values
 
 
-def resolve_required_context_secret(
-    *, backend: SecretOperationPort, configuration: ResolvedContext, name: str
-) -> str:
-    value = resolve_context_secrets(
-        backend=backend, configuration=configuration, names=frozenset({name})
-    ).get(name)
-    if value is None:
-        raise ValueError(f"Opaque secret has no effective Context binding: {name}")
-    return value
-
-
-@dataclass(frozen=True)
-class RunSecretNameResolver:
-    """Names available in this invocation's actual frozen configuration."""
-
-    def __call__(self, *, activation: RunActivation) -> Mapping[str, OwnerScopeKind]:
-        return {
-            name: OwnerScopeKind.CONTEXT
-            for name in effective_secret_bindings(activation.run.configuration)
-        }
-
-
 __all__ = [
-    "RunSecretNameResolver",
     "SecretBindingKey",
     "SecretBindingOwnerKind",
     "SecretOperationKind",
@@ -189,5 +163,4 @@ __all__ = [
     "SecretOperationState",
     "effective_secret_bindings",
     "resolve_context_secrets",
-    "resolve_required_context_secret",
 ]

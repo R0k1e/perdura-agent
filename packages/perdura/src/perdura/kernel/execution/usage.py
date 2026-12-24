@@ -256,12 +256,11 @@ def total_usage(records: tuple[UsageMetrics, ...]) -> UsageMetrics:
 class InferenceTotals:
     """Usage, provider-call count, and settled-step count for one grain.
 
-    ``run_inference_totals`` fills this for one Task: ``request_count`` is
-    every provider call that Task's settled inference requests actually made,
-    including calls that failed or were retried, and ``step_count`` is that
-    Task's settled Steps of every outcome. ``context_inference_totals`` fills the
-    same bag for everything the Job asked a provider: each Step's request, each
-    turn of an Inference and each Run naming.
+    ``context_inference_totals`` fills this for everything the Job asked a
+    provider: each Step's request, each turn of an Inference and each Run
+    naming. ``request_count`` is every provider call those settled requests
+    made, including calls that failed or were retried, and ``step_count`` is
+    the settled Steps of every outcome.
     """
 
     usage: UsageMetrics
@@ -306,18 +305,6 @@ def _inference_totals(
         request_count=sum(record.provider_calls for record in records)
         + len(other_calls),
         step_count=sum(1 for step in steps if step.terminal is not None),
-    )
-
-
-def run_inference_totals(
-    state: ContextState,
-    context_id: ContextId,
-    run_id: RunId,
-) -> InferenceTotals:
-    """Read one Task's usage, provider calls, and settled Steps."""
-    return _inference_totals(
-        tuple(iter_inference_usage(state, context_id, run_id=run_id)),
-        legacy_steps.steps_of(state, run_id),
     )
 
 
@@ -566,7 +553,6 @@ __all__ = [
     "operation_duration_ms",
     "price_recorded_usage",
     "run_compute_ms",
-    "run_inference_totals",
     "run_naming_spend_usages",
     "run_naming_uses_subscription",
     "step_execution_ms",
