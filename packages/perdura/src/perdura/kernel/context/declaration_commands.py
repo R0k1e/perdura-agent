@@ -94,13 +94,17 @@ def open_context(tx: ContextTransaction, context_id: ContextId) -> ContextMetada
 
 
 def _revised(
-    tx: ContextTransaction, context_id: ContextId, expected_revision: int
+    tx: ContextTransaction,
+    context_id: ContextId,
+    expected_revision: int,
+    *,
+    edited: str,
 ) -> ContextMetadata:
     """The next revision of an open Context, decided on its current one."""
 
     context = open_context(tx, context_id)
     if context.revision != expected_revision:
-        raise ContextCommandRefused("The Context's revision is stale")
+        raise ContextCommandRefused(f"Context {edited} revision is stale")
     context = context.model_copy(update={"revision": context.revision + 1})
     tx.put(context)
     return context
@@ -113,7 +117,7 @@ def _payload[FactT: BaseModel](model: type[FactT], data: BaseModel) -> FactT:
 
 
 def change_settings(tx: ContextTransaction, data: ChangeContextSettings) -> None:
-    _revised(tx, data.context_id, data.expected_revision)
+    _revised(tx, data.context_id, data.expected_revision, edited="settings")
     settings = data.settings
     if data.fields is not None:
         previous = tx.get(SETTINGS, "singleton") or ExecutionSettings()
@@ -140,7 +144,7 @@ def change_settings(tx: ContextTransaction, data: ChangeContextSettings) -> None
 
 
 def change_permissions(tx: ContextTransaction, data: ChangeContextPermissions) -> None:
-    context = _revised(tx, data.context_id, data.expected_revision)
+    context = _revised(tx, data.context_id, data.expected_revision, edited="security")
     for rule in data.permissions.rules:
         if rule.owner_context_id != context.context_id:
             raise ContextCommandRefused("Permission rule belongs to another Context")
@@ -166,7 +170,7 @@ def change_permissions(tx: ContextTransaction, data: ChangeContextPermissions) -
 def change_resource_grants(
     tx: ContextTransaction, data: ChangeContextResourceGrants
 ) -> None:
-    _revised(tx, data.context_id, data.expected_revision)
+    _revised(tx, data.context_id, data.expected_revision, edited="security")
     selectors = {
         (
             grant.resource,
@@ -199,7 +203,7 @@ def change_resource_grants(
 
 
 def change_secret(tx: ContextTransaction, data: ChangeContextSecret) -> None:
-    _revised(tx, data.context_id, data.expected_revision)
+    _revised(tx, data.context_id, data.expected_revision, edited="security")
     write_secret_decision(tx, data)
     tx.fact(
         data.message_id,

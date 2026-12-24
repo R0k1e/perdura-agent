@@ -2,7 +2,7 @@
 
 import pytest
 from helpers.context_store import CONTEXT, SOURCE, ContextStore, open_context_store
-from helpers.inbox_entries import inbox_entry
+from helpers.inbox_entries import instructions_input
 from perdura.abi.context import ContextControlAction
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
 from perdura.abi.execution.sandbox_policy import RequestFlags
@@ -82,9 +82,9 @@ def _admitted(name: str, *, maintenance: bool = False) -> InferenceAdmission:
 
 
 def _held_input(name: str) -> InboxEntry:
-    return inbox_entry(
+    return instructions_input(
         MessageId(f"{name}-input"),
-        source_context_id=CONTEXT,
+        context_id=CONTEXT,
         claimed_by=InputClaim(kind=InputClaimKind.INFERENCE, consumer_id=name),
     )
 
