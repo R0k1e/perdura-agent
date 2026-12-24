@@ -24,8 +24,6 @@ from perdura.app.application_boundary import (
     MutationCallContext,
 )
 from perdura.app.config.scoped_settings_document import ScopedSettingsPatch
-from perdura.app.config.sections.execution import ExecutionSettingsPatch
-from perdura.app.execution.sandbox_capability import DANGEROUS_SANDBOX_CAPABILITY
 from perdura.bootstrap.application_host import ShutdownClock
 from perdura.bootstrap.http_server import open_host_server_state
 from perdura.contracts.dashboard.code_runs import (
@@ -244,7 +242,7 @@ async def open_test_http_client(
                 call=BoundaryCallContext(
                     request_id=RequestId("test-operator-sandbox"),
                     principal_id=PrincipalId("local-cli"),
-                    capabilities=frozenset({DANGEROUS_SANDBOX_CAPABILITY}),
+                    capabilities=frozenset(),
                     source_plane=BoundarySourcePlane.LOCAL_CLI,
                     trace_context=BoundaryTraceContext(),
                 ),
@@ -253,7 +251,7 @@ async def open_test_http_client(
             configured = await state.services.settings.dashboard_patch_instance(
                 operator,
                 state.services.runtime,
-                ScopedSettingsPatch(execution=ExecutionSettingsPatch(sandbox=sandbox)),
+                ScopedSettingsPatch.of({"sandbox": sandbox}),
             )
             assert isinstance(configured, Success), configured
         token = InstanceApiToken(store_root).read()

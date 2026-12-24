@@ -17,7 +17,6 @@ from perdura.app.context_actor_access import (
     ContextNotFoundError,
     ContextRuntimeUnavailableError,
 )
-from perdura.app.execution.sandbox_capability import DangerousSandboxCapabilityMissing
 from perdura.app.plugin_host.validation.model import PluginAppProfileRefused, RuleId
 from perdura.app.runtime_availability import InstanceRootUnavailableError
 from perdura.contracts.public.problem import RemoteProblemKind
@@ -295,16 +294,6 @@ def boundary_error_from_exception(error: Exception) -> BoundaryError:
         return UnavailableBoundaryError(
             problem=BoundaryProblem(
                 message="The Instance or Context control plane is unavailable."
-            )
-        )
-    if isinstance(error, DangerousSandboxCapabilityMissing):
-        return ForbiddenBoundaryError(
-            problem=BoundaryProblem(
-                message=(
-                    "A sandbox mode that releases isolation requires the "
-                    "operator capability, which only local Run/session "
-                    "execution can carry."
-                )
             )
         )
     if isinstance(error, ResourceNotRegistered):

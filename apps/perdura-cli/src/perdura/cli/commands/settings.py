@@ -8,6 +8,7 @@ the settings-command composition, without opening execution residency.
 
 from __future__ import annotations
 
+import inspect
 import json
 from collections.abc import Mapping
 from functools import partial
@@ -15,6 +16,7 @@ from uuid import uuid4
 
 import anyio
 import typer
+from perdura.abi.execution.settings_fields import OPERATOR_FIELDS, SettingsField
 from perdura.app.application_boundary import (
     BoundaryCallContext,
     BoundaryError,
@@ -39,121 +41,25 @@ settings_app = typer.Typer(
 )
 
 
-DEFAULT_MODEL_ID_OPTION = typer.Option(
-    None,
-    "--default-model-id",
-    help="The model inference uses when no Job or Task states one.",
-)
-MODELS_OPTION = typer.Option(
-    None,
-    "--models",
-    help="The model registry, as a JSON list of model declarations; replaces the list.",
-)
-TEMPERATURE_OPTION = typer.Option(
-    None,
-    "--temperature",
-    help="Sampling temperature.",
-)
-SEED_OPTION = typer.Option(
-    None,
-    "--seed",
-    help="Sampling seed.",
-)
-CONTEXT_BUDGET_MEASURED_FACTOR_OPTION = typer.Option(
-    None,
-    "--context-budget-measured-factor",
-    help="Measured-token budget as a fraction of the model context window.",
-)
-CONTEXT_BUDGET_ESTIMATED_FACTOR_OPTION = typer.Option(
-    None,
-    "--context-budget-estimated-factor",
-    help="Estimated-token budget as a fraction of the model context window.",
-)
-CODE_CONTEXT_KEEP_STEPS_OPTION = typer.Option(
-    None,
-    "--code-context-keep-steps",
-    help="Steps of Code History kept verbatim.",
-)
-OBSERVATION_WINDOW_OPTION = typer.Option(
-    None,
-    "--observation-window",
-    help="Retained-turn window lower bound, in Steps.",
-)
-OBSERVATION_WINDOW_CEILING_OPTION = typer.Option(
-    None,
-    "--observation-window-ceiling",
-    help="Retained-turn window ceiling, in Steps.",
-)
-RETRY_OPTION = typer.Option(
-    None,
-    "--retry",
-    help="The inference retry policy, as a JSON object; replaces the policy.",
-)
-SANDBOX_OPTION = typer.Option(
-    None,
-    "--sandbox",
-    help="Instance sandbox: read-only, workspace-write, or full-access.",
-)
-APPROVAL_OPTION = typer.Option(
-    None,
-    "--approval",
-    help="Instance approval policy: on-request or never.",
-)
-NETWORK_OPTION = typer.Option(
-    None,
-    "--network/--no-network",
-    help="Whether Tasks on this instance may use the network.",
-)
-ALWAYS_ALLOW_OPTION = typer.Option(
-    None,
-    "--always-allow",
-    help=(
-        "Stored always-allow entries, as a JSON list of kind and target; "
-        "replaces the list."
-    ),
-)
-USER_TIMEZONE_OPTION = typer.Option(
-    None,
-    "--user-timezone",
-    help="The user's IANA time zone for rendered times.",
-)
-INTERACTION_POPUP_ENABLED_OPTION = typer.Option(
-    None,
-    "--interaction-popup-enabled/--no-interaction-popup-enabled",
-    help="Whether the Dashboard pops up a pending interaction.",
-)
-INTERACTION_SOUND_ENABLED_OPTION = typer.Option(
-    None,
-    "--interaction-sound-enabled/--no-interaction-sound-enabled",
-    help="Whether the Dashboard plays a sound for a pending interaction.",
-)
-SUBAGENTS_ENABLED_OPTION = typer.Option(
-    None,
-    "--subagents-enabled/--no-subagents-enabled",
-    help=(
-        "Whether workers see the agents.create entrance and its creation "
-        "teaching. Applies at the next admission."
-    ),
-)
-
-TRACE_ENABLED_OPTION = typer.Option(
-    None,
-    "--trace-enabled/--no-trace-enabled",
-    help="Capture local traces after the next Host start.",
-)
-RETENTION_MAX_DIAGNOSTICS_OPTION = typer.Option(
-    None,
-    "--retention-max-diagnostics",
-    help="Retention budget for recorded runtime diagnostics after the next Host start.",
-)
-EVALUATION_PRESET_OPTION = typer.Option(
-    None,
-    "--evaluation-preset/--no-evaluation-preset",
-    help="Opt in to redacted completion capture after the next Host start.",
-)
+_OPTION_TYPES: Mapping[str, type] = {"bool": bool, "int": int, "float": float}
 
 # The options whose value is a JSON document on the command line.
-_JSON_VALUED_FIELDS = frozenset({"models", "retry", "always_allow"})
+_JSON_VALUED_FIELDS = frozenset(
+    field.name for field in OPERATOR_FIELDS if field.type.startswith(("dict", "list"))
+)
+
+
+def _option(field: SettingsField) -> inspect.Parameter:
+    """The `settings set` option of one declared field."""
+
+    name = field.name.replace("_", "-")
+    flag = f"--{name}/--no-{name}" if field.type == "bool" else f"--{name}"
+    return inspect.Parameter(
+        field.name,
+        inspect.Parameter.KEYWORD_ONLY,
+        default=typer.Option(None, flag, help=field.help or field.description),
+        annotation=_OPTION_TYPES.get(field.type, str) | None,
+    )
 
 
 def _dependencies(context: typer.Context) -> CliDependencies:
@@ -280,60 +186,20 @@ def settings_get_command(context: typer.Context) -> int:
     return run_settings_get(_dependencies(context))
 
 
-@settings_app.command("set")
-def settings_set_command(
-    context: typer.Context,
-    default_model_id: str | None = DEFAULT_MODEL_ID_OPTION,
-    models: str | None = MODELS_OPTION,
-    temperature: float | None = TEMPERATURE_OPTION,
-    seed: int | None = SEED_OPTION,
-    context_budget_measured_factor: float
-    | None = CONTEXT_BUDGET_MEASURED_FACTOR_OPTION,
-    context_budget_estimated_factor: float
-    | None = CONTEXT_BUDGET_ESTIMATED_FACTOR_OPTION,
-    code_context_keep_steps: int | None = CODE_CONTEXT_KEEP_STEPS_OPTION,
-    observation_window: int | None = OBSERVATION_WINDOW_OPTION,
-    observation_window_ceiling: int | None = OBSERVATION_WINDOW_CEILING_OPTION,
-    retry: str | None = RETRY_OPTION,
-    sandbox: str | None = SANDBOX_OPTION,
-    approval: str | None = APPROVAL_OPTION,
-    network: bool | None = NETWORK_OPTION,
-    always_allow: str | None = ALWAYS_ALLOW_OPTION,
-    user_timezone: str | None = USER_TIMEZONE_OPTION,
-    interaction_popup_enabled: bool | None = INTERACTION_POPUP_ENABLED_OPTION,
-    interaction_sound_enabled: bool | None = INTERACTION_SOUND_ENABLED_OPTION,
-    subagents_enabled: bool | None = SUBAGENTS_ENABLED_OPTION,
-    trace_enabled: bool | None = TRACE_ENABLED_OPTION,
-    retention_max_diagnostics: int | None = RETENTION_MAX_DIAGNOSTICS_OPTION,
-    evaluation_preset: bool | None = EVALUATION_PRESET_OPTION,
-) -> int:
+def settings_set_command(context: typer.Context, **fields: object) -> int:
     """Patch instance settings and print the settings as they stand afterwards."""
-    return run_settings_set(
-        {
-            "default_model_id": default_model_id,
-            "models": models,
-            "temperature": temperature,
-            "seed": seed,
-            "context_budget_measured_factor": context_budget_measured_factor,
-            "context_budget_estimated_factor": context_budget_estimated_factor,
-            "code_context_keep_steps": code_context_keep_steps,
-            "observation_window": observation_window,
-            "observation_window_ceiling": observation_window_ceiling,
-            "retry": retry,
-            "sandbox": sandbox,
-            "approval": approval,
-            "network": network,
-            "always_allow": always_allow,
-            "user_timezone": user_timezone,
-            "interaction_popup_enabled": interaction_popup_enabled,
-            "interaction_sound_enabled": interaction_sound_enabled,
-            "subagents_enabled": subagents_enabled,
-            "trace_enabled": trace_enabled,
-            "retention_max_diagnostics": retention_max_diagnostics,
-            "evaluation_preset": evaluation_preset,
-        },
-        dependencies=_dependencies(context),
-    )
+    return run_settings_set(fields, dependencies=_dependencies(context))
+
+
+settings_set_command.__dict__["__signature__"] = inspect.Signature(
+    [
+        inspect.Parameter(
+            "context", inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=typer.Context
+        ),
+        *(_option(field) for field in OPERATOR_FIELDS),
+    ]
+)
+settings_app.command("set")(settings_set_command)
 
 
 __all__ = [
