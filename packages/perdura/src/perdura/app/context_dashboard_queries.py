@@ -1252,9 +1252,13 @@ class ContextDashboardQueries:
     async def _message_reads(
         self, call: BoundaryCallContext, state: ContextState
     ) -> StoredMessageReads | None:
-        """Paged reads of the Messages a current view lacks; None for a complete one."""
+        """Paged reads of what a current view lacks; None for a complete one.
 
-        if state.communication.is_complete:
+        A view lacks the Messages it did not load, and the settled inputs that
+        name an Inference when it opened without the Inbox history.
+        """
+
+        if state.communication.is_complete and state.inbox.history_loaded:
             return None
         source = stored_messages_source(self._port)
         return None if source is None else await source.stored_messages(call, state)

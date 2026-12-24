@@ -175,3 +175,39 @@ async def test_a_restart_lists_a_workspace_that_met_a_provider_outage(
             runs_after = await _read(host, f"/ui-api/v1/contexts/{outage}/inferences")
             assert runs_after["items"] == runs_before["items"]
             assert runs_after["items"][-1]["phase"] == RunPhase.SUCCEEDED.value
+
+
+_WAKE_ON_A_TIMER = execute_python_turn(
+    "Waiting for a short timer before answering.",
+    "await events.subscribe(source=events.source.timer.after(0.2))\n"
+    + return_expression(),
+)
+
+
+async def test_a_restart_lists_a_workspace_a_timer_woke(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The timer's firing is the input of the workspace's second Inference; it
+    # is settled when the Inference ends, and a restart opens the workspace
+    # without its settled inputs.
+    root = tmp_path / "instance"
+    async with scripted_inference(root, monkeypatch, ()) as inference:
+        async with open_lane_host(root) as host:
+            personal_id = await permitted_personal_context(host)
+            woken = await _hand_off(
+                host,
+                inference,
+                personal_id,
+                "Answer once the timer fires",
+                (_WAKE_ON_A_TIMER, "The timer fired."),
+            )
+
+        async with open_lane_host(root) as host:
+            runtime = host_server_state(host.app).services.runtime
+            opened = await runtime.current(ContextId(woken))
+            assert isinstance(opened, CurrentContextState)
+            assert not opened.inbox.history_loaded
+            items = (await _read(host, "/ui-api/v1/workspaces"))["items"]
+            assert isinstance(items, list), items
+            (row,) = (item for item in items if str(item["context_id"]) == woken)
+            assert row["availability"] == "available", row
