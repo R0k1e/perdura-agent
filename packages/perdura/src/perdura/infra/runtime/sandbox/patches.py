@@ -112,9 +112,8 @@ def _reject_python_process_creation(event: str, _args: tuple[object, ...]) -> No
 
 
 PROCESS_CREATION_REFUSAL = (
-    "Agent Python process creation denied. Run a command through a shell "
-    "session: `session = await shell.new_session()`, then "
-    "`await session.spawn([...])` with the argv as a list."
+    "Agent Python process creation denied. Run a command with "
+    "`await shell.spawn([...])`, the argv as a list."
 )
 
 

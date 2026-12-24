@@ -39,8 +39,8 @@ entries""",
             "Record the first memory concept.",
             """assert entries == [], entries
 await wiki.write(
-    "first-inventory.md", "insight", "First workspace inventory",
-    "The first workspace inventory precedes its first memory concept.",
+    "first-inventory.md", type="insight", title="First workspace inventory",
+    content="The first workspace inventory precedes its first memory concept.",
     description="Use when checking the initial workspace inventory",
 )""",
         ),

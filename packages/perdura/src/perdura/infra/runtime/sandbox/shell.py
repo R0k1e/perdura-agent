@@ -1048,6 +1048,10 @@ class PersistentShell:
         pending.ended.set()
         pending.stopping.set()
 
+    @property
+    def failed(self) -> bool:
+        return self._failure is not None
+
     async def _fail_after_failure(self, error: Exception) -> None:
         """Terminally fail the session after its persistent bash is lost.
 

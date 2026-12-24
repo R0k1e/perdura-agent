@@ -171,7 +171,7 @@ async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
             "Edit the shown file, remember, and delegate.",
             'before = (me.workspace / "notes.txt").read_text()\n'
             '(me.workspace / "notes.txt").write_text(before + "second line\\n")\n'
-            'await wiki.write("shared.md", "insight", "Folder note", "folder-marker", description="Folder memory")\n'
+            'await wiki.write("shared.md", type="insight", title="Folder note", content="folder-marker", description="Folder memory")\n'
             'child = await agents.create("Look at the folder")\n'
             + (
                 f"activation = await child.send({_CHILD_ACTIVATION!r})\n"

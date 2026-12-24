@@ -315,12 +315,9 @@ class WebSearchTool(Tool):
             kernel_ops=frozenset({WEB_SEARCH_START}),
         ),
         description=(
-            "Start a web search and return its handle at once; await "
-            "handle returns the ranked results with titles, URLs and "
-            "snippets from its result reader. It returns at most "
-            "num_results rows and does not say whether more exist: search "
-            "again with other words. Split a complex boolean OR "
-            "into multiple calls."
+            "Ranked results with title, URL and snippet, at most num_results "
+            "rows; more may exist, so search again with other words. Split a "
+            "complex boolean OR into several searches."
         ),
         signature=(
             "web.search(query: str, num_results: int = 10, *, "
@@ -616,14 +613,14 @@ class WebRequestTool(Tool):
             kernel_ops=frozenset({WEB_REQUEST_START}),
         ),
         description=(
-            "Start an HTTP request with the arguments requests takes and "
-            "return its handle at once; await handle reads the "
-            "response. data wins if json is also passed. timeout is seconds "
-            "for the whole request, or (connect, read). auth is (user, "
+            "An HTTP request with the arguments requests takes; data wins "
+            "over json. timeout is seconds, or (connect, read). auth is (user, "
             f"password), or ({DIGEST_AUTH!r}, user, password) for Digest. "
-            "markdown=True adds the main content of an HTML page as Markdown under markdown and its title under title, keeping the raw body; both are None for a response that is not HTML and for a page with no extractable main content, such as one built by scripts, which the browser reads. A "
-            "secret reference may stand for any string value or sit inside "
-            "one, including URL paths and query values, but never a key, method, scheme, host or port. Perdura substitutes it when sending and masks it as *** in responses."
+            "markdown=True adds a page's main content as markdown and title, "
+            "None when it has none, such as a script-built page. A secret "
+            "reference may stand for or sit inside any string value, including "
+            "URL paths and query values, but not a key, method, scheme, host or "
+            "port; it is masked as *** in responses."
         ),
         signature=(
             "web.request(method: str, url: str, *, "
@@ -784,9 +781,8 @@ class WebDownloadTool(Tool):
             kernel_ops=frozenset({"web.download"}),
         ),
         description=(
-            "Start downloading a URL into me.agentdir/downloads/ and return a "
-            "cancellable Handle. Awaiting the Handle returns the absolute path under "
-            "me.agentdir/downloads/. Secret references follow web.request rules."
+            "Download a URL into me.agentdir/downloads/; awaiting returns the "
+            "absolute path. Secret references follow web.request rules."
         ),
         signature=(
             "web.download(url: str, *, filename: str | None = None, "
