@@ -67,7 +67,7 @@ describe("UsagePanel failed calls", () => {
     }));
     const text = section?.textContent;
     expect(text).toContain("$0.1140");
-    expect(text).toContain(t("observability.usage.failedUnmeasured", { calls: "2" }));
+    expect(text).toContain(`${t("observability.usage.failedUnmeasured")}2`);
     expect(text).toContain(t("observability.usage.failedReason.transport_failed"));
     expect(text).toContain(t("observability.usage.failedReason.unknown"));
   });

@@ -108,7 +108,6 @@ function ModelUsageRows({ rows }: { rows: UsageViewOutput["by_model"] }) {
 // The calls that gave their request no answer. The totals above include them,
 // so this says which part of the spending bought nothing.
 function FailedCalls({ failed }: { failed: FailedModelCallsViewOutput }) {
-  const measured = failed.call_count - failed.unmeasured_call_count;
   return (
     <Grid as="section" columns="single" gap="tight" className="observability-subpanel" aria-label={t("observability.usage.failedTitle")}>
       <Cluster gap="normal" className="panel-title">
@@ -119,21 +118,27 @@ function FailedCalls({ failed }: { failed: FailedModelCallsViewOutput }) {
         </Text>
       </Cluster>
       <Row align="center" gap="normal" className="quiet-row">
-        <span>{t("observability.usage.failedCalls", { calls: fmtNum(failed.call_count) })}</span>
-        <code>
-          {measured > 0
-            ? t("observability.usage.failedSpend", {
-                input: fmtTokens(failed.input_tokens),
-                output: fmtTokens(failed.output_tokens),
-                cost: costLabel(failed.cost_basis, failed.total_cost ?? 0),
-              })
-            : null}
-          {measured > 0 && failed.unmeasured_call_count > 0 ? <br /> : null}
-          {failed.unmeasured_call_count > 0
-            ? t("observability.usage.failedUnmeasured", { calls: fmtNum(failed.unmeasured_call_count) })
-            : null}
-        </code>
+        <span>{t("observability.usage.failedCalls")}</span>
+        <code>{fmtNum(failed.call_count)}</code>
       </Row>
+      {failed.call_count > failed.unmeasured_call_count ? (
+        <Row align="center" gap="normal" className="quiet-row">
+          <span>{t("observability.usage.failedSpendLabel")}</span>
+          <code>
+            {t("observability.usage.failedSpend", {
+              input: fmtTokens(failed.input_tokens),
+              output: fmtTokens(failed.output_tokens),
+              cost: costLabel(failed.cost_basis, failed.total_cost ?? 0),
+            })}
+          </code>
+        </Row>
+      ) : null}
+      {failed.unmeasured_call_count > 0 ? (
+        <Row align="center" gap="normal" className="quiet-row">
+          <span>{t("observability.usage.failedUnmeasured")}</span>
+          <code>{fmtNum(failed.unmeasured_call_count)}</code>
+        </Row>
+      ) : null}
       {failed.by_reason.map((row) => (
         <Row align="center" gap="normal" className="quiet-row" key={row.reason ?? "unknown"}>
           <span>{t(`observability.usage.failedReason.${row.reason ?? "unknown"}`)}</span>

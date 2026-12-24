@@ -193,9 +193,10 @@ export const observability = {
     unknownModel: "unknown",
     failedTitle: "Failed calls",
     failedIncluded: "Included in the totals above",
-    failedCalls: "{calls} calls gave no answer",
+    failedCalls: "Calls without an answer",
+    failedSpendLabel: "Tokens and cost",
     failedSpend: "{input} in · {output} out · {cost}",
-    failedUnmeasured: "{calls} without reported usage",
+    failedUnmeasured: "Without reported usage",
     failedReason: {
       authentication_failed: "Credential not accepted",
       timeout: "Timed out",

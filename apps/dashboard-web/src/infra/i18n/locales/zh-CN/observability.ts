@@ -190,9 +190,10 @@ export const zhCNObservability = {
     unknownModel: "未知",
     failedTitle: "失败的调用",
     failedIncluded: "已计入上方合计",
-    failedCalls: "{calls} 次调用没有得到回答",
+    failedCalls: "没有得到回答的调用",
+    failedSpendLabel: "Token 与花费",
     failedSpend: "输入 {input} · 输出 {output} · {cost}",
-    failedUnmeasured: "{calls} 次未报告用量",
+    failedUnmeasured: "未报告用量",
     failedReason: {
       authentication_failed: "凭据未被接受",
       timeout: "超时",
