@@ -29,6 +29,10 @@ from perdura.infra.plugin.user_declaration_cache import (
     UserDeclarationCache,
     user_declaration_cache_root,
 )
+from perdura.infra.plugin.validation_rules import (
+    check_python_dependencies,
+    parse_manifest,
+)
 from perdura.infra.plugin.validator import validate_plugin_declaration_shape
 from perdura.infra.runtime.instance_cache import CacheArea, InstanceCache
 from perdura.primitive.durable_io import make_directories
@@ -94,11 +98,15 @@ def declaration_key(
     source_digest: str | None = None,
     *,
     format_revision: int = PLUGIN_DECLARATION_FORMAT_REVISION,
+    without_dependencies: bool = False,
 ) -> str:
     """The directory name of one document.
 
     It names the package digest, the generator sources and the document format
-    revision, so a document written under another revision is never found.
+    revision, so a document written under another revision is never found. A
+    Plugin may read signatures from an optional package it declares. A document
+    written while a declared package was missing has a name of its own, so it
+    serves only until the package is there.
     """
 
     sources = (
@@ -106,7 +114,10 @@ def declaration_key(
         if source_digest is None
         else source_digest
     )
-    return hashlib.sha256(f"{digest}:{sources}:{format_revision}".encode()).hexdigest()
+    named = f"{digest}:{sources}:{format_revision}"
+    if without_dependencies:
+        named += ":without-dependencies"
+    return hashlib.sha256(named.encode()).hexdigest()
 
 
 class DeclarationSource(StrEnum):
@@ -149,20 +160,22 @@ class _DeclarationProducer:
 
     def __init__(self) -> None:
         self._lock = Lock()
-        self._attempts: dict[PluginContentDigest, Future[PluginValidationResult]] = {}
+        self._attempts: dict[str, Future[PluginValidationResult]] = {}
 
     def produce(
         self,
         validator: PluginDeclarationValidator,
         target: ValidationTarget,
         digest: PluginContentDigest,
+        key: str,
     ) -> PluginValidationResult:
+        """Admit the document `key` names once in this process."""
         with self._lock:
-            attempt = self._attempts.get(digest)
+            attempt = self._attempts.get(key)
             producer = attempt is None
             if attempt is None:
                 attempt = Future()
-                self._attempts[digest] = attempt
+                self._attempts[key] = attempt
         if not producer:
             return attempt.result()
         try:
@@ -175,14 +188,14 @@ class _DeclarationProducer:
         except BaseException as error:
             attempt.set_exception(error)
             with self._lock:
-                self._attempts.pop(digest)
+                self._attempts.pop(key)
             raise
         attempt.set_result(result)
         if result.declarations is None or any(
             item.severity is RuleSeverity.ERROR for item in result.violations
         ):
             with self._lock:
-                self._attempts.pop(digest)
+                self._attempts.pop(key)
         return result
 
 
@@ -313,7 +326,7 @@ class PluginDeclarationStore:
     ) -> PluginValidationResult:
         produced: PluginValidationResult | None = None
         source = DeclarationSource.CACHED
-        key = declaration_key(digest, self._source_digest)
+        key = self._key(target, digest)
 
         def build(staging: Path) -> None:
             nonlocal produced, source
@@ -360,6 +373,23 @@ class PluginDeclarationStore:
                 )
             )
 
+    def _key(self, target: ValidationTarget, digest: PluginContentDigest) -> str:
+        """The document to use: a complete one, else one for what is installed."""
+
+        complete = declaration_key(digest, self._source_digest)
+        manifest, _ = parse_manifest(target)
+        if (
+            manifest is None
+            or not check_python_dependencies(manifest)
+            or (self.root / complete).is_dir()
+            or _read_shipped_document(self._shared_root, digest, complete) is not None
+            or (
+                self._user is not None and self._user.read(complete, digest) is not None
+            )
+        ):
+            return complete
+        return declaration_key(digest, self._source_digest, without_dependencies=True)
+
     def _shared_or_admitted(
         self, target: ValidationTarget, digest: PluginContentDigest, key: str
     ) -> tuple[bytes, PluginValidationResult, DeclarationSource]:
@@ -367,7 +397,7 @@ class PluginDeclarationStore:
 
         user = self._user
         if user is None:
-            encoded, produced = self._admit(target, digest)
+            encoded, produced = self._admit(target, digest, key)
             return encoded, produced, DeclarationSource.ADMITTED
         found = user.read(key, digest)
         if found is not None:
@@ -377,15 +407,15 @@ class PluginDeclarationStore:
                 found = user.read(key, digest)
                 if found is not None:
                     return found, _decoded(found), DeclarationSource.SHARED
-            encoded, produced = self._admit(target, digest)
+            encoded, produced = self._admit(target, digest, key)
             if available:
                 user.publish(key, digest, encoded)
             return encoded, produced, DeclarationSource.ADMITTED
 
     def _admit(
-        self, target: ValidationTarget, digest: PluginContentDigest
+        self, target: ValidationTarget, digest: PluginContentDigest, key: str
     ) -> tuple[bytes, PluginValidationResult]:
-        produced = _DECLARATION_PRODUCER.produce(self._validator, target, digest)
+        produced = _DECLARATION_PRODUCER.produce(self._validator, target, digest, key)
         document = produced.declarations
         if document is None or any(
             item.severity is RuleSeverity.ERROR for item in produced.violations

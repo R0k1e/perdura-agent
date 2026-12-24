@@ -14,7 +14,9 @@ Checked-in package metadata, `uv.lock`, generated schemas/clients, the
 packaged Dashboard resource, and the source-keyed Builtin declaration
 documents define the artifact inputs. The declaration documents are a
 gitignored build output of checkout preparation, source install, and Runtime
-packaging, force-included into the Runtime wheel and sdist. A validation receipt is
+packaging, force-included into the Runtime wheel and sdist. A document written
+while an optional package its Plugin declares was missing serves only until the
+package is installed; a complete one also serves without it. A validation receipt is
 evidence for one exact tree and toolchain, not a release artifact authority.
 The tracked root `uv.lock` is the exact Python dependency-resolution authority.
 Playwright package metadata declares compatibility, while the lock selects the
