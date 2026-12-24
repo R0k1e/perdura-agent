@@ -43,10 +43,10 @@ class StoredContext:
         store: ContextStore,
         *,
         commands: Mapping[CommandName, RowCommand[ContextTransaction]] | None = None,
-        now: float = 0.0,
+        time: float = 0.0,
     ) -> None:
         self.store = store
-        self.now = now
+        self.time = time
         self.submitted: list[Command] = []
         self._commands = dict(commands or {})
 
@@ -94,7 +94,7 @@ class StoredContext:
         return committed.receipt
 
     def command_time(self) -> OccurredAt:
-        return OccurredAt(self.now)
+        return OccurredAt(self.time)
 
     def new_deadline(self) -> LocalDeadline:
         return actor_test_deadline()

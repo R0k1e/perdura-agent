@@ -142,14 +142,14 @@ class LivedContext(StoredContext):
     """One Context and what happened in it, in the order it was told."""
 
     def __init__(self, store: ContextStore) -> None:
-        super().__init__(store, commands=CONTEXT_COMMANDS, now=1.0)
+        super().__init__(store, commands=CONTEXT_COMMANDS, time=1.0)
         self._sent = 0
 
     async def happens(self, name: CommandName, data: BaseModel) -> None:
         """Send one Command as the Host does. Time goes on by a second."""
 
         self._sent += 1
-        self.now += 1.0
+        self.time += 1.0
         await self.store.run(
             dict(CONTEXT_COMMANDS), name, data, command_id=f"lived-{self._sent}"
         )
@@ -157,7 +157,7 @@ class LivedContext(StoredContext):
     async def hears(self, text: str) -> MessageId:
         """The person writes in the Agent's own conversation."""
 
-        await self.happens(POST_MESSAGE, post(text, at=self.now))
+        await self.happens(POST_MESSAGE, post(text, at=self.time))
         return MessageId(text)
 
     async def answers(
@@ -192,7 +192,7 @@ class LivedContext(StoredContext):
                 responsible=responsible_descriptor(context_id),
                 claimed_input_ids=claims,
                 message_id=MessageId(f"{identity}:admitted"),
-                occurred_at=OccurredAt(self.now),
+                occurred_at=OccurredAt(self.time),
                 source=SOURCE,
             ),
         )
@@ -231,7 +231,7 @@ class LivedContext(StoredContext):
                 ),
                 responsible=responsible_descriptor(context_id),
                 message_id=MessageId(f"{identity}:admitted"),
-                occurred_at=OccurredAt(self.now),
+                occurred_at=OccurredAt(self.time),
                 source=SOURCE,
             ),
         )
@@ -273,9 +273,9 @@ class LivedContext(StoredContext):
                 provider_completion=None
                 if inference is None
                 else _said("", "tool_calls"),
-                requested_at=None if inference is None else OccurredAt(self.now),
+                requested_at=None if inference is None else OccurredAt(self.time),
                 message_id=MessageId(f"{name}:submitted"),
-                occurred_at=OccurredAt(self.now),
+                occurred_at=OccurredAt(self.time),
                 source=SOURCE,
             ),
         )
@@ -290,7 +290,7 @@ class LivedContext(StoredContext):
             ClaimCodeRun(
                 claim=claim,
                 message_id=claim.claim_id,
-                occurred_at=OccurredAt(self.now),
+                occurred_at=OccurredAt(self.time),
                 source=SOURCE,
             ),
         )
@@ -328,7 +328,7 @@ class LivedContext(StoredContext):
                 ),
                 awaited=awaited,
                 message_id=settled,
-                occurred_at=OccurredAt(self.now),
+                occurred_at=OccurredAt(self.time),
                 source=SOURCE,
             ),
         )
@@ -352,7 +352,7 @@ class LivedContext(StoredContext):
                 **{key: getattr(call, key) for key in type(call).model_fields},
                 "context_id": self.store.context_id,
                 "origin": {"kind": "code_run", "claim_message_id": claim.claim_id},
-                "requested_at": OccurredAt(self.now),
+                "requested_at": OccurredAt(self.time),
                 "phase": phase,
                 **recorded,
             }
@@ -376,10 +376,10 @@ class LivedContext(StoredContext):
                     inference_origin=origin,
                     provider_completion=_said(text, "stop"),
                     inference_turn=turn,
-                    requested_at=OccurredAt(self.now),
+                    requested_at=OccurredAt(self.time),
                 ),
                 message_id=MessageId(f"{origin.operation_id}:ended"),
-                occurred_at=OccurredAt(self.now),
+                occurred_at=OccurredAt(self.time),
                 source=SOURCE,
             ),
         )
@@ -396,7 +396,7 @@ class LivedContext(StoredContext):
                 phase=InferencePhase.FAILED,
                 failure=failure,
                 message_id=MessageId(f"{inference_id}:failed"),
-                occurred_at=OccurredAt(self.now),
+                occurred_at=OccurredAt(self.time),
                 source=SOURCE,
             ),
         )
@@ -404,8 +404,8 @@ class LivedContext(StoredContext):
     async def closes(self) -> None:
         """The Context closes. The Command that closes it is not on rows yet."""
 
-        self.now += 1.0
-        at = OccurredAt(self.now)
+        self.time += 1.0
+        at = OccurredAt(self.time)
 
         def close(tx: ContextTransaction) -> None:
             context = tx.context
@@ -440,7 +440,7 @@ class LivedContext(StoredContext):
                 expected_revision=held.revision,
                 instructions=instructions,
                 message_id=MessageId(f"told-{held.revision}"),
-                occurred_at=OccurredAt(self.now),
+                occurred_at=OccurredAt(self.time),
                 source=SOURCE,
             ),
         )
@@ -457,7 +457,7 @@ class LivedContext(StoredContext):
                 expected_revision=held.revision,
                 permissions=PermissionConfiguration(rules=rules),
                 message_id=MessageId(f"permitted-{held.revision}"),
-                occurred_at=OccurredAt(self.now),
+                occurred_at=OccurredAt(self.time),
                 source=SOURCE,
             ),
         )
@@ -473,7 +473,7 @@ class LivedContext(StoredContext):
                 expected_revision=held.revision,
                 resource_grants=grants,
                 message_id=MessageId(f"shared-{held.revision}"),
-                occurred_at=OccurredAt(self.now),
+                occurred_at=OccurredAt(self.time),
                 source=SOURCE,
             ),
         )
