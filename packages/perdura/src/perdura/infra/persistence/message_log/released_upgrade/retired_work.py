@@ -56,8 +56,12 @@ from perdura.kernel.context.archived_code_run import (
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_TITLE_CHARS,
     FAILED_REQUEST_FINISH_REASON,
+    OUTPUT_TAIL_CHARS,
+    CodeRunClaim,
     CodeRunOrigin,
+    CodeRunOutcome,
     CodeRunRecord,
+    CodeRunSettlement,
     ContextInferenceOrigin,
     InferenceAdmission,
     InferenceLifecycle,
@@ -75,6 +79,7 @@ from perdura.kernel.context.message_migrations import context_message_version
 from perdura.kernel.context.partitions.code_run import (
     CONTEXT_CODE_RUN_ARCHIVE,
     CONTEXT_CODE_RUN_RECORD,
+    CONTEXT_CODE_RUN_SETTLED,
 )
 from perdura.kernel.context.partitions.inference import (
     CONTEXT_INFERENCE_ADMISSION,
@@ -265,6 +270,8 @@ class RetiredWork:
     admissions: tuple[InferenceAdmission, ...]
     records: tuple[CodeRunRecord, ...]
     archive: tuple[ArchivedCodeRun, ...]
+    # How each CodeRun ended, as current state reads it.
+    settled: tuple[CodeRunSettlement, ...]
     # With the reason of each failed provider call.
     turns: tuple[InferenceTurnRecord, ...]
     # Every Operation a Step made other than its model calls, rewritten to
@@ -663,7 +670,7 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
     """The native records a Context store's Runs and Steps become, if any."""
 
     root = connection.execute(
-        "SELECT scope FROM actor_state_root WHERE singleton = 1"
+        "SELECT scope, owner_id FROM actor_state_root WHERE singleton = 1"
     ).fetchone()
     if root is None or root[0] != "context":
         return None
@@ -764,6 +771,20 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
             turns.append(turn)
             per_run[step.run_id] = per_run.get(step.run_id, 0) + 1
     numbers = _step_numbers(connection, steps)
+    turn_of = {str(turn.code_run_id): turn.message_id for turn in turns}
+    records = tuple(
+        _record(
+            step,
+            runs.get(step.run_id),
+            seq=numbers[step.step_id],
+            ended_by=None
+            if step.run_id not in endings
+            else endings[step.run_id].lifecycle.terminal_message_id,
+            at=at,
+        ).model_copy(update={"turn_message_id": turn_of.get(step.step_id)})
+        for step in steps
+    )
+    archive = tuple(_archived(step, completions.get(step.step_id)) for step in steps)
     return RetiredWork(
         admissions=tuple(
             admission
@@ -772,23 +793,39 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
             and run_id in endings
             and (admission := _admission(run, runs, endings[run_id])) is not None
         ),
-        records=tuple(
-            _record(
-                step,
-                runs.get(step.run_id),
-                seq=numbers[step.step_id],
-                ended_by=None
-                if step.run_id not in endings
-                else endings[step.run_id].lifecycle.terminal_message_id,
-                at=at,
-            )
-            for step in steps
+        records=records,
+        archive=archive,
+        settled=tuple(
+            _settled(record, archived, context_id=ContextId(str(root[1])))
+            for record, archived in zip(records, archive, strict=True)
         ),
-        archive=tuple(_archived(step, completions.get(step.step_id)) for step in steps),
         turns=tuple(turns),
         operations=operations,
         removed_operations=frozenset(models),
         settlements=tuple(settlements),
+    )
+
+
+def _settled(
+    record: CodeRunRecord, archived: ArchivedCodeRun, *, context_id: ContextId
+) -> CodeRunSettlement:
+    """How a converted CodeRun ended, as every reader of a settlement reads it.
+
+    It wakes nothing: the Step's end was read when it happened.
+    """
+
+    if record.claim_id is None:
+        raise ValueError("A converted CodeRun names the Step start that claimed it")
+    return CodeRunSettlement(
+        claim=CodeRunClaim(
+            code_run_id=record.code_run_id,
+            context_id=context_id,
+            claim_id=record.claim_id,
+        ),
+        outcome=CodeRunOutcome(archived.status.value),
+        detail="" if archived.error is None else archived.error.summary,
+        stdout_tail=archived.stdout[-OUTPUT_TAIL_CHARS:],
+        wakes=False,
     )
 
 
@@ -845,6 +882,11 @@ def convert_retired_work(connection: sqlite3.Connection) -> None:
         connection,
         CONTEXT_CODE_RUN_RECORD,
         [(str(item.code_run_id), item, position) for item in work.records],
+    )
+    write_retired(
+        connection,
+        CONTEXT_CODE_RUN_SETTLED,
+        [(str(item.claim.code_run_id), item, position) for item in work.settled],
     )
     write_retired(
         connection,

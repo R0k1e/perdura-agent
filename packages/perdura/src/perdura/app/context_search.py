@@ -12,13 +12,15 @@ from perdura.abi.tool.search_plane import (
     OBSERVATION_MAX_EXCERPTS_PER_STEP,
     SearchPlane,
 )
+from perdura.app.archived_code_runs import archived_code_run, archived_text
 from perdura.app.code_run_facts import code_run_sources
 from perdura.app.context_execution_port import ContextExecutionMessages
 from perdura.app.context_history_records import (
     code_run_history_item,
     read_code_run_submission,
 )
-from perdura.kernel.context.code_run_state import CodeRunRecord
+from perdura.kernel.context.archived_code_run import ArchivedCodeRun
+from perdura.kernel.context.code_run_state import CodeRunRecord, CodeRunSettlement
 from perdura.kernel.context.context_tail import message_entry, settlement_text
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.legacy import steps as legacy_steps
@@ -120,6 +122,11 @@ class ContextHistorySearch:
         outcome = state.code_runs.settlement(record.code_run_id)
         if outcome is None or record.settled_message_id is None:
             return None
+        archived = archived_code_run(state, str(record.code_run_id))
+        if archived is not None:
+            return _archived_item(
+                state, record, archived, outcome, plane=plane, needle=needle
+            )
         excerpts = (
             _observation_excerpts(settlement_text(outcome), needle=needle)
             if plane is SearchPlane.RESULTS
@@ -142,6 +149,34 @@ class ContextHistorySearch:
         elif needle not in _plane_text(item, plane=plane).casefold():
             return None
         return item
+
+
+def _archived_item(
+    state: ContextState,
+    record: CodeRunRecord,
+    archived: ArchivedCodeRun,
+    outcome: CodeRunSettlement,
+    *,
+    plane: SearchPlane,
+    needle: str,
+) -> JsonObject | None:
+    """A CodeRun a released build ran, read from its archive."""
+
+    item: JsonObject = {
+        "context_id": str(state.record.context_id),
+        "code_run_id": str(record.code_run_id),
+        "source_message_id": str(record.submitted_message_id),
+        "terminal_message_id": str(record.settled_message_id),
+        "intent": record.title,
+        "code": archived.code or "",
+        "result": None,
+        "error": outcome.detail or None,
+        "status": outcome.outcome.value,
+    }
+    if plane is SearchPlane.RESULTS:
+        excerpts = _observation_excerpts(archived_text(archived), needle=needle)
+        return {**item, "observation": excerpts} if excerpts else None
+    return item if needle in _plane_text(item, plane=plane).casefold() else None
 
 
 def _step_record(step: StepProjection, prompt: StepPromptRecord | None) -> JsonObject:

@@ -8,6 +8,7 @@ from perdura.abi.execution.context_operations import ContextCaller, ContextHostO
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.tool.search_plane import SearchPlane
+from perdura.app.archived_code_runs import archived_code_run
 from perdura.app.context_actor_access import (
     ContextAccessDenied,
     ContextRuntimeUnavailableError,
@@ -23,11 +24,12 @@ from perdura.app.context_history_records import (
 )
 from perdura.app.context_search import ContextHistorySearch
 from perdura.kernel.communication.queries import message_by_id
+from perdura.kernel.context.archived_code_run import ArchivedCodeRun
 from perdura.kernel.context.code_run_definitions import (
     CodeRunSubmitted,
     code_run_settlement_command_id,
 )
-from perdura.kernel.context.code_run_state import CodeRunSettlement
+from perdura.kernel.context.code_run_state import CodeRunRecord, CodeRunSettlement
 from perdura.kernel.context.observation import context_read_observation
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK, START_WORK
@@ -215,9 +217,10 @@ class ContextAgentReads:
                     if _step_matches_work_item(state, step, work_item_id)
                 )
             if step_seq is not None:
-                selected = (_history_step(steps, step_seq),)
-            else:
-                selected = steps[-limit:]
+                return ContextHistoryPage(
+                    items=[_numbered_history_item(state, steps, step_seq)]
+                ).response(context_id)
+            selected = steps[-limit:]
             if step_seq is None and (
                 state.code_runs.settled
                 or before is not None
@@ -240,11 +243,36 @@ class ContextAgentReads:
             ).response(context_id)
 
 
-def _history_step(steps: tuple[StepProjection, ...], step_seq: int) -> StepProjection:
+def _numbered_history_item(
+    state: ContextState, steps: tuple[StepProjection, ...], step_seq: int
+) -> JsonObject:
+    """The execution at one number: a Step, or a CodeRun a released build ran."""
+
     for step in steps:
         if int(step.seq) == step_seq:
-            return step
+            return _step_history_item(step)
+    for record in state.code_runs.records:
+        if record.seq != step_seq:
+            continue
+        archived = archived_code_run(state, str(record.code_run_id))
+        outcome = state.code_runs.settlement(record.code_run_id)
+        if archived is not None and outcome is not None:
+            return _archived_history_item(record, archived, outcome)
     raise LookupError("Run has no Step at the selected index")
+
+
+def _archived_history_item(
+    record: CodeRunRecord, archived: ArchivedCodeRun, outcome: CodeRunSettlement
+) -> JsonObject:
+    return {
+        "code_run_id": str(record.code_run_id),
+        "step": record.seq,
+        "code": archived.code,
+        "output": archived.stdout,
+        "result": None,
+        "error": outcome.detail or None,
+        "status": outcome.outcome.value,
+    }
 
 
 def _step_matches_work_item(
@@ -300,6 +328,13 @@ async def _ref_record(
     for outcome in state.code_runs.settled:
         if str(outcome.claim.code_run_id) != ref:
             continue
+        archived = archived_code_run(state, ref)
+        if archived is not None:
+            return {
+                "ref": ref,
+                "code": archived.code,
+                "settlement": outcome.model_dump(mode="json"),
+            }
         submitted = await messages.get_message(
             context_id, derive_message_id(CommandId(ref), 0)
         )
@@ -347,8 +382,8 @@ async def context_execution_history(
             )
         return ContextHistoryPage(
             items=[
-                _step_history_item(
-                    _history_step(legacy_steps.retained_steps(state), step_seq)
+                _numbered_history_item(
+                    state, legacy_steps.retained_steps(state), step_seq
                 )
             ]
         )
@@ -388,6 +423,28 @@ async def context_execution_history(
             and operation.result.value.get("context_id") == context_id
             for operation in state.operations.of_code_run(claim.claim_id)
         ):
+            continue
+        archived = archived_code_run(state, str(claim.code_run_id))
+        record = state.code_runs.record(claim.code_run_id)
+        if archived is not None and record is not None:
+            # A CodeRun a released build ran ends with its Step's end.
+            if record.settled_message_id is None:
+                raise LookupError("Execution history is missing a recorded Step end")
+            located = await messages.get_message(context_id, record.settled_message_id)
+            if located is None:
+                raise LookupError("Execution history is missing a recorded Step end")
+            if cutoff is not None and located[0] >= cutoff:
+                continue
+            rows.append(
+                (
+                    located[0],
+                    record.settled_message_id,
+                    _archived_history_item(record, archived, outcome),
+                )
+            )
+            code_count += 1
+            if code_count > limit:
+                break
             continue
         terminal_id = derive_message_id(
             code_run_settlement_command_id(claim.claim_id), 0

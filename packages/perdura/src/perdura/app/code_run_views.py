@@ -5,6 +5,7 @@ from __future__ import annotations
 from perdura.abi.execution.run_owned_operations import WorkOperation
 from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
 from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
+from perdura.app.archived_code_runs import archived_code_run, archived_operations
 from perdura.app.code_run_fact import CodeRunFact
 from perdura.app.code_run_facts import code_run_operations
 from perdura.app.operation_views import operation_view
@@ -93,6 +94,15 @@ def stated_operations(
 
     if fact.step is not None:
         return step_operations(state, fact.step)
+    # The calls of a CodeRun a released build ran are in its archive, which
+    # only a read of history holds; current state shows its Operations.
+    archived = (
+        archived_code_run(state, str(fact.code_run_id))
+        if state.holds_whole_history
+        else None
+    )
+    if archived is not None:
+        return archived_operations(state, archived, fact)
     operations = code_run_operations(state, fact)
     raised = {
         operation.request.invocation_key

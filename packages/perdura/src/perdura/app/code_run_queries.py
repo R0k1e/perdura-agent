@@ -15,6 +15,11 @@ from perdura.app.application_boundary import (
     BoundaryError,
     boundary_result,
 )
+from perdura.app.archived_code_runs import (
+    archived_code_run,
+    archived_detail,
+    archived_reply,
+)
 from perdura.app.code_run_fact import CodeRunFact
 from perdura.app.code_run_facts import (
     code_run_count,
@@ -166,6 +171,11 @@ class CodeRunQueries:
             if fact.step is not None:
                 return step_detail(
                     state, fact.step, view, cursor=cursor, observed_at=self._clock()
+                )
+            archived = archived_code_run(state, code_run_id)
+            if archived is not None:
+                return archived_detail(
+                    archived, view, cursor=cursor, observed_at=self._clock()
                 )
             return _detail(
                 fact,
@@ -382,11 +392,29 @@ class CodeRunQueries:
         recorded: tuple[InferenceTurnRecord, ...],
         views: tuple[DashboardInferenceTurnView, ...],
     ) -> tuple[DashboardInferenceTurnView, ...]:
+        state = await self._port.snapshot(call, context_id)
+        # The model answer of a CodeRun a released build ran is archived.
+        archived = {
+            turn.message_id: archived_reply(state, turn.code_run_id)
+            for turn in recorded
+            if turn.code_run_id is not None
+            and archived_code_run(state, str(turn.code_run_id)) is not None
+        }
         messages = await self._port.messages(
-            call, context_id, tuple(turn.message_id for turn in recorded)
+            call,
+            context_id,
+            tuple(
+                turn.message_id for turn in recorded if turn.message_id not in archived
+            ),
         )
         return tuple(
-            view.model_copy(update={"text": _turn_text(messages[turn.message_id])})
+            view.model_copy(
+                update={
+                    "text": archived[turn.message_id]
+                    if turn.message_id in archived
+                    else _turn_text(messages[turn.message_id])
+                }
+            )
             for turn, view in zip(recorded, views, strict=True)
         )
 
