@@ -46,6 +46,7 @@ from perdura.primitive.identities import (
 )
 
 from helpers.actor_deadline import actor_test_deadline
+from helpers.context_view import view_context
 from helpers.native_active_run import native_active_run
 
 
@@ -155,7 +156,7 @@ class NativeCreationScenario:
             ContextHostOperation.CREATE.value, requested.model_dump(mode="json")
         )
         receipt = await self.admission(caller, requested, ContextHostOperation.CREATE)
-        target = await self.opened.contexts.snapshot(receipt.context_id)
+        target = await view_context(self.opened.contexts, receipt.context_id)
         return caller, receipt, target.record
 
     async def projection(self):

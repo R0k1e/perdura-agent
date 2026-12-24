@@ -14,15 +14,14 @@ import json
 import shutil
 from pathlib import Path
 
-import anyio
 import pytest
+from helpers.context_view import ContextView
+from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import scripted_inference
-from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.json import JsonObject, is_string_object_dict
 from perdura.kernel.context.code_run_state import InferencePhase
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -42,38 +41,32 @@ def _copy(store: Path, scenario: str) -> ContextId:
     return ContextId(str(facts["context_id"]))
 
 
-def _ended(state: ContextState) -> bool:
+def _ended(view: ContextView) -> bool:
     """No Inference is open, and no code waits to run.
 
     The upgrade ended the old Run as the Inference it became; the stop
     wakes nothing, so nothing else is admitted for it.
     """
 
-    code = state.code_runs
     return (
-        bool(code.admissions)
-        and code.active_inference() is None
-        and not code.pending
+        bool(view.inferences)
+        and view.active_inference is None
+        and not view.open_code_runs
         and all(
             item.lifecycle is not None
             and item.lifecycle.phase is not InferencePhase.QUEUED
-            for item in code.admissions
+            for item in view.inferences
         )
     )
 
 
-async def _settled(host: LaneHost, context_id: ContextId) -> ContextState:
-    runtime = host_server_state(host.app).services.runtime
-    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        await runtime.snapshot(context_id)
-    subscription = runtime.subscribe(context_id)
-    try:
-        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            while not _ended(runtime.resident_state(context_id)):
-                await subscription.receive()
-    finally:
-        await subscription.aclose()
-    return await runtime.snapshot(context_id)
+async def _settled(host: LaneHost, context_id: ContextId) -> ContextView:
+    return await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=str(context_id),
+        predicate=_ended,
+        what="the old Run to stay the ended Inference it became",
+    )
 
 
 async def _old_execution(
@@ -116,7 +109,7 @@ async def test_an_interrupted_run_stays_readable_after_the_first_open(
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
             state = await _settled(host, context_id)
-            (run,) = state.code_runs.admissions
+            (run,) = state.inferences
             inference_id = str(run.origin.operation_id)
             first = await _old_execution(host, context_id, inference_id)
         answered = len(inference.received_payloads)
@@ -132,7 +125,7 @@ async def test_an_interrupted_run_stays_readable_after_the_first_open(
     # Every Step the old Run executed is listed as one of its CodeRuns.
     assert sorted(code_runs) == sorted(
         str(record.code_run_id)
-        for record in state.code_runs.records
+        for record in state.code_runs
         if record.inference_id == run.origin.operation_id
     )
     assert code_runs
@@ -140,6 +133,6 @@ async def test_an_interrupted_run_stays_readable_after_the_first_open(
     assert is_string_object_dict(summary)
     assert summary["model_call_count"]
     assert again == first
-    assert reopened.code_runs.admissions == state.code_runs.admissions
+    assert reopened.inferences == state.inferences
     # The stop wakes nothing: no model is asked for the old input again.
     assert answered == 0

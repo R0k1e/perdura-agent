@@ -11,6 +11,7 @@ import pytest
 from helpers.context_definitions import fixture_delivery_policy
 from helpers.context_directory import acknowledge_context_ready, admit_context_intent
 from helpers.context_execution import responsible_descriptor
+from helpers.context_view import view_context
 from helpers.instance_state import build_empty_instance_state
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.plugin.resource import MediaType
@@ -197,7 +198,7 @@ async def test_real_resource_admission_and_restart_use_native_context_artifacts(
         receipt = await current.submit(
             owner, command, deadline=create_local_deadline(5)
         )
-        assert (await current.snapshot(owner)).resources.require(
+        assert (await view_context(current, owner)).resource(
             record.resource_id
         ) == record
         duplicate = await current.submit(
@@ -205,8 +206,6 @@ async def test_real_resource_admission_and_restart_use_native_context_artifacts(
         )
         assert duplicate == receipt
     async with supervisor().running() as restarted:
-        recovered = (await restarted.snapshot(owner)).resources.require(
-            record.resource_id
-        )
+        recovered = (await view_context(restarted, owner)).resource(record.resource_id)
         assert recovered == record
         assert content.read(recovered) == b"An immutable research result"
