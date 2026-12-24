@@ -1,0 +1,212 @@
+"""Whether an input nobody claimed wakes the Agent, asked of the rows.
+
+The wake table says which inputs wake; this applies it to one input of a
+Context. The Host asks it to decide what runs next and whether a Context needs
+an owner at all, so both always agree. It reads rows alone and needs no owner.
+"""
+
+from __future__ import annotations
+
+from perdura.abi.execution.syscall import CodeRunOperationOrigin
+from perdura.abi.notice.message_visibility import MessageVisibilityContext
+from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.abi.tool.availability import AgentRole
+from perdura.abi.tool.handle_ready import ContextGoalIdentity
+from perdura.kernel.communication.messages import MessagePosted
+from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
+    CODE_RUN_STILL_RUNNING,
+    CodeRunSettlement,
+    CodeRunStillRunning,
+    InferencePhase,
+)
+from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
+from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
+from perdura.kernel.context.rows import (
+    CODE_RUN,
+    CODE_RUN_CLAIM,
+    DELEGATION,
+    GOAL_REVISION,
+    INFERENCE,
+    MESSAGE,
+    OPERATION,
+    WORK_ITEM,
+    context_of,
+)
+from perdura.kernel.context.skill.commands import (
+    RUN_SKILL_ACTIVATED,
+    RUN_SKILL_DEACTIVATED,
+    RunSkillActivated,
+    RunSkillDeactivated,
+)
+from perdura.kernel.delivery.messages import DELIVERY_ABANDONED, DELIVERY_SUCCEEDED
+from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.inbox.wake_table import InboxInputKind, input_wakes
+from perdura.kernel.messaging.definition_installation import (
+    EffectiveMessageDefinitionRegistry,
+)
+from perdura.kernel.messaging.delivery_wake import wake_admits
+from perdura.kernel.messaging.rows import RowPage, RowReader
+from perdura.kernel.operation.handle_ready import (
+    HANDLE_READY,
+    HANDLE_READY_DECODABLE_VERSIONS,
+    decode_handle_ready,
+)
+from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
+
+
+def entry_wakes(
+    rows: RowReader,
+    entry: InboxEntry,
+    definitions: EffectiveMessageDefinitionRegistry,
+) -> bool:
+    """Whether this input wakes the model of its Context, as its rows are now."""
+
+    if entry.claimed:
+        # A coroutine, a subscription or the router took it before the model.
+        return False
+    name = entry.name
+    if name in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}:
+        return input_wakes(InboxInputKind.DELIVERY_SETTLED)
+    if name in CALL_END_MESSAGE_NAMES:
+        # Only a call nobody awaited any more became an input of its own.
+        return input_wakes(InboxInputKind.UNAWAITED_RESULT)
+    if name == CONTEXT_MESSAGE_RECEIVED:
+        return _was_sent_by_another(rows, entry)
+    if (
+        (name in SOURCE_FAILURE_MESSAGE_NAMES and work_has_ended(rows))
+        or (
+            name in {RUN_SKILL_ACTIVATED, RUN_SKILL_DEACTIVATED}
+            and not _changed_a_begun_run(rows, entry, definitions)
+        )
+        or (name == CODE_RUN_SETTLED and not _settlement_is_news(rows, entry))
+        or (name == CODE_RUN_STILL_RUNNING and not _still_runs(rows, entry))
+        or (name == HANDLE_READY and _restates_to_a_resting_agent(rows, entry))
+    ):
+        return False
+    if not definitions.has_visibility(name):
+        return True
+    _, message = entry.message(definitions)
+    context = context_of(rows)
+    if (
+        isinstance(message.data, MessagePosted)
+        and message.data.sender_endpoint_id == context_endpoint_id(context.context_id)
+        and message.data.origin is None
+    ):
+        # What this Agent posts itself, a card included, is no input: the next
+        # inference reads it in its tail.
+        return False
+    return wake_admits(
+        definitions.resolve_visibility(name).wake,
+        message,
+        # No wake condition reads more than the message and the Context's id.
+        MessageVisibilityContext(
+            context_id=context.context_id, committed_state=context
+        ),
+    )
+
+
+def work_has_ended(rows: RowReader) -> bool:
+    """Whether a Workspace or child Agent is done, with nothing of its own open.
+
+    Its last turn answered or failed, and no code, call, WorkItem or delegated
+    task of it is open. Such an Agent reads what a source reports about itself
+    with its next input: a connection that keeps failing would otherwise cost a
+    model request for every failure. A person talks to Personal directly, so
+    Personal is never done this way, nor is an Agent that has not begun.
+    """
+
+    if context_of(rows).layer is AgentRole.PERSONAL:
+        return False
+    if rows.where(INFERENCE, "live", "1"):
+        return False
+    ended = rows.page(
+        INFERENCE, RowPage(lookup=("ended_turn", "1"), limit=1, newest_first=True)
+    )
+    if (
+        not ended
+        or (lifecycle := ended[0][1].lifecycle) is None
+        or lifecycle.phase not in {InferencePhase.SUCCEEDED, InferencePhase.FAILED}
+    ):
+        return False
+    return not (
+        rows.page(CODE_RUN, RowPage(limit=1))
+        or rows.where(WORK_ITEM, "live", "1")
+        or rows.where(DELEGATION, "live", "1")
+        or any(
+            isinstance(call.origin, CodeRunOperationOrigin)
+            for call in rows.where(OPERATION, "open", "1")
+        )
+    )
+
+
+def _was_sent_by_another(rows: RowReader, entry: InboxEntry) -> bool:
+    posted = rows.get(MESSAGE, str(entry.source_message_id))
+    if posted is None:
+        raise LookupError(
+            "A received input has no Message; "
+            f"source_message_id={entry.source_message_id!r}"
+        )
+    own = context_endpoint_id(context_of(rows).context_id)
+    return posted.sender_endpoint_id != own
+
+
+def _changed_a_begun_run(
+    rows: RowReader, entry: InboxEntry, definitions: EffectiveMessageDefinitionRegistry
+) -> bool:
+    """Whether a Skill changed in a released Run that had begun.
+
+    The admission of a Run activated the Skills it carried on, and that Run
+    read them in its prompt.
+    """
+
+    _, change = entry.message(definitions)
+    return isinstance(change.data, RunSkillActivated | RunSkillDeactivated) and bool(
+        rows.where(INFERENCE, "legacy_run", str(change.data.run_id))
+    )
+
+
+def _settlement_is_news(rows: RowReader, entry: InboxEntry) -> bool:
+    settlement = CodeRunSettlement.model_validate(entry.body)
+    return settlement.wakes and settlement.claim.goal_revision == _goal(rows)
+
+
+def _still_runs(rows: RowReader, entry: InboxEntry) -> bool:
+    """A reminder about a CodeRun that has since settled says nothing new."""
+
+    reminder = CodeRunStillRunning.model_validate(entry.body)
+    claim = rows.get(CODE_RUN_CLAIM, str(reminder.claim_id))
+    return claim is not None and claim.goal_revision == _goal(rows)
+
+
+def _restates_to_a_resting_agent(rows: RowReader, entry: InboxEntry) -> bool:
+    """Whether a readiness only restates a result that settled before it.
+
+    A creator's call for a child settles at the child's first outcome; each
+    later one is such a readiness. Personal hears every outcome of a Workspace
+    it opened, and an Agent that runs reads it anyway.
+    """
+
+    if (
+        context_of(rows).layer is AgentRole.PERSONAL
+        or entry.schema_version not in HANDLE_READY_DECODABLE_VERSIONS
+        or rows.where(INFERENCE, "live", "1")
+    ):
+        return False
+    ready = decode_handle_ready(entry.body, schema_version=entry.schema_version)
+    if not isinstance(ready.identity, ContextGoalIdentity):
+        return False
+    call = rows.get(OPERATION, str(ready.operation_id))
+    return (
+        call is not None
+        and call.terminal_message_id is not None
+        and entry.meta.caused_by != call.terminal_message_id
+    )
+
+
+def _goal(rows: RowReader) -> int:
+    revision = rows.get(GOAL_REVISION, "singleton")
+    return 0 if revision is None else revision.value
+
+
+__all__ = ["entry_wakes", "work_has_ended"]

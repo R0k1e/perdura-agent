@@ -248,11 +248,14 @@ Inside an Agent the [Inbox claim order](fact-to-mailbox-notice-pipeline.md)
 decides: a coroutine awaiting the message, then a matching message
 subscription, then the wake table.
 
-An upgraded Workspace or child Agent whose latest execution is a retained
-Step Run that returned or finally failed preserves late reports of that old
-work without opening an inference solely for the report. The notices stay
-pending for the next message, instruction change or event firing. Once the
-Context admits newer native work, the normal Inbox claim and wake rules apply.
+A Workspace or child Agent whose work has ended is not woken by a notice that a
+source refused an item, became unavailable or was restored. Its work has ended
+when its last inference other than Maintenance answered or failed and none of
+its code, calls, WorkItems or delegated tasks is open. The notice stays pending
+and is read with the next input that wakes the Agent; otherwise a connection
+that keeps failing would cost a model request for every failure. Personal,
+which people talk to directly, and an Agent that still waits are woken. The
+person sees the failing source on the Dashboard in every case.
 
 ### Delegation
 

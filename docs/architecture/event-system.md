@@ -454,9 +454,9 @@ exactly one of three ways:
 One Command, `event.record_source_failure`
 (`kernel/context/events/source_failure.py`), commits all three facts. They are
 addressed to their Context as Inbox inputs and wake it the way a directed
-message does, because whether a source can deliver at all is not an event.
-Retained notices of a completed historical Step chain follow the compatibility
-rule in [messaging and delivery](messaging-and-delivery.md). They hold no Context state. The Dashboard and Public Event reads show an active file
+message does, because whether a source can deliver at all is not an event; a
+Workspace or child Agent whose work has ended reads them with its next input
+instead ([messaging and delivery](messaging-and-delivery.md)). They hold no Context state. The Dashboard and Public Event reads show an active file
 subscription's `source_runtime` as `unavailable` while the latest file-events
 fact of its Context is `event.source_unavailable`. Each source decides which
 handling a failure is, because only it knows what its errors mean; the shared
