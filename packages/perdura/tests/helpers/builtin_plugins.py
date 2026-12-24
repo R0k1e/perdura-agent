@@ -16,6 +16,7 @@ from perdura.app.plugin_host.implementation import (
     PluginModuleImport,
 )
 from perdura.app.plugin_host.registry import PluginRegistry
+from perdura.app.plugin_host.registry_contracts import PluginPackage
 from perdura.app.plugin_host.status import PluginLoadStatus, PluginStatus
 from perdura.app.tool_module_availability import withdrawn_tool_modules
 from perdura.bootstrap import application_host
@@ -26,7 +27,7 @@ from perdura.infra.plugin.declaration_store import (
     PluginDeclarationStore,
     shipped_declaration_documents_root,
 )
-from perdura.infra.plugin.manager import PluginManager, PluginPackage
+from perdura.infra.plugin.manager import PluginManager
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.infra.plugin.package_archive import (
     CanonicalPluginPackage,
@@ -150,11 +151,7 @@ def shipped_package_module(package: CanonicalPluginPackage, module: str) -> Modu
         )
     )
     return PLUGIN_MODULE_LOADER.load_module(
-        plugin_package_root_store_for_tests().module_package(
-            name=held.manifest.name,
-            content_digest=held.content_digest,
-            root=held.root,
-        ),
+        held.module,
         module,
     )
 
@@ -167,11 +164,7 @@ def builtin_plugin_module(name: str, module: str) -> ModuleType:
         if str(package.manifest.name) == name
     )
     return PLUGIN_MODULE_LOADER.load_module(
-        plugin_package_root_store_for_tests().module_package(
-            name=package.manifest.name,
-            content_digest=package.content_digest,
-            root=package.root,
-        ),
+        package.module,
         module,
     )
 
@@ -188,11 +181,7 @@ def builtin_implementations(
         if str(package.manifest.name) == name
     )
     return PluginImplementations(module_loader=module_loader).for_package(
-        plugin_package_root_store_for_tests().module_package(
-            name=package.manifest.name,
-            content_digest=package.content_digest,
-            root=package.root,
-        )
+        package.module
     )
 
 

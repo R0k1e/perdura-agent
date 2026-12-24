@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path, PurePosixPath
 
 from perdura.abi.execution.workdir import (
@@ -19,13 +19,10 @@ from perdura.abi.plugin.filesystem import (
     ArtifactCopyScope,
     PluginFilesystemPlaneSpec,
 )
-from perdura.abi.plugin.manifest import PluginManifest
+from perdura.app.plugin.package import PortablePluginPackage
 from perdura.infra.plugin.package_archive import (
-    CanonicalPluginPackage,
     PluginMcpDiscovery,
     PluginSkillDiscovery,
-    discover_plugin_mcp_servers,
-    discover_plugin_skills,
     read_plugin_package_contents,
 )
 from perdura.primitive.durable_io import (
@@ -36,45 +33,13 @@ from perdura.primitive.durable_io import (
     write_bytes,
 )
 from perdura.primitive.identities import (
-    PluginContentDigest,
     PluginName,
-    PluginVersion,
 )
-from pydantic import BaseModel, ConfigDict
-
-
-class PinnedPluginArtifactBinding(BaseModel):
-    """Exact committed package identity selected by the owning Actor state."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    name: PluginName
-    version: PluginVersion
-    content_digest: PluginContentDigest
-    manifest: PluginManifest
-
-
-class ResolvedPluginPackage(BaseModel):
-    """Effective plugin package bytes plus identity, resolved from a binding.
-
-    The single value an effective plugin's byte-level consumers (artifact
-    materialization, skill body projection) share: the exact package content
-    reachable through the binding, with the manifest owned by the binding record.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    name: PluginName
-    version: PluginVersion
-    content: bytes
-    content_digest: PluginContentDigest
-    manifest: PluginManifest
 
 
 def materialize_pinned_plugin_artifacts(
     *,
-    binding: PinnedPluginArtifactBinding,
-    package: CanonicalPluginPackage | ResolvedPluginPackage,
+    package: PortablePluginPackage,
     scope: ArtifactCopyScope,
     target_root: Path,
     marker_root: Path,
@@ -83,18 +48,21 @@ def materialize_pinned_plugin_artifacts(
     """Converge one exact pinned package into its derived Plugin namespace."""
 
     storage_guard()
-    manifest, archive_files = _validated_package(binding, package)
+    contents = read_plugin_package_contents(
+        package.content, expected_digest=package.content_digest
+    )
+    archive_files = contents.members
     try:
-        discovered = discover_plugin_skills(archive_files)
+        discovered = contents.skills()
     except ValueError:
         discovered = PluginSkillDiscovery()
     try:
-        mcp = discover_plugin_mcp_servers(archive_files)
+        mcp = contents.mcp_servers()
     except ValueError:
         mcp = PluginMcpDiscovery()
     if mcp.declarations:
         _materialize_package_root(
-            binding=binding,
+            package=package,
             archive_files=archive_files,
             scope=scope,
             target_root=target_root,
@@ -103,7 +71,7 @@ def materialize_pinned_plugin_artifacts(
         )
     results: list[ArtifactCopyResult] = []
     planes = (
-        *((spec, False) for spec in manifest.filesystem),
+        *((spec, False) for spec in package.manifest.filesystem),
         *((spec, True) for spec in discovered.filesystem),
     )
     for spec, skill_plane in planes:
@@ -115,7 +83,6 @@ def materialize_pinned_plugin_artifacts(
         )
         results.append(
             _materialize_spec(
-                binding=binding,
                 package=package,
                 spec=spec,
                 skill_plane=skill_plane,
@@ -131,8 +98,8 @@ def materialize_pinned_plugin_artifacts(
 
 def _materialize_package_root(
     *,
-    binding: PinnedPluginArtifactBinding,
-    archive_files: dict[str, bytes],
+    package: PortablePluginPackage,
+    archive_files: Mapping[str, bytes],
     scope: ArtifactCopyScope,
     target_root: Path,
     marker_root: Path,
@@ -142,19 +109,19 @@ def _materialize_package_root(
 
     storage_guard()
     resolved_owner_root = target_root.resolve()
-    plugin_root = _plugin_root(resolved_owner_root, binding.name, scope)
+    plugin_root = _plugin_root(resolved_owner_root, package.manifest.name, scope)
     if not plugin_root.is_relative_to(
-        _plugin_root(resolved_owner_root, binding.name, scope).parent.resolve()
+        _plugin_root(resolved_owner_root, package.manifest.name, scope).parent.resolve()
     ):
         raise ValueError(
             "artifact_materializer._materialize_package_root target escapes the "
-            f"Plugin namespace; name={binding.name!r} target={str(plugin_root)!r}"
+            f"Plugin namespace; name={package.manifest.name!r} target={str(plugin_root)!r}"
         )
     if plugin_root.exists():
         if not plugin_root.is_dir() or plugin_root.is_symlink():
             raise ValueError(
                 "artifact_materializer._materialize_package_root target is not a "
-                f"real directory; name={binding.name!r} target={str(plugin_root)!r}"
+                f"real directory; name={package.manifest.name!r} target={str(plugin_root)!r}"
             )
         storage_guard()
         shutil.rmtree(plugin_root)
@@ -165,7 +132,7 @@ def _materialize_package_root(
         if not target.is_relative_to(plugin_root):
             raise ValueError(
                 "artifact_materializer._materialize_package_root member escapes "
-                f"the Plugin root; name={binding.name!r} member={relative!r}"
+                f"the Plugin root; name={package.manifest.name!r} member={relative!r}"
             )
         storage_guard()
         make_directories(target.parent)
@@ -173,7 +140,7 @@ def _materialize_package_root(
         target.write_bytes(content)
     marker = artifact_copy_marker_path(
         marker_root=marker_root,
-        binding=binding,
+        name=package.manifest.name,
         scope=scope,
         plugin_relative_target="package-root",
     )
@@ -183,9 +150,9 @@ def _materialize_package_root(
     marker.write_text(
         json.dumps(
             {
-                "name": str(binding.name),
-                "version": str(binding.version),
-                "content_digest": str(binding.content_digest),
+                "name": str(package.manifest.name),
+                "version": str(package.manifest.version),
+                "content_digest": str(package.content_digest),
                 "scope": scope.value,
                 "plugin_relative_target": "package-root",
             },
@@ -232,7 +199,7 @@ def _plane_root(
 def artifact_copy_marker_path(
     *,
     marker_root: Path,
-    binding: PinnedPluginArtifactBinding,
+    name: PluginName,
     scope: ArtifactCopyScope,
     plugin_relative_target: str,
 ) -> Path:
@@ -243,43 +210,20 @@ def artifact_copy_marker_path(
     """
 
     plugin_root = (
-        marker_root.resolve() / RUNTIME_ARTIFACT_COPIES_DIRECTORY / str(binding.name)
+        marker_root.resolve() / RUNTIME_ARTIFACT_COPIES_DIRECTORY / str(name)
     ).resolve()
     marker = (plugin_root / f"{scope.value}__{plugin_relative_target}.json").resolve()
     if not marker.is_relative_to(plugin_root):
         raise ValueError(
             "artifact_materializer.artifact_copy_marker_path: marker escapes its "
-            f"Plugin root; name={binding.name!r} scope={scope.value!r} "
+            f"Plugin root; name={name!r} scope={scope.value!r} "
             f"target={plugin_relative_target!r}"
         )
     return marker
 
 
-def _validated_package(
-    binding: PinnedPluginArtifactBinding,
-    package: CanonicalPluginPackage | ResolvedPluginPackage,
-) -> tuple[PluginManifest, dict[str, bytes]]:
-    contents = read_plugin_package_contents(
-        package.content, expected_digest=PluginContentDigest(package.content_digest)
-    )
-    if contents.digest != binding.content_digest:
-        raise ValueError(
-            "artifact_materializer._validated_package binding digest mismatch; "
-            f"name={binding.name!r} expected={binding.content_digest!r} "
-            f"actual={contents.digest!r}"
-        )
-    manifest = contents.canonical_manifest()
-    files = dict(contents.members)
-    if manifest != binding.manifest:
-        raise ValueError(
-            "artifact_materializer._validated_package manifest differs from binding; "
-            f"name={binding.name!r} version={binding.version!r}"
-        )
-    return manifest, files
-
-
 def _select_source_files(
-    archive_files: dict[str, bytes],
+    archive_files: Mapping[str, bytes],
     *,
     package_relative_source: str,
 ) -> tuple[tuple[str, bytes], ...]:
@@ -299,8 +243,7 @@ def _select_source_files(
 
 def _materialize_spec(
     *,
-    binding: PinnedPluginArtifactBinding,
-    package: CanonicalPluginPackage | ResolvedPluginPackage,
+    package: PortablePluginPackage,
     spec: PluginFilesystemPlaneSpec,
     skill_plane: bool,
     scope: ArtifactCopyScope,
@@ -312,21 +255,21 @@ def _materialize_spec(
     storage_guard()
     resolved_owner_root = target_root.resolve()
     plugin_root, relative_target = _plane_root(
-        resolved_owner_root, binding.name, scope, spec, skill_plane=skill_plane
+        resolved_owner_root, package.manifest.name, scope, spec, skill_plane=skill_plane
     )
     destination = (plugin_root / relative_target).resolve()
     if not destination.is_relative_to(plugin_root):
         raise ValueError(
             "artifact_materializer._materialize_spec target escapes Plugin root; "
-            f"name={binding.name!r} target={spec.plugin_relative_target!r}"
+            f"name={package.manifest.name!r} target={spec.plugin_relative_target!r}"
         )
     if destination.exists() and not destination.is_dir():
         raise ValueError(
             "artifact_materializer._materialize_spec target is not a directory; "
-            f"name={binding.name!r} target={spec.plugin_relative_target!r}"
+            f"name={package.manifest.name!r} target={spec.plugin_relative_target!r}"
         )
     targets = _validated_targets(
-        binding=binding,
+        name=package.manifest.name,
         destination=destination,
         files=files,
     )
@@ -344,14 +287,14 @@ def _materialize_spec(
             changed = True
     marker = artifact_copy_marker_path(
         marker_root=marker_root,
-        binding=binding,
+        name=package.manifest.name,
         scope=spec.scope,
         plugin_relative_target=spec.plugin_relative_target,
     )
     marker_payload = json.dumps(
         {
-            "name": str(binding.name),
-            "version": str(binding.version),
+            "name": str(package.manifest.name),
+            "version": str(package.manifest.version),
             "content_digest": package.content_digest,
             "scope": spec.scope.value,
             "package_relative_source": spec.package_relative_source,
@@ -374,7 +317,7 @@ def _materialize_spec(
         storage_guard()
         sync_published_file(marker)
     return ArtifactCopyResult(
-        owner=str(binding.name),
+        owner=str(package.manifest.name),
         scope=spec.scope,
         plugin_relative_target=spec.plugin_relative_target,
         disposition=(
@@ -389,7 +332,7 @@ def _materialize_spec(
 
 def _validated_targets(
     *,
-    binding: PinnedPluginArtifactBinding,
+    name: PluginName,
     destination: Path,
     files: tuple[tuple[str, bytes], ...],
 ) -> tuple[tuple[Path, bytes], ...]:
@@ -399,12 +342,12 @@ def _validated_targets(
         if not target.is_relative_to(destination):
             raise ValueError(
                 "artifact_materializer._validated_targets file escapes target; "
-                f"name={binding.name!r} path={relative_path!r}"
+                f"name={name!r} path={relative_path!r}"
             )
         if target.exists() and not target.is_file():
             raise ValueError(
                 "artifact_materializer._validated_targets file conflicts with directory; "
-                f"name={binding.name!r} path={relative_path!r}"
+                f"name={name!r} path={relative_path!r}"
             )
         targets.append((target, content))
     return tuple(targets)
@@ -453,8 +396,6 @@ def materialize_confined_file(
 
 
 __all__ = [
-    "PinnedPluginArtifactBinding",
-    "ResolvedPluginPackage",
     "artifact_copy_marker_path",
     "materialize_confined_file",
     "materialize_pinned_plugin_artifacts",

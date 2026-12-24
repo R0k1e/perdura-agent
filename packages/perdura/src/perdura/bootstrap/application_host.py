@@ -117,6 +117,7 @@ from perdura.app.plugin_agent_use_cases import (
     PluginAgentUseCasesPort,
 )
 from perdura.app.plugin_host.registry import PluginRegistry
+from perdura.app.plugin_host.registry_contracts import PluginPackage
 from perdura.app.plugin_host.setup_config_binding import SetupPluginConfigs
 from perdura.app.plugin_host.status import PluginStatus
 from perdura.app.plugin_port_use_cases import PluginPortRuntime, PluginPortUseCases
@@ -222,7 +223,6 @@ from perdura.infra.plugin.external_catalog.manifest_cache import (
     MANIFEST_CACHE_KEY,
 )
 from perdura.infra.plugin.install import PluginContextFactory, load_plugins
-from perdura.infra.plugin.manager import PluginPackage
 from perdura.infra.plugin.mcp_oauth import InstalledPackageMcpOAuthAdapter
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.plugin.package_root_store import (
@@ -1659,7 +1659,6 @@ async def _open_instance_runtime_capabilities(
         )
         email_configuration, email = compose_email_services(
             registry=registry,
-            package_roots=package_roots,
             context_configurations=context.configurations,
             secret_backend=secret_backend,
             bootstrap=bootstrap,
@@ -1689,7 +1688,6 @@ async def _open_instance_runtime_capabilities(
             context_configurations=context.configurations,
             context_actors=context.actors,
             setup=setup,
-            package_roots=package_roots,
             host_egress=host_egress,
         )
         delivery_secrets, prepare_email_lease = compose_delivery_context_callbacks(

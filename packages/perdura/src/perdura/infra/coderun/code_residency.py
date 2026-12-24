@@ -129,8 +129,6 @@ from perdura.infra.persistence.instance.store_layout import (
     instance_shared_blob_owners_root,
 )
 from perdura.infra.plugin.artifact_materializer import (
-    PinnedPluginArtifactBinding,
-    ResolvedPluginPackage,
     materialize_pinned_plugin_artifacts,
 )
 from perdura.infra.runtime.context_agent_creation import (
@@ -1728,23 +1726,9 @@ def _materialize_plugin_files(
         binding = selected.binding
         if binding is None:
             continue
-        source = runtime.plugins.exact_pinned_package(runtime.catalog, binding)
-        package = ResolvedPluginPackage(
-            name=binding.name,
-            version=binding.version,
-            content=source.content,
-            content_digest=binding.content_digest,
-            manifest=source.manifest,
-        )
-        pin = PinnedPluginArtifactBinding(
-            name=binding.name,
-            version=binding.version,
-            content_digest=binding.content_digest,
-            manifest=source.manifest,
-        )
+        package = runtime.plugins.exact_pinned_package(runtime.catalog, binding)
         for scope in (ArtifactCopyScope.CONTEXT, ArtifactCopyScope.RUN):
             materialize_pinned_plugin_artifacts(
-                binding=pin,
                 package=package,
                 scope=scope,
                 target_root=target_root,

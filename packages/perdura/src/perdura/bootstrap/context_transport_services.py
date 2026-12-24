@@ -67,7 +67,6 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
-from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.context_residency import ContextResidencyCoordinator
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
@@ -102,7 +101,6 @@ class _TelegramWebhookEnricher(Protocol):
 def compose_email_services(
     *,
     registry: PluginRegistry,
-    package_roots: PluginPackageRootStore,
     context_configurations: ContextRuntimeQueries,
     secret_backend: SecretOperationBackend,
     bootstrap: FinalBootstrapConfig,
@@ -152,11 +150,7 @@ def compose_email_services(
             raise ValueError(
                 "The Host Email adapter requires its admitted Builtin package"
             )
-        module_package = package_roots.module_package(
-            name=email_package.manifest.name,
-            content_digest=email_package.content_digest,
-            root=email_package.root,
-        )
+        module_package = email_package.module
         constructor = PLUGIN_MODULE_LOADER.resolve(
             module_package,
             package_module_reference(
@@ -217,7 +211,6 @@ def compose_im_services(
     context_configurations: ContextRuntimeQueries,
     context_actors: ContextSupervisor,
     setup: SetupService,
-    package_roots: PluginPackageRootStore,
     host_egress: HostConfiguredEgressFactory,
 ) -> tuple[IMAdapterRuntime, ScopedIMRuntimeSupervisor, CommittedIMIngressEnricher]:
     def instance_secret_binding(name: str) -> SecretBindingMetadata | None:
@@ -329,11 +322,7 @@ def compose_im_services(
             raise ValueError(
                 "Committed Telegram enrichment requires its admitted package"
             )
-        module_package = package_roots.module_package(
-            name=package.manifest.name,
-            content_digest=package.content_digest,
-            root=package.root,
-        )
+        module_package = package.module
         enrich = PLUGIN_MODULE_LOADER.resolve(
             module_package,
             package_module_reference(

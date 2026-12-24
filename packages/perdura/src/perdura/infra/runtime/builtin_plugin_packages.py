@@ -11,7 +11,8 @@ from pathlib import Path
 from threading import Lock
 
 from perdura.abi.plugin.surfaces import RESERVED_SURFACE_BUCKET_NAMES
-from perdura.infra.plugin.manager import PluginPackage, PluginPackageLoadError
+from perdura.app.plugin_host.registry_contracts import PluginPackage
+from perdura.infra.plugin.manager import PluginPackageLoadError
 from perdura.infra.plugin.package_archive import (
     CanonicalPluginPackage,
     build_canonical_source_members,
@@ -105,27 +106,15 @@ def open_builtin_plugin_package_snapshot(
         if names is None or str(package.manifest.name) in names
     )
     with ExitStack() as holds:
-        snapshots: list[PluginPackage] = []
-        for package in selected:
-            root = holds.enter_context(store.hold(package))
-            identity = store.module_package(
-                name=package.manifest.name,
-                content_digest=package.content_digest,
-                root=root,
+        yield tuple(
+            store.open(
+                package,
+                holds=holds,
+                available_plugins=available,
+                trusted_builtin=True,
             )
-            snapshots.append(
-                PluginPackage(
-                    manifest=package.manifest,
-                    root=root,
-                    content=package.content,
-                    content_digest=package.content_digest,
-                    declarations=store.declaration_document(
-                        package, available_plugins=available, trusted_builtin=True
-                    )[0],
-                    lease_lock=identity.lease_lock,
-                )
-            )
-        yield tuple(snapshots)
+            for package in selected
+        )
 
 
 # Each missing document costs one spawned validation interpreter, which is CPU
@@ -162,25 +151,25 @@ def prepare_builtin_plugin_declarations(
         for package in captured
         if names is None or str(package.manifest.name) in names
     )
+
+    def admit(package: CanonicalPluginPackage) -> None:
+        with ExitStack() as holds:
+            store.open(
+                package,
+                holds=holds,
+                available_plugins=available,
+                trusted_builtin=True,
+            )
+
     width = min(len(selected), workers or admission_worker_count())
     if width <= 1:
         for package in selected:
-            store.declaration_document(
-                package, available_plugins=available, trusted_builtin=True
-            )
+            admit(package)
         return
     with ThreadPoolExecutor(
         max_workers=width, thread_name_prefix="builtin-declarations"
     ) as pool:
-        attempts = [
-            pool.submit(
-                store.declaration_document,
-                package,
-                available_plugins=available,
-                trusted_builtin=True,
-            )
-            for package in selected
-        ]
+        attempts = [pool.submit(admit, package) for package in selected]
         try:
             for attempt in attempts:
                 attempt.result()
@@ -195,17 +184,11 @@ def builtin_plugin_package_identities(
 ) -> frozenset[BuiltinPluginPackageIdentity]:
     identities: set[BuiltinPluginPackageIdentity] = set()
     for package in packages:
-        content_digest = package.content_digest
-        if content_digest is None:
-            raise ValueError(
-                "Builtin Plugin package identity requires a canonical digest; "
-                f"name={package.manifest.name!r} version={package.manifest.version!r}"
-            )
         identities.add(
             (
                 PluginName(package.manifest.name),
                 PluginVersion(package.manifest.version),
-                content_digest,
+                package.content_digest,
             )
         )
     return frozenset(identities)

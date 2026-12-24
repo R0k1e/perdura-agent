@@ -11,11 +11,12 @@ from __future__ import annotations
 import os
 import stat
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import AsyncExitStack, ExitStack, contextmanager
 from pathlib import Path
 
 from perdura.abi.plugin.declaration_document import PluginDeclarationDocument
-from perdura.abi.plugin.module_reference import PluginModulePackage
+from perdura.app.plugin.package import PortablePluginPackage
+from perdura.app.plugin_host.registry_contracts import PluginPackage
 from perdura.app.plugin_host.validation.model import (
     PluginAppProfileRefused,
     RuleSeverity,
@@ -26,7 +27,6 @@ from perdura.infra.plugin.declaration_store import (
     shipped_declaration_documents_root,
 )
 from perdura.infra.plugin.package_archive import (
-    CanonicalPluginPackage,
     app_profile_declarations,
     materialize_plugin_package_contents,
     read_plugin_package_contents,
@@ -38,7 +38,7 @@ from perdura.infra.runtime.instance_cache import (
     InstanceCache,
 )
 from perdura.kernel.core_plugins import CORE_PLUGINS
-from perdura.primitive.identities import PluginContentDigest, PluginName, PluginVersion
+from perdura.primitive.identities import PluginName, PluginVersion
 
 PLUGIN_PACKAGES_AREA = "plugin-packages"
 _WRITE_BITS = stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH
@@ -62,15 +62,51 @@ class PluginPackageRootStore:
             else declarations
         )
 
-    def declaration_document(
+    def open(
         self,
-        package: CanonicalPluginPackage,
+        package: PortablePluginPackage,
         *,
+        holds: ExitStack | AsyncExitStack | None,
         available_plugins: frozenset[tuple[PluginName, PluginVersion]] = frozenset(),
         trusted_builtin: bool = False,
         workspace_authored: bool = False,
-    ) -> tuple[PluginDeclarationDocument, PluginModulePackage]:
-        """Read or admit declarations while holding their source for this call.
+    ) -> PluginPackage:
+        """The one way package bytes become a package the Host runs.
+
+        Its verified root stays held until `holds` closes, or until the cache
+        closes when there is none.
+        """
+
+        root = (
+            self.hold_for_lifetime(package)
+            if holds is None
+            else holds.enter_context(self.hold(package))
+        )
+        return PluginPackage(
+            manifest=package.manifest,
+            root=root,
+            content=package.content,
+            content_digest=package.content_digest,
+            declarations=self._document(
+                package,
+                root,
+                available_plugins=available_plugins,
+                trusted_builtin=trusted_builtin,
+                workspace_authored=workspace_authored,
+            ),
+            lease_lock=self._area.lock_path(str(package.content_digest)),
+        )
+
+    def _document(
+        self,
+        package: PortablePluginPackage,
+        root: Path,
+        *,
+        available_plugins: frozenset[tuple[PluginName, PluginVersion]],
+        trusted_builtin: bool,
+        workspace_authored: bool,
+    ) -> PluginDeclarationDocument:
+        """Read or admit the declarations of one held package.
 
         A core Builtin's document is the shipped one and is never admitted.
         """
@@ -80,64 +116,39 @@ class PluginPackageRootStore:
         )
         if contents.canonical_manifest() != package.manifest:
             raise ValueError("Plugin package manifest differs from its bytes")
-        app = (
-            None
-            if trusted_builtin
-            else app_profile_declarations(
+        if trusted_builtin:
+            if package.manifest.name in CORE_PLUGINS:
+                return self.declarations.shipped_declarations(package.content_digest)
+        else:
+            app = app_profile_declarations(
                 contents, workspace_authored=workspace_authored
             )
-        )
-        with self.hold(package) as root:
-            module_package = self.module_package(
-                name=package.manifest.name,
-                content_digest=package.content_digest,
-                root=root,
-            )
             if app is not None:
-                return app, module_package
-            if trusted_builtin and package.manifest.name in CORE_PLUGINS:
-                return (
-                    self.declarations.shipped_declarations(package.content_digest),
-                    module_package,
-                )
-            result = self.declarations.validate_declarations(
-                ValidationTarget(plugin_dir=root, available_plugins=available_plugins),
-                content_digest=package.content_digest,
-            )
-            if result.declarations is None or any(
-                item.severity is RuleSeverity.ERROR for item in result.violations
-            ):
-                raise ValueError(
-                    "Plugin declaration admission failed; "
-                    f"name={package.manifest.name!r} "
-                    f"problems={tuple(item.remediation.problem for item in result.violations)!r}"
-                )
-            if not trusted_builtin and result.declarations.ui:
-                raise PluginAppProfileRefused(
-                    "App UI must come from the verified manifest."
-                )
-            return result.declarations, module_package
-
-    def module_package(
-        self, *, name: PluginName, content_digest: PluginContentDigest, root: Path
-    ) -> PluginModulePackage:
-        """Bind executable source to the existing entry's process lease."""
-
-        if root.resolve() != self._area.entry(str(content_digest)).resolve():
-            raise ValueError("Plugin executable source must use its digest cache entry")
-        return PluginModulePackage(
-            name=name,
-            content_digest=content_digest,
-            root=root,
-            lease_lock=self._area.lock_path(str(content_digest)),
+                return app
+        result = self.declarations.validate_declarations(
+            ValidationTarget(plugin_dir=root, available_plugins=available_plugins),
+            content_digest=package.content_digest,
         )
+        if result.declarations is None or any(
+            item.severity is RuleSeverity.ERROR for item in result.violations
+        ):
+            raise ValueError(
+                "Plugin declaration admission failed; "
+                f"name={package.manifest.name!r} "
+                f"problems={tuple(item.remediation.problem for item in result.violations)!r}"
+            )
+        if not trusted_builtin and result.declarations.ui:
+            raise PluginAppProfileRefused(
+                "App UI must come from the verified manifest."
+            )
+        return result.declarations
 
     @property
     def root(self) -> Path:
         return self._area.root
 
     @contextmanager
-    def hold(self, package: CanonicalPluginPackage) -> Iterator[Path]:
+    def hold(self, package: PortablePluginPackage) -> Iterator[Path]:
         """Yield the verified root of `package`, held shared for the block."""
 
         build, verify = _entry_rules(package)
@@ -146,7 +157,7 @@ class PluginPackageRootStore:
         ) as entry:
             yield entry
 
-    def hold_for_lifetime(self, package: CanonicalPluginPackage) -> Path:
+    def hold_for_lifetime(self, package: PortablePluginPackage) -> Path:
         """Return the verified root of `package`, held until the cache closes."""
 
         build, verify = _entry_rules(package)
@@ -166,7 +177,7 @@ class PluginPackageRootStore:
 
 
 def _entry_rules(
-    package: CanonicalPluginPackage,
+    package: PortablePluginPackage,
 ) -> tuple[EntryBuilder, EntryVerifier]:
     contents = read_plugin_package_contents(
         package.content, expected_digest=package.content_digest

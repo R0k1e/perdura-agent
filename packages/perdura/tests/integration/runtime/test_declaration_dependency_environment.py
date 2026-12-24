@@ -53,7 +53,7 @@ def main():
     with InstanceCache.open(Path(cache_path), keep={PLUGIN_DECLARATIONS_AREA: (declaration_key(package.content_digest),)}) as cache:
         roots = PluginPackageRootStore(cache)
         if mode == "recover":
-            document, _ = roots.declaration_document(package)
+            document = roots.open(package, holds=None).declarations
             (definition,) = document.message_definitions
             print(json.dumps({"definitions": [str(definition.name)], "fields": [field.name for field in stored_message_definition_schema(definition).top_level_fields]}))
         else:

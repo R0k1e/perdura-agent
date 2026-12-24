@@ -720,13 +720,21 @@ def register(ctx):
             )
         )
     package = build_canonical_source_package(tmp_path)
+    store = plugin_package_root_store_for_tests()
+    if ui_source == "runtime-root":
+        with pytest.raises(ValueError, match="runtime package roots"):
+            store.open(package, holds=None, trusted_builtin=True)
+        return
+    shipped = store.open(package, holds=None, trusted_builtin=True)
     registry = PluginRegistry()
     registry.record_plugin_package(
         PluginPackageRegistration(
-            manifest=manifest,
-            root=tmp_path,
-            content=package.content,
-            content_digest=package.content_digest,
+            manifest=shipped.manifest,
+            root=shipped.root,
+            content=shipped.content,
+            content_digest=shipped.content_digest,
+            declarations=shipped.declarations,
+            lease_lock=shipped.lease_lock,
             provided_surfaces=frozenset(),
         )
     )
@@ -750,7 +758,7 @@ def register(ctx):
         )
 
     runtime = ContextPluginRuntime(
-        package_roots=plugin_package_root_store_for_tests(),
+        package_roots=store,
         dispatcher_factory=VFSDispatcher,
         cleanup_timeout_seconds=5,
         secret_resolvers=lambda configuration: ConfiguredContextSecretResolvers(
@@ -799,12 +807,6 @@ def register(ctx):
     (tmp_path / "dev.perdura" / "plugin.py").write_text(
         "raise RuntimeError('uncommitted edit')"
     )
-    if ui_source == "runtime-root":
-        async with runtime:
-            with pytest.raises(ValueError, match="runtime package roots"):
-                await runtime.ensure(configuration)
-            assert registry.list_plugin_ui_contributions() == ()
-        return
     async with runtime:
         async with anyio.create_task_group() as concurrent:
             for _ in range(8):
@@ -948,7 +950,7 @@ def register(ctx):
         assert registrations[0].plugin_root is not None
         assert registrations[0].plugin_root != tmp_path
         materialized = registrations[0].plugin_root
-        assert runtime.runtime_for(configuration).package_root(binding) == materialized
+        assert runtime.runtime_for(configuration).package(binding).root == materialized
         registered = selected_registry.plugin_package(binding.name, binding.version)
         assert registered is not None
         assert registered.root == materialized

@@ -15,7 +15,6 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.plugin.artifact_materializer import (
-    PinnedPluginArtifactBinding,
     materialize_pinned_plugin_artifacts,
 )
 from perdura.infra.plugin.asset_grants import SignedPluginAssetGrantAuthority
@@ -111,18 +110,11 @@ def test_skill_references_materialize_from_the_exact_pinned_package(
     request: pytest.FixtureRequest,
 ) -> None:
     package = _package(tmp_path / "review", references=True)
-    binding = PinnedPluginArtifactBinding(
-        name=package.manifest.name,
-        version=package.manifest.version,
-        content_digest=package.content_digest,
-        manifest=package.manifest,
-    )
     workdir = tmp_path / "workdir"
     workdir.mkdir()
 
     materialize_pinned_plugin_artifacts(
         storage_guard=directory_storage_guard(tmp_path, request=request),
-        binding=binding,
         package=package,
         scope=ArtifactCopyScope.RUN,
         target_root=workdir / ".perdura",
