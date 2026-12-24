@@ -114,6 +114,7 @@ _ENDED = {
     "killed_pause": {InferencePhase.PAUSED},
     "killed_python": {InferencePhase.FAILED},
     "model_never_answered": {InferencePhase.FAILED},
+    "namespace_kinds": {InferencePhase.SUCCEEDED},
     "retired_subscriptions": {InferencePhase.SUCCEEDED},
     "stopped_between_steps": {InferencePhase.FAILED},
     "three_steps": {InferencePhase.SUCCEEDED},
