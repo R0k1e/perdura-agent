@@ -13,7 +13,6 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.plugin.provider import ModelCompletion, ProviderError
-from perdura.abi.plugin.provider_stream_liveness import ProviderRequestStopped
 from perdura.app import code_tool_contract
 from perdura.kernel.context.code_run_definitions import (
     CANCEL_CODE_RUN,
@@ -41,6 +40,7 @@ from perdura.kernel.context.code_run_state import (
     code_run_id_forms,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.interrupted_request import OpenModelRequest
 from perdura.kernel.execution.namespace_generation import dump_namespace
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.python_value import PythonValueGraph
@@ -463,7 +463,7 @@ async def record_inference_request(
     context_id: ContextId,
     inference_origin: ContextInferenceOrigin,
     turn: int,
-    outcome: tuple[ModelCompletion, str] | ProviderError | ProviderRequestStopped,
+    outcome: tuple[ModelCompletion, str] | ProviderError | OpenModelRequest,
     progress_limit: int,
     requested_at: OccurredAt,
     occurred_at: OccurredAt,
@@ -471,13 +471,15 @@ async def record_inference_request(
 ) -> None:
     """Record a model request that led to no code and no end.
 
-    ``outcome`` is the answer with why it cannot run, the failure, or the Host
-    stop that ended the request. A request none of whose provider calls ended
-    has nothing to record.
+    ``outcome`` is the answer with why it cannot run, the failure, or the
+    request as a Host stop left it. A failure that called no provider has
+    nothing to record.
     """
 
-    if not isinstance(outcome, tuple):
-        calls = outcome.calls() if isinstance(outcome, ProviderError) else outcome.calls
+    if isinstance(outcome, OpenModelRequest):
+        request = outcome.record(context_id)
+    elif isinstance(outcome, ProviderError):
+        calls = outcome.calls()
         if not calls:
             return
         request = InferenceRequestRecorded(

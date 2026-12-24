@@ -59,11 +59,11 @@ ol.receipt-list > li, .receipt-row.btn, .receipt-note.btn { display: grid; grid-
 .work-figures { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .6fr) minmax(0, 1fr) minmax(0, 1.4fr); gap: var(--spacing-tight); margin: 0; padding-block: var(--spacing-normal); }
 .work-figures--summary { grid-template-columns: minmax(0, 1fr) minmax(0, .6fr) minmax(0, 1.4fr); }
 .work-figures--period { grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr)); }
-.work-figure { display: grid; grid-template-rows: subgrid; grid-row: span 2; }
+.work-figure { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: subgrid; grid-row: span 2; }
 .work-figure dt { color: var(--text-secondary); font-size: var(--role-meta-size); }
 .work-figure dd { margin: 0; font-family: var(--font-mono); font-weight: var(--weight-semibold); }
 .work-figure dd > span { display: block; font-family: var(--font-ui); font-weight: var(--weight-regular); }
-.work-figures--period .work-figure-note { inline-size: max-content; font-size: var(--role-meta-size); }
+.work-figures--period .work-figure-note { max-inline-size: 100%; inline-size: max-content; font-size: var(--role-meta-size); }
 .work-figure dd > .work-figure-usage { font-size: var(--role-meta-size); color: var(--text-secondary); }
 .work-figure-usage > span { white-space: nowrap; }
 .work-figure[data-linked] { position: relative; border-radius: var(--radius-xs); }

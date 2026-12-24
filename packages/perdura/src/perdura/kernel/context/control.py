@@ -12,6 +12,7 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.kernel.context.code_run_definitions import INFERENCE_REQUEST_RECORDED
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.inference_admission import (
@@ -22,6 +23,12 @@ from perdura.kernel.context.inference_admission import (
 from perdura.kernel.context.inference_reading import (
     controlled_inference,
     historical_runs,
+)
+from perdura.kernel.context.interrupted_request import (
+    OpenRequestReader,
+    interrupted_request,
+    no_open_request,
+    open_request_resolver,
 )
 from perdura.kernel.context.run_attention import (
     inference_needing_attention,
@@ -105,7 +112,9 @@ def _authorize(data: BaseModel, state: BaseModel) -> bool:
     )
 
 
-def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
+def _decide(
+    data: BaseModel, state: BaseModel, resolved: BaseModel | None = None
+) -> tuple[Message, ...]:
     request, context = _request(data), _state(state)
     if (
         request.expected_revision is not None
@@ -149,6 +158,13 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
             )
             return (
                 controlled,
+                *interrupted_request(
+                    context,
+                    active.origin.operation_id,
+                    resolved,
+                    at=request.occurred_at,
+                    source=request.source,
+                ),
                 Message(
                     meta=MessageMeta(
                         id=derive_message_id(command_id, 0),
@@ -272,7 +288,9 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
     )
 
 
-def context_control_commands() -> tuple[CommandDefinition, ...]:
+def context_control_commands(
+    open_request: OpenRequestReader = no_open_request,
+) -> tuple[CommandDefinition, ...]:
     return (
         CommandDefinition(
             name=CONTROL_CONTEXT,
@@ -281,7 +299,14 @@ def context_control_commands() -> tuple[CommandDefinition, ...]:
             fingerprint_projector=default_fingerprint_projector(ControlContext),
             authorizer=_authorize,
             decision=_decide,
-            emitted_message_names=(CONTEXT_CONTROLLED, INFERENCE_TERMINATED),
+            resolver=open_request_resolver(
+                ControlContext, lambda data: data.context_id, open_request
+            ),
+            emitted_message_names=(
+                CONTEXT_CONTROLLED,
+                INFERENCE_REQUEST_RECORDED,
+                INFERENCE_TERMINATED,
+            ),
         ),
     )
 

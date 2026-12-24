@@ -376,9 +376,14 @@ answer after closure fails the Inference with the no-progress limit as its
 cause.
 
 Every model request is recorded once, with the usage of each provider call it
-made and the reason code of each failed one. A request that neither submitted code nor ended the inference, because
-its answer could not run, it failed, or a Host stop ended it between retries,
-commits `inference.request_recorded` under its turn. A Host that restarts an
+made and the reason code of each failed one. A request that neither submitted
+code nor ended the inference, because its answer could not run, it failed or it
+was interrupted, commits `inference.request_recorded` under its turn. A cancel,
+a pause, new instructions or a failure of the runtime ends the Inference while
+its request may still run: that command reads the calls made so far from the
+Host's memory and commits this record with its own fact, before the request
+itself is cancelled. A request sent before a Host stop is recorded as the stop
+ends it. A crash records nothing of the open request. A Host that restarts an
 open Inference reads its committed turn records and continues from that
 recorded evidence.
 

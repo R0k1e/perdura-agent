@@ -5,7 +5,6 @@ from typing import Protocol
 
 from anyio import to_thread
 from loguru import logger
-from perdura.app.context_runtime_queries import ContextCurrentPort
 from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
@@ -13,7 +12,8 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 from perdura.infra.runtime.context_external_creation import creation_profile_binding
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
-from perdura.primitive.identities import SecretRevision
+from perdura.kernel.instance.settings_models import InstanceSecretBinding
+from perdura.primitive.identities import ContextId, SecretRevision
 
 
 class InstanceStatePort(Protocol):
@@ -21,11 +21,19 @@ class InstanceStatePort(Protocol):
     def state(self) -> InstanceState: ...
 
 
+class ContextSecretBindingsPort(Protocol):
+    async def read_secret_bindings(
+        self, context_id: ContextId
+    ) -> tuple[InstanceSecretBinding, ...]:
+        """Committed bindings, read without opening the Context."""
+        ...
+
+
 async def delete_unreferenced_secrets_once(
     backend: SecretOperationBackend,
     *,
     instance: InstanceStatePort,
-    contexts: ContextCurrentPort,
+    contexts: ContextSecretBindingsPort,
     retired_receipts: Path,
 ) -> None:
     """Run the deletion beside a started Host, which its failure never stops."""
@@ -49,7 +57,7 @@ async def _delete_unreferenced_secrets(
     backend: SecretOperationBackend,
     *,
     instance: InstanceStatePort,
-    contexts: ContextCurrentPort,
+    contexts: ContextSecretBindingsPort,
     retired_receipts: Path,
 ) -> None:
     """Read every owner first: one that cannot be read keeps every value."""
@@ -65,10 +73,10 @@ async def _delete_unreferenced_secrets(
         if entry.phase is ContextProvisioningPhase.DELETING:
             continue
         # An unacknowledged Context has no committed declaration but its first.
-        declarations = (
-            intent.initial_declarations
+        bindings = (
+            intent.initial_declarations.secret_bindings
             if entry.phase is ContextProvisioningPhase.INTENT
-            else (await contexts.current(intent.context_id)).record.declarations
+            else await contexts.read_secret_bindings(intent.context_id)
         )
         referenced.update(
             (
@@ -79,7 +87,7 @@ async def _delete_unreferenced_secrets(
                 ),
                 item.revision,
             )
-            for item in declarations.secret_bindings
+            for item in bindings
         )
     referenced.update(
         (

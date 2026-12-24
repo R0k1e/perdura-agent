@@ -26,7 +26,7 @@ from perdura.abi.notice.agent_context import (
 )
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
-from perdura.abi.observability import FailedModelCallsView
+from perdura.abi.observability import FailedModelCallsView, MeasuredCostView
 from perdura.abi.plugin.provider import CostBasis, UsageMetrics
 from perdura.api.http.dashboard.diagnostics import router as runtime_router
 from perdura.infra.diagnostics.inference_usage import build_usage_view
@@ -421,11 +421,13 @@ async def test_usage_projections_derive_from_recorded_model_operations() -> None
     summary = view.summary
     history = view.history
     by_model = view.by_model
+    unpriced = MeasuredCostView(includes_subscription=False).model_dump()
 
     assert summary.model_dump() == {
         "model_call_count": 3,
         "unmeasured_call_count": 0,
         "failed_calls": FailedModelCallsView().model_dump(),
+        "measured_cost": unpriced,
         "cache_hit_count": 2,
         "total_input_tokens": 300,
         "total_cached_input_tokens": 100,
@@ -446,6 +448,7 @@ async def test_usage_projections_derive_from_recorded_model_operations() -> None
             "model_call_count": 3,
             "unmeasured_call_count": 0,
             "failed_calls": FailedModelCallsView().model_dump(),
+            "measured_cost": unpriced,
             "cache_hit_count": 2,
             "total_input_tokens": 300,
             "total_cached_input_tokens": 100,

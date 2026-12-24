@@ -36,10 +36,6 @@ class ReceiptCharge(BaseModel):
     terminal_at: float
     calls: tuple[ModelCall, ...]
 
-    @property
-    def model_id(self) -> str | None:
-        return self.calls[0].model_id if self.calls else None
-
     @classmethod
     def from_operation(
         cls, state: ContextState, operation: OperationRecord
