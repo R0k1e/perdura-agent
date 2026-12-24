@@ -51,6 +51,7 @@ from perdura.app.application_boundary import (
     BoundaryTraceContext,
     MutationCallContext,
 )
+from perdura.app.code_run_submission import MAX_CODE_WAIT_SECONDS
 from perdura.app.provider_configuration import ProviderSetRequest
 from perdura.bootstrap.settings_command import open_settings_command
 from perdura.contracts.config.models import ModelEntryPatch
@@ -177,6 +178,11 @@ def code_tool_turn(
         summary=turn.summary, code=turn.code, raw_arguments=json.dumps(arguments)
     )
 
+
+# The wait of a code call whose next scripted turn reads its result. After a
+# shorter window the inference goes on, and that turn's code runs beside code
+# it was written to follow. The product admits no longer wait than this one.
+WAIT_FOR_RESULT_SECONDS = MAX_CODE_WAIT_SECONDS
 
 STEP_REPORT_FILE_PREFIX = "step-report-"
 # The native report file: a CodeRun knows no number of its own to name it by.
