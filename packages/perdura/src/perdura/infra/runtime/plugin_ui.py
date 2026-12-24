@@ -127,6 +127,7 @@ class DashboardPluginUi:
                 for item in self._applications(context_id, configuration)
                 if item.binding.name == name and item.binding.version == version
             )
+            view = self._query.runtime_for(configuration)
             current = await self._query.plugin_configuration(context_id, None)
             if not any(
                 item.binding == app.binding
@@ -136,7 +137,7 @@ class DashboardPluginUi:
                 raise PluginUiUnavailable("Plugin UI binding has changed")
         except (ContextAccessDenied, LookupError, StopIteration, ValueError) as error:
             raise PluginUiUnavailable("The exact Plugin UI is unavailable") from error
-        return app, self._query.runtime_for(configuration)
+        return app, view
 
     @staticmethod
     def _identity(app: ContextApplication) -> PluginUiTarget:

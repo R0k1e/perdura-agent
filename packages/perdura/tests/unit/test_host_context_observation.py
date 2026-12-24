@@ -90,6 +90,9 @@ class _FrozenContextRuntime:
             raise ValueError("Unknown Context")
         return self.state
 
+    async def current(self, context_id: ContextId) -> ContextState:
+        return self.resident_state(context_id)
+
     def subscribe(self, context_id: ContextId) -> _SilentSubscription:
         self.resident_state(context_id)
         return self.subscription
