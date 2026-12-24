@@ -4,7 +4,8 @@ import json
 import math
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import anyio
@@ -19,6 +20,7 @@ from helpers.queued_inference import (
     QueuedInferenceServer,
     configure_local_provider,
     execute_python_turn,
+    reserve_local_port,
     return_expression,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -37,6 +39,8 @@ from returns.result import Success
 
 # How much of a dead child's stderr a failure quotes.
 _STDERR_TAIL_CHARACTERS = 4000
+
+_HOST_READY_LINE = b"[api] resident ApplicationServices ready"
 
 
 async def test_session_subprocess_keeps_stdout_as_one_structured_ndjson_stream(
@@ -156,6 +160,7 @@ async def _start_and_finish(
     task: str,
     spec: _OutputObject,
     inference: QueuedInferenceServer,
+    options: tuple[str, ...] = (),
 ) -> tuple[_OutputObject, list[str]]:
     """Start one Context through a real `perdura session`, finish it once its
     work ended, and return that `session.finished` output with every stdout line.
@@ -166,7 +171,7 @@ async def _start_and_finish(
     """
 
     process = await anyio.open_process(
-        [sys.executable, "-m", "perdura", "session"],
+        [sys.executable, "-m", "perdura", "session", *options],
         env=host_subprocess_environment(
             PERDURA_INSTANCE_DIR=str(store_root),
         ),
@@ -363,6 +368,72 @@ async def test_session_start_works_in_its_prepared_folder(
         "input": "prepared before the start",
         "cwd": str(folder.resolve()),
     }
+
+
+@asynccontextmanager
+async def _supervised_host(store_root: Path) -> AsyncIterator[str]:
+    """Serve ``store_root`` through `perdura start`, and stop it with `perdura stop`."""
+
+    port = reserve_local_port()
+    environment = host_subprocess_environment(PERDURA_INSTANCE_DIR=str(store_root))
+    process = await anyio.open_process(
+        [sys.executable, "-m", "perdura", "start", "--no-open", "--port", str(port)],
+        env=environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    output = bytearray()
+    ready = anyio.Event()
+
+    async def _drain() -> None:
+        assert process.stdout is not None
+        async for chunk in process.stdout:
+            output.extend(chunk)
+            if _HOST_READY_LINE in output:
+                ready.set()
+        ready.set()
+
+    try:
+        async with anyio.create_task_group() as drain:
+            drain.start_soon(_drain)
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await ready.wait()
+            assert _HOST_READY_LINE in output, output.decode(errors="replace")
+            yield f"http://127.0.0.1:{port}"
+            stopped = await anyio.run_process(
+                [sys.executable, "-m", "perdura", "stop"], env=environment, check=False
+            )
+            assert stopped.returncode == 0, stopped.stderr.decode()
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                assert await process.wait() == 0, output.decode(errors="replace")
+    finally:
+        await process.aclose()
+
+
+@pytest.mark.usefixtures("dashboard_release_input")
+async def test_a_connected_session_starts_and_finishes_on_a_supervised_host(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store_root = tmp_path / "session-instance"
+    with QueuedInferenceServer(
+        [execute_python_turn("Finish", return_expression("'done'"))]
+    ) as inference:
+        await configure_local_provider(store_root, inference.port, monkeypatch)
+        async with _supervised_host(store_root) as address:
+            finished, stdout_lines = await _start_and_finish(
+                store_root,
+                task="finish at once",
+                spec={"model_id": SCRIPTED_MODEL_ID, "mcp_servers": []},
+                inference=inference,
+                options=("--connect", address),
+            )
+
+    state = finished["result"]
+    assert isinstance(state, dict)
+    assert state["status"] == "idle"
+    parsed = [json.loads(line) for line in stdout_lines]
+    assert [item["protocol_seq"] for item in parsed] == list(range(1, len(parsed) + 1))
 
 
 async def _deleted_context(store_root: Path) -> str:
