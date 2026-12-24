@@ -154,7 +154,6 @@ from perdura.kernel.execution.sandbox_errors import SandboxCrashError
 from perdura.kernel.execution.termination import CoreDump, core_dump_path
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
-from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -1372,10 +1371,6 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
         async def build_context(self, **kwargs: object) -> Never:
             raise AssertionError(f"Unexpected hook request: {kwargs.keys()}")
 
-    async def complete_inference(run: RunRecord) -> None:
-        assert run.phase is RunPhase.SUCCEEDED
-        assert not run.step_ids
-
     values = FilesystemPythonValueRepository(context_store_root(root, owner))
     released = anyio.Event()
 
@@ -1558,7 +1553,6 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             async with build_native_scheduler(
                 contexts,
                 root,
-                complete_inference,
                 owner=owner,
                 code_runtime_factory=resident,
                 execute_inference=infer,

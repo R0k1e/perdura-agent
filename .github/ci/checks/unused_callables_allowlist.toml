@@ -195,5 +195,4 @@ names = [
 reason = "Enum _missing_ hooks Python's Enum lookup calls to read a retired stored value"
 names = [
   "packages/perdura-abi/src/perdura/abi/tool/search_plane.py:_missing_",
-  "packages/perdura/src/perdura/kernel/context/work/records.py:_missing_",
 ]

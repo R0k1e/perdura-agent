@@ -199,7 +199,7 @@ from perdura.kernel.run.commands import (
     RunWait,
 )
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
-from perdura.kernel.run.models import RunInvocation, RunRecord
+from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_EXECUTION_STARTED,
     RECORD_SYSCALL_REQUEST,
@@ -322,16 +322,6 @@ async def _context(
             directory, _OWNER, MessageId("provisioned"), opened
         )
         yield contexts
-
-
-class _Completions:
-    """The retired Runs each open of the Context ended."""
-
-    def __init__(self) -> None:
-        self.runs: list[RunRecord] = []
-
-    async def __call__(self, state: ContextState, ended: frozenset[RunId]) -> None:
-        self.runs.extend(run for run in state.runs if run.invocation.run_id in ended)
 
 
 class _UnexpectedInference:
@@ -482,7 +472,6 @@ async def test_closing_context_does_not_execute_or_fail_its_queued_inference(tmp
         async with build_native_scheduler(
             contexts,
             tmp_path,
-            _Completions(),
             owner=_OWNER,
             execute_inference=unexpected,
         ) as execution:
@@ -523,7 +512,7 @@ async def test_owner_exit_after_cancelled_stop_wakes_only_closing_context(
     async with _context(tmp_path) as contexts:
         inference = await _admit_inference(contexts)
         async with build_native_scheduler(
-            contexts, tmp_path, _Completions(), owner=_OWNER, execute_inference=infer
+            contexts, tmp_path, owner=_OWNER, execute_inference=infer
         ) as execution:
             try:
                 await execution.start(_OWNER)
@@ -619,7 +608,7 @@ async def test_closing_context_allows_active_cancellation_and_cleanup(tmp_path):
     async with _context(tmp_path) as contexts:
         inference = await _admit_inference(contexts)
         async with build_native_scheduler(
-            contexts, tmp_path, _Completions(), owner=_OWNER, execute_inference=infer
+            contexts, tmp_path, owner=_OWNER, execute_inference=infer
         ) as execution:
             await execution.start(_OWNER)
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -641,15 +630,13 @@ async def test_empty_context_scope_starts_once_and_stops_without_runtime(
 ) -> None:
     async with _context(tmp_path) as contexts:
         unexpected = _UnexpectedInference()
-        completions = _Completions()
         async with build_native_scheduler(
-            contexts, tmp_path, completions, owner=_OWNER, execute_inference=unexpected
+            contexts, tmp_path, owner=_OWNER, execute_inference=unexpected
         ) as execution:
             await execution.start(_OWNER)
             await execution.start(_OWNER)
             await execution.stop(_OWNER)
         assert not unexpected.calls
-        assert completions.runs == []
         assert (await contexts.snapshot(_OWNER)).record.title == "Personal"
 
 
@@ -661,9 +648,8 @@ async def test_a_queued_cancel_settles_without_running_its_inference(
         inference = await _admit_inference(contexts)
         await _cancel_inference(contexts, inference)
         unexpected = _UnexpectedInference()
-        completions = _Completions()
         async with build_native_scheduler(
-            contexts, tmp_path, completions, owner=_OWNER, execute_inference=unexpected
+            contexts, tmp_path, owner=_OWNER, execute_inference=unexpected
         ) as execution:
             await execution.start(_OWNER)
             await anyio.wait_all_tasks_blocked()
@@ -672,7 +658,6 @@ async def test_a_queued_cancel_settles_without_running_its_inference(
         assert admission is not None
         assert admission.lifecycle.phase is InferencePhase.CANCELLED
         # A native Inference is not a Run: nothing is reported as one.
-        assert completions.runs == []
         assert not unexpected.calls
 
 
@@ -824,11 +809,9 @@ async def test_current_state_prunes_real_generations_after_coalesced_step_histor
         )
         before = await contexts.snapshot(_OWNER)
         unexpected = _UnexpectedInference()
-        completions = _Completions()
         async with build_native_scheduler(
             contexts,
             tmp_path,
-            completions,
             owner=_OWNER,
             execute_inference=unexpected,
             generation_keep=keep,
@@ -886,7 +869,6 @@ async def test_a_crashed_execution_loop_is_reported_and_restarted(
         async with build_native_scheduler(
             contexts,
             tmp_path,
-            _Completions(),
             owner=_OWNER,
             diagnostics=diagnostics,
             restart_policy=ObserverRestartPolicy(
@@ -921,7 +903,6 @@ async def test_an_execution_loop_failing_past_the_bound_is_isolated(
         async with build_native_scheduler(
             contexts,
             tmp_path,
-            _Completions(),
             owner=_OWNER,
             diagnostics=diagnostics,
             restart_policy=ObserverRestartPolicy(
@@ -1099,12 +1080,10 @@ async def test_code_run_claim_and_queue_survive_context_restart(tmp_path: Path) 
         )
         assert retry == first
         unexpected = _UnexpectedInference()
-        completions = _Completions()
         for _ in range(2):
             async with build_native_scheduler(
                 contexts,
                 tmp_path,
-                completions,
                 owner=_OWNER,
                 execute_inference=unexpected,
             ) as execution:
@@ -1151,7 +1130,6 @@ async def test_code_transport_loss_settles_effects_before_restart(
         async with build_native_scheduler(
             contexts,
             tmp_path,
-            _Completions(),
             owner=_OWNER,
             execute_code=execute,
         ) as execution:
@@ -1227,7 +1205,6 @@ async def test_code_runs_of_one_context_run_concurrently_beside_its_run_loop(
         async with build_native_scheduler(
             contexts,
             tmp_path,
-            _Completions(),
             owner=_OWNER,
             execute_code=execute,
         ) as execution:
@@ -1330,7 +1307,6 @@ async def test_code_judgment_is_a_durable_context_input(
         async with build_native_scheduler(
             contexts,
             tmp_path,
-            _Completions(),
             owner=_OWNER,
             execute_code=execute,
         ) as execution:
@@ -1506,7 +1482,6 @@ async def test_an_event_whose_process_cannot_start_still_tells_the_model_its_cod
         async with build_native_scheduler(
             contexts,
             tmp_path,
-            _Completions(),
             owner=_OWNER,
             code_runtime_factory=refuse,
         ) as supervisor:
@@ -1597,7 +1572,6 @@ async def test_code_queued_for_a_revised_goal_is_cancelled_before_python(
         async with build_native_scheduler(
             contexts,
             tmp_path,
-            _Completions(),
             owner=_OWNER,
             code_runtime_factory=open_runtime,
         ) as supervisor:
@@ -1730,7 +1704,6 @@ async def _delegate_two_requests(
     async with build_native_scheduler(
         opened.contexts,
         tmp_path,
-        _Completions(),
         owner=_OWNER,
         execute_code=route_code,
         execute_inference=route_inference,

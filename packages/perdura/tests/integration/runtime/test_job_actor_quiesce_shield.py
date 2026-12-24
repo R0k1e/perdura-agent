@@ -35,7 +35,6 @@ from perdura.kernel.context.metadata_commands import (
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -129,9 +128,6 @@ async def test_completed_inference_housekeeping_cannot_redispatch_settled_code(
                         return
                     await subscription.receive()
 
-        async def complete(run: RunRecord) -> None:
-            del run
-
         async def end_inference(
             state: ContextState, execution: InferenceExecution
         ) -> None:
@@ -156,7 +152,6 @@ async def test_completed_inference_housekeeping_cannot_redispatch_settled_code(
             async with build_native_scheduler(
                 opened.contexts,
                 tmp_path,
-                complete,
                 owner=owner,
                 execute_code=execute,
                 execute_inference=end_inference,
