@@ -11,10 +11,11 @@ prompt and fixed prompt front a Step was shown are not kept.
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Annotated
 
-from perdura.abi.json import JsonValue
+from perdura.abi.notice.message import ExternalProtocolData
 from perdura.primitive.identities import MessageId
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 
 class ArchivedCodeRunStatus(StrEnum):
@@ -36,8 +37,12 @@ class ArchivedToolCall(BaseModel):
     key: str = Field(min_length=1)
     parent_key: str | None = None
     name: str = Field(min_length=1)
-    arguments: JsonValue = None
-    result: JsonValue = None
+    arguments: Annotated[
+        JsonValue, ExternalProtocolData(protocol="syscall.request.arguments")
+    ] = None
+    result: Annotated[
+        JsonValue, ExternalProtocolData(protocol="syscall.result.value")
+    ] = None
     error: str | None = None
     source_line: int | None = Field(default=None, ge=1)
     duration_ms: float = Field(default=0.0, ge=0)
