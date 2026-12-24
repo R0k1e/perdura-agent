@@ -12,8 +12,8 @@ recorded_at = 2026-12-25
 statement = "Authorized replacing the kept totals of receipts by sums over the rows of a Context."
 
 [change.contract]
-version = 1
-approved_base = "2fe2a16b43598d864ad667aadae109ae3703fed0" # pragma: allowlist secret
+version = 2
+approved_base = "66d408fcf458389e6773c4f0181c1df93af8e8c0" # pragma: allowlist secret
 
 [[change.contract.requirements]]
 id = "REQ-001"
