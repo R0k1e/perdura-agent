@@ -13,9 +13,6 @@ from perdura.infra.persistence.message_log.packed_history_upgrade import (
 from perdura.infra.persistence.message_log.released_upgrade import (
     upgrade_to_native_runtime,
 )
-from perdura.infra.persistence.message_log.released_upgrade.inference_admissions import (
-    materialize_inference_admissions,
-)
 from perdura.infra.persistence.message_log.released_upgrade.pending_event_firings import (
     materialize_pending_event_firings,
 )
@@ -41,7 +38,6 @@ __all__ = [
     "MessageLogStoreAlreadyExists",
     "SQLiteMessageLog",
     "materialize_grounded_write_versions",
-    "materialize_inference_admissions",
     "materialize_pending_event_firings",
     "materialize_work_terminal_index",
     "pack_history_and_current_steps",

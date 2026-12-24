@@ -56,7 +56,7 @@ from pydantic import BaseModel, ConfigDict
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.storage")]
 
-_RETAINED = Path(__file__).parents[2] / "fixtures/persisted/step_era_work_1"
+_RETAINED = Path(__file__).parents[2] / "fixtures/persisted/released_step_work_1"
 
 
 @pytest.mark.parametrize("damage", ["absent", "old-digest"])
@@ -268,8 +268,7 @@ async def _killed_before_receipt(instance: Path, cut: str) -> _ReceiptCut:
         return _ReceiptCut.model_validate_json(
             await kill_host_at_cut(_crash_between_fact_and_receipt, instance, cut)
         )
-    # A Step completed the item; the Step runtime wrote this store at the
-    # commit its provenance names.
+    # A Step completed the item in a store the released v0.1.4 wrote.
     retained = _RETAINED / "work_fact_before_receipt"
     shutil.copytree(retained / "instance", instance)
     for context in (instance / "contexts").iterdir():

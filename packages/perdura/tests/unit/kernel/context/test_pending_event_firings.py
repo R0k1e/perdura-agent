@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 from helpers.aging_context import CONTEXT_ID, SOURCE, AgingContext, open_aging_context
 from helpers.file_watch_authority import prepared_host_watch_source
-from helpers.first_version_store import remove_pending_event_projection
 from perdura.abi.plugin.events import (
     CANCEL_EVENT_SUBSCRIPTION,
     RECORD_EXTERNAL_EVENT_FIRE,
@@ -30,10 +29,6 @@ from perdura.abi.plugin.events import (
     event_task_argument,
 )
 from perdura.infra.persistence.message_log import CURRENT_MESSAGE_LOG_GENERATION
-from perdura.infra.persistence.message_log.generation_materialization import (
-    plan_message_log_generation,
-    publish_message_log_upgrade,
-)
 from perdura.infra.persistence.message_log.schema import read_store_generation
 from perdura.kernel.context.code_run_definitions import (
     CLAIM_CODE_RUN,
@@ -187,11 +182,8 @@ def _raw_history(database: Path) -> list[tuple[object, ...]]:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "upgrade_from_v5", (False, True), ids=("current", "upgrade-v5")
-)
 async def test_held_firing_waits_while_another_subscription_dispatches(
-    tmp_path: Path, upgrade_from_v5: bool
+    tmp_path: Path,
 ) -> None:
     database = tmp_path / "domain.db"
     async with open_aging_context(tmp_path) as context:
@@ -240,14 +232,6 @@ async def test_held_firing_waits_while_another_subscription_dispatches(
         assert context.state.pending_event_firings == (held, later)
 
     history = _raw_history(database)
-    if upgrade_from_v5:
-        with closing(sqlite3.connect(database)) as connection, connection:
-            remove_pending_event_projection(connection)
-            connection.execute("PRAGMA user_version = 5")
-        assert read_store_generation(database) == 5
-        publish_message_log_upgrade(
-            database, plan=plan_message_log_generation(database)
-        )
 
     async with open_aging_context(tmp_path, reopen=True) as context:
         assert read_store_generation(database) == CURRENT_MESSAGE_LOG_GENERATION

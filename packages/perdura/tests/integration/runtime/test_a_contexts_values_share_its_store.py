@@ -74,7 +74,8 @@ _FIXTURE = (
     Path(__file__).resolve().parents[2]
     / "fixtures"
     / "persisted"
-    / "native_inference_pre_authority_1"
+    / "released_step_work_1"
+    / "three_steps"
 )
 
 

@@ -16,7 +16,6 @@ from helpers.conversation_runs import (
     post_directed_message,
 )
 from helpers.delegated_work import DelegatedWorkInference
-from helpers.first_version_store import remove_pending_event_projection
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -196,10 +195,6 @@ async def test_wait_takes_first_terminal_after_request_even_when_owner_reopens(
                 f"result:{ref.version_id}" for ref in first_publication.refs
             ]
             assert first_publication.refs != second_publication.refs
-        database = context_store_path(tmp_path, ContextId(owner))
-        with sqlite3.connect(database) as connection:
-            remove_pending_event_projection(connection)
-            connection.execute("PRAGMA user_version = 5")
         async with open_lane_host(tmp_path) as restarted:
             server = host_server_state(restarted.app)
             assert await personal_context_id(restarted) == owner

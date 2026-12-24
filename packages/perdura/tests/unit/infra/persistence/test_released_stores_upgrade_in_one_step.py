@@ -3,6 +3,7 @@
 Each case copies one Instance of `released_step_work_1`, which a v0.1.4 Host
 left stopped in one Step-era state, upgrades every store of it with the
 registered chain, and reads every record of every store back into its state.
+The log of each store is kept as it was, and the file holds no free pages.
 """
 
 from __future__ import annotations
@@ -45,6 +46,13 @@ def _revision(store: Path) -> int:
         return int(connection.execute("PRAGMA user_version").fetchone()[0])
 
 
+def _log(store: Path) -> list[tuple[object, ...]]:
+    """Every row of the store's log, as stored."""
+
+    with sqlite3.connect(f"file:{store}?immutable=1", uri=True) as connection:
+        return connection.execute("SELECT * FROM message_log ORDER BY seq").fetchall()
+
+
 @pytest.mark.parametrize("scenario", _SCENARIOS)
 async def test_a_released_instance_upgrades_and_every_record_decodes(
     tmp_path: Path, scenario: str
@@ -55,6 +63,7 @@ async def test_a_released_instance_upgrades_and_every_record_decodes(
     context_stores = tuple(sorted((root / "contexts").glob("*/domain.db")))
     stores = (instance_store, *context_stores)
     assert {_revision(store) for store in stores} == {1}
+    logs = {store: _log(store) for store in stores}
 
     report = await run_message_log_generation_upgrades(root, stores)
 
@@ -71,6 +80,11 @@ async def test_a_released_instance_upgrades_and_every_record_decodes(
     )
     assert len(instance.contexts.entries) == len(context_stores)
     delivered = False
+    for store in stores:
+        assert _log(store) == logs[store]
+        with sqlite3.connect(f"file:{store}?immutable=1", uri=True) as connection:
+            assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+            assert connection.execute("PRAGMA freelist_count").fetchone() == (0,)
     for store in context_stores:
         assert _revision(store) == CURRENT_MESSAGE_LOG_GENERATION
         state = assemble_context_state(

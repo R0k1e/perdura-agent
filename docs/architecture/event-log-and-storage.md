@@ -381,13 +381,7 @@ Opening the Context does not assemble the historical terminals, and native
 waits and delegation settlement do not page the raw log to locate them.
 The migration preserves the source Message bytes and materializes the index
 on the unpublished copy.
-Next (`inference_admissions`), it
-materializes keyed authority for historical native requests whose original
-Run admission and first non-naming provider request prove their identity,
-configuration reference and explicit request flags. The current lifecycle is
-materialized only from the matching stored execution and its actual terminal
-Message. The original log is unchanged. Incomplete source histories retain
-their original read contract. Then (`message_index`) it packs each long Message
+Then (`message_index`) it packs each long Message
 record and rebuilds the `message_index` table from the Message records.
 Earlier development revisions were
 never shipped and no step

@@ -23,7 +23,6 @@ from ..packed_history_upgrade import pack_history_and_current_steps
 from ..retired_waits_and_actions_upgrade import retire_waits_and_event_actions
 from ..settled_input_upgrade import release_settled_input_and_prompt_copies
 from .inbox import build_inbox
-from .inference_admissions import materialize_inference_admissions
 from .instance_merge import merge_instance_objects
 from .legacy_execution import move_legacy_execution
 from .message_index import index_context_messages
@@ -42,7 +41,6 @@ RELEASED_UPGRADE_TRANSFORMS: tuple[StructuralUpgrade, ...] = (
     materialize_grounded_write_versions,
     materialize_pending_event_firings,
     materialize_work_terminal_index,
-    materialize_inference_admissions,
     index_context_messages,
     build_inbox,
     move_results,

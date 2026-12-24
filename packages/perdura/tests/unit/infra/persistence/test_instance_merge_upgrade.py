@@ -1,4 +1,4 @@
-"""The 5->6 Instance merge leaves every store it does not concern as it was."""
+"""The upgrade merges Instance objects and leaves other stores as they were."""
 
 from __future__ import annotations
 

@@ -36,7 +36,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = pytest.mark.contract_family("runtime.context")
 
 _RETAINED = (
-    Path(__file__).parents[2] / "fixtures/persisted/delegated_workspace_step_history_1"
+    Path(__file__).parents[2] / "fixtures/persisted/released_step_work_1/delegated"
 )
 
 _DELIVER = """from pathlib import Path
@@ -74,7 +74,7 @@ async def test_a_delivered_file_ends_the_delegation_without_a_second_wake(
 ) -> None:
     identities = json.loads((_RETAINED / "identities.json").read_text())
     personal_id = str(identities["personal_id"])
-    workspace_id = str(identities["workspace_id"])
+    (workspace_id,) = (str(owner) for owner in identities["workspace_ids"])
     shutil.copytree(_RETAINED / "instance", tmp_path, dirs_exist_ok=True)
     # The fixture's empty owned directories have no tracked files.
     for owner in (personal_id, workspace_id):

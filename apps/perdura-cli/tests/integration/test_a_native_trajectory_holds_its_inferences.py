@@ -60,9 +60,16 @@ _STEP_MEMBERS = {
 }
 _STEP_HISTORY = (
     Path(__file__).resolve().parents[4]
-    / "packages/perdura/tests/fixtures/persisted/delegated_workspace_step_history_1"
+    / "packages/perdura/tests/fixtures/persisted/released_step_work_1/delegated"
 )
-_OLD_STEP_CODE = "await workspace.open('tracker-' + 'owner')\nreturn"
+# The code and text of the two Steps Personal ran under the released v0.1.4.
+_OLD_STEPS = (
+    (
+        "ws = await workspace.open('Build the tiny tracker app.')\nreturn",
+        "Hand the app to a workspace.",
+    ),
+    ("outcome = await ws.result()\nreturn", "The workspace returned; read it."),
+)
 _NO_PROMPT = (
     "the prompt of a model request whose prompt_message_id is null was not persisted"
 )
@@ -635,14 +642,14 @@ async def test_a_secret_masked_in_the_prompt_record_stays_masked(
 async def test_old_steps_and_native_work_are_both_exported(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Native work on a Personal Context whose old Step an older Host recorded."""
+    """Native work on a Personal Context whose old Steps the released v0.1.4 ran."""
 
     identities = json.loads((_STEP_HISTORY / "identities.json").read_text())
     personal_id = str(identities["personal_id"])
     root = tmp_path / "instance"
     shutil.copytree(_STEP_HISTORY / "instance", root)
     # The fixture's empty owned directories have no tracked files.
-    for owner in (personal_id, str(identities["workspace_id"])):
+    for owner in (personal_id, *map(str, identities["workspace_ids"])):
         directory = context_store_root(root, ContextId(owner))
         for name in ("workspace", "shared", "resources"):
             (directory / name).mkdir(exist_ok=True)
@@ -656,16 +663,20 @@ async def test_old_steps_and_native_work_are_both_exported(
     files = await _export(root, personal_id, tmp_path / "trajectory.zip")
 
     assert set(files) >= _STEP_MEMBERS
-    # The old Step keeps its own rows, and its calls name it.
-    (step,) = _rows(files, "steps.jsonl")
-    assert step["generated_code"] == _OLD_STEP_CODE
-    step_id = step["step_id"]
-    (completion,) = _rows(files, "completions.jsonl")
-    assert completion["step_id"] == step_id
-    assert completion["assistant_text"] == "Open it."
-    assert [row["step_id"] for row in _rows(files, "step_prompts.jsonl")] == [step_id]
+    # The old Steps keep their own rows, and their calls name them.
+    steps = _rows(files, "steps.jsonl")
+    assert [step["generated_code"] for step in steps] == [
+        code for code, _text in _OLD_STEPS
+    ]
+    step_ids = [step["step_id"] for step in steps]
+    completions = _rows(files, "completions.jsonl")
+    assert [row["step_id"] for row in completions] == step_ids
+    assert [row["assistant_text"] for row in completions] == [
+        text for _code, text in _OLD_STEPS
+    ]
+    assert [row["step_id"] for row in _rows(files, "step_prompts.jsonl")] == step_ids
     old_calls = [row for row in _rows(files, "operations.jsonl") if row["step_id"]]
-    assert {row["step_id"] for row in old_calls} == {step_id}
+    assert {row["step_id"] for row in old_calls} <= set(step_ids)
     assert {row["code_run_id"] for row in old_calls} == {None}
     assert "workspace.open" in {_request_name(row) for row in old_calls}
 
@@ -681,14 +692,18 @@ async def test_old_steps_and_native_work_are_both_exported(
     assert [
         prompts[row["prompt_message_id"]]["inference_id"] for row in (coded, ended)
     ] == [coded["inference_id"]] * 2
-    # The old Run's naming request names no Inference.
-    (naming,) = (row for row in prompts.values() if row["purpose"] == "naming")
-    assert (naming["inference_id"], naming["names_inference_id"]) == (None, None)
+    # A naming request of an old Run names no Inference.
+    assert all(
+        (row["inference_id"], row["names_inference_id"]) == (None, None)
+        for row in prompts.values()
+        if row["purpose"] == "naming"
+    )
 
     usage = _object(files, "canonical/usage.json")
     assert received == 2
-    # The native requests and the one the old Host recorded are counted once.
-    assert usage["request_count"] == received + 1
-    assert usage["step_count"] == usage["code_run_count"] == 1
+    # The native requests and the two the old Host recorded are counted once.
+    assert usage["request_count"] == received + len(_OLD_STEPS)
+    assert usage["step_count"] == len(_OLD_STEPS)
+    assert usage["code_run_count"] == 1
     assert usage["inference_count"] == 1
     assert (usage["input_tokens"], usage["output_tokens"]) == shown

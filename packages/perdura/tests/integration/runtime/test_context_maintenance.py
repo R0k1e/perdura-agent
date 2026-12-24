@@ -1,8 +1,7 @@
 """Maintenance uses the durable history and idle deadline of a Context."""
 
-import sqlite3
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager
 from pathlib import Path
 from re import fullmatch
 from time import time
@@ -16,7 +15,6 @@ from helpers.conversation_runs import (
     post_directed_message,
 )
 from helpers.delegated_work import DelegatedWorkInference
-from helpers.first_version_store import remove_pending_event_projection
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
@@ -2229,18 +2227,11 @@ async def _start_runtime_work_item(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("revise_goal", (False, True))
-@pytest.mark.parametrize(
-    "upgrade_from_v5", (False, True), ids=("current", "upgrade-v5")
-)
 async def test_a_queued_native_firing_outlives_an_instructions_revision_and_a_restart(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     revise_goal: bool,
-    upgrade_from_v5: bool,
 ) -> None:
-    # A store from before this format skipped a firing whose instructions had
-    # changed, and its upgrade does not run it now.
-    dropped = revise_goal and upgrade_from_v5
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -2355,11 +2346,6 @@ async def test_a_queued_native_firing_outlives_an_instructions_revision_and_a_re
                 )
 
         database = context_store_path(tmp_path, owner)
-        if upgrade_from_v5:
-            with closing(sqlite3.connect(database)) as connection, connection:
-                remove_pending_event_projection(connection)
-                connection.execute("PRAGMA user_version = 5")
-            assert read_store_generation(database) == 5
         if revise_goal:
             inference.enqueue_response("I can calculate the replacement invoice.")
         async with open_lane_host(tmp_path) as host:
@@ -2370,9 +2356,7 @@ async def test_a_queued_native_firing_outlives_an_instructions_revision_and_a_re
                 what="the paused Context and outstanding firing to reopen",
             )
             assert read_store_generation(database) == CURRENT_MESSAGE_LOG_GENERATION
-            assert restored.pending_event_firings == (
-                () if dropped else (queued_firing,)
-            )
+            assert restored.pending_event_firings == ((queued_firing,))
             assert not restored.code_runs.pending
             (
                 await host.sdk.contexts.resume(
@@ -2391,13 +2375,6 @@ async def test_a_queued_native_firing_outlives_an_instructions_revision_and_a_re
                 assert "Calculate the replacement invoice." in str(
                     inference.received_payloads[-1]["messages"]
                 )
-            if dropped:
-                runtime = host_server_state(host.app).services.runtime
-                assert isinstance(runtime, ContextHostRuntime)
-                observed = runtime.resident_state(owner)
-                assert observed.code_runs.settled == (registration,)
-                assert not observed.code_runs.pending
-                return
             observed = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,

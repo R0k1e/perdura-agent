@@ -107,13 +107,6 @@ WHERE partition = ? AND record_key = ?
 """
 RUN_CONFIGURATION_PARTITIONS = (CONTEXT_RUN_CONFIGURATION.partition,)
 HIGH_WATER_QUERY = "SELECT COALESCE(MAX(seq), 0) FROM message_log"
-# A store whose partitions are not the current revision's holds the shape an
-# unreleased build wrote under the same revision number; it is not upgraded.
-EARLIER_SHAPE_GUIDANCE = (
-    "This store was written by an unreleased build in an earlier shape of its "
-    "format revision and cannot be opened; create the Instance again from a "
-    "copy of a released Instance, which upgrades on open"
-)
 
 
 def current_state_root(
@@ -141,7 +134,7 @@ def current_state_root(
             "current_state_root: partition catalog does not match Actor scope; "
             f"path={path} scope={scope.value!r} "
             f"expected={[item.value for item in expected_partitions]!r} "
-            f"actual={list(actual_names)!r}. {EARLIER_SHAPE_GUIDANCE}"
+            f"actual={list(actual_names)!r}"
         )
     descriptors = tuple(
         ActorStatePartitionDescriptor.model_validate(

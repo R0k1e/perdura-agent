@@ -1,4 +1,4 @@
-"""The 5->6 upgrade turns each stored result body into a value-index entry."""
+"""The upgrade turns each stored result body into a value-index entry."""
 
 from __future__ import annotations
 
