@@ -7,7 +7,12 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.communication.stored_messages import ExchangeTimes
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.rows import ENDPOINT, MEMBERSHIP, MESSAGE, RESULT_VERSION
+from perdura.kernel.context.rows import (
+    ENDPOINT,
+    MEMBERSHIP,
+    MESSAGE,
+    RESULT_VERSION,
+)
 from perdura.kernel.context.work.publications import ResultFigures
 
 
@@ -26,14 +31,15 @@ def exchange_times(rows: ContextRows) -> ExchangeTimes:
                     readers.add(row.endpoint.endpoint_id)
             case _:
                 pass
+    messages = rows.figures(MESSAGE, MessageFigures)
     channels = {
-        row.channel_id
-        for reader in readers
-        for row in rows.where(MEMBERSHIP, "endpoint", reader)
+        channel
+        for channel in {message.channel_id for message in messages}
+        if any(rows.get(MEMBERSHIP, channel, reader) for reader in readers)
     }
     seen = [
         message
-        for message in rows.figures(MESSAGE, MessageFigures)
+        for message in messages
         if message.channel_id in channels
         and message.sender_endpoint_id in (readers if message.answers else agents)
     ]
