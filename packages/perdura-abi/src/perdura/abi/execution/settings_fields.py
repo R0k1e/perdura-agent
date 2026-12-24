@@ -341,11 +341,11 @@ OPERATOR_FIELDS: tuple[SettingsField, ...] = tuple(
 )
 """Every field an operator surface presents, in the order it lists them."""
 
-SETTINGS_FIELD_BY_NAME: Mapping[str, SettingsField] = {
+_SETTINGS_FIELD_BY_NAME: Mapping[str, SettingsField] = {
     field.name: field for field in SETTINGS_FIELDS
 }
 
-if len(SETTINGS_FIELD_BY_NAME) != len(SETTINGS_FIELDS):
+if len(_SETTINGS_FIELD_BY_NAME) != len(SETTINGS_FIELDS):
     raise ValueError("settings_fields.py: SETTINGS_FIELDS names must be unique")
 
 
@@ -353,7 +353,7 @@ def _require_declared_dependencies() -> None:
     for field in SETTINGS_FIELDS:
         if field.depends_on is None:
             continue
-        prerequisite = SETTINGS_FIELD_BY_NAME.get(field.depends_on)
+        prerequisite = _SETTINGS_FIELD_BY_NAME.get(field.depends_on)
         if (
             prerequisite is None
             or prerequisite.type != "bool"
@@ -448,7 +448,6 @@ __all__ = [
     "MODEL_CHOICE_FIELD",
     "OPERATOR_FIELDS",
     "SETTINGS_FIELDS",
-    "SETTINGS_FIELD_BY_NAME",
     "SettingReading",
     "SettingsField",
     "SettingsGroup",
