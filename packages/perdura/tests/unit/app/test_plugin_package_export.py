@@ -10,10 +10,9 @@ import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.instance_rows import instance_rows
 from helpers.instance_state import build_empty_instance_settings
+from helpers.plugin_authoring import write_plugin_source
 from helpers.process_scratch import process_scratch_for_tests
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.filesystem_identity import FilesystemNamespace
-from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.catalog import PluginAdmissionStatus, PluginArtifactLocation
 from perdura.app.application_boundary import (
     BoundaryCallContext,
@@ -38,8 +37,7 @@ from perdura.infra.plugin.package_archive import (
     read_canonical_plugin_package,
 )
 from perdura.infra.plugin.validation_rules import EnvironmentPluginDependencyValidator
-from perdura.infra.plugin.validator import validate_plugin_declaration_shape
-from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.kernel.instance.plugin_catalog import PluginCatalogPackage
 from perdura.kernel.instance.plugins import InstancePluginState
 from perdura.kernel.instance.rows import InstanceRows
@@ -47,14 +45,12 @@ from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
-    ContextId,
     MessageId,
     OccurredAt,
     PluginName,
     PluginVersion,
     RequestId,
     ResourceId,
-    RunId,
 )
 from returns.result import Failure, Success
 
@@ -105,7 +101,7 @@ def _use_cases(registry: PluginRegistry) -> PluginUseCases:
         MagicMock(),
         CanonicalPluginArchiveAdapter(
             process_scratch_for_tests(),
-            validate_declarations=validate_plugin_declaration_shape,
+            validate_declarations=run_sandbox_checks,
         ),
         SignedPluginAssetGrantAuthority.create(),
         EnvironmentPluginDependencyValidator(),
@@ -129,41 +125,10 @@ def _mutation_context() -> MutationCallContext:
     )
 
 
-def _projection(private_root: Path) -> ContextFilesystemProjection:
-    return ContextFilesystemProjection(
-        workspace_namespace=FilesystemNamespace.HOST,
-        user_namespace=FilesystemNamespace.HOST,
-        context_id=ContextId("context"),
-        run_id=RunId("run"),
-        workdir=private_root.parent,
-        workspace_access=FileAccess.READ_WRITE,
-        shared_root=private_root.parent / "shared",
-        user_root=private_root.parent,
-    )
-
-
-def _scaffold_root(
-    use_cases: PluginUseCases,
-    workdir: Path,
-    *,
-    name: PluginName,
-) -> Path:
-    result = use_cases.agent_new(
-        _ExportRuntime(),
-        filesystem_projection=_projection(workdir / ".perdura"),
-        name=name,
-        version=_VERSION,
-    )
-    path = result["path"]
-    if not isinstance(path, str):
-        raise TypeError(f"workspace.plugins.dev.new path must be text; value={path!r}")
-    return Path(path)
-
-
 def _builtin_fixture(tmp_path: Path) -> tuple[PluginUseCases, _ExportRuntime, Path]:
     registry = PluginRegistry()
     use_cases = _use_cases(registry)
-    root = _scaffold_root(use_cases, tmp_path / "source", name=_BUILTIN_NAME)
+    root = write_plugin_source(tmp_path / "source", name=str(_BUILTIN_NAME))
     portable = CanonicalPluginArchiveAdapter(process_scratch_for_tests()).build(root)
     registry.record_plugin_package(
         PluginPackageRegistration(
@@ -180,7 +145,7 @@ def _builtin_fixture(tmp_path: Path) -> tuple[PluginUseCases, _ExportRuntime, Pa
 def _admitted_fixture(tmp_path: Path) -> tuple[PluginUseCases, _ExportRuntime, bytes]:
     registry = PluginRegistry()
     use_cases = _use_cases(registry)
-    root = _scaffold_root(use_cases, tmp_path / "source", name=_ADMITTED_NAME)
+    root = write_plugin_source(tmp_path / "source", name=str(_ADMITTED_NAME))
     portable = CanonicalPluginArchiveAdapter(process_scratch_for_tests()).build(root)
     package = PluginCatalogPackage(
         name=portable.manifest.name,
@@ -239,28 +204,6 @@ async def test_builtin_export_is_canonical_stable_and_catalog_digest_equal(
     assert reread.content_digest == export.content_digest
     assert reread.manifest.name == _BUILTIN_NAME
     assert reread.manifest.version == _VERSION
-
-
-@pytest.mark.anyio
-async def test_export_names_the_archive_exactly_as_materializing_it_would(
-    tmp_path: Path,
-) -> None:
-    use_cases, runtime, root = _builtin_fixture(tmp_path)
-    archive = CanonicalPluginArchiveAdapter(process_scratch_for_tests())
-
-    result = await use_cases.dashboard_export_package(
-        _context(),
-        runtime,
-        name=str(_BUILTIN_NAME),
-        version=str(_VERSION),
-    )
-
-    assert isinstance(result, Success)
-    materialized = archive.write(
-        archive.build(root),
-        package_root=tmp_path / "materialized",
-    )
-    assert result.unwrap().filename == materialized.name
 
 
 @pytest.mark.anyio

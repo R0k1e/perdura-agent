@@ -8,7 +8,7 @@ name-to-value reader, so this resolver owns no persistence of its own.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 
 from perdura.abi.plugin.security import (
     OpaqueSecretRef,
@@ -117,17 +117,6 @@ class SecretResolver:
         )
 
 
-def secret_resolver_from_mapping(
-    values: Mapping[str, str],
-    *,
-    bindings: Mapping[str, SecretBindingMetadata] | None = None,
-) -> SecretResolver:
-    return SecretResolver(
-        resolve_instance_secret=values.get,
-        binding_metadata=None if bindings is None else bindings.get,
-    )
-
-
 def _as_substitution_json(value: object) -> JsonValue:
     if isinstance(value, OpaqueSecretRef):
         dumped = value.model_dump(mode="json")
@@ -152,5 +141,4 @@ def _as_substitution_json(value: object) -> JsonValue:
 __all__ = [
     "ALLOWED_SECRET_SINKS",
     "SecretResolver",
-    "secret_resolver_from_mapping",
 ]

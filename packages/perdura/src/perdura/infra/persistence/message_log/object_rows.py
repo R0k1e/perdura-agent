@@ -133,6 +133,14 @@ class SQLiteRows:
         for (kind,) in self._connection.execute("SELECT DISTINCT kind FROM object"):
             yield str(kind)
 
+    def values(self, kind: str, lookup: str) -> Iterator[str]:
+        # The primary key of the lookups holds the value: no row is read.
+        for (value,) in self._connection.execute(
+            "SELECT value FROM object_lookup WHERE kind = ? AND name = ?",
+            (kind, lookup),
+        ):
+            yield value
+
     def put(
         self, kind: str, key: str, body: str, lookups: tuple[tuple[str, str], ...]
     ) -> None:

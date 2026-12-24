@@ -2,23 +2,34 @@
 
 from __future__ import annotations
 
+import math
+from collections.abc import Awaitable, Callable
+from functools import partial
+
 import anyio
 from perdura.abi.execution.context import StepKernelCtx
-from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.effect_admission import PreparedEffectAdmission
-from perdura.abi.execution.effect_deadline import (
-    current_effect_barrier,
-    extend_local_deadline,
-)
 from perdura.abi.execution.file_io import FileIORequest
+from perdura.abi.execution.handle_work import (
+    EffectDeparture,
+    EffectEntry,
+    HandleWork,
+    HandleWorkResult,
+    HandleWorkTimedOut,
+    PreparedHandleWork,
+)
 from perdura.abi.execution.run_owned_operations import RunOwnedOperationContext
-from perdura.abi.execution.syscall import SyscallRequest, SyscallResult
+from perdura.abi.execution.syscall import (
+    OperationOutcome,
+    SyscallRequest,
+    SyscallResult,
+)
 from perdura.abi.execution.syscall_budget import (
     SyscallBudget,
     SyscallEnforcement,
     syscall_ceiling,
 )
-from perdura.abi.execution.verified_route import admitted_scope
+from perdura.abi.execution.verified_route import GrantedObject, admitted_scope
 from perdura.abi.json import validate_json_value
 from perdura.abi.plugin.host_ports import (
     KernelOperationRegistration,
@@ -45,10 +56,7 @@ from perdura.abi.plugin.security import (
     SecretMaskedError,
     contains_secret_reference,
 )
-from perdura.kernel.vfs.policy.syscall_guard import (
-    KernelOperationTimeoutError,
-    ProviderEntry,
-)
+from perdura.kernel.vfs.policy.syscall_guard import KernelOperationTimeoutError
 
 
 class VFSDispatcher:
@@ -148,7 +156,10 @@ class VFSDispatcher:
         )
 
     async def dispatch(
-        self, request: SyscallRequest, ctx: StepKernelCtx
+        self,
+        request: SyscallRequest,
+        ctx: StepKernelCtx,
+        entry: EffectEntry | None = None,
     ) -> SyscallResult:
         name = str(request.name)
         if name == "file.python_io":
@@ -209,37 +220,21 @@ class VFSDispatcher:
                     disclosure=pending.disclosure,
                 )
         try:
-            await ctx.require_permissions(
-                prepared.requirements,
-                reason="\n".join(
-                    dict.fromkeys(
-                        (
-                            f"Permission required for {name}",
-                            *(item.reason for item in prepared.target_evidence),
-                        )
-                    )
-                ),
-                ownership=prepared.ownership,
-                disclosure=prepared.disclosure,
-                refusal_aliases=prepared.refusal_aliases,
-                display=prepared.display,
-            )
-            entry = ProviderEntry()
-            await ctx.require_permissions(
-                prepared.requirements,
-                reason=f"Execute the frozen prepared effect for {name}",
-                ownership=prepared.ownership,
-                disclosure=prepared.disclosure,
-                refusal_aliases=prepared.refusal_aliases,
-                display=prepared.display,
-            )
             with bound_secret_arguments(resolved):
-                return _masked_result(
-                    await self._call_masked(
-                        request, ctx, declaration, prepared, entry, resolved
-                    ),
-                    resolved,
+                value = await self._call_masked(
+                    request, ctx, declaration, prepared, resolved, entry
                 )
+                if isinstance(value, HandleWork):
+                    if entry is None or not isinstance(prepared, PreparedHandleWork):
+                        raise RuntimeError(
+                            f"Handle work requires its prepared entry: {name}"
+                        )
+                    # Nothing awaits between the driver's return and the first
+                    # step of `run`, so a cancel in between still reaches the
+                    # cleanup of `run` and no work is left without an owner.
+                    entry.hand_over(value)
+                    value = await _finished_work(value, prepared.timeout_seconds, entry)
+                return _masked_result(value, resolved)
         finally:
             prepared.close()
 
@@ -249,18 +244,16 @@ class VFSDispatcher:
         ctx: StepKernelCtx,
         declaration: KernelOperationRegistration,
         prepared: PreparedEffectPort,
-        entry: ProviderEntry,
         resolved: ResolvedSecretArguments | None,
-    ) -> SyscallResult:
-        if resolved is None:
-            return await self._call_under_timeout(
-                request, ctx, declaration, prepared, entry
-            )
+        entry: EffectEntry | None,
+    ) -> SyscallResult | HandleWork:
         try:
             return await self._call_under_timeout(
                 request, ctx, declaration, prepared, entry
             )
         except Exception as error:
+            if resolved is None:
+                raise
             raise SecretMaskedError(error, resolved.mask) from None
 
     async def _call_under_timeout(
@@ -269,84 +262,137 @@ class VFSDispatcher:
         ctx: StepKernelCtx,
         declaration: KernelOperationRegistration,
         prepared: PreparedEffectPort,
-        entry: ProviderEntry,
-    ) -> SyscallResult:
-        """Bound the provider by the smaller of its limit and the Step.
+        entry: EffectEntry | None,
+    ) -> SyscallResult | HandleWork:
+        """Admit the effect, then bound its provider by the smaller of two limits.
 
-        Its limit is the Agent's `operation_timeout`, else the default its
-        class declares; a call's own `timeout=` is an argument its provider
-        reads.
+        The one permission check of the call and the commit of its start share
+        one admission hold, which ends before the provider. The provider's
+        limit is the Agent's `operation_timeout`, else the default its class
+        declares; a call's own `timeout=` is an argument its provider reads.
         """
 
         operation = str(request.name)
-        entered_at = anyio.current_time()
-        budget = SyscallBudget.at(
-            _deadline_after_authorization(ctx.deadline),
-            declaration.ceiling,
-            entered_at,
-            setting=ctx.settings.operation_timeout,
-        )
+        budget = self._budget(ctx, declaration)
         if budget.refused:
             raise KernelOperationTimeoutError(
-                operation,
-                tool=request.tool_name,
-                budget=budget,
-                entered=False,
+                operation, tool=request.tool_name, budget=budget, entered=False
             )
+
+        reason = "\n".join(
+            dict.fromkeys(
+                (
+                    f"Permission required for {operation}",
+                    *(item.reason for item in prepared.target_evidence),
+                )
+            )
+        )
+
+        async def admit(claim: Callable[[], Awaitable[None]]) -> GrantedObject | None:
+            if isinstance(ctx, PreparedEffectAdmission):
+                return await ctx.admit_prepared_effect(
+                    prepared.requirements,
+                    reason=reason,
+                    ownership=prepared.ownership,
+                    disclosure=prepared.disclosure,
+                    refusal_aliases=prepared.refusal_aliases,
+                    display=prepared.display,
+                    claim=claim,
+                )
+            await ctx.require_permissions(
+                prepared.requirements,
+                reason=reason,
+                ownership=prepared.ownership,
+                disclosure=prepared.disclosure,
+                refusal_aliases=prepared.refusal_aliases,
+                display=prepared.display,
+            )
+            await claim()
+            return None
+
+        async def claim() -> None:
+            if entry is None:
+                return
+            work = prepared if isinstance(prepared, PreparedHandleWork) else None
+            if work is not None and work.queue is not None:
+                await entry.queue(work)
+            else:
+                await entry.start(work)
+
+        async def depart() -> None:
+            # Queued work waited since its admission: it leaves only under the
+            # permissions in force now.
+            if entry is not None:
+                await admit(partial(entry.start, None))
+
+        granted = await admit(claim)
         if declaration.enforcement is SyscallEnforcement.PROVIDER:
-            return await self._route(prepared, ctx, entry, operation)
+            return await _invoke(prepared, ctx, granted, depart)
+        entered_at = anyio.current_time()
+        budget = self._budget(ctx, declaration)
         # `move_on_after`, not `fail_after`: a provider TimeoutError stays its
         # own error. Only this scope's expiry is the ceiling firing.
         with (
             anyio.move_on_after(budget.allowed_seconds) as scope,
             syscall_ceiling(scope, budget, entered_at=entered_at),
         ):
-            return await self._route(prepared, ctx, entry, operation)
+            return await _invoke(prepared, ctx, granted, depart)
         raise KernelOperationTimeoutError(
-            operation,
-            tool=request.tool_name,
-            budget=budget,
-            entered=entry.entered,
+            operation, tool=request.tool_name, budget=budget, entered=True
         )
 
-    async def _route(
-        self,
-        prepared: PreparedEffectPort,
-        ctx: StepKernelCtx,
-        entry: ProviderEntry,
-        operation: str,
-    ) -> SyscallResult:
-        # The last requirement check and the execution claim share one hold.
-        # The hold ends before the provider, so a person or the effect itself
-        # does not keep admission.
-        async def claim() -> None:
-            barrier = current_effect_barrier()
-            if barrier is not None:
-                await barrier()
-
-        granted = None
-        if isinstance(ctx, PreparedEffectAdmission):
-            granted = await ctx.admit_prepared_effect(
-                prepared.requirements,
-                reason=f"Execute the frozen prepared effect for {operation}",
-                ownership=prepared.ownership,
-                disclosure=prepared.disclosure,
-                refusal_aliases=prepared.refusal_aliases,
-                display=prepared.display,
-                claim=claim,
-            )
-        else:
-            await claim()
-        entry.enter()
-        with admitted_scope(granted):
-            value = await prepared.invoke(ctx)
-        if isinstance(value, SyscallResult):
-            return value
-        serialized = validate_json_value(
-            value,
-            location="VFSDispatcher.dispatch provider result",
+    @staticmethod
+    def _budget(
+        ctx: StepKernelCtx, declaration: KernelOperationRegistration
+    ) -> SyscallBudget:
+        return SyscallBudget.at(
+            ctx.deadline,
+            declaration.ceiling,
+            anyio.current_time(),
+            setting=ctx.settings.operation_timeout,
         )
-        return SyscallResult(value=serialized)
+
+
+async def _invoke(
+    prepared: PreparedEffectPort,
+    ctx: StepKernelCtx,
+    granted: GrantedObject | None,
+    depart: EffectDeparture,
+) -> SyscallResult | HandleWork:
+    with admitted_scope(granted):
+        if isinstance(prepared, PreparedHandleWork):
+            if prepared.begin is not None:
+                return await prepared.begin(ctx)
+            if prepared.queue is not None:
+                return await prepared.queue(ctx, depart)
+        return _provider_result(await prepared.invoke(ctx))
+
+
+async def _finished_work(
+    work: HandleWork, seconds: float | None, entry: EffectEntry
+) -> SyscallResult:
+    limit = math.inf if seconds is None else seconds
+    with anyio.move_on_after(limit):
+        value = await work.run()
+        if isinstance(value, HandleWorkResult):
+            if value.shell_execution is not None:
+                entry.measured(value.shell_execution)
+            value = value.value
+        return _provider_result(value)
+    raise HandleWorkTimedOut(
+        limit,
+        None if work.stopped is None else work.stopped(OperationOutcome.TIMED_OUT),
+    )
+
+
+def _provider_result(value: object) -> SyscallResult:
+    if isinstance(value, SyscallResult):
+        return value
+    return SyscallResult(
+        value=validate_json_value(
+            value, location="VFSDispatcher.dispatch provider result"
+        )
+    )
 
 
 def _masked_result(
@@ -358,9 +404,3 @@ def _masked_result(
         value=resolved.mask.json(result.value),
         committed_message_ids=result.committed_message_ids,
     )
-
-
-def _deadline_after_authorization(deadline: LocalDeadline) -> LocalDeadline:
-    """Keep the provider's original remaining budget after a human wait."""
-
-    return extend_local_deadline(deadline)

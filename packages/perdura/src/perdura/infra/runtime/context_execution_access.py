@@ -30,10 +30,10 @@ from perdura.app.context_execution_port import ContextExecutionCommands
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.infra.persistence.context.layout import context_store_root
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
-from perdura.infra.runtime.execution.long_text_spill import resolve_json_value
-from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
+from perdura.infra.runtime.effects.outcomes import (
     redact_syscall_request,
 )
+from perdura.infra.runtime.execution.long_text_spill import resolve_json_value
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )

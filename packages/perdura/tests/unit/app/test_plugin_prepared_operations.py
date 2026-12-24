@@ -150,7 +150,6 @@ def fixture(tmp_path: Path, level: PermissionLevel | None):
     configurations = MagicMock(require_context_access=AsyncMock())
     lower = MagicMock(
         agent_list=AsyncMock(return_value={"packages": []}),
-        agent_search_external=AsyncMock(return_value={"sources": [], "candidates": []}),
         agent_remove_prepared=AsyncMock(return_value={"status": "removed"}),
         prepare_agent_external_search=AsyncMock(
             return_value=SimpleNamespace(

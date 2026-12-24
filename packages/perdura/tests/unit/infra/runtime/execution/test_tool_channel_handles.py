@@ -9,7 +9,6 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from helpers.actor_deadline import actor_test_deadline
 from helpers.builtin_plugins import builtin_registry
 from helpers.context_execution import responsible_descriptor
 from helpers.interaction_support import AcceptingInteractionSupport
@@ -27,7 +26,6 @@ from perdura.abi.execution.syscall import (
     RecordedSyscallOutcome,
     RecordedSyscallOutcomeUnknown,
     RecordedSyscallSuccess,
-    StepOperationOrigin,
     SyscallName,
     SyscallRequest,
 )
@@ -69,11 +67,9 @@ from perdura.abi.tool.visible_handles import (
     SecretRequestHandle,
 )
 from perdura.app.context_actor_access import ContextAccessDenied
+from perdura.infra.runtime.effects.driver_call import DriverCall
 from perdura.infra.runtime.execution.attachment_materialization import (
     materialize_context_attachments,
-)
-from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
-    BoundVfsSyscallExecutor,
 )
 from perdura.infra.runtime.sandbox.bootstrap_builtins import invoke_visible_tool_async
 from perdura.kernel.communication.context_opening import operator_channel_id
@@ -349,6 +345,13 @@ def _recorded_context(access, request, operation_id):
     return _RecordedProviderContext(
         access.executor(str(request.name), request.arguments, operation_id=operation_id)
     )
+
+
+async def _recorded_call(access, dispatcher, request, operation_id):
+    identity = OperationId(operation_id)
+    return await DriverCall(
+        dispatcher, _recorded_context(access, request, identity)
+    ).run(request, operation_id=identity)
 
 
 def _bound_sandbox(access: _Access, *, workdir: Path = Path(".")) -> _Sandbox:
@@ -1067,12 +1070,7 @@ async def test_a_recorded_request_input_names_the_message_the_agent_received(
     """
 
     access = _Access(tmp_path)
-    recorded = BoundVfsSyscallExecutor(
-        dispatcher=_kernel_dispatcher(),
-        context_factory=lambda request, operation_id, **_bindings: _recorded_context(
-            access, request, operation_id
-        ),
-    )
+    dispatcher = _kernel_dispatcher()
 
     class _RecordedBoundarySandbox(_ToolFrameRecorder):
         context_id = _CONTEXT_ID
@@ -1083,7 +1081,9 @@ async def test_a_recorded_request_input_names_the_message_the_agent_received(
             self.outcomes: list[RecordedSyscallOutcome] = []
 
         async def sys_call(self, name: str, arguments: JsonObject) -> JsonValue:
-            outcome = await recorded.execute(
+            outcome = await _recorded_call(
+                access,
+                dispatcher,
                 SyscallRequest(
                     name=SyscallName(name),
                     result_authority=MessageAuthority.RUNTIME,
@@ -1091,10 +1091,7 @@ async def test_a_recorded_request_input_names_the_message_the_agent_received(
                     invocation_key="invocation-1",
                     arguments=arguments,
                 ),
-                operation_id=OperationId("operation-1"),
-                origin=StepOperationOrigin(step_id=access.template.step_id),
-                step_id=access.template.step_id,
-                deadline=actor_test_deadline(),
+                "operation-1",
             )
             self.outcomes.append(outcome)
             if not isinstance(outcome, RecordedSyscallSuccess):
@@ -1130,7 +1127,10 @@ class _CeilingAfterDispatch:
         self._inner = inner
         self._post = post
 
-    async def dispatch(self, request: SyscallRequest, context: object) -> object:
+    async def dispatch(
+        self, request: SyscallRequest, context: object, entry: object = None
+    ) -> object:
+        del entry
         if str(request.name) != ChannelOperation.SEND.value:
             return await self._inner.dispatch(request, context)
         if self._post:
@@ -1199,13 +1199,9 @@ async def test_recorded_reply_is_success_when_inline_ceiling_fires_after_post(
 
         async def sys_call(self, name: str, arguments: JsonObject) -> JsonValue:
             self._calls += 1
-            recorded = BoundVfsSyscallExecutor(
-                dispatcher=dispatcher,
-                context_factory=lambda request,
-                operation_id,
-                **_bindings: _recorded_context(access, request, operation_id),
-            )
-            outcome = await recorded.execute(
+            outcome = await _recorded_call(
+                access,
+                dispatcher,
                 SyscallRequest(
                     name=SyscallName(name),
                     result_authority=MessageAuthority.RUNTIME,
@@ -1213,10 +1209,7 @@ async def test_recorded_reply_is_success_when_inline_ceiling_fires_after_post(
                     invocation_key="invocation-reply",
                     arguments=arguments,
                 ),
-                operation_id=OperationId(f"operation-{self._calls}"),
-                origin=StepOperationOrigin(step_id=access.template.step_id),
-                step_id=access.template.step_id,
-                deadline=actor_test_deadline(),
+                f"operation-{self._calls}",
             )
             self.outcomes.append(outcome)
             if not isinstance(outcome, RecordedSyscallSuccess):
@@ -1252,14 +1245,9 @@ async def test_recorded_send_stays_unknown_when_inline_ceiling_fires_before_post
     tmp_path: Path,
 ) -> None:
     access = _Access(tmp_path)
-    recorded = BoundVfsSyscallExecutor(
-        dispatcher=_CeilingAfterDispatch(_kernel_dispatcher(), post=False),
-        context_factory=lambda request, operation_id, **_bindings: _recorded_context(
-            access, request, operation_id
-        ),
-    )
-
-    outcome = await recorded.execute(
+    outcome = await _recorded_call(
+        access,
+        _CeilingAfterDispatch(_kernel_dispatcher(), post=False),
         SyscallRequest(
             name=SyscallName(ChannelOperation.SEND.value),
             result_authority=MessageAuthority.RUNTIME,
@@ -1271,10 +1259,7 @@ async def test_recorded_send_stays_unknown_when_inline_ceiling_fires_before_post
                 "files": [],
             },
         ),
-        operation_id=OperationId("operation-1"),
-        origin=StepOperationOrigin(step_id=access.template.step_id),
-        step_id=access.template.step_id,
-        deadline=actor_test_deadline(),
+        "operation-1",
     )
 
     assert isinstance(outcome, RecordedSyscallOutcomeUnknown)

@@ -1194,11 +1194,10 @@ including same-provider retries)
 and commits its result
 under the durable operation name `web.search`.
 
-`web.request` is an asynchronous Handle operation: the call submits
-`web.request_start` and returns a `WebRequestHandle` at once, while HTTP runs
-under the Host driver against the Agent's `timeout` (whose default is
-declared by `plugins/builtin/web/http_request.py`)
-and commits a snapshot dict under the durable operation name `web.request`.
+`web.request` is one Operation: the call returns a `WebRequestHandle` at once,
+while the runtime runs the HTTP work against the Agent's `timeout` (whose
+default is declared by `plugins/builtin/web/http_request.py`)
+and commits a snapshot dict as the end of that same Operation.
 It takes the data arguments `requests` takes. `timeout` is a number, the one
 deadline of the request, or a `(connect, read)` pair whose sum is that
 deadline; `web.download` and `web.search` name their deadline `timeout` too.
@@ -1419,8 +1418,10 @@ its concrete imports.
 
 ## Composition and implementation entrypoints
 
-- [`perdura.infra.runtime.execution.recorded_syscall_dispatcher`](../../packages/perdura/src/perdura/infra/runtime/execution/recorded_syscall_dispatcher.py)
-  brackets external effects with committed Messages.
+- [`perdura.infra.runtime.effects.runner`](../../packages/perdura/src/perdura/infra/runtime/effects/runner.py)
+  carries each call of code from its request to its end, and
+  [`perdura.infra.runtime.effects.running`](../../packages/perdura/src/perdura/infra/runtime/effects/running.py)
+  owns the task of every running call and writes its Operation.
 - [`perdura.infra.runtime.sandbox.process`](../../packages/perdura/src/perdura/infra/runtime/sandbox/process.py)
   owns the Sandbox subprocess. Named startup stages share its one boot deadline
   and preserve acquisition, handshake and cleanup order.

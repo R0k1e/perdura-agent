@@ -27,7 +27,7 @@ from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.contracts.dashboard.context_plugins import ContextPluginConfigPatchRequest
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
-from perdura.infra.plugin.validator import validate_plugin_declaration_shape
+from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.kernel.context.plugin_commands import ConfigureContextPlugin
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.im.config_provider import IMPluginConfigProvider
@@ -410,7 +410,7 @@ async def test_settled_replay_keeps_original_binding_intent_and_newer_state(
             MagicMock(),
             CanonicalPluginArchiveAdapter(
                 process_scratch_for_tests(),
-                validate_declarations=validate_plugin_declaration_shape,
+                validate_declarations=run_sandbox_checks,
             ),
             MagicMock(),
             lambda manifest, available: (),

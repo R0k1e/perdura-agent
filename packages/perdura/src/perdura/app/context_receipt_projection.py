@@ -1,7 +1,7 @@
 """Work receipt evidence and attribution on one materialized Context cursor."""
 
 from bisect import bisect_left, bisect_right
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from itertools import pairwise
 
@@ -33,9 +33,11 @@ from perdura.kernel.context.code_run_state import (
     inference_public_id,
     inference_turn_public_id,
 )
+from perdura.kernel.context.rows import MESSAGE
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
+from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
     EndpointId,
     InferenceAddress,
@@ -87,6 +89,15 @@ async def opening_receipt_item(
     ):
         return None
     return item.work_item_id
+
+
+def anyone_wrote(rows: RowReader, writers: Iterable[EndpointId]) -> bool:
+    """Whether one of these Endpoints sent the Agent a text."""
+
+    return any(
+        rows.page(MESSAGE, RowPage(lookup=("writer", str(writer)), limit=1))
+        for writer in writers
+    )
 
 
 def _is_opening_work(
