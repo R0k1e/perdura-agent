@@ -100,7 +100,6 @@ from perdura.contracts.dashboard.context_plugins import (
     DashboardContextPluginListView,
 )
 from perdura.contracts.dashboard.plugins import DashboardRefusedPluginConfigView
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.models import ContextPluginConfiguration
 from perdura.kernel.context.operation_source import caller_endpoint
@@ -116,8 +115,8 @@ from perdura.kernel.context.plugin_commands import (
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.security_commands import ContextSecretChanged
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -986,12 +985,7 @@ class ContextPluginUseCases:
                     raise PermissionError(
                         "Current object permissions refuse IM setup completion"
                     )
-                # The Run's endpoint for a Step, the Agent's own for code.
-                endpoint_id = (
-                    context_endpoint_id(context_id)
-                    if lifecycle.run_id is None
-                    else run_by_id(state, lifecycle.run_id).responsible_endpoint_id
-                )
+                endpoint_id = context_endpoint_id(context_id)
                 request = ContextPluginConfigPatchRequest(
                     expected_revision=state.record.revision,
                     values=dict(values),

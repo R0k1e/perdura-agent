@@ -60,7 +60,6 @@ from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
 from perdura.app.im_ingress_envelope import NormalizedIngressEnvelope
 from perdura.app.interaction_use_cases import InteractionUseCases
 from perdura.contracts.public.interaction.responses import InteractionReply
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import (
     ImEndpointDescriptor,
@@ -79,6 +78,7 @@ from perdura.kernel.context.security_commands import ChangeContextPermissions
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import CancellationMode, CancellationReason
 from perdura.kernel.instance.gateways import GatewayProfile, GatewayProfileId
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.command_registry import CommandFingerprint

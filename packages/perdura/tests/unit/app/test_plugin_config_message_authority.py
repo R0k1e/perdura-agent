@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from helpers.context_plugin_services import _call, _harness
+from helpers.instance_rows import instance_rows
 from helpers.instance_state import build_empty_instance_settings
 from helpers.process_scratch import process_scratch_for_tests
 from perdura.abi.plugin.manifest import PluginManifest
@@ -24,7 +25,6 @@ from perdura.app.setup_dashboard_service import SetupDashboardPort
 from perdura.contracts.dashboard.context_plugins import ContextPluginConfigPatchRequest
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.plugin_commands import ConfigureContextPlugin
 from perdura.kernel.instance.plugin_commands import ConfigureInstancePlugin
 from perdura.kernel.instance.plugins import InstancePluginState
@@ -51,7 +51,7 @@ class _InstanceRuntime:
             content_digest=package.content_digest,
             binding_message_id=MessageId("sample-bound"),
         )
-        self.state = InstanceState(
+        self.state = instance_rows(
             settings=build_empty_instance_settings(),
             plugins=InstancePluginState(bindings=(binding,)),
         )

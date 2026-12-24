@@ -364,11 +364,11 @@ from perdura.infra.transport.remote_access.access import (
 )
 from perdura.infra.update_surface import RecentReleaseLookup, resolve_product_version
 from perdura.kernel.actor.log_advance import CombinedLogAdvanceObserver, LogAdvanceHub
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.execution.profile_config import OTelConfig
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.primitive.identities import ContextId, InferenceAddress, OperationId
 from perdura.primitive.object_identity import ObjectKind, new_object_id
@@ -1464,8 +1464,7 @@ async def _open_context_services(
                 approval_grants=approval_grants,
                 # The invalidation the person's settings writes call.
                 backend_changed=context_channels.invalidate_backend,
-                inference_diagnostic=runtime_diagnostic_sink.latest_inference_record,
-                native_inference_diagnostic=runtime_diagnostic_sink.latest_native_inference_record,
+                inference_diagnostic=runtime_diagnostic_sink.latest_native_inference_record,
             )
         )
         runtime_diagnostic_sink.listen(

@@ -3,27 +3,24 @@
 from __future__ import annotations
 
 import pytest
+from helpers.instance_rows import InstanceDesk, run_command
 from helpers.instance_state import build_empty_instance_state
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.kernel.instance.definitions import (
-    build_instance_command_definitions,
+    INSTANCE_COMMANDS,
     build_instance_message_definitions,
     instance_message_definitions,
 )
+from perdura.kernel.instance.rows import INSTANCE_KINDS
 from perdura.kernel.instance.run_manifest import (
     RECORD_RUN_MANIFEST,
     RUN_MANIFEST_RECORDED_NAME,
     RecordRunManifest,
     RunContextBounds,
     RunManifestRecorded,
-    decide_record_run_manifest,
 )
-from perdura.kernel.messaging.definition_installation import (
-    EffectiveMessageDefinitionRegistry,
-)
-from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.identities import MessageId, OccurredAt, SchemaVersion
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 
 _MESSAGE_ID = MessageId("run-manifest-1")
 _AT = OccurredAt(1.0)
@@ -40,11 +37,6 @@ def _command() -> RecordRunManifest:
     )
 
 
-def _resource_invalid(record: ResourceRecord, state: BaseModel) -> bool:
-    del record, state
-    return False
-
-
 def _definition():
     return next(
         item
@@ -54,7 +46,7 @@ def _definition():
 
 
 def test_the_fact_states_the_bounds_the_run_started_with() -> None:
-    (message,) = decide_record_run_manifest(_command())
+    _rows, (message,) = run_command(build_empty_instance_state(), _command())
 
     assert message.meta.name == RUN_MANIFEST_RECORDED_NAME
     assert message.meta.id == _MESSAGE_ID
@@ -67,18 +59,12 @@ def test_the_fact_states_the_bounds_the_run_started_with() -> None:
 
 def test_the_manifest_is_a_registered_instance_command_and_message() -> None:
     messages = build_instance_message_definitions()
-    effective = EffectiveMessageDefinitionRegistry(messages)
-    commands = build_instance_command_definitions(
-        message_definitions=effective,
-        resource_integrity_validator=_resource_invalid,
-    )
 
     definition = messages.resolve_current(RUN_MANIFEST_RECORDED_NAME)
-    command = commands.resolve(RECORD_RUN_MANIFEST)
 
     assert definition.scope is MessageScope.INSTANCE
     assert definition.payload is RunManifestRecorded
-    assert command.emitted_message_names == (RUN_MANIFEST_RECORDED_NAME,)
+    assert RECORD_RUN_MANIFEST in INSTANCE_COMMANDS
 
 
 @pytest.mark.parametrize("version", [1, 2])
@@ -114,9 +100,10 @@ def test_an_earlier_manifest_is_read_as_its_bounds(version: int) -> None:
         RunManifestRecorded.model_validate(earlier)
 
 
-def test_the_manifest_materializes_no_instance_state() -> None:
-    initial = build_empty_instance_state()
+def test_the_manifest_changes_no_object() -> None:
+    desk = InstanceDesk(build_empty_instance_state())
+    before = {kind.name: desk.held.all(kind) for kind in INSTANCE_KINDS}
 
-    reduced = _definition().reducer(initial, decide_record_run_manifest(_command())[0])
+    desk.run(_command())
 
-    assert reduced == initial
+    assert {kind.name: desk.held.all(kind) for kind in INSTANCE_KINDS} == before

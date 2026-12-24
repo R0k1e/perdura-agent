@@ -23,9 +23,6 @@ from perdura.abi.execution.sandbox_policy import ApprovalPolicy, HostSecurity
 from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_history import MessageHistoryPage
-from perdura.app.config.host_environment_defaults import (
-    discover_host_environment_defaults,
-)
 from perdura.app.plugin.activation import PluginRuntimeLifecycle
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.resource_use_cases import ResourceApplicationService
@@ -43,7 +40,7 @@ from perdura.infra.persistence.instance.store_readiness import (
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.actor_state_recovery import (
-    recover_instance_state,
+    read_instance_rows,
 )
 from perdura.infra.runtime.instance_lock import (
     InstanceLockHolder,
@@ -55,11 +52,10 @@ from perdura.infra.setup.service import SetupService
 from perdura.kernel.actor.domain_command import LogAdvanceObserver
 from perdura.kernel.actor.instance import InstanceActor
 from perdura.kernel.actor.ref import ActorRef
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.instance.definitions import (
-    build_instance_command_definitions,
     build_instance_message_definitions,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.instance.settings import instance_execution_settings
 from perdura.kernel.instance.settings_models import InstanceSettingField
 from perdura.kernel.instance.setup import CHANGE_SETUP_PHASE_NAME, ChangeSetupPhase
@@ -229,7 +225,7 @@ class InstanceLifecycle:
         return await self._actor.ref.ask(command, deadline=self.new_deadline())
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         self.root_lease.require()
         return self._actor.state
 
@@ -469,22 +465,13 @@ async def _open_validated_instance_lifecycle[CapabilitiesT](
     )
     actor_attempted = False
     try:
-        recovered = await recover_instance_state(
-            message_log, host_defaults=discover_host_environment_defaults()
-        )
-        await to_thread.run_sync(
-            store.reconcile_unpublished, recovered.state.resources.records
-        )
-        commands = build_instance_command_definitions(
-            message_definitions=definitions,
-            resource_integrity_validator=lambda record, state: store.verify(record),
-        )
+        rows = await read_instance_rows(message_log)
+        await to_thread.run_sync(store.reconcile_unpublished, rows.resources.records)
         actor_attempted = True
         async with InstanceActor.running(
             message_log=message_log,
-            commands=commands,
-            message_definitions=definitions,
-            initial_state=recovered.state,
+            initial_rows=rows,
+            verify_resource=store.verify,
             observer=observer,
             mailbox_capacity=mailbox_capacity,
             on_fault=on_control_plane_fault,

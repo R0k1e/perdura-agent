@@ -13,7 +13,6 @@ import perdura.infra.persistence.instance.store_readiness as store_readiness_mod
 import perdura.infra.runtime.instance_lifecycle as instance_lifecycle_module
 import pytest
 from anyio import Event, create_task_group, open_signal_receiver, to_thread
-from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.app.plugin.activation import PluginRuntimeLifecycle
 from perdura.app.plugin.use_cases import PluginUseCases
@@ -23,10 +22,7 @@ from perdura.infra.persistence.instance.generation_gate import (
     InstanceStoreInspection,
 )
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.infra.runtime.actor_state_recovery import (
-    ActorStateRecovery,
-    recover_instance_state,
-)
+from perdura.infra.runtime.actor_state_recovery import read_instance_rows
 from perdura.infra.runtime.instance_lifecycle import (
     InstanceLifecycle,
     InstanceRuntimeCapabilities,
@@ -48,15 +44,13 @@ from perdura.kernel.actor.domain_command import (
 )
 from perdura.kernel.actor.instance import InstanceActor
 from perdura.kernel.actor.ref import ActorClosedError, ActorMailbox
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.instance.definitions import build_instance_message_definitions
-from perdura.kernel.instance.settings_models import HostEnvironmentDefaults
+from perdura.kernel.instance.rows import InstanceRows, InstanceTransaction
 from perdura.kernel.messaging.actor_current_state import (
-    ActorStateCommitPlan,
     ActorStateOwnerId,
 )
 from perdura.kernel.messaging.command import (
-    CommandDefinitionRegistry,
+    Command,
     CommandFingerprint,
 )
 from perdura.kernel.messaging.definition_installation import (
@@ -65,11 +59,11 @@ from perdura.kernel.messaging.definition_installation import (
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
-    MessageLog,
 )
-from perdura.kernel.messaging.message_tombstone import MessageTombstone
-from perdura.kernel.resource.definitions import ResourceIntegrityValidator
-from perdura.primitive.identities import CommandId, CommandName, LogPosition
+from perdura.kernel.messaging.row_commands import CommittedCommand
+from perdura.kernel.messaging.rows import RowStore
+from perdura.kernel.resource.models import ResourceRecord
+from perdura.primitive.identities import LogPosition
 from perdura.primitive.setup_phase import SetupPhase
 from returns.result import Result, Success
 
@@ -84,7 +78,6 @@ class _StartupStage(StrEnum):
     LOCK = "lock"
     GATE = "gate"
     DEFINITIONS = "definitions"
-    COMMANDS = "commands"
     LOG = "log"
     CURRENT_STATE = "current_state"
     ACTOR = "actor"
@@ -180,9 +173,8 @@ def _install_order_tracking(
     real_acquire = InstanceLock.acquire
     real_gate = store_readiness_module.inspect_instance_store_generation
     real_definitions = build_instance_message_definitions
-    real_commands = instance_lifecycle_module.build_instance_command_definitions
     real_log_open = SQLiteMessageLog.open
-    real_recover = recover_instance_state
+    real_read_rows = read_instance_rows
     real_actor_running = InstanceActor.running
 
     def _acquire(lock: InstanceLock) -> None:
@@ -202,17 +194,6 @@ def _install_order_tracking(
         stages.append(_StartupStage.DEFINITIONS)
         return real_definitions()
 
-    def _commands(
-        *,
-        message_definitions: EffectiveMessageDefinitionRegistry,
-        resource_integrity_validator: ResourceIntegrityValidator,
-    ) -> CommandDefinitionRegistry:
-        stages.append(_StartupStage.COMMANDS)
-        return real_commands(
-            message_definitions=message_definitions,
-            resource_integrity_validator=resource_integrity_validator,
-        )
-
     async def _open_log(
         cls: type[SQLiteMessageLog],
         path: Path,
@@ -230,22 +211,17 @@ def _install_order_tracking(
             owner_id=owner_id,
         )
 
-    async def _recover(
-        message_log: SQLiteMessageLog,
-        *,
-        host_defaults: HostEnvironmentDefaults,
-    ) -> ActorStateRecovery[InstanceState]:
+    async def _read_rows(message_log: SQLiteMessageLog) -> InstanceRows:
         stages.append(_StartupStage.CURRENT_STATE)
-        return await real_recover(message_log, host_defaults=host_defaults)
+        return await real_read_rows(message_log)
 
     @asynccontextmanager
     async def _running(
         cls: type[InstanceActor],
         *,
-        message_log: MessageLog,
-        commands: CommandDefinitionRegistry,
-        message_definitions: EffectiveMessageDefinitionRegistry,
-        initial_state: InstanceState,
+        message_log: SQLiteMessageLog,
+        initial_rows: InstanceRows,
+        verify_resource: Callable[[ResourceRecord], bool],
         observer: LogAdvanceObserver,
         mailbox_capacity: int,
         on_fault: Callable[[BaseException], None] | None = None,
@@ -254,9 +230,8 @@ def _install_order_tracking(
         stages.append(_StartupStage.ACTOR)
         async with real_actor_running(
             message_log=message_log,
-            commands=commands,
-            message_definitions=message_definitions,
-            initial_state=initial_state,
+            initial_rows=initial_rows,
+            verify_resource=verify_resource,
             observer=observer,
             mailbox_capacity=mailbox_capacity,
             on_fault=on_fault,
@@ -270,11 +245,8 @@ def _install_order_tracking(
     monkeypatch.setattr(
         instance_lifecycle_module, "build_instance_message_definitions", _definitions
     )
-    monkeypatch.setattr(
-        instance_lifecycle_module, "build_instance_command_definitions", _commands
-    )
     monkeypatch.setattr(SQLiteMessageLog, "open", classmethod(_open_log))
-    monkeypatch.setattr(instance_lifecycle_module, "recover_instance_state", _recover)
+    monkeypatch.setattr(instance_lifecycle_module, "read_instance_rows", _read_rows)
     monkeypatch.setattr(InstanceActor, "running", classmethod(_running))
     assert instance_root.parent.exists()
 
@@ -305,7 +277,6 @@ async def test_open_instance_lifecycle_has_one_fixed_startup_order(
             _StartupStage.DEFINITIONS,
             _StartupStage.LOG,
             _StartupStage.CURRENT_STATE,
-            _StartupStage.COMMANDS,
             _StartupStage.ACTOR,
             _StartupStage.CAPABILITIES,
         ]
@@ -366,34 +337,22 @@ async def test_sigterm_closes_ingress_and_durably_finishes_in_flight_before_lock
     opened: list[InstanceLifecycle] = []
     receipts: list[AppendReceipt] = []
     actor_ingress_recorded = False
-    real_commit_batch = SQLiteMessageLog.commit_batch
+    real_execute = SQLiteMessageLog.execute
     real_close_log = SQLiteMessageLog.close
     real_close_ingress = ActorMailbox.close_ingress
     real_release_lock = InstanceLock.release
 
-    async def _blocked_commit_batch(
+    async def _blocked_execute(
         message_log: SQLiteMessageLog,
-        *,
-        command_id: CommandId,
-        command_name: CommandName,
-        command_fingerprint: CommandFingerprint,
-        messages: tuple[Message, ...],
-        state_plan: ActorStateCommitPlan,
-        tombstones: tuple[MessageTombstone, ...] = (),
-    ) -> AppendReceipt:
+        command: Command,
+        fingerprint: CommandFingerprint,
+        run: Callable[[RowStore, LogPosition], InstanceTransaction],
+    ) -> CommittedCommand[InstanceTransaction]:
         append_entered.set()
         await permit_append.wait()
-        receipt = await real_commit_batch(
-            message_log,
-            command_id=command_id,
-            command_name=command_name,
-            command_fingerprint=command_fingerprint,
-            messages=messages,
-            state_plan=state_plan,
-            tombstones=tombstones,
-        )
+        committed = await real_execute(message_log, command, fingerprint, run)
         stages.append(_StartupStage.IN_FLIGHT_DURABLE)
-        return receipt
+        return committed
 
     async def _close_ingress(mailbox: ActorMailbox[object, object]) -> None:
         nonlocal actor_ingress_recorded
@@ -411,7 +370,7 @@ async def test_sigterm_closes_ingress_and_durably_finishes_in_flight_before_lock
         real_release_lock(lock)
         stages.append(_StartupStage.INSTANCE_LOCK_RELEASED)
 
-    monkeypatch.setattr(SQLiteMessageLog, "commit_batch", _blocked_commit_batch)
+    monkeypatch.setattr(SQLiteMessageLog, "execute", _blocked_execute)
     monkeypatch.setattr(SQLiteMessageLog, "close", _close_log)
     monkeypatch.setattr(ActorMailbox, "close_ingress", _close_ingress)
     monkeypatch.setattr(InstanceLock, "release", _release_lock)

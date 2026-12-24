@@ -9,6 +9,7 @@ from helpers.context_stream_reads import ContextStreamReads
 from helpers.long_context_history import LONG_CONTEXT_ID, LongContext, long_context
 from helpers.long_context_reads import call_context
 from helpers.native_external_runs import native_external_runs
+from helpers.upgraded_history import upgraded_state
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
@@ -104,6 +105,7 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     ResourceId,
+    RunId,
     RuntimeComponentId,
     SchemaVersion,
     StepId,
@@ -209,15 +211,16 @@ async def test_channel_stream_cancellation_propagates_and_closes_subscription():
         await runtime.close()
 
 
+_RUN_IDS = (RunId("run-0"), RunId("run-1"))
+
+
 def _replace_state(runtime, state):
     runtime.fixture = LongContext(state=state, log=runtime.fixture.log)
 
 
-def _receiving_step(
-    state, message_id, *, identity="receiver", requeued=False, retained=False
-):
+def _receiving_step(state, message_id, *, identity="receiver", requeued=False):
     terminal = None
-    if requeued or retained:
+    if requeued:
         terminal = StepTerminal(
             kind=StepTerminalKind.FAILED,
             output=None,
@@ -231,18 +234,14 @@ def _receiving_step(
             interruption=StepInterruptionEvidence(
                 recovered_by=RuntimeComponentId("test.recovery"),
                 execution=StepExecutionEvidence(
-                    code_began=retained, outcome_unknown_operation_ids=()
+                    code_began=False, outcome_unknown_operation_ids=()
                 ),
-                inbox_disposition=(
-                    InterruptedInboxDisposition.RETAINED_IN_PRIOR_TURN
-                    if retained
-                    else InterruptedInboxDisposition.REQUEUED
-                ),
+                inbox_disposition=InterruptedInboxDisposition.REQUEUED,
             ),
         )
     return StepProjection(
         context_id=state.record.context_id,
-        run_id=state.runs[0].invocation.run_id,
+        run_id=_RUN_IDS[0],
         step_id=StepId(identity),
         seq=StepSeq(0),
         attempt=AttemptOrdinal(1),
@@ -274,8 +273,8 @@ def _inbox(state, message, *phases):
                     payload=source.data.model_dump(mode="json"),
                 ),
                 run_deliveries=tuple(
-                    RunDelivery(run_id=run.invocation.run_id, phase=phase)
-                    for run, phase in zip(state.runs, phases, strict=False)
+                    RunDelivery(run_id=run_id, phase=phase)
+                    for run_id, phase in zip(_RUN_IDS, phases, strict=False)
                 ),
             ),
         ),
@@ -370,38 +369,20 @@ def test_a_message_names_each_inference_it_was_delivered_to_once():
 
 
 @pytest.mark.parametrize(
-    "phase,step_kind",
+    "phase",
     [
-        (RunInboxDeliveryPhase.PENDING, "none"),
-        (RunInboxDeliveryPhase.RESERVED, "live"),
-        (RunInboxDeliveryPhase.CONSUMED, "after-requeue"),
-        (RunInboxDeliveryPhase.CONSUMED, "retained"),
+        RunInboxDeliveryPhase.PENDING,
+        RunInboxDeliveryPhase.RESERVED,
+        RunInboxDeliveryPhase.CONSUMED,
     ],
 )
 @pytest.mark.parametrize("closed", [False, True])
-async def test_channel_history_states_how_far_a_delivery_went(phase, step_kind, closed):
+async def test_channel_history_states_how_far_a_delivery_went(phase, closed):
     runtime = ContextStreamReads()
-    state = runtime.fixture.state
+    state = upgraded_state(runtime.fixture.state)
     message = state.communication.all_messages()[0]
-    steps = ()
-    if step_kind == "live":
-        steps = (_receiving_step(state, message.message_id),)
-    elif step_kind == "after-requeue":
-        steps = (
-            _receiving_step(
-                state, message.message_id, identity="requeued", requeued=True
-            ),
-            _receiving_step(state, message.message_id),
-        )
-    elif step_kind == "retained":
-        steps = (
-            _receiving_step(
-                state, message.message_id, identity="retained", retained=True
-            ),
-        )
     state = state.model_copy(
         update={
-            "steps": steps,
             "inbox": _inbox(state, message, phase),
             "record": state.record.model_copy(
                 update={
@@ -430,7 +411,8 @@ async def test_channel_history_states_how_far_a_delivery_went(phase, step_kind, 
                 "context_id": "long-context",
                 "inference_id": "run-0",
                 "phase": phase.value,
-                "inference_failed": False,
+                # The upgrade ended the Run a stopped Host left running.
+                "inference_failed": True,
             }
             | (
                 {"read_by_inference_id": "run-0"}
@@ -444,15 +426,12 @@ async def test_channel_history_states_how_far_a_delivery_went(phase, step_kind, 
 
 
 def test_group_channel_projects_each_run_delivery_once_in_canonical_order():
-    state = long_context(
-        runs=2,
-        steps_per_run=1,
-        messages_per_run=1,
-    ).state
+    state = upgraded_state(
+        long_context(runs=2, steps_per_run=1, messages_per_run=1).state
+    )
     message = state.communication.all_messages()[0]
     state = state.model_copy(
         update={
-            "steps": (),
             "inbox": _inbox(
                 state,
                 message,
@@ -729,7 +708,7 @@ class _DrainingReads(ContextStreamReads):
 @pytest.mark.parametrize("cause", ["message", "reserved", "requeued", "internal"])
 async def test_channel_stream_resumes_cursor_and_projects_only_affected_messages(cause):
     runtime = _DrainingReads()
-    state = runtime.fixture.state
+    state = upgraded_state(runtime.fixture.state)
     message = state.communication.all_messages()[0]
     at = LogPosition(100)
     if cause == "message":
@@ -779,7 +758,7 @@ async def test_channel_stream_resumes_cursor_and_projects_only_affected_messages
                 data=StepStarted(step=step),
             )
             inbox = _inbox(state, message, RunInboxDeliveryPhase.RESERVED)
-        state = state.model_copy(update={"steps": (step,), "inbox": inbox})
+        state = state.model_copy(update={"inbox": inbox})
     _replace_state(runtime, state.model_copy(update={"log_position": at}))
     runtime.messages = (
         (LogPosition(99), SchemaVersion(1), _message_fact(message)),

@@ -14,7 +14,6 @@ from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.channel import (
     ChannelSendIntent,
-    CommunicationOrigin,
 )
 from perdura.abi.plugin.host_ports import PreparedEffect, PreparedEffectPort
 from perdura.abi.plugin.permission import PermissionLevel, PermissionRequirement
@@ -45,10 +44,9 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.operation_source import caller_endpoint
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
-from perdura.kernel.run.runtime_projection import code_call_security, run_flags
+from perdura.kernel.run.runtime_projection import code_call_security
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ChannelId,
@@ -469,18 +467,7 @@ class ContextAgentMessages:
         ):
             return receipt
         operation = source.operations.require(caller.operation_id)
-        origin: CommunicationOrigin | None = None
-        if caller.run_id is None:
-            # Code speaks as its Agent: the message names no Run or Step.
-            flags = code_call_security(source, operation)
-        else:
-            step_id = source.operations.origin_step_id(operation)
-            if step_id is None:
-                raise ValueError("Context send requires its canonical originating Step")
-            origin = CommunicationOrigin(
-                context_id=caller.context_id, run_id=caller.run_id, step_id=step_id
-            )
-            flags = run_flags(run_by_id(source, caller.run_id))
+        flags = code_call_security(source, operation)
         occurred_at = self._clock()
         attachments = []
         seen = set()
@@ -534,7 +521,7 @@ class ContextAgentMessages:
                     reply_to=reply_to,
                     delivery_targets=delivery_targets,
                     expected_members=expected_members,
-                    origin=origin,
+                    origin=None,
                     request_flags=flags,
                     alert=alert,
                 ),

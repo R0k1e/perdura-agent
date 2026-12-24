@@ -19,7 +19,6 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
 )
 from perdura.abi.tool.visible_handles import ChannelHandle
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.models import (
     ChannelDefinition,
     CommunicationEndpoint,
@@ -31,6 +30,7 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     TextMessageContent,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,

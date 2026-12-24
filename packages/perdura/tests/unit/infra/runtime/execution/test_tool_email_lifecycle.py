@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 from helpers.direct_tool_invoker import direct_tool_invoker
 from helpers.email_delivery import email_delivery_account, email_delivery_credentials
+from helpers.instance_rows import instance_rows
 from helpers.instance_state import build_empty_instance_state
 from helpers.native_publication import NativePublication
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
@@ -67,7 +68,6 @@ from perdura.infra.runtime.execution.operation_executor import (
 from perdura.infra.runtime.provider_delivery import (
     ProductionProviderDeliveryPortResolver,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.communication.messages import (
     DeliveryTargetKind,
     EmailDeliveryTarget,
@@ -76,6 +76,7 @@ from perdura.kernel.communication.models import MessageContentKind, TextMessageC
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.delivery.commands import AcknowledgedDeliveryOutcome
 from perdura.kernel.instance.gateways import SetEmailBinding
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.plugins.builtin.email.execution_provider import (
@@ -290,7 +291,7 @@ async def test_disconnect_releases_the_mailbox() -> None:
 
 
 class _ConnectionRuntime:
-    def __init__(self, state: InstanceState) -> None:
+    def __init__(self, state: InstanceRows) -> None:
         self.state = state
         self.submitted: list[Command] = []
 
@@ -459,7 +460,7 @@ def _connected_runtime(
     *, bindings: tuple[EmailBinding, ...] = ()
 ) -> _ConnectionRuntime:
     return _ConnectionRuntime(
-        InstanceState(
+        instance_rows(
             settings=build_empty_instance_state().settings,
             gateways={
                 "email_connections": (_connection(),),

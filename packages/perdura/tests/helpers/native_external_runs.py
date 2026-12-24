@@ -9,7 +9,6 @@ from unittest.mock import MagicMock
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from perdura.abi.execution.context import ExecutionSettings
-from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.context import PluginShellRuntime
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.tool.availability import AgentRole
@@ -53,7 +52,6 @@ from perdura.infra.plugin.install import PluginContextFactory
 from perdura.infra.plugin.manager import PluginPackage
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.resource.store import ContentAddressedResourceStore
-from perdura.infra.runtime.actor_state_recovery import recover_instance_state
 from perdura.infra.runtime.builtin_plugin_packages import (
     builtin_plugin_package_identities,
 )
@@ -68,7 +66,6 @@ from perdura.infra.runtime.context_resources import ContextResourceServices
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticFileStore
-from perdura.kernel.actor.instance import InstanceActor
 from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.creation import ACTIVATE_CONTEXT_CREATION
@@ -79,15 +76,7 @@ from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
-from perdura.kernel.instance.context_provisioning_definitions import PROVISION_CONTEXT
-from perdura.kernel.instance.definitions import (
-    build_instance_command_definitions,
-    build_instance_message_definitions,
-)
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
-from perdura.kernel.messaging.definition_installation import (
-    EffectiveMessageDefinitionRegistry,
-)
+from perdura.kernel.instance.context_provisioning_commands import PROVISION_CONTEXT
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
     derive_message_id,
@@ -98,7 +87,6 @@ from perdura.kernel.resource.models import ResourceScope
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId, OccurredAt, OperationId, PluginName
-from returns.result import Success
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from helpers.actor_deadline import ACTOR_TEST_TIMEOUT_SECONDS
@@ -111,16 +99,10 @@ from helpers.context_definitions import fixture_delivery_policy
 from helpers.context_execution import responsible_descriptor
 from helpers.external_context_bootstrap import _refuse_egress, _RejectAgent
 from helpers.historical_step_commands import historical_step_writes
-from helpers.host_environment import TEST_HOST_DEFAULTS
+from helpers.instance_actor import open_instance_log, running_instance
 from helpers.instance_cache import plugin_package_root_store_for_tests
-from helpers.instance_state import build_empty_instance_state
 from helpers.process_scratch import process_scratch_for_tests
 from helpers.workspace_folders import workspace_folder_policy
-
-
-class _Observer:
-    def publish(self, through_position):
-        return Success(None)
 
 
 class _InterruptBeforeActivation(ContextCommandAdmission):
@@ -274,35 +256,12 @@ async def native_external_runs(
             str(package.manifest.name),
         )
     store = ContentAddressedResourceStore(instance_resources_root(root))
-    definitions = EffectiveMessageDefinitionRegistry(
-        build_instance_message_definitions()
-    )
-    log = await SQLiteMessageLog.open(
-        root / "instance.db",
-        definitions=definitions,
-        scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
-    )
-    initial = (
-        (await recover_instance_state(log, host_defaults=TEST_HOST_DEFAULTS)).state
-        if recover
-        else build_empty_instance_state()
-    )
+    log = await open_instance_log(root / "instance.db")
     diagnostics = RuntimeDiagnosticFileStore(
         root / "diagnostics.jsonl", retention_max_records=100
     )
     try:
-        async with InstanceActor.running(
-            message_log=log,
-            commands=build_instance_command_definitions(
-                message_definitions=definitions,
-                resource_integrity_validator=lambda record, state: store.verify(record),
-            ),
-            message_definitions=definitions,
-            initial_state=initial,
-            observer=_Observer(),
-            mailbox_capacity=4,
-        ) as actor:
+        async with running_instance(log, verify_resource=store.verify) as actor:
             control = _CatalogActorControl(actor, store, log)
             backend = SecretOperationBackend(
                 LocalSecretBackend(root / "secrets.json"),

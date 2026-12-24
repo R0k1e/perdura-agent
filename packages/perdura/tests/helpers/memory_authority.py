@@ -1,4 +1,4 @@
-"""Native Run projections and concurrent callers share real Context memory stores.
+"""Native code calls and concurrent callers share real Context memory stores.
 
 These component traversals use canonical admission and command reducers, real
 source-grant authorization and llm-wiki providers. They do not start a Host.
@@ -18,17 +18,23 @@ from perdura.abi.context_resources import (
     SharedContextResource,
 )
 from perdura.abi.execution.context import ExecutionSettings
-from perdura.abi.execution.sandbox_policy import HostSecurity
+from perdura.abi.execution.sandbox_policy import HostSecurity, RequestFlags
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationPhase,
+    SyscallName,
+    SyscallRequest,
+)
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.notice.message import (
     MessageAuthority,
-    MessageSourceKind,
-    RuntimeMessageSource,
 )
+from perdura.abi.plugin.events import SubscriptionId
 from perdura.abi.plugin.memory_provider import MemoryRuntime
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_admission import ContextAdmissionCoordinator
+from perdura.app.context_memory_access import NativeMemoryCaller
 from perdura.app.context_runtime_queries import (
     ContextRuntimeMaterializer,
     ContextRuntimeQueries,
@@ -46,9 +52,11 @@ from perdura.infra.runtime.execution.memory_runtimes import (
     MemoryRuntimes,
 )
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.kernel.config import ExecutionConfig
-from perdura.kernel.context.admission import admit_run
-from perdura.kernel.context.definitions import context_message_definitions
+from perdura.kernel.context.code_run_state import (
+    CodeRunClaim,
+    CodeRunId,
+    CodeRunSubmission,
+)
 from perdura.kernel.context.models import (
     ContextDeclarations,
     ContextDefinitionPin,
@@ -60,115 +68,90 @@ from perdura.kernel.context.resolution import (
     resolve_context,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
     ContextProvisioningIntent,
     ContextProvisioningPhase,
 )
-from perdura.kernel.legacy.runs import run_by_id
-from perdura.kernel.run.models import RunInvocation
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import (
-    CommandId,
     ContextId,
     MessageId,
     OccurredAt,
     OperationId,
     PluginName,
-    RunId,
-    RuntimeComponentId,
-    StepId,
-    StepSeq,
 )
 
 from helpers.builtin_plugins import builtin_plugin_package_snapshot
 from helpers.config_service import build_test_secret_backend
-from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.context_execution import (
     bind_responsible,
-    read_responsible,
     responsible_descriptor,
 )
-from helpers.historical_step_commands import (
-    RunOpeningFacts,
-    StartRun,
-    StartStep,
-    opening_brief_message_ids,
-)
+from helpers.instance_rows import with_views
 from helpers.instance_state import build_empty_instance_state
+from helpers.python_values import encoded_python_value
 
 MEMORY_OWNER = ContextId("research")
 MEMORY_OTHER = ContextId("planning")
 MEMORY_SHARED = ContextId("preferences")
-MEMORY_RUN = RunId("read-write")
-MEMORY_STEP = StepId("memory-step")
+# The running code of each caller Context, and the call it makes.
+MEMORY_CODE_RUN = CodeRunId("memory-code")
+MEMORY_CLAIM = MessageId("memory-claim")
+MEMORY_CALL = OperationId("memory-call")
 
 
-def running_memory_state(record: ContextRecord, source: ContextRecord) -> ContextState:
-    state = bind_responsible(
-        ContextState(
-            record=record,
-        )
-    )
-    lineage = ContextLineage(nodes=(source, state.record))
-    state = admit_run(
-        state,
-        RunInvocation(
-            context_id=record.context_id,
-            run_id=MEMORY_RUN,
-            operation_id=OperationId(f"invoke-{record.context_id}"),
+def running_memory_state(record: ContextRecord) -> ContextState:
+    """A Context whose running code, started by an Event, made one call."""
+
+    state = bind_responsible(ContextState(record=record))
+    context_id = record.context_id
+    call = NativeOperationRecord(
+        host_handle_source_operation_id=None,
+        context_id=context_id,
+        run_id=None,
+        operation_id=MEMORY_CALL,
+        origin=CodeRunOperationOrigin(claim_message_id=MEMORY_CLAIM),
+        request=SyscallRequest(
+            name=SyscallName("shell.execute"),
+            result_authority=MessageAuthority.RUNTIME,
+            arguments={},
         ),
-        lineage,
-        configuration=resolve_context(lineage),
-        responsible=read_responsible(state),
-        system_recovery_ceiling=3,
+        request_message_id=MessageId("memory-call:requested"),
+        requested_at=OccurredAt(3),
+        phase=OperationPhase.EXECUTING,
+        deadline_at=None,
     )
-    runtime_source = RuntimeMessageSource(
-        kind=MessageSourceKind.RUNTIME,
-        content_authority=MessageAuthority.RUNTIME,
-        component_id=RuntimeComponentId("test:memory-store-reads"),
+    return state.model_copy(
+        update={
+            "code_runs": state.code_runs.model_copy(
+                update={
+                    "pending": (
+                        CodeRunSubmission(
+                            code_run_id=MEMORY_CODE_RUN,
+                            context_id=context_id,
+                            canonical_code="pass",
+                            inputs=CodeRuntimePreparation(
+                                args=encoded_python_value({})
+                            ),
+                            subscription_id=SubscriptionId("memory-event"),
+                        ),
+                    ),
+                    "running": (
+                        CodeRunClaim(
+                            code_run_id=MEMORY_CODE_RUN,
+                            context_id=context_id,
+                            claim_id=MEMORY_CLAIM,
+                        ),
+                    ),
+                }
+            ),
+            "operations": state.operations.model_copy(update={"operations": (call,)}),
+        }
     )
-    definitions = context_commands(
-        ExecutionConfig(runtime_operation_timeout_seconds=30)
-    )
-    for name in ("run.start", "run.start_step"):
-        command = (
-            StartRun(
-                context_id=record.context_id,
-                run_id=MEMORY_RUN,
-                message_id=MessageId("run-started"),
-                occurred_at=OccurredAt(1),
-                source=runtime_source,
-                opening_facts=RunOpeningFacts(),
-                opening_brief_message_ids=opening_brief_message_ids(
-                    CommandId("start-run")
-                ),
-            )
-            if name == "run.start"
-            else StartStep(
-                context_id=record.context_id,
-                run_id=MEMORY_RUN,
-                step_id=MEMORY_STEP,
-                seq=StepSeq(0),
-                attempt=run_by_id(state, MEMORY_RUN).attempt,
-                inbox_message_ids=(),
-                message_id=MessageId("step-started"),
-                occurred_at=OccurredAt(2),
-                source=runtime_source,
-            )
-        )
-        definition = next(item for item in definitions if str(item.name) == name)
-        for message in definition.decision(command, state):
-            reducer = next(
-                item.reducer
-                for item in context_message_definitions()
-                if item.name == message.meta.name
-            )
-            reduced = reducer(state, message)
-            assert isinstance(reduced, ContextState)
-            state = reduced
-    return state
 
 
 class MemorySnapshots:
@@ -223,9 +206,12 @@ class MemorySnapshots:
             )
         }
         self.states.update(
-            (record.context_id, running_memory_state(record, source))
-            for record in callers
+            (record.context_id, running_memory_state(record)) for record in callers
         )
+        self.configurations = {
+            record.context_id: resolve_context(ContextLineage(nodes=(source, record)))
+            for record in callers
+        }
         entries = tuple(
             ContextDirectoryEntry(
                 intent=ContextProvisioningIntent(
@@ -247,12 +233,11 @@ class MemorySnapshots:
             )
             for record in (source, *callers)
         )
-        self.instance = build_empty_instance_state().model_copy(
-            update={
-                "contexts": ContextDirectory(
-                    personal_context_id=MEMORY_SHARED, entries=entries
-                )
-            }
+        self.instance = with_views(
+            build_empty_instance_state(),
+            contexts=ContextDirectory(
+                personal_context_id=MEMORY_SHARED, entries=entries
+            ),
         )
 
     async def read_resource_grants(
@@ -269,6 +254,20 @@ class MemorySnapshots:
 
     def resident_state(self, context_id: ContextId) -> ContextState:
         return self.states[context_id]
+
+    def caller(self, context_id: ContextId) -> NativeMemoryCaller:
+        """The running code of one caller Context, during its call."""
+
+        state = self.states[context_id]
+        return NativeMemoryCaller(
+            context_id=context_id,
+            configuration=self.configurations[context_id],
+            permission_goal_epoch=state.record.permission_goal_epoch,
+            security=RequestFlags(),
+            inference=None,
+            operation_id=MEMORY_CALL,
+            claim_id=MEMORY_CLAIM,
+        )
 
 
 def memory_registry() -> PluginRegistry:
@@ -371,9 +370,7 @@ async def bound_memory(
         instance_root=root, directory=lambda: snapshots.instance.contexts
     )
     async with manager:
-        bound = await manager.binding(
-            run_by_id(snapshots.states[MEMORY_OWNER], MEMORY_RUN)
-        )
+        bound = await manager.native_binding(snapshots.caller(MEMORY_OWNER))
         if bound is None:
             raise RuntimeError("Memory provider did not bind")
         yield bound.runtimes[store], snapshots, directories, host_security

@@ -5,6 +5,7 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from helpers.long_context_history import LONG_CONTEXT_ID, LongContext, long_context
 from helpers.long_context_reads import LongContextObservabilityReads
+from helpers.upgraded_history import upgraded_state
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.api.http.dashboard.observability import router
 from perdura.api.http.deps import get_application_services
@@ -28,7 +29,9 @@ def _client() -> TestClient:
     class Services:
         diagnostics = DiagnosticsQueries(
             ObservabilityQueryProvider(
-                LongContextObservabilityReads(LongContext(state, fixture.log))
+                LongContextObservabilityReads(
+                    LongContext(upgraded_state(state), fixture.log)
+                )
             )
         )
 
@@ -52,7 +55,7 @@ def test_route_answers_the_unwrapped_native_owner_view() -> None:
     assert response.json()["context_id"] == str(LONG_CONTEXT_ID)
 
 
-def test_context_summary_aggregates_all_and_only_its_runs() -> None:
+def test_context_summary_aggregates_all_and_only_its_inferences() -> None:
     with _client() as client:
         response = client.get(f"/ui-api/v1/contexts/{LONG_CONTEXT_ID}/observability")
     assert response.status_code == 200
@@ -61,9 +64,9 @@ def test_context_summary_aggregates_all_and_only_its_runs() -> None:
         result["inference_count"],
         result["code_run_count"],
         result["failed_inference_count"],
-    ) == (2, 8, 1)
+    ) == (2, 8, 2)
     assert [run["inference_id"] for run in result["inferences"]] == ["run-0", "run-1"]
-    assert [run["status"] for run in result["inferences"]] == ["failed", "running"]
+    assert [run["status"] for run in result["inferences"]] == ["failed", "failed"]
 
 
 def test_unknown_context_answers_not_found() -> None:

@@ -38,6 +38,13 @@ from perdura.primitive.identities import (
 )
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+CHANGE_CONTEXT_RESOURCE_GRANTS = CommandName("context.change_resource_grants")
+CHANGE_CONTEXT_PERMISSIONS = CommandName("context.change_permissions")
+CHANGE_CONTEXT_SECRET = CommandName("context.change_secret")
+CONTEXT_RESOURCE_GRANTS_CHANGED = parse_message_name("context.resource_grants_changed")
+CONTEXT_PERMISSIONS_CHANGED = parse_message_name("context.permissions_changed")
+CONTEXT_SECRET_CHANGED = parse_message_name("context.secret_changed")
+
 
 class ContextSecurityEdit(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -105,20 +112,20 @@ class _Specification:
 
 _SPECIFICATIONS = (
     _Specification(
-        CommandName("context.change_resource_grants"),
-        parse_message_name("context.resource_grants_changed"),
+        CHANGE_CONTEXT_RESOURCE_GRANTS,
+        CONTEXT_RESOURCE_GRANTS_CHANGED,
         ChangeContextResourceGrants,
         ContextResourceGrantsChanged,
     ),
     _Specification(
-        CommandName("context.change_permissions"),
-        parse_message_name("context.permissions_changed"),
+        CHANGE_CONTEXT_PERMISSIONS,
+        CONTEXT_PERMISSIONS_CHANGED,
         ChangeContextPermissions,
         ContextPermissionsChanged,
     ),
     _Specification(
-        CommandName("context.change_secret"),
-        parse_message_name("context.secret_changed"),
+        CHANGE_CONTEXT_SECRET,
+        CONTEXT_SECRET_CHANGED,
         ChangeContextSecret,
         ContextSecretChanged,
     ),

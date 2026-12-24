@@ -20,7 +20,6 @@ from perdura.abi.plugin.permission import (
 from perdura.abi.plugin.resource import MediaType, ResourceDigest
 from perdura.app.im_ingress_envelope import NormalizedIngressEnvelope
 from perdura.app.resource_use_cases import ResourceApplicationService
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.instance.im_discovery import (
@@ -40,6 +39,7 @@ from perdura.kernel.instance.im_discovery_models import (
     IMDiscoveryRefused,
     im_discovery_source_key,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -64,7 +64,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 class IMDiscoverySourceRuntime(Protocol):
     @property
-    def state(self) -> InstanceState: ...
+    def state(self) -> InstanceRows: ...
 
     async def snapshot(self, context_id: ContextId) -> ContextState: ...
 

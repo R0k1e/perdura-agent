@@ -9,7 +9,6 @@ from anyio.to_thread import run_sync
 from perdura.abi.plugin.file_shown import FILE_SHOWN
 from perdura.infra.runtime.context_packages import require_context_packages
 from perdura.infra.runtime.context_supervisor import ContextActorArtifacts
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.definitions import (
     context_command_definitions,
@@ -29,6 +28,7 @@ from perdura.kernel.execution.file_shown_messages import (
     FILE_SHOWN_VISIBILITY,
     file_shown_message_definition,
 )
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -58,7 +58,7 @@ def build_context_message_definitions() -> EffectiveMessageDefinitionRegistry:
 
 @dataclass(frozen=True)
 class NativeContextArtifactsFactory:
-    instance_state: Callable[[], InstanceState]
+    instance_state: Callable[[], InstanceRows]
     builtin_names: frozenset[PluginName]
     resource_dependencies: ResourceCommandDependencies
     execution_config: ExecutionConfig

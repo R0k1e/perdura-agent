@@ -81,7 +81,7 @@ from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.communication.stored_messages import StoredMessageReads
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.code_run_state import InferenceExecution, InferencePhase
-from perdura.kernel.context.commands import OpenContext
+from perdura.kernel.context.commands import OPEN_CONTEXT, OpenContext
 from perdura.kernel.context.current_state import (
     assemble_context_state,
     assemble_current_context_state,
@@ -89,7 +89,6 @@ from perdura.kernel.context.current_state import (
     plan_initial_context_state,
     read_context_metadata,
 )
-from perdura.kernel.context.definitions import OPEN_CONTEXT
 from perdura.kernel.context.models import (
     ContextMetadata,
     ContextRecord,
@@ -109,9 +108,7 @@ from perdura.kernel.context.partitions.declaration import (
 )
 from perdura.kernel.context.partitions.inference import CONTEXT_INFERENCE_ADMISSION
 from perdura.kernel.context.partitions.legacy_execution import (
-    CONTEXT_RUN,
     CONTEXT_STEP,
-    legacy_kinds_except,
 )
 from perdura.kernel.context.partitions.metadata import CONTEXT_METADATA
 from perdura.kernel.context.partitions.operation_history import CONTEXT_OPERATION
@@ -160,7 +157,7 @@ from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.resource.models import ResourceScope, ResourceState
 from perdura.kernel.run.configuration_parts import restored_configurations
-from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
+from perdura.kernel.run.models import RunRecord
 from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import (
@@ -779,12 +776,8 @@ class ContextSupervisor:
                     CONTEXT_PLUGIN_BINDING.partition,
                     CONTEXT_PLUGIN_CONFIGURATION.partition,
                     CONTEXT_PLUGIN_DISABLEMENT.partition,
-                    CONTEXT_RUN.partition,
                     CONTEXT_INFERENCE_ADMISSION.partition,
                 ),
-                unread_kinds={
-                    CONTEXT_RUN.partition: legacy_kinds_except(CONTEXT_RUN.kind)
-                },
             )
         )
         metadata = read_context_metadata(materialization)
@@ -792,11 +785,6 @@ class ContextSupervisor:
         root = materialization.root
         if root is None:
             raise ValueError("Builtin snapshot requires a Context current-state root")
-        unfinished = tuple(
-            run
-            for run in CONTEXT_RUN.payloads(materialization)
-            if run.phase not in SETTLED_RUN_PHASES
-        )
         inference = next(
             (
                 admission
@@ -807,7 +795,7 @@ class ContextSupervisor:
             None,
         )
         configurations = await self._unfinished_configurations(
-            context_id, has_unfinished=bool(unfinished) or inference is not None
+            context_id, has_unfinished=inference is not None
         )
         return ContextBuiltinSnapshot(
             metadata=metadata,
@@ -817,10 +805,6 @@ class ContextSupervisor:
             disabled_plugins=tuple(
                 item.name
                 for item in CONTEXT_PLUGIN_DISABLEMENT.payloads(materialization)
-            ),
-            unfinished_runs=tuple(
-                run.hydrate(configurations[run.configuration_ref.sha256])
-                for run in unfinished
             ),
             unfinished_inference=None
             if inference is None
@@ -840,17 +824,13 @@ class ContextSupervisor:
                 read_current_state_partitions,
                 context_store_path(self._instance_root, context_id),
                 scope=MessageScope.CONTEXT,
-                # The store reads the configurations the unfinished Runs and
-                # the unfinished Inference name, so it reads their records too.
+                # The store reads the configuration the unfinished Inference
+                # names, so it reads its record too.
                 partitions=(
-                    CONTEXT_RUN.partition,
                     CONTEXT_INFERENCE_ADMISSION.partition,
                     CONTEXT_RUN_CONFIGURATION.partition,
                     CONTEXT_RUN_CONFIGURATION_PART.partition,
                 ),
-                unread_kinds={
-                    CONTEXT_RUN.partition: legacy_kinds_except(CONTEXT_RUN.kind)
-                },
             )
         )
         return restored_configurations(

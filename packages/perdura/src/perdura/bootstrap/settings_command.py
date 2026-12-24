@@ -75,7 +75,7 @@ from perdura.infra.runtime.instance_lock import InstanceLockHolder
 from perdura.infra.runtime.runtime_observer import (
     LogAdvanceObservation,
 )
-from perdura.kernel.actor.state import InstanceState
+from perdura.kernel.instance.rows import InstanceRows
 from pydantic import BaseModel
 
 
@@ -106,7 +106,7 @@ class InstanceStateProvider:
             )
         return runtime
 
-    def __call__(self) -> InstanceState:
+    def __call__(self) -> InstanceRows:
         return self._require_runtime().state
 
 

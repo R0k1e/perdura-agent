@@ -43,11 +43,11 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import FilesystemViewLoo
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_boundary_for_mode,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.operation_source import calling_code
 from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.run.runtime_projection import with_run_security
 from perdura.primitive.identities import ContextId, PluginName
 

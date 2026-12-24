@@ -46,10 +46,10 @@ from perdura.abi.plugin.security import (
     secret_placeholder,
 )
 from perdura.api.http.deps import HostServerState
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import inference_public_id
 from perdura.kernel.context.scheduling.status import context_execution_status
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.web.http_request import INLINE_BODY_BYTES
 from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import (

@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from helpers.instance_rows import instance_receipt, run_command
 from helpers.instance_state import build_empty_instance_state
 from helpers.plugin_acquisition_context import context
 from helpers.plugin_authoring import (
@@ -61,22 +62,7 @@ from perdura.infra.plugin.validation_rules import EnvironmentPluginDependencyVal
 from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.instance.plugin_commands import (
-    ADMIT_INSTANCE_PLUGIN,
-    BIND_INSTANCE_PLUGIN,
-    REMOVE_INSTANCE_PLUGIN,
-    UNBIND_INSTANCE_PLUGIN,
-    AdmitInstancePlugin,
-    BindInstancePlugin,
-    RemoveInstancePlugin,
-    UnbindInstancePlugin,
-    decide_admit_instance_plugin,
-    decide_bind_instance_plugin,
-    decide_remove_instance_plugin,
-    decide_unbind_instance_plugin,
-)
-from perdura.kernel.instance.plugin_messages import reduce_instance_plugin_message
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.plugin_activation import (
@@ -84,12 +70,6 @@ from perdura.kernel.plugin_activation import (
     PluginActivationRecord,
     PluginActivationTarget,
 )
-from perdura.kernel.resource.commands import (
-    REGISTER_INSTANCE_RESOURCE,
-    RegisterResource,
-    decide_register_resource,
-)
-from perdura.kernel.resource.messages import reduce_resource_message
 from perdura.kernel.resource.models import ResourceScope, ResourceState
 from perdura.primitive.identities import (
     ContextId,
@@ -130,7 +110,7 @@ class _Runtime:
         self._clock = 10.0
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self._state
 
     def command_time(self) -> OccurredAt:
@@ -138,22 +118,8 @@ class _Runtime:
         return OccurredAt(self._clock)
 
     async def submit_instance(self, command: Command) -> AppendReceipt:
-        messages = _decide_instance(command, self._state)
-        plugins = self._state.plugins
-        resources = self._state.resources
-        for message in messages:
-            if str(message.meta.name).startswith(_RESOURCE_MESSAGE_PREFIX):
-                resources = reduce_resource_message(resources, message)
-                continue
-            plugins = reduce_instance_plugin_message(plugins, message)
-        self._state = self._state.model_copy(
-            update={"plugins": plugins, "resources": resources}
-        )
-        return AppendReceipt(
-            first_position=1,
-            last_position=max(len(messages), 1),
-            message_ids=tuple(message.meta.id for message in messages),
-        )
+        self._state, facts = run_command(self._state, command.data)
+        return instance_receipt(self._state, facts)
 
     def instance_resource_service(self) -> ResourceApplicationService:
         return ResourceApplicationService(
@@ -161,34 +127,6 @@ class _Runtime:
             store=self._store,
             access=_ResourceAccess(self),
         )
-
-
-def _decide_instance(command: Command, state: InstanceState) -> tuple[object, ...]:
-    if command.name == REGISTER_INSTANCE_RESOURCE:
-        return decide_register_resource(
-            RegisterResource.model_validate(command.data),
-            state.resources,
-            integrity_verified=True,
-        )
-    if command.name == ADMIT_INSTANCE_PLUGIN:
-        return decide_admit_instance_plugin(
-            AdmitInstancePlugin.model_validate(command.data),
-            state.plugins,
-            package_integrity_verified=True,
-        )
-    if command.name == REMOVE_INSTANCE_PLUGIN:
-        return decide_remove_instance_plugin(
-            RemoveInstancePlugin.model_validate(command.data), state.plugins
-        )
-    if command.name == BIND_INSTANCE_PLUGIN:
-        return decide_bind_instance_plugin(
-            BindInstancePlugin.model_validate(command.data), state.plugins
-        )
-    if command.name == UNBIND_INSTANCE_PLUGIN:
-        return decide_unbind_instance_plugin(
-            UnbindInstancePlugin.model_validate(command.data), state.plugins
-        )
-    raise AssertionError(f"unexpected instance command: {command.name}")
 
 
 class _RecordingArtifactDelivery:

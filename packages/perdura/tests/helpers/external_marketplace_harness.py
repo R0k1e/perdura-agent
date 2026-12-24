@@ -44,30 +44,23 @@ from perdura.infra.plugin.validation_rules import EnvironmentPluginDependencyVal
 from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.process_scratch import PROCESS_SCRATCH_AREA
-from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.instance.plugin_commands import (
-    AdmitInstancePlugin,
-    decide_admit_instance_plugin,
-)
-from perdura.kernel.instance.plugin_messages import reduce_instance_plugin_message
-from perdura.kernel.instance.plugins import InstancePluginState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_resource_id
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
-    LogPosition,
     OccurredAt,
     RequestId,
     ResourceId,
 )
 
 from helpers.instance_cache import instance_cache_for_tests
-from helpers.instance_state import build_empty_instance_settings
+from helpers.instance_rows import instance_receipt, run_command
+from helpers.instance_state import (
+    build_empty_instance_state,
+)
 from helpers.process_scratch import process_scratch_for_tests
-
-_INSTANCE_PLUGIN_MESSAGE_PREFIX = "instance.plugin_"
 
 
 class ContentResources:
@@ -103,35 +96,17 @@ class CatalogRuntime:
     """Instance runtime whose Plugin Catalog evolves through canonical commands."""
 
     def __init__(self, resource_root: Path) -> None:
-        self._plugins = InstancePluginState()
+        self.state = build_empty_instance_state()
         self._resources = ContentResources(resource_root)
         self._time = 3.0
-
-    @property
-    def state(self) -> InstanceState:
-        return InstanceState(
-            settings=build_empty_instance_settings(), plugins=self._plugins
-        )
 
     def command_time(self) -> OccurredAt:
         self._time += 1.0
         return OccurredAt(self._time)
 
     async def submit_instance(self, command: Command) -> AppendReceipt:
-        data = command.data
-        if not isinstance(data, AdmitInstancePlugin):
-            raise AssertionError(f"unexpected instance command: {command.name}")
-        messages = decide_admit_instance_plugin(
-            data, self._plugins, package_integrity_verified=True
-        )
-        for message in messages:
-            if str(message.meta.name).startswith(_INSTANCE_PLUGIN_MESSAGE_PREFIX):
-                self._plugins = reduce_instance_plugin_message(self._plugins, message)
-        return AppendReceipt(
-            first_position=LogPosition(1),
-            last_position=LogPosition(max(len(messages), 1)),
-            message_ids=tuple(message.meta.id for message in messages),
-        )
+        self.state, facts = run_command(self.state, command.data)
+        return instance_receipt(self.state, facts)
 
     def instance_resource_service(self) -> ContentResources:
         return self._resources

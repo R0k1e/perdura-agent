@@ -1,0 +1,778 @@
+"""Submit a CodeRun, and settle it: the two Commands that carry what code did.
+
+Submitting keeps the code, the turn that wrote it and the record a person finds
+it by. Settling ends the code in one transaction: its reads and writes of files
+become Operations, its context edit applies or does not, its namespace becomes
+the Context's, what it claimed and never read is given back, and its result
+becomes an input when nobody received it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+
+from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.file_read_capture import FILE_READ_OPERATION
+from perdura.abi.execution.run_inbox_delivery import InputClaimKind
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationOutcome,
+    operation_outcome_certainty,
+)
+from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
+from perdura.abi.notice.agent_context import (
+    AgentDataPlaneNamespaceObservation,
+    AgentDataPlaneVariable,
+)
+from perdura.abi.notice.message import MessageMeta
+from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
+from perdura.abi.plugin.events import SubscriptionHoldReason
+from perdura.abi.plugin.provider import ModelCompletion
+from perdura.abi.tool.availability import AgentRole
+from perdura.kernel.communication.context_opening import (
+    operator_channel_id,
+    parent_context_channel_id,
+)
+from perdura.kernel.communication.models import TextMessageContent
+from perdura.kernel.context.code_run_definitions import (
+    CODE_RUN_NAMESPACE_OBSERVED,
+    CODE_RUN_SUBMITTED,
+    SETTLE_CODE_RUN,
+    CodeRunSubmitted,
+    SettleCodeRun,
+    SubmitCodeRun,
+)
+from perdura.kernel.context.code_run_state import (
+    CODE_RUN_GOAL_CHANGED,
+    CODE_RUN_SETTLED,
+    SUBMIT_CODE_RUN,
+    CodeRunClaim,
+    CodeRunNameCollision,
+    CodeRunOperationSummary,
+    CodeRunOutcome,
+    CodeRunRecord,
+    CodeRunSettlement,
+    CodeRunSubmission,
+    InferenceAdmission,
+    InferencePhase,
+    NamespaceView,
+    NamespaceWriter,
+    RequestFinish,
+)
+from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.context_editing import (
+    CONTEXT_EDITED,
+    ContextEdited,
+    apply_context_edit,
+    instructions_entry,
+)
+from perdura.kernel.context.context_sections import ContextSegment
+from perdura.kernel.context.context_tail import (
+    CODE_KIND,
+    code_entry,
+    fact_entry_id,
+    settlement_entry,
+)
+from perdura.kernel.context.events.firing_rows import (
+    hold_subscription,
+    take_pending_firing,
+)
+from perdura.kernel.context.inference_commands import (
+    answered_work,
+    chain_progress,
+    end_lifecycle,
+    inference_chain,
+    next_number,
+    put_turn,
+    require_open_inference,
+)
+from perdura.kernel.context.rows import (
+    CODE_RUN,
+    CODE_RUN_CLAIM,
+    CODE_RUN_RECORD,
+    CODE_RUN_SETTLEMENT,
+    GROUNDED_WRITE_VERSION,
+    INFERENCE,
+    INPUT,
+    MESSAGE,
+    NAMESPACE,
+    NAMESPACE_VIEW,
+    OPERATION,
+    SECTION_ENTRY,
+    WORK_ITEM,
+    ContextTransaction,
+)
+from perdura.kernel.context.section_rows import (
+    append_to_tail,
+    read_sections,
+    sections_head,
+    write_sections,
+)
+from perdura.kernel.context.source_rows import edit_sources
+from perdura.kernel.context.work.operations import operation_work_item_id
+from perdura.kernel.execution.captured_file_operations import source_reads_record
+from perdura.kernel.execution.current_state_rows import (
+    StateReading,
+    current_state_entries,
+)
+from perdura.kernel.execution.grounded_write_gate import (
+    merge_grounded_write_versions,
+    operation_grounded_write_versions,
+)
+from perdura.kernel.execution.models import StepProgress, text_sha256
+from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
+from perdura.kernel.execution.observation_deltas import variable_deltas_between
+from perdura.kernel.execution.progress import (
+    code_run_observation_digest,
+    code_run_state_changed,
+    execution_progress,
+)
+from perdura.kernel.inbox.claims import (
+    end_inputs,
+    goal_revision,
+    receive_own_fact,
+    release_inputs,
+)
+from perdura.kernel.inbox.wake_table import code_run_settlement_wakes
+from perdura.kernel.messaging.idempotency import derive_message_id
+from perdura.kernel.messaging.row_commands import RowCommand, row_command
+from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.primitive.identities import CommandId, CommandName, MessageId, WorkItemId
+
+_FINISHED = frozenset({CodeRunOutcome.SUCCEEDED, CodeRunOutcome.NEEDS_DECISION})
+
+
+def submit_code_run(tx: ContextTransaction, data: SubmitCodeRun) -> None:
+    """Keep one program to run, and the model turn that wrote it."""
+
+    submission, origin = data.submission, data.submission.inference_origin
+    _require_submission(tx, submission)
+    admission = None if origin is None else require_open_inference(tx, origin)
+    if submission.maintenance:
+        _require_maintenance(tx, submission, admission)
+    take_pending_firing(tx, submission)
+    submission = submission.model_copy(
+        update={"name_collisions": _name_collisions(tx, submission)}
+    )
+    tx.fact(
+        data.message_id,
+        CODE_RUN_SUBMITTED,
+        CodeRunSubmitted(
+            **submission.model_dump(),
+            provider_completion=data.provider_completion,
+            requested_at=data.requested_at,
+        ),
+        at=data.occurred_at,
+        source=data.source,
+    )
+    wrote_it = admission is not None and data.provider_completion is not None
+    tx.put(
+        submission.model_copy(update={"submitted_at": data.occurred_at}),
+        CodeRunRecord(
+            seq=next_number(tx, CODE_RUN_RECORD, lambda row: row.seq),
+            code_run_id=submission.code_run_id,
+            submitted_message_id=data.message_id,
+            submitted_at=data.occurred_at,
+            origin=submission.origin,
+            title=submission.title,
+            inference_id=None if origin is None else origin.operation_id,
+            run_id=None if origin is None else origin.run_id,
+            turn_message_id=data.message_id if wrote_it else None,
+            subscription_id=submission.subscription_id,
+            work_item_ids=() if origin is None else answered_work(tx, origin),
+        ),
+    )
+    if admission is None:
+        return
+    if data.provider_completion is not None:
+        put_turn(
+            tx,
+            admission,
+            fact_id=data.message_id,
+            at=data.occurred_at,
+            turn=submission.inference_turn,
+            requested_at=data.requested_at,
+            finished=RequestFinish.of_completion(
+                ModelCompletion.model_validate(data.provider_completion)
+            ),
+            code_run_id=submission.code_run_id,
+        )
+    if not admission.maintenance:
+        append_to_tail(tx, code_entry(submission))
+    if submission.inference_turn is None:
+        # Code called in a turn goes on with its Inference; any other ends it.
+        end_lifecycle(
+            tx,
+            admission,
+            InferencePhase.SUCCEEDED,
+            fact_id=data.message_id,
+            at=data.occurred_at,
+        )
+
+
+def settle_code_run(tx: ContextTransaction, data: SettleCodeRun) -> None:
+    """End one running CodeRun with everything it did."""
+
+    claim = data.settlement.claim
+    submission = tx.get(CODE_RUN, str(claim.code_run_id))
+    if submission is None or tx.get(CODE_RUN_CLAIM, str(claim.claim_id)) != claim:
+        raise ContextCommandRefused("Code settlement does not match a running claim")
+    # Reading a file is not something the code did to anything, so it neither
+    # shows in the settlement nor counts as progress.
+    operations = tuple(
+        operation
+        for operation in tx.where(OPERATION, "claim", str(claim.claim_id))
+        if operation.request.name not in {TOOL_OUTCOME_SYSCALL, FILE_READ_OPERATION}
+    )
+    changed_work = _changed_work(tx, operations)
+    fact = _settlement(tx, data, submission, operations)
+    _record_files(tx, fact, data)
+    fact = _apply_context_edit(tx, data, fact, submission)
+    tx.fact(
+        data.message_id,
+        CODE_RUN_SETTLED,
+        fact,
+        at=data.occurred_at,
+        source=data.source,
+    )
+    view = _namespace_view(tx, data, fact, submission)
+    _commit_namespace(tx, data, fact, submission)
+    tx.delete(submission, claim)
+    tx.put(fact.current_projection())
+    record = tx.get(CODE_RUN_RECORD, str(claim.code_run_id))
+    if record is not None:
+        tx.put(
+            record.model_copy(
+                update={
+                    "settled_message_id": data.message_id,
+                    "settled_at": data.occurred_at,
+                    "work_item_ids": tuple(
+                        dict.fromkeys((*record.work_item_ids, *changed_work))
+                    ),
+                }
+            )
+        )
+    if submission.subscription_id is not None and fact.progress_limited:
+        hold_subscription(
+            tx, submission.subscription_id, reason=SubscriptionHoldReason.NO_PROGRESS
+        )
+    if fact.wakes:
+        receive_own_fact(tx)
+    release_inputs(tx, fact.unread_answers)
+    shown = tx.get(SECTION_ENTRY, fact_entry_id(CODE_KIND, str(submission.code_run_id)))
+    if fact.wakes or (shown is not None and shown.segment is ContextSegment.TAIL):
+        append_to_tail(tx, settlement_entry(fact))
+    if view is not None:
+        tx.fact(
+            derive_message_id(CommandId(str(data.message_id)), 2),
+            CODE_RUN_NAMESPACE_OBSERVED,
+            view,
+            at=data.occurred_at,
+            source=data.source,
+            caused_by=data.message_id,
+        )
+        tx.put(view)
+    end_inputs(tx)
+
+
+def _require_submission(tx: ContextTransaction, submission: CodeRunSubmission) -> None:
+    context = tx.context
+    if submission.context_id != context.context_id:
+        raise ContextCommandRefused("Code submission belongs to another Context")
+    if context.lifecycle is not ContextLifecycle.OPEN:
+        raise ContextCommandRefused("Context is not open for code submissions")
+    if submission.goal_revision != goal_revision(tx):
+        raise ContextCommandRefused("Code submission belongs to a superseded goal")
+    if submission.conversation_reply_to is not None and not _is_owned_request(
+        tx, submission.conversation_reply_to
+    ):
+        raise ContextCommandRefused(
+            "Inference requires an owned Dashboard or Workspace handoff message"
+        )
+    code_run_id = str(submission.code_run_id)
+    if (
+        tx.get(CODE_RUN, code_run_id) is not None
+        or tx.get(CODE_RUN_SETTLEMENT, code_run_id) is not None
+    ):
+        raise ContextCommandRefused("Code submission identity already exists")
+
+
+def _require_maintenance(
+    tx: ContextTransaction,
+    submission: CodeRunSubmission,
+    admission: InferenceAdmission | None,
+) -> None:
+    staged = sections_head(tx).maintenance
+    if (
+        admission is None
+        or not admission.maintenance
+        or staged is None
+        or staged.inference_id != admission.origin.operation_id
+        or submission.conversation_reply_to is not None
+    ):
+        raise ContextCommandRefused(
+            "Maintenance code requires its own Maintenance inference"
+        )
+
+
+def _is_owned_request(tx: ContextTransaction, message_id: MessageId) -> bool:
+    """Whether a person, or the Agent above a Workspace, wrote this to it."""
+
+    posted, context = tx.get(MESSAGE, str(message_id)), tx.context
+    if posted is None or not isinstance(posted.content, TextMessageContent):
+        return False
+    own, parent = context.context_id, context.parent_context_id
+    return (
+        posted.channel_id == operator_channel_id(own)
+        and posted.sender_endpoint_id == dashboard_endpoint_id(own)
+    ) or (
+        context.layer is AgentRole.WORKSPACE
+        and parent is not None
+        and posted.channel_id == parent_context_channel_id(own, parent)
+        and posted.sender_endpoint_id == context_endpoint_id(parent)
+    )
+
+
+def _name_collisions(
+    tx: ContextTransaction, submission: CodeRunSubmission
+) -> tuple[CodeRunNameCollision, ...]:
+    """The names this code writes that unsettled code writes too. Both run."""
+
+    written = frozenset(submission.write_names)
+    if not written:
+        return ()
+    return tuple(
+        CodeRunNameCollision(name=name, code_run_id=other.code_run_id)
+        for other in tx.all(CODE_RUN)
+        for name in sorted(written.intersection(other.write_names))
+    )
+
+
+def _settlement(
+    tx: ContextTransaction,
+    data: SettleCodeRun,
+    submission: CodeRunSubmission,
+    operations: tuple[NativeOperationRecord, ...],
+) -> CodeRunSettlement:
+    """What the code reported, with everything the Context decides about it."""
+
+    origin = submission.inference_origin
+    admission = None if origin is None else tx.get(INFERENCE, str(origin.operation_id))
+    fact = data.settlement.model_copy(
+        update={
+            "inference_skill_pins": None
+            if admission is None
+            else admission.current_execution_skills,
+            "conversation_reply_to": None
+            if origin is None
+            else submission.conversation_reply_to,
+            "claimed_message_id": submission.claimed_message_id,
+            "operations": tuple(
+                CodeRunOperationSummary(
+                    operation_id=operation.operation_id,
+                    name=operation.request.name,
+                    outcome=operation.outcome,
+                    certainty=operation_outcome_certainty(
+                        operation.phase, operation.outcome
+                    ),
+                )
+                for operation in operations
+            ),
+            "unread_answers": tuple(_unread_answers(tx, operations)),
+        }
+    )
+    fact = _ended_by_change(tx, fact)
+    chain, progress = _progress(tx, submission, fact, operations)
+    limited = progress is not None and progress.streak >= data.progress_limit
+    # An Inference that ended, or stopped waiting, leaves the result to wake
+    # the Agent as background code does.
+    inline = data.awaited and _still_awaits(tx, submission, admission)
+    return fact.model_copy(
+        update={
+            "progress_chain": chain,
+            "progress": progress,
+            "progress_limited": limited,
+            "claimed_inline": inline,
+            "wakes": fact.claim.goal_revision == goal_revision(tx)
+            and code_run_settlement_wakes(
+                submission,
+                claimed_inline=inline,
+                outcome=fact.outcome,
+                operations=fact.operations,
+                progress_limited=limited,
+            ),
+        }
+    )
+
+
+def _unread_answers(
+    tx: ContextTransaction, operations: tuple[NativeOperationRecord, ...]
+) -> Iterator[MessageId]:
+    """The answers calls of this code claimed and never returned to it."""
+
+    for operation in operations:
+        if (
+            operation.outcome is OperationOutcome.SUCCEEDED
+            # An answer to a call's approval was for that call alone.
+            or operation.authorization is not None
+        ):
+            continue
+        for entry in tx.where(INPUT, "claimed_by", str(operation.operation_id)):
+            if (
+                not entry.ended
+                and entry.claimed_by is not None
+                and entry.claimed_by.kind is InputClaimKind.CODE
+            ):
+                yield entry.message_id
+
+
+def _ended_by_change(
+    tx: ContextTransaction, fact: CodeRunSettlement
+) -> CodeRunSettlement:
+    """Cancel code whose Context moved on before it could commit."""
+
+    superseded = fact.claim.goal_revision != goal_revision(tx)
+    unexplained = fact.outcome not in {
+        CodeRunOutcome.CANCELLED,
+        CodeRunOutcome.INTERRUPTED,
+    } or (fact.outcome is CodeRunOutcome.CANCELLED and not fact.detail)
+    committed = fact.namespace_commit
+    if committed is not None and (
+        superseded
+        or committed.predecessor != tx.get(NAMESPACE, "singleton")
+        or tx.context.lifecycle is not ContextLifecycle.OPEN
+    ):
+        fact = fact.model_copy(
+            update={
+                "outcome": CodeRunOutcome.CANCELLED,
+                "namespace_commit": None,
+                "decision": None,
+                # Code already cancelled keeps the reason it was cancelled for.
+                "detail": fact.detail
+                if fact.outcome is CodeRunOutcome.CANCELLED
+                else "The Context changed before its CodeRun namespace could commit",
+            }
+        )
+    if unexplained and superseded:
+        # The refusal of its next call can end this code before the Host
+        # cancels it. Either way it ended because its instructions changed.
+        fact = fact.model_copy(
+            update={
+                "outcome": CodeRunOutcome.CANCELLED,
+                "decision": None,
+                "detail": CODE_RUN_GOAL_CHANGED,
+            }
+        )
+    return fact
+
+
+def _progress(
+    tx: ContextTransaction,
+    submission: CodeRunSubmission,
+    fact: CodeRunSettlement,
+    operations: tuple[NativeOperationRecord, ...],
+) -> tuple[str | None, StepProgress | None]:
+    """What this code counts progress on, and whether it made any."""
+
+    origin = submission.inference_origin
+    if submission.subscription_id is not None:
+        chain = f"subscription:{submission.subscription_id}"
+    elif origin is not None:
+        chain = inference_chain(tx, origin)
+    else:
+        return None, None
+    if fact.outcome is CodeRunOutcome.CANCELLED:
+        return chain, None
+    succeeded = fact.outcome in _FINISHED
+    return chain, execution_progress(
+        new_input=False,
+        state_changed=code_run_state_changed(
+            succeeded=succeeded,
+            namespace_written=fact.namespace_commit is not None
+            and bool(submission.write_names),
+            operations=operations,
+        ),
+        observation_digest=code_run_observation_digest(
+            code=submission.canonical_code,
+            outcome=fact.outcome.value,
+            failed=not succeeded,
+            exception_type=fact.exception_type,
+            failed_line=None if fact.stopped_at is None else fact.stopped_at.line,
+            printed=fact.stdout_tail + fact.stderr_tail,
+            value_excerpt=fact.value_excerpt,
+            inputs_digest=text_sha256(submission.inputs.model_dump_json()),
+            operations=operations,
+        ),
+        earlier=chain_progress(tx, chain),
+    )
+
+
+def _still_awaits(
+    tx: ContextTransaction,
+    submission: CodeRunSubmission,
+    admission: InferenceAdmission | None,
+) -> bool:
+    """Whether the Inference that waits for this code inline is still open."""
+
+    context = tx.context
+    return (
+        admission is not None
+        and admission.lifecycle is not None
+        and admission.origin == submission.inference_origin
+        and admission.lifecycle.phase is InferencePhase.QUEUED
+        and admission.goal_revision == goal_revision(tx)
+        and context.lifecycle is ContextLifecycle.OPEN
+        and not context.paused
+    )
+
+
+def _changed_work(
+    tx: ContextTransaction, operations: tuple[NativeOperationRecord, ...]
+) -> tuple[WorkItemId, ...]:
+    """The WorkItems this code changed through its calls."""
+
+    return tuple(
+        identity
+        for operation in operations
+        if (identity := operation_work_item_id(operation)) is not None
+        and tx.get(WORK_ITEM, str(identity)) is not None
+    )
+
+
+def _record_files(
+    tx: ContextTransaction, fact: CodeRunSettlement, data: SettleCodeRun
+) -> None:
+    """Keep the files the code read and wrote as Operations it finished."""
+
+    context_id = fact.claim.context_id
+    origin = CodeRunOperationOrigin(claim_message_id=fact.claim.claim_id)
+    anchor = MessageMeta(
+        id=data.message_id,
+        name=CODE_RUN_SETTLED,
+        at=data.occurred_at,
+        source=data.source,
+    )
+    files = (
+        ()
+        if fact.captured_files is None
+        else fact.captured_files.records(
+            context_id=context_id, run_id=None, origin=origin, anchor=anchor
+        )
+    )
+    reads = (
+        ()
+        if fact.source_reads is None
+        else (
+            source_reads_record(
+                fact.source_reads, context_id=context_id, origin=origin, anchor=anchor
+            ),
+        )
+    )
+    for operation in (*files, *reads):
+        if tx.get(OPERATION, str(operation.operation_id)) is not None:
+            raise ContextCommandRefused("A captured file is already an Operation")
+        tx.put(operation)
+    for operation in files:
+        for version in operation_grounded_write_versions(operation):
+            held = tx.get(
+                GROUNDED_WRITE_VERSION, *GROUNDED_WRITE_VERSION.identity(version)
+            )
+            tx.put(
+                *merge_grounded_write_versions(
+                    () if held is None else (held,), (version,)
+                )
+            )
+
+
+def _apply_context_edit(
+    tx: ContextTransaction,
+    data: SettleCodeRun,
+    fact: CodeRunSettlement,
+    submission: CodeRunSubmission,
+) -> CodeRunSettlement:
+    """Apply the context edit this code left, and say what held.
+
+    It is applied by its own fact before the settlement, against what the code
+    read; the settlement keeps only what the Agent is told about it.
+    """
+
+    edit = fact.context_edit
+    if edit is None:
+        return fact
+    fact = fact.model_copy(update={"context_edit": None})
+    if fact.outcome not in _FINISHED:
+        return fact.model_copy(
+            update={
+                "context_notes": (
+                    "The CodeRun did not finish, so its me.context edits "
+                    "did not apply.",
+                )
+            }
+        )
+    before = read_sections(tx)
+    origin, staged = submission.inference_origin, before.head.maintenance
+    maintaining = (
+        staged.inference_id
+        if submission.maintenance
+        and origin is not None
+        and staged is not None
+        and staged.inference_id == origin.operation_id
+        else None
+    )
+    sources = edit_sources(tx, edit, fact.claim, submission)
+    after, notes = apply_context_edit(
+        before,
+        edit,
+        instructions=instructions_entry(tx.context),
+        current_state=lambda: current_state_entries(
+            StateReading(tx, now=data.occurred_at)
+        ),
+        author=str(fact.claim.claim_id),
+        maintenance_run=None,
+        maintenance_inference=maintaining,
+        links=sources,
+    )
+    tx.fact(
+        derive_message_id(CommandId(str(data.message_id)), 1),
+        CONTEXT_EDITED,
+        ContextEdited(
+            claim_id=fact.claim.claim_id,
+            maintenance_inference=maintaining,
+            edit=edit,
+            sources=sources,
+        ),
+        at=data.occurred_at,
+        source=data.source,
+    )
+    write_sections(tx, before, after)
+    return fact.model_copy(update={"context_notes": notes})
+
+
+def _commit_namespace(
+    tx: ContextTransaction,
+    data: SettleCodeRun,
+    fact: CodeRunSettlement,
+    submission: CodeRunSubmission,
+) -> None:
+    committed = fact.namespace_commit
+    if committed is None:
+        return
+    if (
+        committed.generation.step_terminal_message_id != data.message_id
+        # Maintenance curates the context; what its code binds is not the
+        # Agent's namespace.
+        or submission.maintenance
+    ):
+        raise ContextCommandRefused(
+            "CodeRun namespace must extend its current Context head at settlement"
+        )
+    tx.put(
+        NamespaceLineageEntry(
+            code_run_claim_id=fact.claim.claim_id, generation=committed.generation
+        )
+    )
+
+
+def _namespace_view(
+    tx: ContextTransaction,
+    data: SettleCodeRun,
+    fact: CodeRunSettlement,
+    submission: CodeRunSubmission,
+) -> NamespaceView | None:
+    """Name the CodeRun that last changed each value the sandbox observed."""
+
+    if data.namespace is None or fact.namespace_commit is None:
+        return None
+    observation = AgentDataPlaneNamespaceObservation.model_validate(data.namespace)
+    previous = tx.get(NAMESPACE_VIEW, "singleton")
+    if previous is not None:
+        observation = _with_kept_writers(observation, previous)
+    claims = {
+        str(claim)
+        for claim in (
+            *(variable.last_changed_step_id for variable in observation.variables),
+            *(function.last_modified_step_id for function in observation.functions),
+        )
+        if claim is not None
+    }
+    return NamespaceView(
+        claim_id=fact.claim.claim_id,
+        observation=observation.model_dump(mode="json"),
+        writers=tuple(
+            writer
+            for claim_id in sorted(claims)
+            if (writer := _writer(tx, claim_id, fact.claim, submission, previous))
+            is not None
+        ),
+    )
+
+
+def _with_kept_writers(
+    observation: AgentDataPlaneNamespaceObservation, previous: NamespaceView
+) -> AgentDataPlaneNamespaceObservation:
+    """Name the earlier writer of a value the code only touched.
+
+    The sandbox stamps assignments and mutable accesses. A value that did not
+    change keeps the writer the last view named.
+    """
+
+    earlier = previous.observed()
+    unchanged = {
+        variable.public_path: variable.last_changed_step_id
+        for variable in earlier.variables
+    }
+    for delta in variable_deltas_between(observation, earlier):
+        unchanged.pop(delta.public_path, None)
+
+    def kept(variable: AgentDataPlaneVariable) -> AgentDataPlaneVariable:
+        stamped = variable.last_changed_step_id
+        writer = unchanged.get(variable.public_path, stamped)
+        return (
+            variable
+            if writer == stamped
+            else variable.model_copy(update={"last_changed_step_id": writer})
+        )
+
+    return observation.model_copy(
+        update={"variables": tuple(kept(item) for item in observation.variables)}
+    )
+
+
+def _writer(
+    tx: ContextTransaction,
+    claim_id: str,
+    settling: CodeRunClaim,
+    submission: CodeRunSubmission,
+    previous: NamespaceView | None,
+) -> NamespaceWriter | None:
+    if claim_id == settling.claim_id:
+        return NamespaceWriter(
+            claim_id=settling.claim_id,
+            code_run_id=settling.code_run_id,
+            title=submission.title,
+        )
+    running = tx.get(CODE_RUN_CLAIM, claim_id)
+    if running is not None:
+        beside = tx.get(CODE_RUN, str(running.code_run_id))
+        return NamespaceWriter(
+            claim_id=running.claim_id,
+            code_run_id=running.code_run_id,
+            title=None if beside is None else beside.title,
+        )
+    known = None if previous is None else previous.writer(claim_id)
+    if known is not None:
+        return known
+    for record in tx.where(CODE_RUN_RECORD, "claim", claim_id):
+        return NamespaceWriter(
+            claim_id=MessageId(claim_id), code_run_id=record.code_run_id
+        )
+    return None
+
+
+CODE_RUN_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {
+    SUBMIT_CODE_RUN: row_command(SubmitCodeRun, submit_code_run),
+    SETTLE_CODE_RUN: row_command(SettleCodeRun, settle_code_run),
+}
+
+
+__all__ = ["CODE_RUN_COMMANDS", "settle_code_run", "submit_code_run"]

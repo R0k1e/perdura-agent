@@ -25,32 +25,20 @@ from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.context_external_bootstrap import ExternalContextBootstrap
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.models import (
     ContextDeclarations,
     ContextPluginConfiguration,
 )
-from perdura.kernel.instance.definitions import (
-    build_instance_command_definitions,
-    build_instance_message_definitions,
-)
-from perdura.kernel.instance.transitions import (
-    INSTANCE_TRANSITIONS,
-    apply_instance_fact,
-)
-from perdura.kernel.messaging.definition_installation import (
-    EffectiveMessageDefinitionRegistry,
-)
-from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
 from perdura.kernel.resource.models import ResourceScope
 from perdura.plugins.builtin.im.config_provider import IMPluginConfigProvider
 from perdura.plugins.builtin.mcp.config_provider import McpPluginConfigProvider
 from perdura.plugins.builtin.telegram.provider import build_provider_spec
-from perdura.primitive.identities import LogPosition, MessageId, PluginName
+from perdura.primitive.identities import MessageId, PluginName
 
 from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _Materializer, _Runtime, _Snapshots
+from helpers.instance_rows import instance_receipt, run_command
 from helpers.process_scratch import process_scratch_for_tests
 
 
@@ -78,43 +66,15 @@ class _BootstrapRuntime(_Runtime):
             store=self.store,
             access=_InstanceResources(self),
         )
-        self.instance_definitions = EffectiveMessageDefinitionRegistry(
-            build_instance_message_definitions()
-        )
-        self.instance_commands = build_instance_command_definitions(
-            message_definitions=self.instance_definitions,
-            resource_integrity_validator=self._verify_resource,
-        )
         self.instance_submissions = []
-
-    def _verify_resource(self, record, state):
-        self.store.verify(record)
-        return True
 
     def instance_resource_service(self):
         return self.resources
 
     async def submit_instance(self, command):
-        definition = self.instance_commands.resolve(command.name)
-        assert definition.authorizer(command.data, self.state)
-        facts = definition.decision(command.data, self.state)
-        for fact in facts:
-            if fact.meta.name in INSTANCE_TRANSITIONS:
-                # A core fact changes its object as the Instance writer applies it.
-                updated = apply_instance_fact(self.state, fact)
-            else:
-                # A Plugin-declared fact keeps its own reducer.
-                updated = self.instance_definitions.resolve_current(
-                    fact.meta.name
-                ).reducer(self.state, fact)
-            assert isinstance(updated, InstanceState)
-            self.state = updated
+        self.state, facts = run_command(self.state, command.data)
         self.instance_submissions.append(command)
-        return AppendReceipt(
-            first_position=LogPosition(1),
-            last_position=LogPosition(len(facts)),
-            message_ids=tuple(fact.meta.id for fact in facts),
-        )
+        return instance_receipt(self.state, facts)
 
     async def configuration_for_held(self, state, run_id=None):
         assert self.queries is not None

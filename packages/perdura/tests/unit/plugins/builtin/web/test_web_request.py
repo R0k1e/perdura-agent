@@ -60,10 +60,10 @@ from perdura.abi.tool.gist import HEAD_CHARS, PREVIEW_KEYS
 from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.app.plugin_host.secret_resolver import SecretResolver
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.execution.public_value_projection import project_runtime_leaf
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.web.driver import WebRequestHandle, WebRequestTool
 from perdura.plugins.builtin.web.http_request import (
     INLINE_BODY_BYTES,

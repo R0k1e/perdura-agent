@@ -3,26 +3,22 @@
 from __future__ import annotations
 
 import pytest
+from helpers.context_directory import acknowledge_context_ready, admit_context_intent
 from helpers.context_execution import responsible_descriptor
+from helpers.instance_rows import instance_rows, run_command
 from hypothesis import given
 from hypothesis import strategies as st
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningIntent,
-    acknowledge_context_ready,
-    admit_context_intent,
 )
-from perdura.kernel.instance.context_provisioning_definitions import (
+from perdura.kernel.instance.context_provisioning_commands import (
     CONTEXT_PROVISIONING,
-    PROVISION_CONTEXT,
     ProvisionContext,
 )
-from perdura.kernel.instance.definition_core import core_command_definitions
 from perdura.kernel.instance.settings_models import InstanceSettingsState
-from perdura.kernel.instance.transitions import apply_instance_fact
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -52,29 +48,20 @@ def _root_intent(
     )
 
 
-def _definitions():
-    return {str(item.name): item for item in core_command_definitions()}
-
-
 def test_provisioning_commits_one_context_intent_before_store_readiness() -> None:
-    state = InstanceState(settings=InstanceSettingsState())
+    state = instance_rows(settings=InstanceSettingsState())
     intent = _root_intent()
     command = ProvisionContext(
         intent=intent,
         message_id=MessageId("root-intent"),
         occurred_at=OccurredAt(1.0),
     )
-    definition = _definitions()[str(PROVISION_CONTEXT)]
-
-    assert definition.input_model is ProvisionContext
-    assert definition.emitted_message_names == (CONTEXT_PROVISIONING,)
-    (fact,) = definition.decision(command, state)
+    provisioned, (fact,) = run_command(state, command)
 
     assert fact.meta.id == command.message_id
     assert fact.meta.name == CONTEXT_PROVISIONING
     assert fact.meta.at == command.occurred_at
     assert fact.data == intent
-    provisioned = apply_instance_fact(state, fact)
     assert provisioned.contexts.personal_context_id == intent.context_id
     entry = provisioned.contexts.entries[0]
     assert entry.intent == intent
@@ -155,11 +142,4 @@ def test_a_context_identity_cannot_be_reused_by_another_operation() -> None:
 def test_provisioning_refuses_a_whitespace_goal() -> None:
     intent = _root_intent(goal=" ")
     with pytest.raises(ValueError, match="instructions"):
-        _definitions()[str(PROVISION_CONTEXT)].decision(
-            ProvisionContext(
-                intent=intent,
-                message_id=MessageId("blank-goal"),
-                occurred_at=OccurredAt(1),
-            ),
-            InstanceState(settings=InstanceSettingsState()),
-        )
+        admit_context_intent(ContextDirectory(), intent, MessageId("blank-goal"))

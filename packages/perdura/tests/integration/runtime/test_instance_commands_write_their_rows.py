@@ -1,8 +1,8 @@
 """An Instance Command writes the rows of the objects it changes, once.
 
 Each Command commits its facts, the changed rows and its receipt in one
-transaction and then replaces the in-process objects; the rows on disk are
-always the rows the in-process state holds, a replayed Command writes nothing
+transaction and then shows readers the new objects; the rows on disk are
+always the rows readers see, a replayed Command writes nothing
 again, and a Command interrupted while committing leaves nothing behind.
 """
 
@@ -13,11 +13,10 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.host_environment import TEST_HOST_DEFAULTS
-from helpers.instance_state import build_empty_instance_state
+from helpers.instance_actor import committed_rows, open_instance_log, running_instance
+from helpers.instance_rows import views
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.sqlite_transaction import sqlite_transaction
-from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.endpoint import im_session_endpoint_id
 from perdura.abi.plugin.gateway import (
     GatewayProfile,
@@ -26,20 +25,8 @@ from perdura.abi.plugin.gateway import (
     gateway_profile_id,
 )
 from perdura.abi.plugin.ownership import IMProfileOwner
-from perdura.infra.persistence.message_log.current_state_record import (
-    read_current_state_partitions,
-)
-from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.infra.runtime.actor_state_recovery import recover_instance_state
-from perdura.kernel.actor.domain_command import ObserverPublishFailure
 from perdura.kernel.actor.instance import InstanceActor
-from perdura.kernel.actor.instance_current_state import instance_partition_rows
 from perdura.kernel.actor.ref import ActorClosedError
-from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.instance.definitions import (
-    build_instance_command_definitions,
-    build_instance_message_definitions,
-)
 from perdura.kernel.instance.gateways import (
     REGISTER_GATEWAY_PROFILE,
     REGISTER_GATEWAY_SESSION,
@@ -50,28 +37,18 @@ from perdura.kernel.instance.gateways import (
     RemoveGatewayProfile,
     RemoveGatewaySession,
 )
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.instance.settings_models import (
     CHANGE_INSTANCE_SETTINGS_NAME,
     ChangeInstanceSettings,
     InstanceSettingsPatch,
 )
 from perdura.kernel.instance.setup import CHANGE_SETUP_PHASE_NAME, ChangeSetupPhase
-from perdura.kernel.messaging.actor_current_state import (
-    ActorStateOwnerId,
-    ActorStateRecordValue,
-    record_ordinals,
-)
-from perdura.kernel.messaging.actor_state_partitions import INSTANCE_STATE_PARTITIONS
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.definition_installation import (
-    EffectiveMessageDefinitionRegistry,
-)
 from perdura.kernel.messaging.message_log import CommandIdReuseDetected
-from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.identities import CommandId, LogPosition, MessageId, OccurredAt
 from perdura.primitive.setup_phase import SetupPhase
 from pydantic import BaseModel
-from returns.result import Result, Success
 
 from packages.perdura.tests.helpers.actor_deadline import actor_test_deadline
 
@@ -81,54 +58,10 @@ _SLEEP_TARGET = "perdura.infra.persistence.message_log.sqlite.anyio.sleep"
 _OWNER = IMProfileOwner.instance()
 
 
-class _Observer:
-    def publish(
-        self, through_position: LogPosition
-    ) -> Result[None, ObserverPublishFailure]:
-        del through_position
-        return Success(None)
-
-
-def _resource_valid(record: ResourceRecord, state: BaseModel) -> bool:
-    del record, state
-    return True
-
-
-async def _open(path: Path) -> SQLiteMessageLog:
-    definitions = EffectiveMessageDefinitionRegistry(
-        build_instance_message_definitions()
-    )
-    return await SQLiteMessageLog.open(
-        path,
-        definitions=definitions,
-        scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
-    )
-
-
-def _running(log: SQLiteMessageLog, state: InstanceState):
-    definitions = EffectiveMessageDefinitionRegistry(
-        build_instance_message_definitions()
-    )
-    return InstanceActor.running(
-        message_log=log,
-        commands=build_instance_command_definitions(
-            message_definitions=definitions,
-            resource_integrity_validator=_resource_valid,
-        ),
-        message_definitions=definitions,
-        initial_state=state,
-        observer=_Observer(),
-        mailbox_capacity=2,
-    )
-
-
-async def _recover(path: Path) -> InstanceState:
-    log = await _open(path)
+async def _recover(path: Path) -> InstanceRows:
+    log = await open_instance_log(path)
     try:
-        return (
-            await recover_instance_state(log, host_defaults=TEST_HOST_DEFAULTS)
-        ).state
+        return await committed_rows(log)
     finally:
         await log.close()
 
@@ -235,55 +168,23 @@ def _commands() -> tuple[Command, ...]:
     )
 
 
-def _stored_rows(path: Path) -> dict[object, tuple[tuple[str, int, str], ...]]:
-    materialization = read_current_state_partitions(
-        path, scope=MessageScope.INSTANCE, partitions=INSTANCE_STATE_PARTITIONS
-    )
-    return {
-        partition: tuple(
-            (str(record.record_key), record.ordinal, str(record.payload_json))
-            for record in materialization.records_for_partition(partition)
-        )
-        for partition in INSTANCE_STATE_PARTITIONS
-    }
-
-
-def _state_rows(state: InstanceState) -> dict[object, tuple[tuple[str, int, str], ...]]:
-    return {
-        partition: tuple(
-            (str(key), ordinal, str(value.payload_json))
-            for rows in (instance_partition_rows(state, partition),)
-            for ordinal, (key, payload) in zip(
-                record_ordinals(partition, (key for key, _ in rows)), rows, strict=True
-            )
-            for value in (
-                ActorStateRecordValue.capture(
-                    partition=partition,
-                    record_key=key,
-                    ordinal=ordinal,
-                    payload=payload,
-                ),
-            )
-        )
-        for partition in INSTANCE_STATE_PARTITIONS
-    }
-
-
 def _snapshot(path: Path) -> tuple[object, ...]:
     with sqlite_transaction(path) as connection:
         return (
-            tuple(connection.execute("SELECT * FROM actor_state_record ORDER BY 1, 2")),
-            tuple(connection.execute("SELECT * FROM actor_state_root")),
+            tuple(connection.execute("SELECT * FROM object ORDER BY number")),
+            tuple(
+                connection.execute("SELECT * FROM object_lookup ORDER BY 1, 2, 3, 4")
+            ),
             tuple(connection.execute("SELECT seq, message_id FROM message_log")),
         )
 
 
-async def test_each_command_leaves_the_rows_its_state_holds(tmp_path: Path) -> None:
+async def test_each_command_leaves_the_rows_its_readers_see(tmp_path: Path) -> None:
     path = tmp_path / "domain.db"
-    async with _running(await _open(path), build_empty_instance_state()) as actor:
+    async with running_instance(path) as actor:
         for command in _commands():
             await actor.ref.ask(command, deadline=actor_test_deadline())
-            assert _stored_rows(path) == _state_rows(actor.state)
+            assert views(await _recover(path)) == views(actor.state)
         live = actor.state
 
     assert live.log_position == LogPosition(len(_commands()))
@@ -293,12 +194,31 @@ async def test_each_command_leaves_the_rows_its_state_holds(tmp_path: Path) -> N
     assert {
         profile.connection_name: profile.retired for profile in live.gateways.profiles
     } == {"main": False, "second": True}
-    assert await _recover(path) == live
+    assert views(await _recover(path)) == views(live)
+
+
+async def test_a_command_rewrites_only_the_rows_it_changes(tmp_path: Path) -> None:
+    path = tmp_path / "domain.db"
+    async with running_instance(path) as actor:
+        for command in _commands():
+            await actor.ref.ask(command, deadline=actor_test_deadline())
+        with sqlite_transaction(path) as connection:
+            before = set(connection.execute("SELECT kind, key, body FROM object"))
+        await actor.ref.ask(_settings(20, 77), deadline=actor_test_deadline())
+
+    with sqlite_transaction(path) as connection:
+        after = set(connection.execute("SELECT kind, key, body FROM object"))
+        changed = connection.execute(
+            "SELECT DISTINCT kind FROM object WHERE changed = "
+            "(SELECT max(seq) FROM message_log)"
+        ).fetchall()
+    assert {kind for kind, _key, _body in before ^ after} == {"settings"}
+    assert changed == [("settings",)]
 
 
 async def test_a_replayed_command_writes_nothing_again(tmp_path: Path) -> None:
     path = tmp_path / "domain.db"
-    async with _running(await _open(path), build_empty_instance_state()) as actor:
+    async with running_instance(path) as actor:
         first = await actor.ref.ask(_settings(1, 5), deadline=actor_test_deadline())
         committed = _snapshot(path)
         again = await actor.ref.ask(_settings(1, 5), deadline=actor_test_deadline())
@@ -308,8 +228,7 @@ async def test_a_replayed_command_writes_nothing_again(tmp_path: Path) -> None:
             await actor.ref.ask(_settings(1, 6), deadline=actor_test_deadline())
         assert actor.state.settings.seed == 5
 
-    recovered = await _recover(path)
-    async with _running(await _open(path), recovered) as actor:
+    async with running_instance(path) as actor:
         after_restart = await actor.ref.ask(
             _settings(1, 5), deadline=actor_test_deadline()
         )
@@ -321,7 +240,7 @@ async def test_a_command_interrupted_while_committing_leaves_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = tmp_path / "domain.db"
-    async with _running(await _open(path), build_empty_instance_state()) as actor:
+    async with running_instance(path) as actor:
         await actor.ref.ask(_settings(1, 5), deadline=actor_test_deadline())
     before = _snapshot(path)
     recovered = await _recover(path)
@@ -334,7 +253,7 @@ async def test_a_command_interrupted_while_committing_leaves_nothing(
         await anyio.sleep_forever()
 
     monkeypatch.setattr(_SLEEP_TARGET, hang)
-    log = await _open(path)
+    log = await open_instance_log(path)
     lock = sqlite3.connect(path, timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS)
     lock.execute("BEGIN IMMEDIATE")
     try:
@@ -347,7 +266,7 @@ async def test_a_command_interrupted_while_committing_leaves_nothing(
                         await actor.ref.ask(command, deadline=actor_test_deadline())
 
                 async def serve() -> None:
-                    async with _running(log, recovered) as actor:
+                    async with running_instance(log) as actor:
                         host.start_soon(_ask, actor, _settings(2, 6))
                         await anyio.sleep_forever()
 
@@ -358,4 +277,4 @@ async def test_a_command_interrupted_while_committing_leaves_nothing(
         lock.close()
 
     assert _snapshot(path) == before
-    assert await _recover(path) == recovered
+    assert views(await _recover(path)) == views(recovered)

@@ -28,7 +28,7 @@ from perdura.app.application_boundary import (
     boundary_result,
     boundary_result_passthrough,
 )
-from perdura.app.code_run_facts import require_code_run
+from perdura.app.code_run_facts import require_code_run, require_inference
 from perdura.app.code_run_files import code_run_files_view
 from perdura.app.plugin.catalog import PluginCatalogRuntime
 from perdura.app.resource_use_cases import ResourceApplicationService
@@ -59,7 +59,6 @@ from perdura.kernel.context.filesystem import (
 )
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.message_log import CommandCommitReceipt
 from perdura.primitive.identities import (
     CommandId,
@@ -67,7 +66,6 @@ from perdura.primitive.identities import (
     InferenceAddress,
     OccurredAt,
     ResourceId,
-    RunId,
 )
 from pydantic import BaseModel, ConfigDict, Field
 from returns.result import Failure, Result, Success
@@ -306,12 +304,7 @@ class FileUseCases:
         state = await self._runtime.current(call_context, context_id)
         legacy_run_id = None
         if inference_id is not None:
-            admission = state.code_runs.inference_for_public_id(inference_id)
-            legacy_run_id = (
-                run_by_id(state, RunId(str(inference_id))).invocation.run_id
-                if admission is None
-                else admission.origin.run_id
-            )
+            legacy_run_id = require_inference(state, inference_id).origin.run_id
         configuration = await self._runtime.configuration_for(state, inference_id)
         workspace_owner = (
             configuration.workspace_id or configuration.lineage[0].context_id

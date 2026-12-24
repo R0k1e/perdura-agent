@@ -1101,9 +1101,7 @@ class RunInteractionOperations:
             raise ValueError("Context operator Channel has no canonical reader")
         route = None
         submission = self.communication.submission
-        asker = (
-            self.context.run_id if submission is None else submission.inference_origin
-        )
+        asker = None if submission is None else submission.inference_origin
         if asker is not None and requester_approval_source(state, asker) is not None:
             route = await self.requester_targets.prepare(
                 state,

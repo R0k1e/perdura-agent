@@ -18,6 +18,7 @@ from typing import ClassVar
 
 import pytest
 from helpers.context_execution import responsible_descriptor
+from helpers.instance_rows import with_views
 from helpers.native_run_operation_boundary import (
     NativeProviderContext,
     NativeRunOperationBoundary,
@@ -263,12 +264,9 @@ class _Access(NativeRunOperationBoundary):
                 (child_record, _AWAITED_OPERATION_ID, _CONTEXT_ID, _RUN_ID),
             )
         )
-        instance = self.template.services.instance_state().model_copy(
-            update={
-                "contexts": ContextDirectory(
-                    personal_context_id=_CONTEXT_ID, entries=entries
-                ),
-            }
+        instance = with_views(
+            self.template.services.instance_state(),
+            contexts=ContextDirectory(personal_context_id=_CONTEXT_ID, entries=entries),
         )
         self.template = replace(
             self.template,

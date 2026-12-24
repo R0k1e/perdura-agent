@@ -91,8 +91,6 @@ from perdura.kernel.delivery.models import (
 from perdura.kernel.execution.models import (
     AttemptOrdinal,
 )
-from perdura.kernel.legacy import steps as legacy_steps
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.kernel.messaging.message_log import AppendReceipt
@@ -109,7 +107,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     ResourceId,
-    RunId,
     ScheduleId,
 )
 from perdura.primitive.text_redaction import sanitize_diagnostic_text
@@ -465,9 +462,7 @@ class DurableDeliveryExecutor:
         resources: DeliveryResourceReader,
         delivery_policies: DeliveryPolicyResolver,
         prepare_delivery: Callable[[ContextState, ProviderTarget], Awaitable[None]],
-        secret_resolvers: Callable[
-            [ContextState, RunId | None], Awaitable[SecretResolverPort]
-        ],
+        secret_resolvers: Callable[[ContextState], Awaitable[SecretResolverPort]],
     ) -> None:
         self._runtime = runtime
         self._providers = providers
@@ -792,9 +787,7 @@ async def _filled_delivery_content(
     *,
     state: ContextState,
     context_id: ContextId,
-    secret_resolvers: Callable[
-        [ContextState, RunId | None], Awaitable[SecretResolverPort]
-    ],
+    secret_resolvers: Callable[[ContextState], Awaitable[SecretResolverPort]],
 ) -> MessageContent:
     content = posted.content
     if not isinstance(content, TextMessageContent):
@@ -813,28 +806,17 @@ async def _filled_delivery_content(
             raise RuntimeError(
                 "Secret delivery requires its actual owning Context source"
             )
-        run_id = None
     else:
         if origin.context_id != context_id:
             raise RuntimeError("Secret delivery cannot substitute its source Context")
-        converted = state.code_runs.record(CodeRunId(str(origin.step_id)))
-        if converted is not None:
-            # The upgrade made the released Step a CodeRun of its Context;
-            # the Context's own secrets fill what it sent.
-            if converted.run_id != origin.run_id:
-                raise RuntimeError(
-                    "Secret delivery provenance does not belong to its canonical Run"
-                )
-            run_id = None
-        else:
-            run = run_by_id(state, origin.run_id)
-            step = legacy_steps.step_by_id(state, origin.step_id)
-            if step.run_id != run.invocation.run_id or step.context_id != context_id:
-                raise RuntimeError(
-                    "Secret delivery provenance does not belong to its canonical Run"
-                )
-            run_id = origin.run_id
-    resolver = await secret_resolvers(state, run_id)
+        # The upgrade made the released Step a CodeRun of its Context; the
+        # Context's own secrets fill what it sent.
+        code = state.code_runs.record(CodeRunId(str(origin.step_id)))
+        if code is None or code.run_id != origin.run_id:
+            raise RuntimeError(
+                "Secret delivery provenance does not belong to its canonical Run"
+            )
+    resolver = await secret_resolvers(state)
     sent: JsonObject = {"text": content.text}
     filled = fill_secret_leaves(
         sent, declared_secret_leaves(sent, CHANNEL_SEND_SECRET_INPUTS), resolver

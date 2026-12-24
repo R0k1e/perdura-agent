@@ -3,8 +3,8 @@
 A released Host activated a Plugin and recorded a webhook with its secret and
 a delivery, a gateway profile and session, and an email connection and
 binding. The current Host upgrades the store when it opens it: its one
-partition per Instance object holds every setting, which reads the same
-after a restart.
+row per Instance object holds every setting, which reads the same after a
+restart.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from helpers.http_sdk_lane_app import (
     headers,
     open_lane_host,
 )
+from helpers.instance_rows import views, with_views
 from perdura.infra.persistence.instance.damage_before_switch import (
     unreadable_before_switch,
 )
@@ -34,7 +35,7 @@ from perdura.infra.persistence.instance.upgrade_snapshot import (
     UPGRADE_SNAPSHOT_FORMAT_REVISION,
     UpgradeSnapshotManifest,
 )
-from perdura.kernel.actor.state import InstanceState
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.storage")]
@@ -44,23 +45,17 @@ _RELEASED = (
     / "fixtures/persisted/released_step_work_1/instance_settings"
 )
 _SECRET_NAME = "MERGE_WEBHOOK_SECRET"  # pragma: allowlist secret
-_OBJECT_PARTITIONS = (
-    "instance.connection",
-    "instance.directory",
-    "instance.plugin",
-    "instance.resource",
-    "instance.settings",
-)
+_TABLES = ("history_check", "message_log", "object", "object_lookup")
 
 
-def _partitions(root: Path) -> tuple[str, ...]:
+def _tables(root: Path) -> tuple[str, ...]:
     with closing(
         sqlite3.connect(f"{instance_message_log_path(root).as_uri()}?mode=ro", uri=True)
     ) as connection:
         return tuple(
             str(name)
             for (name,) in connection.execute(
-                "SELECT partition FROM actor_state_partition ORDER BY partition"
+                "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name"
             )
         )
 
@@ -98,16 +93,13 @@ def _switch_from(root: Path, name: str, tmp_path: Path) -> Path:
     return switched
 
 
-def _durable(state: InstanceState) -> dict[str, object]:
+def _durable(state: InstanceRows) -> tuple[object, ...]:
     """What the operator configured; connection runtime facts are re-derived."""
 
-    return state.model_dump(
-        mode="json",
-        exclude={
-            "log_position": True,
-            "gateways": {"runtime_failures", "runtime_ready"},
-        },
+    gateways = state.gateways.model_copy(
+        update={"runtime_failures": (), "runtime_ready": ()}
     )
+    return views(with_views(state, gateways=gateways, log_position=0))
 
 
 async def test_a_released_instance_store_keeps_its_settings(tmp_path: Path) -> None:
@@ -122,7 +114,7 @@ async def test_a_released_instance_store_keeps_its_settings(tmp_path: Path) -> N
         views = await _dashboard(host)
         opened = application_services(host).runtime.state
 
-    assert _partitions(root) == _OBJECT_PARTITIONS
+    assert _tables(root) == _TABLES
     assert [str(item.config.endpoint_id) for item in opened.webhooks.endpoints] == [
         "merge-endpoint"
     ]

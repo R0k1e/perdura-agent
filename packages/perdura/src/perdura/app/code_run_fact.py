@@ -14,7 +14,6 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
     InferenceTurnRecord,
 )
-from perdura.kernel.legacy.steps import StepProjection
 from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
@@ -49,7 +48,6 @@ class CodeRunFact:
     claim_id: MessageId | None = None
     settlement: CodeRunSettlement | None = None
     turn: InferenceTurnRecord | None = None
-    step: StepProjection | None = None
 
     @property
     def ref(self) -> DashboardCodeRunRef:

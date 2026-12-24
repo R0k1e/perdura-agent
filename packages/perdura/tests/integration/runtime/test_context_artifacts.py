@@ -9,6 +9,7 @@ from threading import Event
 
 import pytest
 from helpers.context_definitions import fixture_delivery_policy
+from helpers.context_directory import acknowledge_context_ready, admit_context_intent
 from helpers.context_execution import responsible_descriptor
 from helpers.instance_state import build_empty_instance_state
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -19,16 +20,14 @@ from perdura.infra.runtime.context_artifacts import NativeContextArtifactsFactor
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningIntent,
-    acknowledge_context_ready,
-    admit_context_intent,
 )
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.resource.commands import (
@@ -125,7 +124,7 @@ def test_concurrent_resource_writers_cannot_acknowledge_an_unsynchronized_link(
 def _resources(state: BaseModel, scope: ResourceScope) -> ResourceState:
     if isinstance(state, ContextState) and scope is ResourceScope.CONTEXT:
         return state.resources
-    if isinstance(state, InstanceState) and scope is ResourceScope.INSTANCE:
+    if isinstance(state, InstanceRows) and scope is ResourceScope.INSTANCE:
         return state.resources
     raise ValueError("Resource scope does not match the selected owner")
 

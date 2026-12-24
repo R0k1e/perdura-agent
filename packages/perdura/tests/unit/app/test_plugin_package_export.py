@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
+from helpers.instance_rows import instance_rows
 from helpers.instance_state import build_empty_instance_settings
 from helpers.plugin_authoring import write_plugin_source
 from helpers.process_scratch import process_scratch_for_tests
@@ -37,9 +38,9 @@ from perdura.infra.plugin.package_archive import (
 )
 from perdura.infra.plugin.validation_rules import EnvironmentPluginDependencyValidator
 from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.instance.plugin_catalog import PluginCatalogPackage
 from perdura.kernel.instance.plugins import InstancePluginState
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.idempotency import IdempotencyKey
@@ -67,7 +68,7 @@ class _ExportRuntime:
         packages: tuple[PluginCatalogPackage, ...] = (),
         package_content: bytes = b"",
     ) -> None:
-        self._state = InstanceState(
+        self._state = instance_rows(
             settings=build_empty_instance_settings(),
             plugins=InstancePluginState(packages=packages),
         )
@@ -75,7 +76,7 @@ class _ExportRuntime:
         self._resources.read.return_value = package_content
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self._state
 
     def command_time(self) -> OccurredAt:

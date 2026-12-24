@@ -12,6 +12,8 @@ keeps that other change.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from perdura.abi.notice.message import Message, MessageMeta, RuntimeMessageSource
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
@@ -33,6 +35,7 @@ from perdura.kernel.context.context_sections import (
     StateOverride,
     context_entry_id,
 )
+from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt_mailbox_protection import (
     MailboxRowProtection,
@@ -74,17 +77,11 @@ OUTSIDE_MAINTENANCE_NOTE = (
 )
 
 
-def context_instructions(state: ContextState) -> str:
-    """The Context's instructions, the read-only head of its standing context."""
-
-    return state.record.instructions
-
-
-def instructions_entry(state: ContextState) -> ContextEntry:
+def instructions_entry(context: ContextMetadata) -> ContextEntry:
     return ContextEntry(
-        id=context_entry_id("instructions", str(state.record.context_id)),
+        id=context_entry_id("instructions", str(context.context_id)),
         kind=INSTRUCTIONS_KIND,
-        text=context_instructions(state) or "(no instructions)",
+        text=context.instructions or "(no instructions)",
     )
 
 
@@ -154,7 +151,7 @@ def context_view(
         version=sections.head.version,
         maintenance=staged is not None,
         standing=(
-            instructions_entry(state),
+            instructions_entry(state.record),
             *(sections.standing if staged is None else staged.standing),
         ),
         history=sections.history if staged is None else staged.history,
@@ -323,11 +320,10 @@ def _over_limit(text: str | None, sources: tuple[str, ...] | None) -> str | None
 
 
 def _strip_instructions(
-    change: ContextSegmentEdit, state: ContextState, notes: list[str]
+    change: ContextSegmentEdit, head: ContextEntry, notes: list[str]
 ) -> ContextSegmentEdit:
     """Take the read-only instructions out of a standing edit, noting a change."""
 
-    head = instructions_entry(state)
     if any(item.id == head.id for item in change.base):
         listed = [item for item in change.entries if item.id == head.id]
         if not listed or any(item.text is not None for item in listed):
@@ -342,18 +338,15 @@ def _strip_instructions(
 
 
 def _apply_state(
-    state: ContextState,
+    entries: tuple[ContextEntry, ...],
     sections: ContextSections,
     change: ContextSegmentEdit,
     *,
     base_version: int,
     version: int,
-    now: OccurredAt | None,
     notes: list[str],
 ) -> ContextSections:
-    facts = {
-        entry.id: entry for entry in current_state_entries(StateReading(state, now=now))
-    }
+    facts = {entry.id: entry for entry in entries}
     overrides = {item.id: item for item in sections.head.state_overrides}
     listed = {item.id: item for item in change.entries if item.id is not None}
     if any(
@@ -420,19 +413,23 @@ def _apply_state(
 
 
 def apply_context_edit(
-    state: ContextState,
+    before: ContextSections,
     edit: ContextEdit,
     *,
+    instructions: ContextEntry,
+    current_state: Callable[[], tuple[ContextEntry, ...]],
     author: str,
     maintenance_run: RunId | None,
     maintenance_inference: OperationId | None = None,
-    now: OccurredAt | None,
     links: EditSources = NO_EDIT_SOURCES,
 ) -> tuple[ContextSections, tuple[str, ...]]:
-    """The sections after one edit, and what the Agent is told about it."""
+    """The sections after one edit, and what the Agent is told about it.
+
+    `current_state` is read only by an edit of the current state.
+    """
 
     notes: list[str] = []
-    sections, version = state.context_sections.bumped()
+    sections, version = before.bumped()
     staged = (
         sections.head.maintenance
         if sections.head.maintenance is not None
@@ -450,7 +447,7 @@ def apply_context_edit(
         if change is None:
             continue
         if segment is ContextSegment.STANDING:
-            change = _strip_instructions(change, state, notes)
+            change = _strip_instructions(change, instructions, notes)
         if segment is not ContextSegment.TAIL and staged is None:
             if _differs(change):
                 notes.append(OUTSIDE_MAINTENANCE_NOTE)
@@ -480,12 +477,11 @@ def apply_context_edit(
         )
     if edit.state is not None:
         sections = _apply_state(
-            state,
+            current_state(),
             sections,
             edit.state,
             base_version=edit.version,
             version=version,
-            now=now,
             notes=notes,
         )
     return sections, tuple(dict.fromkeys(notes))
@@ -505,12 +501,15 @@ def _reduce_edited(state: BaseModel, message: Message) -> BaseModel:
     ):
         raise ValueError("A context edit requires Context state")
     sections, _ = apply_context_edit(
-        state,
+        state.context_sections,
         message.data.edit,
+        instructions=instructions_entry(state.record),
+        current_state=lambda: current_state_entries(
+            StateReading(state, now=message.meta.at)
+        ),
         author=str(message.data.claim_id),
         maintenance_run=message.data.maintenance_run,
         maintenance_inference=message.data.maintenance_inference,
-        now=message.meta.at,
         links=message.data.sources,
     )
     return state.model_copy(update={"context_sections": sections})
@@ -625,7 +624,6 @@ __all__ = [
     "context_edited_message",
     "context_editing_command_definitions",
     "context_editing_message_definitions",
-    "context_instructions",
     "context_view",
     "instructions_entry",
 ]

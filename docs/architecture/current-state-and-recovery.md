@@ -31,7 +31,8 @@ their observed owner snapshot. It commits with the terminal Message and never
 requires assembling past terminal observations at Context open. An interrupted
 CodeRun's recorded wait cannot acquire a new position during restart.
 
-Instance recovery assembles `InstanceState` from bounded current-state records.
+Instance recovery reads every row of the Instance store into `InstanceRows`, the
+copy its readers see.
 `ContextSupervisor` opens a declared Context lazily and:
 
 1. creates its initial store only for a recorded provisioning intent, or opens

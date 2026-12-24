@@ -18,12 +18,8 @@ from helpers.file_watch_authority import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.work_counters import count_path_calls
-from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
-from perdura.abi.execution.process_boundary import SandboxMode
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -32,7 +28,6 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_name import MessageName
-from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
     RECORD_EXTERNAL_EVENT_FIRE,
     EventSubscription,
@@ -52,6 +47,11 @@ from perdura.infra.runtime.native_notification import (
     NativeNotificationRoot,
     NativeNotifications,
 )
+from perdura.kernel.context.code_run_state import (
+    CodeRunId,
+    CodeRunOrigin,
+    CodeRunRecord,
+)
 from perdura.kernel.context.events.messages import EVENT_SUBSCRIPTION_REGISTERED
 from perdura.kernel.context.events.models import EventState, EventSubscriptionRegistered
 from perdura.kernel.context.events.source_failure import (
@@ -61,20 +61,16 @@ from perdura.kernel.context.events.source_failure import (
 )
 from perdura.kernel.context.filesystem import ContextFilesystemRoots
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import AttemptOrdinal
 from perdura.kernel.instance.webhooks import InstanceWebhookState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import MessageLogPage
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunInvocation, RunRecord
 from perdura.primitive.identities import (
     ContextId,
     LogPosition,
     MessageId,
     OccurredAt,
-    OperationId,
     RunId,
     RuntimeComponentId,
     SchemaVersion,
@@ -196,62 +192,40 @@ def _record() -> ContextRecord:
     )
 
 
-def _watch_state(*, runs, events) -> ContextState:
-    return ContextState(record=_record(), runs=runs, events=events)
+def _watch_state(*, events: EventState) -> ContextState:
+    return ContextState(record=_record(), events=events)
 
 
-def _run(run_id: RunId, phase: RunPhase) -> RunRecord:
-    return RunRecord(
-        permission_goal_epoch=0,
-        invocation=RunInvocation(
-            context_id=_CONTEXT,
-            run_id=run_id,
-            operation_id=OperationId(f"operation:{run_id}"),
-        ),
-        responsible_endpoint_id=context_endpoint_id(_CONTEXT),
-        driver=LlmDriverSpec(model_id=None, description="Watch actual directory"),
-        configuration=resolve_context(
-            ContextLineage(nodes=(_record(),)),
-            defaults=ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE),
-        ),
-        phase=phase,
-        attempt=AttemptOrdinal(1),
-        admitted_message_id=MessageId(f"admitted:{run_id}"),
-        admitted_at=OccurredAt(1),
-        transition_message_id=MessageId(f"transition:{run_id}"),
-        transitioned_at=OccurredAt(2),
-        started_at=OccurredAt(2),
-        settled_at=OccurredAt(3) if phase is RunPhase.SUCCEEDED else None,
-        system_recovery_ceiling=3,
-    )
-
-
-def _a_step_exits(runtime: _Runtime) -> None:
-    """Agent code ran: every live Run records a Step exit as its next transition."""
+def _code_run_settles(runtime: _Runtime) -> None:
+    """Agent code ran: the Context records one more settled CodeRun."""
 
     state = runtime.state
+    records = state.code_runs.records
+    seq = len(records)
+    settled = CodeRunRecord(
+        seq=seq,
+        code_run_id=CodeRunId(f"code-run-{seq}"),
+        submitted_message_id=MessageId(f"code-run-{seq}:submitted"),
+        submitted_at=OccurredAt(1),
+        origin=CodeRunOrigin.INFERENCE,
+        settled_message_id=MessageId(f"code-run-{seq}:settled"),
+        settled_at=OccurredAt(2),
+    )
     runtime.state = state.model_copy(
         update={
-            "runs": tuple(
-                run
-                if run.phase in SETTLED_RUN_PHASES
-                else run.model_copy(
-                    update={
-                        "transition_message_id": MessageId(
-                            f"{run.transition_message_id}:exit"
-                        )
-                    }
-                )
-                for run in state.runs
+            "code_runs": state.code_runs.model_copy(
+                update={"records": (*records, settled)}
             )
         }
     )
 
 
-async def _after_a_step(bindings: EventSourceBindingRuntime, runtime: _Runtime) -> None:
-    """The advance a Step exit commits, the moment the Agent's writes are read."""
+async def _after_code_ran(
+    bindings: EventSourceBindingRuntime, runtime: _Runtime
+) -> None:
+    """The advance a settled CodeRun commits, the moment the Agent's writes are read."""
 
-    _a_step_exits(runtime)
+    _code_run_settles(runtime)
     await bindings.reconcile(_CONTEXT)
 
 
@@ -279,7 +253,6 @@ def _subscription(
         filesystem_source=prepared_host_watch_source(directory),
         subscription_id=SubscriptionId(f"event:instructions:run_workdir:{run_id}"),
         owner_context_id=_CONTEXT,
-        registered_by_run_id=run_id,
         origin=origin,
         source=FileEventSource(paths=("AGENTS.md",), changes=changes, recursive=False),
     )
@@ -291,15 +264,12 @@ def _context_state(
     *,
     retain_active_history: bool = False,
 ) -> ContextState:
-    """A Context with retained subscriptions; only its latest Run is live."""
+    """A Context with retained subscriptions; only its latest one is active."""
 
-    runs: list[RunRecord] = []
     events = EventState()
     for index in range(run_count):
         run_id = RunId(f"run-{index}")
         (root / str(run_id) / "workdir").mkdir(parents=True)
-        live = index == run_count - 1
-        runs.append(_run(run_id, RunPhase.RUNNING if live else RunPhase.SUCCEEDED))
         events = events.register(
             _subscription(
                 run_id,
@@ -312,11 +282,11 @@ def _context_state(
             frozenset(
                 record.subscription.subscription_id
                 for record in events.subscriptions
-                if record.subscription.registered_by_run_id
-                != RunId(f"run-{run_count - 1}")
+                if record.subscription.subscription_id
+                != SubscriptionId(f"event:instructions:run_workdir:run-{run_count - 1}")
             )
         )
-    return _watch_state(runs=tuple(runs), events=events)
+    return _watch_state(events=events)
 
 
 class _QuietNotifications(NativeNotifications):
@@ -510,7 +480,7 @@ async def test_a_retained_default_instruction_watch_stays_retired(
         await bindings.reconcile(_CONTEXT)
         await anyio.wait_all_tasks_blocked()
         instructions.write_text("Revised instructions.\n")
-        await _after_a_step(bindings, runtime)
+        await _after_code_ran(bindings, runtime)
         assert watchers.asked == []
         assert runtime.submitted == []
 
@@ -530,7 +500,7 @@ async def test_a_retained_default_instruction_watch_stays_retired(
         await watchers.started(1)
         await anyio.wait_all_tasks_blocked()
         instructions.write_text("Explicitly observed instruction change.\n")
-        await _after_a_step(bindings, runtime)
+        await _after_code_ran(bindings, runtime)
         assert _fires(runtime.submitted) == [
             (str(explicit.subscription_id), "AGENTS.md", FileChangeKind.MODIFIED)
         ]
@@ -539,7 +509,7 @@ async def test_a_retained_default_instruction_watch_stays_retired(
 
 
 @pytest.mark.anyio
-async def test_context_agent_watches_survive_their_registering_runs(
+async def test_context_agent_watches_outlive_the_code_that_registered_them(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path.resolve()
@@ -580,7 +550,6 @@ async def test_a_workspace_created_after_its_subscription_is_watched_at_the_next
     root = tmp_path.resolve()
     run_id = RunId("run-late")
     state = _watch_state(
-        runs=(_run(run_id, RunPhase.RUNNING),),
         events=EventState().register(
             _subscription(run_id, root=root), MessageId("sub-late")
         ),
@@ -615,9 +584,8 @@ async def test_a_new_subscription_replaces_the_watcher_with_every_asked_root(
     first, second = RunId("run-a"), RunId("run-b")
     for run_id in (first, second):
         (root / str(run_id) / "workdir").mkdir(parents=True)
-    runs = (_run(first, RunPhase.SUCCEEDED), _run(second, RunPhase.RUNNING))
     one = EventState().register(_subscription(first, root=root), MessageId("sub-a"))
-    runtime = _Runtime(root, _watch_state(runs=runs, events=one))
+    runtime = _Runtime(root, _watch_state(events=one))
     watchers = _Watchers()
     monkeypatch.setattr(
         "perdura.infra.runtime.event_source_binding.NativeNotifications", watchers
@@ -629,7 +597,6 @@ async def test_a_new_subscription_replaces_the_watcher_with_every_asked_root(
         await watchers.started(1)
         await anyio.wait_all_tasks_blocked()
         runtime.state = _watch_state(
-            runs=runs,
             events=one.register(_subscription(second, root=root), MessageId("sub-b")),
         )
         await bindings.reconcile(_CONTEXT)
@@ -645,7 +612,7 @@ async def test_a_new_subscription_replaces_the_watcher_with_every_asked_root(
 def _agent_context(
     root: Path, *, extra: EventSubscription | None = None
 ) -> tuple[ContextState, RunId, Path]:
-    """One live Run with its workspace and optional explicit subscription."""
+    """One workspace and an optional explicit subscription."""
 
     run_id = RunId("run-live")
     workdir = root / str(run_id) / "workdir"
@@ -653,7 +620,7 @@ def _agent_context(
     events = EventState()
     if extra is not None:
         events = events.register(extra, MessageId("sub-extra"))
-    state = _watch_state(runs=(_run(run_id, RunPhase.RUNNING),), events=events)
+    state = _watch_state(events=events)
     return state, run_id, workdir
 
 
@@ -680,13 +647,12 @@ def _agent_subscription(
         origin=EventSubscriptionOrigin.AGENT,
         subscription_id=SubscriptionId("event:agent-notes"),
         owner_context_id=_CONTEXT,
-        registered_by_run_id=RunId("run-live"),
         source=FileEventSource(paths=paths, changes=changes),
     )
 
 
 @pytest.mark.anyio
-async def test_an_agent_entry_changed_without_a_notification_fires_at_the_next_step_exit(
+async def test_an_agent_entry_changed_without_a_notification_fires_after_code_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path.resolve()
@@ -713,7 +679,7 @@ async def test_an_agent_entry_changed_without_a_notification_fires_at_the_next_s
         (workdir / "inbox" / "ignored.md").write_text("not a match\n")
         (workdir / "inbox" / "old.txt").write_text("already here, and longer\n")
         for _ in range(3):
-            await _after_a_step(bindings, runtime)
+            await _after_code_ran(bindings, runtime)
         assert sorted(_fires(runtime.submitted)) == [
             ("event:agent-notes", "inbox/hit.txt", FileChangeKind.CREATED),
             ("event:agent-notes", "inbox/old.txt", FileChangeKind.MODIFIED),
@@ -723,7 +689,7 @@ async def test_an_agent_entry_changed_without_a_notification_fires_at_the_next_s
         runtime.submitted.clear()
         (workdir / "notes.txt").unlink()
         for _ in range(2):
-            await _after_a_step(bindings, runtime)
+            await _after_code_ran(bindings, runtime)
         assert _fires(runtime.submitted) == [
             ("event:agent-notes", "notes.txt", FileChangeKind.DELETED)
         ]
@@ -748,11 +714,11 @@ async def test_a_change_the_subscription_did_not_ask_for_does_not_fire(
         await bindings.start(_CONTEXT, task_group)
         await bindings.reconcile(_CONTEXT)
         (workdir / "notes.txt").write_text("a note\n")
-        await _after_a_step(bindings, runtime)
+        await _after_code_ran(bindings, runtime)
         (workdir / "notes.txt").write_text("a longer note\n")
-        await _after_a_step(bindings, runtime)
+        await _after_code_ran(bindings, runtime)
         (workdir / "notes.txt").unlink()
-        await _after_a_step(bindings, runtime)
+        await _after_code_ran(bindings, runtime)
         assert _fires(runtime.submitted) == [
             ("event:agent-notes", "notes.txt", FileChangeKind.CREATED)
         ]
@@ -778,17 +744,17 @@ async def test_a_notification_and_the_comparison_fire_an_agent_change_once(
         await bindings.start(_CONTEXT, task_group)
         await bindings.reconcile(_CONTEXT)
 
-        # The notification arrives first, then Step exits follow.
+        # The notification arrives first, then CodeRuns settle.
         first = workdir / "inbox" / "first.txt"
         first.write_text("one\n")
         await watchers.deliver(watchers.batch({(Change.added, str(first))}))
         for _ in range(3):
-            await _after_a_step(bindings, runtime)
+            await _after_code_ran(bindings, runtime)
 
-        # A Step exit sees the change first, then its notification arrives.
+        # A settled CodeRun sees the change first, then its notification arrives.
         second = workdir / "inbox" / "second.txt"
         second.write_text("two\n")
-        await _after_a_step(bindings, runtime)
+        await _after_code_ran(bindings, runtime)
         await watchers.deliver(watchers.batch({(Change.added, str(second))}))
 
         assert _fires(runtime.submitted) == [
@@ -826,7 +792,7 @@ async def test_a_path_no_listing_holds_fires_from_a_notification_or_the_kernel(
         nested.parent.mkdir(parents=True)
         nested.write_text("late\n")
         for _ in range(3):
-            await _after_a_step(bindings, runtime)
+            await _after_code_ran(bindings, runtime)
         # Where the platform offers kqueue, the kernel reports the directories
         # these patterns name and the census they run finds both files; with
         # none, only a notification fires them.
@@ -870,11 +836,10 @@ async def test_an_entry_written_before_its_subscription_is_first_read_still_fire
         await bindings.start(_CONTEXT, task_group)
         await bindings.reconcile(_CONTEXT)
 
-        # The subscription commits and the Step writes before the binding has
+        # The subscription commits and the code writes before the binding has
         # read the directory once on the subscription's behalf.
         runtime.registered.append((MessageId("sub-agent"), registered_at))
         runtime.state = _watch_state(
-            runs=state.runs,
             events=state.events.register(
                 _agent_subscription(root, "inbox/*.txt"), MessageId("sub-agent")
             ),
@@ -895,7 +860,7 @@ async def test_an_entry_written_before_its_subscription_is_first_read_still_fire
 async def test_a_subscription_logged_before_its_state_is_seen_still_gets_its_first_judgement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Several registrations commit in one Step, while the binding looks between them.
+    """Several registrations commit in one CodeRun, while the binding looks between them.
 
     The binding's reading of the registration Messages for the first
     subscription already finds the later ones in the log. The later
@@ -930,13 +895,11 @@ async def test_a_subscription_logged_before_its_state_is_seen_still_gets_its_fir
         runtime.logged[MessageId("sub-first")] = first
         runtime.logged[MessageId("sub-second")] = second
         runtime.state = _watch_state(
-            runs=state.runs,
             events=state.events.register(first, MessageId("sub-first")),
         )
         await bindings.reconcile(_CONTEXT)
 
         runtime.state = _watch_state(
-            runs=state.runs,
             events=state.events.register(first, MessageId("sub-first")).register(
                 second, MessageId("sub-second")
             ),
@@ -945,7 +908,7 @@ async def test_a_subscription_logged_before_its_state_is_seen_still_gets_its_fir
         written.write_text("written after the registration\n")
         os.utime(written, (registered_at + 1.0, registered_at + 1.0))
         for _ in range(3):
-            await _after_a_step(bindings, runtime)
+            await _after_code_ran(bindings, runtime)
 
         assert _fires(runtime.submitted) == [
             ("event:agent-second", "second/after.txt", FileChangeKind.CREATED)
@@ -974,7 +937,7 @@ def _restarted_binding(
             )
         }
     )
-    runtime = _Runtime(root, _watch_state(runs=state.runs, events=events))
+    runtime = _Runtime(root, _watch_state(events=events))
     runtime.registered = [(MessageId("sub-extra"), registered_at)]
     watchers = _Watchers()
     monkeypatch.setattr(
@@ -1047,7 +1010,7 @@ async def test_a_subscription_that_already_fired_takes_the_baseline_when_first_r
         assert runtime.submitted == []
 
         (workdir / "inbox" / "later.txt").write_text("after the baseline\n")
-        await _after_a_step(bindings, runtime)
+        await _after_code_ran(bindings, runtime)
         assert _fires(runtime.submitted) == [
             ("event:agent-notes", "inbox/later.txt", FileChangeKind.CREATED)
         ]
@@ -1075,9 +1038,9 @@ async def test_a_change_after_the_first_reading_of_an_unfired_subscription_fires
         assert runtime.submitted == []
 
         entry.write_text("modified and longer\n")
-        await _after_a_step(bindings, runtime)
+        await _after_code_ran(bindings, runtime)
         entry.unlink()
-        await _after_a_step(bindings, runtime)
+        await _after_code_ran(bindings, runtime)
         assert _fires(runtime.submitted) == [
             ("event:agent-notes", "inbox/entry.txt", FileChangeKind.MODIFIED),
             ("event:agent-notes", "inbox/entry.txt", FileChangeKind.DELETED),
@@ -1191,7 +1154,7 @@ async def test_a_failed_notifier_costs_the_context_its_watcher_and_nothing_else(
             await attempted.wait()
         await anyio.wait_all_tasks_blocked()
         (workdir / "inbox" / "hit.txt").write_text("a match\n")
-        await _after_a_step(bindings, runtime)
+        await _after_code_ran(bindings, runtime)
         stated = [
             command
             for command in runtime.submitted
@@ -1233,7 +1196,7 @@ async def test_an_idle_native_watcher_performs_no_timed_filesystem_reads(
         assert counted.total() == 0
         assert runtime.submitted == []
         (workdir / "inbox" / "hit.txt").write_text("a match\n")
-        await _after_a_step(bindings, runtime)
+        await _after_code_ran(bindings, runtime)
         assert _fires(runtime.submitted) == [
             ("event:agent-notes", "inbox/hit.txt", FileChangeKind.CREATED)
         ]
@@ -1267,7 +1230,7 @@ async def test_a_directory_over_the_limit_follows_a_notification_or_the_kernel(
         hit = workdir / "inbox" / "hit.txt"
         hit.write_text("a match\n")
         for _ in range(3):
-            await _after_a_step(bindings, runtime)
+            await _after_code_ran(bindings, runtime)
         # The comparison does not hold this directory; where the platform
         # offers kqueue the kernel's notification for it runs the census.
         assert len(runtime.submitted) == (1 if _KERNEL_NOTIFICATIONS else 0)
@@ -1328,7 +1291,7 @@ async def test_a_write_between_start_up_censuses_fires_only_what_is_compared(
 ) -> None:
     """A watcher start's two censuses are not a notification.
 
-    The write lands after the first census and before the second, as a Step's
+    The write lands after the first census and before the second, as a CodeRun's
     own write can while its subscriptions restart the watcher. The subscription
     already fired before this watcher started, so a census owes it nothing
     written since its registration. The compared pattern fires from the
@@ -1352,7 +1315,7 @@ async def test_a_write_between_start_up_censuses_fires_only_what_is_compared(
     (workdir / "logs").mkdir()
     deep = workdir / "logs" / "deep" / "run.log"
     shallow = workdir / "logs" / "top.log"
-    runtime = _Runtime(root, _watch_state(runs=state.runs, events=events))
+    runtime = _Runtime(root, _watch_state(events=events))
     watchers = _WriteBetweenCensuses(deep)
     monkeypatch.setattr(
         "perdura.infra.runtime.event_source_binding.NativeNotifications", watchers
@@ -1368,7 +1331,7 @@ async def test_a_write_between_start_up_censuses_fires_only_what_is_compared(
         assert runtime.submitted == []
 
         shallow.write_text("a line\n")
-        await _after_a_step(bindings, runtime)
+        await _after_code_ran(bindings, runtime)
         assert _fires(runtime.submitted) == [
             ("event:agent-notes", "logs/top.log", FileChangeKind.CREATED)
         ]
@@ -1458,7 +1421,7 @@ async def test_a_file_written_in_chunks_fires_once_after_its_last_write(
                 stream.write(chunk)
             if notified:
                 await watchers.deliver(watchers.batch({(change, str(written))}))
-            await _after_a_step(bindings, runtime)
+            await _after_code_ran(bindings, runtime)
 
         # Each chunk lands within the window of the one before it, and the
         # whole write takes longer than the window.
@@ -1469,14 +1432,14 @@ async def test_a_file_written_in_chunks_fires_once_after_its_last_write(
             assert runtime.submitted == []
         # Still within the window of the last write.
         clock.now += 1.5
-        await _after_a_step(bindings, runtime)
+        await _after_code_ran(bindings, runtime)
         assert runtime.submitted == []
 
         clock.now += 1.0
-        await _after_a_step(bindings, runtime)
+        await _after_code_ran(bindings, runtime)
         for _ in range(2):
             clock.now += 5.0
-            await _after_a_step(bindings, runtime)
+            await _after_code_ran(bindings, runtime)
         assert await _fired_once(runtime) == [
             ("event:agent-notes", "inbox/report.txt", FileChangeKind.CREATED)
         ]
@@ -1499,16 +1462,16 @@ async def test_a_file_that_keeps_growing_fires_only_once_it_stops(
         )
         log = workdir / "inbox" / "service.txt"
         log.write_text("started\n")
-        await _after_a_step(bindings, runtime)
+        await _after_code_ran(bindings, runtime)
         for line in range(20):
             clock.now += 1.0
             with log.open("a") as stream:
                 stream.write(f"line {line}\n")
-            await _after_a_step(bindings, runtime)
+            await _after_code_ran(bindings, runtime)
         assert runtime.submitted == []
 
         clock.now += 2.0
-        await _after_a_step(bindings, runtime)
+        await _after_code_ran(bindings, runtime)
         assert await _fired_once(runtime) == [
             ("event:agent-notes", "inbox/service.txt", FileChangeKind.CREATED)
         ]
@@ -1536,7 +1499,7 @@ async def test_a_file_that_arrives_whole_fires_once_with_no_later_trigger(
             partial.write_text("all of it\n")
             partial.rename(arrived)
         # The one moment that sees it; only the binding's own timer follows.
-        await _after_a_step(bindings, runtime)
+        await _after_code_ran(bindings, runtime)
         await _fired_once(runtime)
         # Several windows later, still that one fire.
         await anyio.sleep(0.6)

@@ -4,28 +4,13 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from typing import Protocol
 
 import anyio
 from loguru import logger
-from perdura.abi.notice.message import (
-    Message,
-    revalidate_closed_frozen_model,
-    revalidate_replaced_nodes,
-)
-from perdura.abi.notice.message_definition import MessageScope
 from perdura.kernel.actor.domain_command import (
-    CommandAuthorizationDenied,
-    CommandScopeMismatch,
     LogAdvanceObserver,
-    MessageScopeMismatch,
     ObserverPublishFailure,
-    _decision_phase,
-)
-from perdura.kernel.actor.instance_current_state import (
-    INSTANCE_FIELD_PARTITIONS,
-    InstanceRows,
-    instance_partition_rows,
-    partition_row_delta,
 )
 from perdura.kernel.actor.ref import (
     ActorFaultedError,
@@ -33,35 +18,27 @@ from perdura.kernel.actor.ref import (
     ActorRef,
     ActorRequest,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
-from perdura.kernel.instance.transitions import INSTANCE_TRANSITIONS
-from perdura.kernel.messaging.actor_current_state import (
-    ActorStateCommitPlan,
-    ActorStateOwnerId,
-)
-from perdura.kernel.messaging.actor_state_partitions import (
-    INSTANCE_STATE_PARTITIONS,
-    ActorStatePartition,
-)
-from perdura.kernel.messaging.command import (
-    ActorScope,
-    Command,
-    CommandDefinitionRegistry,
-)
-from perdura.kernel.messaging.definition_installation import (
-    EffectiveMessageDefinitionRegistry,
-)
+from perdura.kernel.instance.definitions import INSTANCE_COMMANDS
+from perdura.kernel.instance.rows import InstanceRows, InstanceTransaction
+from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
     CommandIdReuseDetected,
     ConcurrentWriterDetected,
-    MessageLog,
     MessageLogError,
     MessageLogValidationFailed,
 )
+from perdura.kernel.messaging.row_commands import CommandStore, execute_command
+from perdura.kernel.messaging.rows import RowStore
+from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.identities import LogPosition
-from pydantic import BaseModel
 from returns.result import Failure, Result
+
+
+class InstanceStore(CommandStore, Protocol):
+    """The store the Instance owner writes, and closes when it stops."""
+
+    async def close(self) -> None: ...
 
 
 class InstanceActorShutdownFailed(RuntimeError):
@@ -98,37 +75,17 @@ class InstanceActor:
     def __init__(
         self,
         *,
-        message_log: MessageLog,
-        commands: CommandDefinitionRegistry,
-        message_definitions: EffectiveMessageDefinitionRegistry,
-        initial_state: InstanceState,
+        message_log: InstanceStore,
+        initial_rows: InstanceRows,
+        verify_resource: Callable[[ResourceRecord], bool],
         observer: LogAdvanceObserver,
         mailbox_capacity: int,
         on_fault: Callable[[BaseException], None] | None = None,
     ) -> None:
-        validated_initial_state = revalidate_closed_frozen_model(
-            initial_state,
-            model_type=InstanceState,
-            location="InstanceActor.initial_state",
-        )
-        if not commands.is_closed:
-            raise ValueError(
-                "InstanceActor.__init__: CommandDefinitionRegistry must be closed"
-            )
-        if not isinstance(
-            message_definitions,
-            EffectiveMessageDefinitionRegistry,
-        ):
-            raise ValueError(
-                "InstanceActor.__init__: expected the sole "
-                "EffectiveMessageDefinitionRegistry authority"
-            )
         self._message_log = message_log
-        self._commands = commands
-        self._message_definitions = message_definitions
-        self._state = validated_initial_state
-        # Each partition's stored rows, read from the state when first written.
-        self._rows: dict[ActorStatePartition, InstanceRows] = {}
+        # What readers see: the rows of the last commit. Commands read the store.
+        self._state = initial_rows
+        self._verify_resource = verify_resource
         self._observer = observer
         self._on_fault = on_fault
         self._mailbox = ActorMailbox[Command, AppendReceipt](
@@ -142,7 +99,7 @@ class InstanceActor:
         return self._mailbox.ref
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self._state
 
     @property
@@ -182,160 +139,30 @@ class InstanceActor:
             self._publish_log_advance(receipt.last_position)
 
     async def _commit(self, command: Command) -> tuple[AppendReceipt, bool]:
-        """Decide one Command, write the rows it changes, and install them.
+        """Run one Command in the store and show readers what it committed."""
 
-        The log facts, the changed rows of each object the facts name, and the
-        Command receipt commit in one SQLite transaction; the in-process state
-        changes only after that commit returns.
-        """
+        committed = await execute_command(
+            self._message_log, INSTANCE_COMMANDS, command, self._begin
+        )
+        if committed.transaction is None:
+            return committed.receipt, False
+        self._state = self._state.after(committed.transaction)
+        return committed.receipt, True
 
-        commands = self._commands
-        validated, definition, data = commands._validated_command_parts(command)
-        if definition.actor_scope is not ActorScope.INSTANCE:
-            raise CommandScopeMismatch(
-                "instance.py:InstanceActor._commit resolved another Actor scope; "
-                f"command_id={validated.command_id!r} command_name={validated.name!r}"
-            )
-        fingerprint = commands._fingerprint_from_validated(validated, definition, data)
-        stored = await self._message_log.read_command_receipt(validated.command_id)
-        if stored is not None:
-            if stored.command_fingerprint != fingerprint:
-                raise CommandIdReuseDetected(
-                    command_id=validated.command_id,
-                    command_name=validated.name,
-                    stored_fingerprint=stored.command_fingerprint,
-                    requested_fingerprint=fingerprint,
-                )
-            return stored.receipt, False
-        state = self._state
-        with _decision_phase(validated):
-            authorized = commands._authorize_validated(
-                validated, definition, data, state
-            )
-        if not authorized:
-            raise CommandAuthorizationDenied(
-                "instance.py:InstanceActor._commit authorization denied; "
-                f"command_id={validated.command_id!r} command_name={validated.name!r}"
-            )
-        high_water = await self._message_log.high_water()
-        if high_water != state.log_position:
+    def _begin(
+        self, store: RowStore, position: LogPosition, command: Command
+    ) -> InstanceTransaction:
+        if position != self._state.log_position:
             raise ConcurrentWriterDetected(
-                expected_position=state.log_position, actual_position=high_water
+                expected_position=self._state.log_position, actual_position=position
             )
-        with _decision_phase(validated):
-            decided = commands._decide_validated(validated, definition, data, state)
-            tombstones = (
-                definition.tombstones(data, state)
-                if definition.tombstones is not None
-                else ()
-            )
-            messages = tuple(self._validated_fact(message) for message in decided)
-            changed = self._changed_objects(state, messages)
-        position = LogPosition(high_water + len(messages))
-        resulting = revalidate_replaced_nodes(
-            state.model_copy(update={**changed, "log_position": position}),
-            previous=state,
-            model_type=InstanceState,
-            location="instance.py:InstanceActor._commit resulting state",
+        return InstanceTransaction(
+            store,
+            position,
+            command.data,
+            verify_resource=self._verify_resource,
+            host_timezone=self._state.host_timezone,
         )
-        rows = {
-            partition: instance_partition_rows(resulting, partition)
-            for partition in sorted(
-                {INSTANCE_FIELD_PARTITIONS[field] for field in changed},
-                key=lambda item: item.value,
-            )
-        }
-        deltas = tuple(
-            delta
-            for partition, resulting_rows in rows.items()
-            if (
-                delta := partition_row_delta(
-                    partition, self._stored_rows(partition), resulting_rows
-                )
-            )
-            is not None
-        )
-        receipt = await self._message_log.commit_batch(
-            command_id=validated.command_id,
-            command_name=validated.name,
-            command_fingerprint=fingerprint,
-            messages=messages,
-            state_plan=ActorStateCommitPlan(
-                scope=MessageScope.INSTANCE,
-                owner_id=ActorStateOwnerId(str(LOCAL_INSTANCE_ID)),
-                expected_position=state.log_position,
-                resulting_position=position,
-                required_partitions=INSTANCE_STATE_PARTITIONS,
-                partition_deltas=deltas,
-            ),
-            tombstones=tombstones,
-        )
-        if receipt.last_position != position:
-            raise RuntimeError(
-                "instance.py:InstanceActor._commit: the committed receipt "
-                f"diverged from the planned position; planned={position} "
-                f"committed={receipt.last_position}"
-            )
-        self._state = resulting
-        self._rows.update(rows)
-        return receipt, True
-
-    def _validated_fact(self, message: Message) -> Message:
-        definition = self._message_definitions.resolve_current(message.meta.name)
-        if definition.scope is not MessageScope.INSTANCE:
-            raise MessageScopeMismatch(
-                "instance.py:InstanceActor resolved another MessageLog scope; "
-                f"message_id={message.meta.id!r} message_name={message.meta.name!r}"
-            )
-        payload = self._message_definitions.validate_current_payload(
-            message.meta.name, message.data
-        )
-        return Message(meta=message.meta, data=payload)
-
-    def _changed_objects(
-        self, state: InstanceState, messages: tuple[Message, ...]
-    ) -> dict[str, BaseModel]:
-        """The next value of every Instance object these facts change."""
-
-        changed: dict[str, BaseModel] = {}
-        for message in messages:
-            transition = INSTANCE_TRANSITIONS.get(message.meta.name)
-            if transition is None:
-                changed.update(self._plugin_fact_objects(state, changed, message))
-                continue
-            field, apply = transition
-            current = changed.get(field, getattr(state, field))
-            changed[field] = apply(current, message)
-        return changed
-
-    def _plugin_fact_objects(
-        self,
-        state: InstanceState,
-        changed: dict[str, BaseModel],
-        message: Message,
-    ) -> dict[str, BaseModel]:
-        """The Instance objects a Plugin-declared fact's own reducer replaced.
-
-        A Plugin declares its Instance facts with a reducer over the whole
-        Instance state; it runs on the state the earlier facts of this
-        Command left, and every object it replaced is written like any other.
-        """
-
-        current = state.model_copy(update=changed) if changed else state
-        definition = self._message_definitions.resolve_current(message.meta.name)
-        reduced = InstanceState.model_validate(definition.reducer(current, message))
-        return {
-            field: getattr(reduced, field)
-            for field in INSTANCE_FIELD_PARTITIONS
-            if getattr(reduced, field) != getattr(current, field)
-        }
-
-    def _stored_rows(self, partition: ActorStatePartition) -> InstanceRows:
-        stored = self._rows.get(partition)
-        if stored is None:
-            stored = instance_partition_rows(self._state, partition)
-            self._rows[partition] = stored
-        return stored
 
     async def _reject_buffered_requests(self, fault: BaseException) -> None:
         rejection = ActorFaultedError(
@@ -394,10 +221,9 @@ class InstanceActor:
     async def running(
         cls,
         *,
-        message_log: MessageLog,
-        commands: CommandDefinitionRegistry,
-        message_definitions: EffectiveMessageDefinitionRegistry,
-        initial_state: InstanceState,
+        message_log: InstanceStore,
+        initial_rows: InstanceRows,
+        verify_resource: Callable[[ResourceRecord], bool],
         observer: LogAdvanceObserver,
         mailbox_capacity: int,
         on_fault: Callable[[BaseException], None] | None = None,
@@ -412,9 +238,8 @@ class InstanceActor:
         try:
             actor = cls(
                 message_log=message_log,
-                commands=commands,
-                message_definitions=message_definitions,
-                initial_state=initial_state,
+                initial_rows=initial_rows,
+                verify_resource=verify_resource,
                 observer=observer,
                 mailbox_capacity=mailbox_capacity,
                 on_fault=on_fault,

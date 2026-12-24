@@ -1,27 +1,12 @@
-"""Real-boundary coverage for `SQLiteMessageLog.commit_batch` retry behavior.
+"""A commit is retried only while the database is locked, and in bounded time.
 
-Retry lives entirely
-inside `SQLiteMessageLog.commit_batch`
-(`packages/perdura/src/perdura/infra/persistence/message_log/sqlite.py`): only
-`sqlite3.OperationalError` is retried, at most three total attempts, with a
-bounded jittered backoff, and a cancellation during backoff is never
-swallowed into `MessageLogOperationFailed`.
-
-Two failure-injection techniques are used, matching the plan's stated test
-doubles:
-
-- a real second `sqlite3` connection holding an `EXCLUSIVE` lock produces a
-  genuine `sqlite3.OperationalError: database is locked` from the driver for
-  the retryable scenarios (contended write, persistently locked store,
-  cancellation during backoff);
-- the existing `reject_actor_state_root` trigger technique (see
-  `test_message_log_command_path.py::test_current_state_write_failure_rolls_back_message_batch`)
-  produces a genuine `sqlite3.IntegrityError` for the durable-damage scenario,
-  since SQLite trigger `RAISE(...)` outcomes are always
-  `SQLITE_CONSTRAINT_TRIGGER` and can never surface as `OperationalError`; a
-  narrow monkeypatch on the connection's `commit()` covers the two edge cases
-  that need a `DatabaseError`/non-`DatabaseError` shape a real trigger cannot
-  produce (a malformed disk image, and a non-`DatabaseError` driver failure).
+Only `sqlite3.OperationalError` is retried, at most three times in all with a
+bounded jittered backoff, and a cancellation during backoff is never swallowed
+into `MessageLogOperationFailed`. A second `sqlite3` connection that holds the
+write lock produces the genuine locked database. A trigger that raises produces
+a genuine `sqlite3.IntegrityError`, which is durable damage. A replaced
+`commit()` covers a malformed disk image and a driver failure that is no
+`DatabaseError`, which no trigger can produce.
 """
 
 from __future__ import annotations
@@ -34,147 +19,46 @@ import anyio
 import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.held_loop_clock import held_loop_clock
-from helpers.instance_state import build_empty_instance_settings
-from helpers.message_log import commit_messages
+from helpers.instance_actor import open_instance_log, running_instance
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.sqlite_transaction import sqlite_transaction
 from loguru import logger
-from perdura.abi.notice.message import (
-    Message,
-    MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
-from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
-from perdura.abi.notice.message_name import parse_message_name
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.actor.domain_command import ObserverPublishFailure
-from perdura.kernel.actor.instance import InstanceActor
 from perdura.kernel.actor.ref import ActorFaultedError
-from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
-from perdura.kernel.messaging.command import (
-    ActorScope,
-    Command,
-    CommandDefinition,
-    CommandDefinitionRegistry,
-    CommandFingerprint,
-    FingerprintProjector,
+from perdura.kernel.instance.definitions import INSTANCE_COMMANDS
+from perdura.kernel.instance.rows import InstanceTransaction
+from perdura.kernel.instance.settings_models import (
+    CHANGE_INSTANCE_SETTINGS_NAME,
+    ChangeInstanceSettings,
+    InstanceSettingsPatch,
 )
-from perdura.kernel.messaging.definition_installation import (
-    EffectiveMessageDefinitionRegistry,
-)
-from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
+from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import MessageLogOperationFailed
+from perdura.kernel.messaging.row_commands import execute_command
 from perdura.kernel.operation.deadline import LocalDeadline
 from perdura.primitive.identities import (
     CommandId,
-    CommandName,
     LogPosition,
     MessageId,
     OccurredAt,
-    RuntimeComponentId,
-    SchemaVersion,
 )
-from pydantic import BaseModel, ConfigDict
 from returns.result import Result, Success
 
 _SLEEP_TARGET = "perdura.infra.persistence.message_log.sqlite.anyio.sleep"
 
 
-class _CommandData(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    value: int
-
-
-class _MessageData(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    value: int
-
-
-def _fingerprint_data(data: BaseModel) -> BaseModel:
-    return _CommandData.model_validate(data)
-
-
-def _authorize(data: BaseModel, state: BaseModel) -> bool:
-    _CommandData.model_validate(data)
-    InstanceState.model_validate(state)
-    return True
-
-
-def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
-    validated = _CommandData.model_validate(data)
-    InstanceState.model_validate(state)
-    return (_message(f"message-{validated.value}", validated.value),)
-
-
-def _reduce(state: BaseModel, message: Message) -> BaseModel:
-    validated_state = InstanceState.model_validate(state)
-    _MessageData.model_validate(message.data)
-    return validated_state
-
-
-def _message(message_id: str, value: int) -> Message:
-    return Message(
-        meta=MessageMeta(
-            id=MessageId(message_id),
-            name=parse_message_name("instance.recorded"),
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("actor:backend"),
-            ),
-            at=OccurredAt(float(value)),
-        ),
-        data=_MessageData(value=value),
-    )
-
-
-def _command(command_id: str, value: int) -> Command:
+def _command(command_id: str, seed: int) -> Command:
     return Command(
         command_id=CommandId(command_id),
-        name=CommandName("instance.record"),
-        data=_CommandData(value=value),
+        name=CHANGE_INSTANCE_SETTINGS_NAME,
+        data=ChangeInstanceSettings(
+            patch=InstanceSettingsPatch(seed=seed),
+            message_id=MessageId(f"message-{seed}"),
+            occurred_at=OccurredAt(float(seed)),
+            caused_by=None,
+        ),
     )
-
-
-def _message_definitions() -> EffectiveMessageDefinitionRegistry:
-    bootstrap = MessageDefinitionRegistry()
-    bootstrap.register(
-        MessageDefinition(
-            name=parse_message_name("instance.recorded"),
-            scope=MessageScope.INSTANCE,
-            payload=_MessageData,
-            schema_version=SchemaVersion(1),
-            reducer=_reduce,
-        )
-    )
-    bootstrap.close()
-    return EffectiveMessageDefinitionRegistry(bootstrap)
-
-
-def _command_definitions() -> CommandDefinitionRegistry:
-    registry = CommandDefinitionRegistry()
-    registry.register(
-        CommandDefinition(
-            name=CommandName("instance.record"),
-            actor_scope=ActorScope.INSTANCE,
-            input_model=_CommandData,
-            fingerprint_projector=FingerprintProjector(
-                projection_model=_CommandData,
-                covered_input_fields=("value",),
-                project=_fingerprint_data,
-            ),
-            authorizer=_authorize,
-            decision=_decide,
-            emitted_message_names=(parse_message_name("instance.recorded"),),
-        )
-    )
-    registry.close()
-    return registry
 
 
 class _RecordingObserver:
@@ -182,11 +66,33 @@ class _RecordingObserver:
         self.positions: list[LogPosition] = []
 
     def publish(
-        self,
-        through_position: LogPosition,
+        self, through_position: LogPosition
     ) -> Result[None, ObserverPublishFailure]:
         self.positions.append(through_position)
         return Success(None)
+
+
+def _refuse_facts(path: Path) -> None:
+    """Make SQLite refuse the fact a Command appends after it wrote its rows."""
+
+    with sqlite_transaction(path) as connection:
+        connection.execute(
+            """
+            CREATE TRIGGER refuse_facts BEFORE INSERT ON message_log
+            BEGIN SELECT RAISE(ABORT, 'injected append failure'); END
+            """
+        )
+
+
+async def _commit(log: SQLiteMessageLog) -> None:
+    await execute_command(
+        log,
+        INSTANCE_COMMANDS,
+        _command("command-1", 1),
+        lambda store, position, command: InstanceTransaction(
+            store, position, command.data, verify_resource=lambda _record: True
+        ),
+    )
 
 
 def _acquire_write_lock(path: Path) -> sqlite3.Connection:
@@ -194,30 +100,12 @@ def _acquire_write_lock(path: Path) -> sqlite3.Connection:
 
     `BEGIN IMMEDIATE` (not `BEGIN EXCLUSIVE`) is deliberate: a RESERVED lock
     blocks another writer's own `BEGIN IMMEDIATE` -- the real contention this
-    module reproduces -- while still permitting ordinary reads, so it does not
-    also fault the unrelated `read_command_receipt` dedup check that
-    `_process_domain_command` performs before `commit_batch` runs.
+    module reproduces -- while still permitting ordinary reads.
     """
 
     connection = sqlite3.connect(path, timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS)
     connection.execute("BEGIN IMMEDIATE")
     return connection
-
-
-async def _open_log(
-    path: Path,
-) -> tuple[
-    SQLiteMessageLog,
-    EffectiveMessageDefinitionRegistry,
-]:
-    message_definitions = _message_definitions()
-    log = await SQLiteMessageLog.open(
-        path,
-        definitions=message_definitions,
-        scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
-    )
-    return log, message_definitions
 
 
 @pytest.mark.anyio
@@ -227,7 +115,7 @@ async def test_a_contended_write_replies_after_its_start_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     path = tmp_path / "domain.db"
-    log, message_definitions = await _open_log(path)
+    log = await open_instance_log(path)
     await log_connections[log].execute("PRAGMA busy_timeout = 200")
 
     lock_connection = _acquire_write_lock(path)
@@ -247,17 +135,7 @@ async def test_a_contended_write_replies_after_its_start_budget(
                 lock_connection.commit()
 
             monkeypatch.setattr(_SLEEP_TARGET, release_lock_and_record)
-            async with InstanceActor.running(
-                message_log=log,
-                commands=_command_definitions(),
-                message_definitions=message_definitions,
-                initial_state=InstanceState(
-                    log_position=LogPosition(0),
-                    settings=build_empty_instance_settings(),
-                ),
-                observer=observer,
-                mailbox_capacity=2,
-            ) as actor:
+            async with running_instance(log, observer=observer) as actor:
                 first_receipt = await actor.ref.ask(
                     _command("command-1", 1), deadline=LocalDeadline(clock() + 10)
                 )
@@ -302,7 +180,7 @@ async def test_a_persistently_locked_store_gives_up_in_bounded_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     path = tmp_path / "domain.db"
-    log, message_definitions = await _open_log(path)
+    log = await open_instance_log(path)
     await log_connections[log].execute("PRAGMA busy_timeout = 100")
 
     lock_connection = _acquire_write_lock(path)  # never released
@@ -316,17 +194,7 @@ async def test_a_persistently_locked_store_gives_up_in_bounded_time(
     log_records: list[str] = []
     sink_id = logger.add(log_records.append)
     try:
-        async with InstanceActor.running(
-            message_log=log,
-            commands=_command_definitions(),
-            message_definitions=message_definitions,
-            initial_state=InstanceState(
-                log_position=LogPosition(0),
-                settings=build_empty_instance_settings(),
-            ),
-            observer=_RecordingObserver(),
-            mailbox_capacity=2,
-        ) as actor:
+        async with running_instance(log, observer=_RecordingObserver()) as actor:
             with pytest.raises(MessageLogOperationFailed, match="commit_batch"):
                 await actor.ref.ask(
                     _command("command-1", 1), deadline=actor_test_deadline()
@@ -362,7 +230,7 @@ async def test_cancellation_during_backoff_is_not_swallowed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     path = tmp_path / "domain.db"
-    log, _message_defs = await _open_log(path)
+    log = await open_instance_log(path)
     await log_connections[log].execute("PRAGMA busy_timeout = 100")
 
     lock_connection = _acquire_write_lock(path)
@@ -385,15 +253,9 @@ async def test_cancellation_during_backoff_is_not_swallowed(
 
     async def run_commit() -> None:
         try:
-            await commit_messages(
-                log,
-                command_id=CommandId("command-1"),
-                command_fingerprint=CommandFingerprint("a" * 64),
-                expected_position=LogPosition(0),
-                messages=(_message("message-1", 1),),
-            )
+            await _commit(log)
             outcome["error"] = AssertionError(
-                "commit_messages returned normally; cancellation was swallowed"
+                "the commit returned normally; cancellation was swallowed"
             )
         except BaseException as error:  # capturing for assertion below
             outcome["error"] = error
@@ -430,17 +292,8 @@ async def test_durable_damage_is_not_retried(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     path = tmp_path / "domain.db"
-    log, message_definitions = await _open_log(path)
-    with sqlite_transaction(path) as connection:
-        connection.execute(
-            """
-            CREATE TRIGGER reject_actor_state_root
-            BEFORE UPDATE ON actor_state_root
-            BEGIN
-                SELECT RAISE(ABORT, 'injected actor state root failure');
-            END
-            """
-        )
+    log = await open_instance_log(path)
+    _refuse_facts(path)
 
     waits: list[float] = []
 
@@ -449,17 +302,7 @@ async def test_durable_damage_is_not_retried(
 
     monkeypatch.setattr(_SLEEP_TARGET, record_sleep)
 
-    async with InstanceActor.running(
-        message_log=log,
-        commands=_command_definitions(),
-        message_definitions=message_definitions,
-        initial_state=InstanceState(
-            log_position=LogPosition(0),
-            settings=build_empty_instance_settings(),
-        ),
-        observer=_RecordingObserver(),
-        mailbox_capacity=2,
-    ) as actor:
+    async with running_instance(log, observer=_RecordingObserver()) as actor:
         with pytest.raises(MessageLogOperationFailed, match="commit_batch"):
             await actor.ref.ask(
                 _command("command-atomic", 1), deadline=actor_test_deadline()
@@ -488,7 +331,7 @@ async def test_malformed_disk_image_is_not_retried(
     """Edge case of durable_damage_is_not_retried: a corrupt-image DatabaseError."""
 
     path = tmp_path / "domain.db"
-    log, _message_defs = await _open_log(path)
+    log = await open_instance_log(path)
 
     call_count = 0
 
@@ -507,13 +350,7 @@ async def test_malformed_disk_image_is_not_retried(
 
     try:
         with pytest.raises(MessageLogOperationFailed, match="commit_batch"):
-            await commit_messages(
-                log,
-                command_id=CommandId("command-1"),
-                command_fingerprint=CommandFingerprint("a" * 64),
-                expected_position=LogPosition(0),
-                messages=(_message("message-1", 1),),
-            )
+            await _commit(log)
     finally:
         monkeypatch.undo()
         await log.close()
@@ -531,7 +368,7 @@ async def test_non_database_driver_error_is_not_translated_or_retried(
     """Edge case of durable_damage_is_not_retried: a non-DatabaseError driver error."""
 
     path = tmp_path / "domain.db"
-    log, _message_defs = await _open_log(path)
+    log = await open_instance_log(path)
 
     call_count = 0
 
@@ -553,13 +390,7 @@ async def test_non_database_driver_error_is_not_translated_or_retried(
 
     try:
         with pytest.raises(sqlite3.InterfaceError):
-            await commit_messages(
-                log,
-                command_id=CommandId("command-1"),
-                command_fingerprint=CommandFingerprint("a" * 64),
-                expected_position=LogPosition(0),
-                messages=(_message("message-1", 1),),
-            )
+            await _commit(log)
     finally:
         monkeypatch.undo()
         await log.close()

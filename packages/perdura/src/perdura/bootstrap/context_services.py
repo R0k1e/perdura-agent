@@ -27,7 +27,6 @@ from perdura.app.config.service import ConfigService
 from perdura.app.context_activity_queries import ContextActivityQueries
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
-from perdura.app.context_builtin_upgrade import settled_run_configuration
 from perdura.app.context_command_admission import ContextCommandAdmission
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.app.context_dashboard_queries import ContextDashboardQueries
@@ -110,11 +109,11 @@ from perdura.infra.runtime.registration import (
 )
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.messages import ProviderTarget
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.core_plugins import CORE_PLUGINS
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings import instance_execution_settings_with_origin
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.resource.definitions import ResourceCommandDependencies
@@ -125,7 +124,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     PluginName,
-    RunId,
 )
 from pydantic import BaseModel
 
@@ -278,9 +276,6 @@ async def compose_context_owners(
         security_stamp=lambda: runtime.state.settings,
         read_run=contexts.read_run,
         read_inference_configuration=contexts.read_inference_configuration,
-        settled_run=lambda run: settled_run_configuration(
-            run, registry=registry, catalog=runtime.state.plugins
-        ),
     )
 
     async def authorize_plugin_ui(
@@ -495,8 +490,7 @@ def compose_context_execution_services(
     dashboard_url: str,
     approval_grants: HostApprovalGrants,
     backend_changed: Callable[[], None],
-    inference_diagnostic: Callable[[ContextId, RunId], RuntimeDiagnosticRecord | None],
-    native_inference_diagnostic: Callable[
+    inference_diagnostic: Callable[
         [ContextId, OperationId], RuntimeDiagnosticRecord | None
     ],
 ) -> tuple[
@@ -533,7 +527,6 @@ def compose_context_execution_services(
                 )
             ),
             read_operation=context_reads.read_operation,
-            read_step=context_reads.read_replay_step,
             receipt_work=context_reads.read_receipt_work,
             receipt_buckets=context_reads.read_receipt_buckets,
             receipt_positions=context_reads.receipt_message_positions,
@@ -544,8 +537,6 @@ def compose_context_execution_services(
                 runtime.state.settings, registry.resolve_provider_capability
             ),
             inference_diagnostic=inference_diagnostic,
-            native_inference_diagnostic=native_inference_diagnostic,
-            read_run=contexts.read_run,
             read_inference_configuration=contexts.read_inference_configuration,
         ),
         runtime=context_access,

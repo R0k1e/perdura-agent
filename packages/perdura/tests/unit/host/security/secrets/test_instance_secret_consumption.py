@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from helpers.config_service import build_test_config_service
+from helpers.instance_rows import instance_rows
 from perdura.app.config.service import (
     resolve_instance_secret_value,
     resolve_instance_secret_values,
@@ -26,7 +27,7 @@ from perdura.infra.persistence.security.secrets.backend import LocalSecretBacken
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.instance.settings_models import (
     InstanceSecretBinding,
     InstanceSettingsState,
@@ -43,7 +44,7 @@ def _committed_instance_secret(
     *,
     name: str = SECRET_NAME,
     value: str = SECRET_VALUE,
-) -> tuple[SecretOperationBackend, InstanceState]:
+) -> tuple[SecretOperationBackend, InstanceRows]:
     secrets_dir = tmp_path / "instance" / "secrets"
     secrets_dir.mkdir(parents=True)
     backend = SecretOperationBackend(
@@ -57,7 +58,7 @@ def _committed_instance_secret(
     revision = backend.set(CommandId("cmd-instance-secret"), binding_key, value)
     if revision is None:
         raise AssertionError("SecretOperationBackend.set must return a revision")
-    state = InstanceState(
+    state = instance_rows(
         settings=InstanceSettingsState(
             secret_bindings=(
                 InstanceSecretBinding(

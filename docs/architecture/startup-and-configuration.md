@@ -444,7 +444,7 @@ names.
   owns the Instance lock only when a bounded exact-current read-only snapshot
   succeeds; a missing, non-current, or unreadable store preserves the original
   resident-holder failure. Provider set delegates directly to the existing
-  Application factory and does not pre-read a bootstrap or InstanceState
+  Application factory and does not pre-read a bootstrap or Instance
   snapshot.
 - [`perdura.app.provider_configuration_service`](../../packages/perdura/src/perdura/app/provider_configuration_service.py)
   validates provider capabilities and merges CLI model patches before delegating

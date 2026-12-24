@@ -62,7 +62,6 @@ from perdura.contracts.dashboard.scopes import (
     ConfigValueSource,
     DashboardScopedSettingsDocumentView,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
@@ -85,8 +84,8 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -106,7 +105,6 @@ from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
     MessageId,
-    RunId,
     RuntimeComponentId,
     SecretName,
 )
@@ -488,12 +486,8 @@ class ContextSettingsUseCases:
                 )
                 goal_epoch = (
                     state.record.permission_goal_epoch
-                    if inference_id is None
+                    if admission is None
                     else admission.permission_goal_epoch
-                    if admission is not None
-                    else run_by_id(
-                        state, RunId(str(inference_id))
-                    ).permission_goal_epoch
                 )
                 read_only = inference_id is not None or any(
                     node.lifecycle is not ContextLifecycle.OPEN

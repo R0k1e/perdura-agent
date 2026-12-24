@@ -34,7 +34,6 @@ from perdura.kernel.execution.usage import (
     run_named_at,
 )
 from perdura.kernel.legacy import runs as legacy_runs
-from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.run.name_record import RunNameRecord
 from perdura.primitive.identities import InferenceAddress, OccurredAt, WorkItemId
 
@@ -331,18 +330,10 @@ class ReceiptPeriodFacts:
         """
         if kept is None:
             kept = ReceiptBuckets.from_state(state)
-        live = (
-            *(
-                ReceiptCodeRunFact.from_step(
-                    state, legacy_steps.step_by_id(state, step_id)
-                )
-                for step_id in legacy_steps.active_step_ids(state)
-            ),
-            *(
-                ReceiptCodeRunFact.from_record(state, record)
-                for record in state.code_runs.records
-                if record.settled_at is None
-            ),
+        live = tuple(
+            ReceiptCodeRunFact.from_record(state, record)
+            for record in state.code_runs.records
+            if record.settled_at is None
         )
         received, answered = _exchange_times(state) if exchange is None else exchange
 
