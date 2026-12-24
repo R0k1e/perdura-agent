@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import (
     permitted_workspace_context,
     post_directed_message,
@@ -19,7 +20,6 @@ from helpers.queued_inference import (
 )
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
-from perdura.kernel.context.state import ContextState
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("plugin.browser")]
 
@@ -34,18 +34,18 @@ class _Agent:
         self._host, self._inference, self.context = host, inference, context
 
     async def run(self, marker: str, code: str) -> tuple[CodeRunSettlement, dict]:
-        before = len((await self._state(lambda _: True)).code_runs.settled)
+        before = len((await self._state(lambda _: True)).code_run_ends)
         self._inference.answer_when(marker, execute_python_turn("Run it.", code))
         await post_directed_message(self._host, self.context, marker)
-        state = await self._state(lambda now: len(now.code_runs.settled) > before)
+        state = await self._state(lambda now: len(now.code_run_ends) > before)
         waits = {
             str(operation.operation_id): operation
-            for operation in state.operations.operations
+            for operation in state.operations
             if operation.request.name == _WAIT
         }
-        return state.code_runs.settled[before], waits
+        return state.code_run_ends[before], waits
 
-    async def _state(self, predicate) -> ContextState:
+    async def _state(self, predicate) -> ContextView:
         return await wait_for_context_state(
             host_server_state(self._host.app),
             context_id=self.context,
