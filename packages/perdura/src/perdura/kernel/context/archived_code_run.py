@@ -55,6 +55,15 @@ class ArchivedCodeRunError(BaseModel):
     failure_code: str | None = None
 
 
+class ArchivedContextBudget(BaseModel):
+    """The context budget the prompt that answered with this CodeRun crossed."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    projected_tokens: int = Field(ge=0)
+    context_window: int = Field(ge=1)
+
+
 class ArchivedCodeRun(BaseModel):
     """The Agent-level record of one CodeRun a released build ran as a Step."""
 
@@ -62,7 +71,11 @@ class ArchivedCodeRun(BaseModel):
 
     code_run_id: str = Field(min_length=1)
     status: ArchivedCodeRunStatus
+    # The Host stopped before any of its code ran.
+    before_code: bool = False
     code: str | None = None
+    # An excerpt of what its code returned.
+    value: str | None = None
     stdout: str = ""
     # Characters the Step did not keep of what its code printed.
     stdout_omitted: int = Field(default=0, ge=0)
@@ -72,11 +85,16 @@ class ArchivedCodeRun(BaseModel):
     # What the model answered with the code, and how its call finished.
     reply: str | None = None
     finish_reason: str | None = None
+    # The summary that replaced the code of this CodeRun and every earlier one
+    # in the Agent's prompt.
+    history_summary: str | None = None
+    context_budget: ArchivedContextBudget | None = None
 
 
 __all__ = [
     "ArchivedCodeRun",
     "ArchivedCodeRunError",
     "ArchivedCodeRunStatus",
+    "ArchivedContextBudget",
     "ArchivedToolCall",
 ]

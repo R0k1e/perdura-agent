@@ -43,7 +43,7 @@ from perdura.kernel.execution.operation_history_index import (
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
 from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy import steps as legacy_steps
-from perdura.kernel.legacy.runs import run_by_id, run_position
+from perdura.kernel.legacy.runs import run_position
 from perdura.kernel.legacy.steps import StepProjection
 from perdura.primitive.identities import (
     ContextId,
@@ -341,16 +341,18 @@ def recorded_requests(
 
 
 def run_named_at(state: ContextState, run_id: RunId) -> OccurredAt | None:
-    """When a named Run ended, or was admitted while it is open.
+    """When the Inference a named Run became ended, or was admitted.
 
-    A recorded name keeps no clock of its own.
+    A recorded name keeps no clock of its own, and a Run the upgrade made no
+    Inference of has none.
     """
 
     native = state.code_runs.admission_for_legacy_run(run_id)
-    if native is not None and native.lifecycle is not None:
+    if native is None:
+        return None
+    if native.lifecycle is not None:
         return native.lifecycle.settled_at or native.admitted_at
-    run = run_by_id(state, run_id)
-    return run.settled_at or run.admitted_at
+    return native.admitted_at
 
 
 _TOKEN_FIELDS = (

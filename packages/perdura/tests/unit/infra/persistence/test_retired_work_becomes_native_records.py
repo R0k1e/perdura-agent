@@ -8,8 +8,10 @@ Step, a turn per model call, and the settlement of what the Host left open.
 
 from __future__ import annotations
 
+import json
 import shutil
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -34,11 +36,16 @@ from perdura.infra.persistence.message_log.codec import (
 from perdura.infra.persistence.message_log.current_state_record import (
     read_current_state_partitions,
 )
+from perdura.infra.persistence.message_log.record_payload import (
+    pack_record_payload,
+    unpack_record_payload,
+)
 from perdura.infra.persistence.message_log.released_upgrade.retired_work import (
     convert_retired_work,
     model_call_turn,
 )
 from perdura.kernel.context.archived_code_run import ArchivedCodeRunStatus
+from perdura.kernel.context.carried_steps import carried_sections, steps_to_carry
 from perdura.kernel.context.code_run_state import InferencePhase, InferenceTurnRecord
 from perdura.kernel.context.current_state import assemble_context_state
 from perdura.kernel.context.inference_admission import (
@@ -94,8 +101,12 @@ _ENDED = {
 
 
 async def _upgraded(tmp_path: Path, scenario: str) -> tuple[Path, ...]:
+    return await _upgraded_from(tmp_path, _RELEASED / scenario)
+
+
+async def _upgraded_from(tmp_path: Path, released: Path) -> tuple[Path, ...]:
     root = tmp_path / "instance"
-    shutil.copytree(_RELEASED / scenario / "instance", root)
+    shutil.copytree(released / "instance", root)
     contexts = tuple(sorted((root / "contexts").glob("*/domain.db")))
     await run_message_log_generation_upgrades(
         root, (root / "_instance/db/domain.db", *contexts)
@@ -383,3 +394,72 @@ async def test_an_interrupted_upgrade_repeated_writes_the_same_records(
     # open are read from the source alone, so a repeat writes them again.
     for first, repeated in zip(once, again, strict=True):
         assert _stored(repeated) == _stored(first)
+
+
+async def test_the_first_inference_carries_what_each_step_did(tmp_path: Path) -> None:
+    (store,) = await _upgraded(tmp_path, "three_steps")
+    state = _state(store)
+
+    through = steps_to_carry(state)
+    assert through == 3
+    sections = carried_sections(state, through)
+
+    shown = [entry.text for entry in sections.tail if entry.kind != "message"]
+    assert shown == [
+        "Step 0 \"Add up.\"\ntotal = 6 * 7\nprint('the total is', total)",
+        "Step 0 succeeded\nstdout:\nthe total is 42\n",
+        "Step 1 \"Open the ledger.\"\nraise ValueError('the ledger is locked')",
+        "Step 1 failed\nLine 1: raise ValueError('the ledger is locked')\n"
+        "ValueError: the ledger is locked",
+        'Step 2 "Report."\nawait me.dashboard.send("Reported.")\nreturn',
+        "Step 2 succeeded\nvalue: None\noperation user_channel.send: succeeded",
+    ]
+    assert sections.head.carried_steps == through
+    carried = state.model_copy(update={"context_sections": sections})
+    assert steps_to_carry(carried) is None
+
+
+def _compact_history(store: Path, *, through: int, text: str) -> None:
+    """Have the released conversation summarize its Steps up to ``through``."""
+
+    with closing(sqlite3.connect(store)) as connection, connection:
+        (payload,) = connection.execute(
+            "SELECT payload_json FROM actor_state_record "
+            "WHERE partition = 'context.conversation' AND record_key = 'lineage'"
+        ).fetchone()
+        lineage = json.loads(unpack_record_payload(payload))
+        lineage["code_history"] |= {
+            "compacted_text": text,
+            "compacted_until_step_index": through,
+            "compacted_prefix_mode": "retained_turns_summary",
+        }
+        connection.execute(
+            "UPDATE actor_state_record SET payload_json = ? "
+            "WHERE partition = 'context.conversation' AND record_key = 'lineage'",
+            (pack_record_payload(json.dumps(lineage)),),
+        )
+
+
+async def test_a_summary_of_earlier_steps_stays_in_the_work_history(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "released"
+    shutil.copytree(_RELEASED / "three_steps", root)
+    (released,) = (root / "instance/contexts").glob("*/domain.db")
+    _compact_history(released, through=1, text="It added up and found it locked.")
+    (store,) = await _upgraded_from(tmp_path, root)
+    state = _state(store)
+
+    sections = carried_sections(state, 3)
+
+    (summary,) = sections.history
+    assert summary.text == "Steps 0 to 1, summarized:\nIt added up and found it locked."
+    assert summary.sources == tuple(
+        str(record.code_run_id) for record in state.code_runs.records[:2]
+    )
+    assert [
+        entry.text.split("\n")[0] for entry in sections.tail if entry.kind != "message"
+    ] == [
+        'Step 2 "Report."',
+        "Step 2 succeeded",
+    ]

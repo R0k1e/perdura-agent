@@ -51,6 +51,7 @@ from perdura.kernel.context.archived_code_run import (
     ArchivedCodeRun,
     ArchivedCodeRunError,
     ArchivedCodeRunStatus,
+    ArchivedContextBudget,
     ArchivedToolCall,
 )
 from perdura.kernel.context.code_run_state import (
@@ -195,10 +196,35 @@ class _StepError(_Frozen):
     return_not_taken: bool = False
 
 
+class _Output(_Frozen):
+    value_excerpt: str | None = None
+
+
 class _Terminal(_Frozen):
     kind: str | None = None
     interrupted_before_code: bool = False
     error: _StepError | None = None
+    output: _Output | None = None
+    execution_result: _Output | None = None
+    interruption: JsonObject | None = None
+
+
+class _CodeHistory(_Frozen):
+    compacted_text: str = ""
+    compacted_until_step_index: int | None = None
+
+
+class _Crossing(_Frozen):
+    step_index: int
+    projected_tokens: int
+    context_window: int
+
+
+class _Lineage(_Frozen):
+    """What the conversation lineage kept beyond the Steps themselves."""
+
+    code_history: _CodeHistory = _CodeHistory()
+    context_budget_crossings: tuple[_Crossing, ...] = ()
 
 
 class _TextOutput(_Frozen):
@@ -449,7 +475,11 @@ def _admission(
 
 def _status(step: _Step) -> ArchivedCodeRunStatus:
     terminal = step.terminal
-    if terminal is None or terminal.interrupted_before_code:
+    if (
+        terminal is None
+        or terminal.interrupted_before_code
+        or terminal.interruption is not None
+    ):
         return ArchivedCodeRunStatus.INTERRUPTED
     if terminal.error is not None and terminal.error.return_not_taken:
         return ArchivedCodeRunStatus.SUCCEEDED
@@ -472,8 +502,24 @@ def _submitted_code(completion: _Completion | None) -> str | None:
     return None
 
 
-def _archived(step: _Step, completion: _Completion | None) -> ArchivedCodeRun:
+def _archived(
+    step: _Step,
+    completion: _Completion | None,
+    lineage: _Lineage,
+    summary_at: int | None,
+) -> ArchivedCodeRun:
     execution = step.execution or _Execution()
+    terminal = step.terminal or _Terminal()
+    returned = terminal.output or terminal.execution_result
+    history = lineage.code_history
+    crossing = next(
+        (
+            item
+            for item in lineage.context_budget_crossings
+            if item.step_index == step.seq
+        ),
+        None,
+    )
     output = execution.text_output or _TextOutput()
     display = output.display or ""
     error = None if step.terminal is None else step.terminal.error
@@ -483,7 +529,9 @@ def _archived(step: _Step, completion: _Completion | None) -> ArchivedCodeRun:
     return ArchivedCodeRun(
         code_run_id=step.step_id,
         status=_status(step),
+        before_code=terminal.interrupted_before_code,
         code=execution.canonical_code or _submitted_code(completion),
+        value=None if returned is None else returned.value_excerpt,
         stdout=display,
         stdout_omitted=max(0, (output.total_characters or 0) - len(display)),
         error=None
@@ -510,6 +558,15 @@ def _archived(step: _Step, completion: _Completion | None) -> ArchivedCodeRun:
         ),
         reply=None if completion is None else (completion.content or None),
         finish_reason=None if completion is None else completion.finish_reason,
+        history_summary=history.compacted_text or None
+        if step.seq == summary_at
+        else None,
+        context_budget=None
+        if crossing is None
+        else ArchivedContextBudget(
+            projected_tokens=crossing.projected_tokens,
+            context_window=crossing.context_window,
+        ),
     )
 
 
@@ -784,7 +841,23 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
         ).model_copy(update={"turn_message_id": turn_of.get(step.step_id)})
         for step in steps
     )
-    archive = tuple(_archived(step, completions.get(step.step_id)) for step in steps)
+    lineage = next(
+        (
+            _Lineage.model_validate(payload)
+            for _key, payload in _payloads(connection, _LEGACY, "conversation")
+        ),
+        _Lineage(),
+    )
+    # The summary is kept on the last Step it covers that the store still holds.
+    through = lineage.code_history.compacted_until_step_index
+    summary_at = max(
+        (step.seq for step in steps if through is not None and step.seq <= through),
+        default=None,
+    )
+    archive = tuple(
+        _archived(step, completions.get(step.step_id), lineage, summary_at)
+        for step in steps
+    )
     return RetiredWork(
         admissions=tuple(
             admission

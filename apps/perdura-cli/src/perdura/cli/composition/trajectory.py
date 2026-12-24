@@ -805,6 +805,17 @@ async def _load_context_current_state(
             await log.close()
 
 
+def _context_budget_crossings(state: ContextState) -> list[dict[str, object]]:
+    """Each prompt of a released build's Step that crossed its context budget."""
+
+    seqs = {str(record.code_run_id): record.seq for record in state.code_runs.records}
+    return [
+        {"step_index": seqs[item.code_run_id], **item.context_budget.model_dump()}
+        for item in state.archived_code_runs
+        if item.context_budget is not None
+    ]
+
+
 def _recorded_files(state: ContextState) -> list[dict[str, object]]:
     events: list[dict[str, object]] = []
     for step in legacy_steps.retained_steps(state):
@@ -1037,12 +1048,7 @@ def build_trajectory_files(
         "canonical/work_items.jsonl": _jsonl(work_item_rows(state)),
         "canonical/file_events.jsonl": _jsonl(recorded_file_events),
         "canonical/context_budget_crossings.jsonl": _jsonl(
-            [
-                crossing.model_dump(mode="json")
-                for crossing in legacy_steps.conversation_lineage(
-                    state
-                ).context_budget_crossings
-            ]
+            _context_budget_crossings(state)
         ),
         "canonical/context.json": _json_line(context_projection),
         "canonical/usage.json": _json_line(usage),
