@@ -132,7 +132,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     PluginName,
-    RunId,
 )
 from pydantic import BaseModel
 
@@ -513,8 +512,7 @@ def compose_context_execution_services(
     dashboard_url: str,
     approval_grants: HostApprovalGrants,
     backend_changed: Callable[[], None],
-    inference_diagnostic: Callable[[ContextId, RunId], RuntimeDiagnosticRecord | None],
-    native_inference_diagnostic: Callable[
+    inference_diagnostic: Callable[
         [ContextId, OperationId], RuntimeDiagnosticRecord | None
     ],
 ) -> tuple[
@@ -551,7 +549,6 @@ def compose_context_execution_services(
                 )
             ),
             read_operation=context_reads.read_operation,
-            read_step=context_reads.read_replay_step,
             receipt_work=context_reads.read_receipt_work,
             receipt_buckets=context_reads.read_receipt_buckets,
             receipt_positions=context_reads.receipt_message_positions,
@@ -562,8 +559,6 @@ def compose_context_execution_services(
                 runtime.state.settings, registry.resolve_provider_capability
             ),
             inference_diagnostic=inference_diagnostic,
-            native_inference_diagnostic=native_inference_diagnostic,
-            read_run=contexts.read_run,
             read_inference_configuration=contexts.read_inference_configuration,
         ),
         runtime=context_access,

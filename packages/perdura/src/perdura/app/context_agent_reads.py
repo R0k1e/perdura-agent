@@ -37,8 +37,6 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
 )
-from perdura.kernel.legacy import steps as legacy_steps
-from perdura.kernel.legacy.steps import StepProjection
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.message_log import PositionedMessage
 from perdura.primitive.identities import (
@@ -209,48 +207,20 @@ class ContextAgentReads:
                 caller, ContextHostOperation.HISTORY, arguments
             )
             state = await self._access.target(caller, context_id, FileAccess.READ_ONLY)
-            steps = legacy_steps.retained_steps(state)
-            if work_item_id is not None:
-                steps = tuple(
-                    step
-                    for step in steps
-                    if _step_matches_work_item(state, step, work_item_id)
-                )
-            if step_seq is not None:
-                return ContextHistoryPage(
-                    items=[_numbered_history_item(state, steps, step_seq)]
-                ).response(context_id)
-            selected = steps[-limit:]
-            if step_seq is None and (
-                state.code_runs.settled
-                or before is not None
-                or work_item_id is not None
-            ):
-                page = await context_execution_history(
-                    self._messages,
-                    state,
-                    limit=limit,
-                    before=before,
-                    work_item_id=work_item_id,
-                )
-                return page.response(context_id)
-            first = selected[0] if step_seq is None and len(steps) > limit else None
-            return ContextHistoryPage(
-                items=[_step_history_item(step) for step in selected],
-                next_before=None
-                if first is None
-                else first.terminal_message_id or first.started_message_id,
-            ).response(context_id)
+            page = await context_execution_history(
+                self._messages,
+                state,
+                limit=limit,
+                step_seq=step_seq,
+                before=before,
+                work_item_id=work_item_id,
+            )
+            return page.response(context_id)
 
 
-def _numbered_history_item(
-    state: ContextState, steps: tuple[StepProjection, ...], step_seq: int
-) -> JsonObject:
-    """The execution at one number: a Step, or a CodeRun a released build ran."""
+def _numbered_history_item(state: ContextState, step_seq: int) -> JsonObject:
+    """The CodeRun a released build ran as its Step of this number."""
 
-    for step in steps:
-        if int(step.seq) == step_seq:
-            return _step_history_item(step)
     for record in state.code_runs.records:
         if record.seq != step_seq:
             continue
@@ -272,34 +242,6 @@ def _archived_history_item(
         "result": None,
         "error": outcome.detail or None,
         "status": outcome.outcome.value,
-    }
-
-
-def _step_matches_work_item(
-    state: ContextState, step: StepProjection, work_item_id: WorkItemId
-) -> bool:
-    item = state.work.get(work_item_id)
-    return item is not None and (
-        work_item_id in step.work_item_ids or step.step_id in item.activity_step_ids
-    )
-
-
-def _step_history_item(step: StepProjection) -> JsonObject:
-    execution = step.execution
-    terminal = step.terminal
-    return {
-        "code_run_id": step.step_id,
-        "step_id": step.step_id,
-        "step": int(step.seq),
-        "code": None if execution is None else execution.canonical_code,
-        "output": None if execution is None else execution.text_output.display,
-        "result": None
-        if terminal is None or terminal.output is None
-        else terminal.output.value_excerpt,
-        "error": None
-        if terminal is None or terminal.error is None
-        else terminal.error.agent_sentence,
-        "status": None if terminal is None else terminal.kind.value,
     }
 
 
@@ -349,9 +291,6 @@ async def _ref_record(
     for note in state.code_runs.notes:
         if str(note.inference_id) == ref:
             return {"ref": ref, "inference_note": note.text}
-    for step in legacy_steps.retained_steps(state):
-        if str(step.step_id) == ref:
-            return {"ref": ref, **_step_history_item(step)}
     item = state.work.get(WorkItemId(ref))
     if item is not None:
         return {"ref": ref, "work_item": item.model_dump(mode="json")}
@@ -380,13 +319,7 @@ async def context_execution_history(
             raise ValueError(
                 "History cursor or WorkItem cannot be combined with Step index"
             )
-        return ContextHistoryPage(
-            items=[
-                _numbered_history_item(
-                    state, legacy_steps.retained_steps(state), step_seq
-                )
-            ]
-        )
+        return ContextHistoryPage(items=[_numbered_history_item(state, step_seq)])
 
     context_id = state.record.context_id
     cutoff = None
@@ -397,21 +330,6 @@ async def context_execution_history(
         cutoff = found[0]
 
     rows: list[tuple[LogPosition, MessageId, JsonObject]] = []
-    for step in reversed(legacy_steps.retained_steps(state)):
-        if work_item_id is not None and not _step_matches_work_item(
-            state, step, work_item_id
-        ):
-            continue
-        terminal_id = step.terminal_message_id or step.started_message_id
-        located = await messages.get_message(context_id, terminal_id)
-        if located is None:
-            raise LookupError("Execution history is missing a recorded Step")
-        if cutoff is not None and located[0] >= cutoff:
-            continue
-        rows.append((located[0], terminal_id, _step_history_item(step)))
-        if len(rows) > limit:
-            break
-
     code_count = 0
     for outcome in reversed(state.code_runs.settled):
         claim = outcome.claim

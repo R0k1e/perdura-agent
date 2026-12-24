@@ -48,6 +48,7 @@ from perdura.app.application_boundary import (
     MutationCallContext,
     boundary_result,
 )
+from perdura.app.code_run_facts import require_inference
 from perdura.app.context_actor_access import (
     ContextAccessDenied,
     ContextChangeSubscription,
@@ -169,7 +170,6 @@ from perdura.kernel.context.inference_admission import (
     InferenceAdmitted,
     InferenceTerminated,
 )
-from perdura.kernel.context.inference_reading import historical_runs
 from perdura.kernel.context.messages import ConversationInputAssigned, RunAdmitted
 from perdura.kernel.context.routing import InputRouted
 from perdura.kernel.context.state import (
@@ -180,10 +180,6 @@ from perdura.kernel.execution.agent_projection import message_preview_text
 from perdura.kernel.inbox.inputs import conversation_input, inbox_id
 from perdura.kernel.inbox.models import RunDelivery
 from perdura.kernel.instance.context_provisioning import ContextDirectory
-from perdura.kernel.legacy import runs as legacy_runs
-from perdura.kernel.legacy import steps as legacy_steps
-from perdura.kernel.legacy.runs import run_by_id
-from perdura.kernel.legacy.steps import StepProjectionFacts
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -197,14 +193,12 @@ from perdura.kernel.messaging.message_log import (
     PositionedMessage,
 )
 from perdura.kernel.run.change_names import projected_change_names
-from perdura.kernel.run.final_failure import run_finally_failed
 from perdura.kernel.run.messages import (
     RunChanged,
     RunStarted,
     StepExitRecorded,
     StepStarted,
 )
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.kernel.syscall.messages import (
     SyscallRequested,
     SyscallSettledInError,
@@ -221,7 +215,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     RunId,
-    StepId,
 )
 from returns.result import Result
 
@@ -250,11 +243,11 @@ def _message_inference(message: Message) -> InferenceAddress | None:
     return None
 
 
-def _failed_run(message: Message) -> RunId | None:
-    """The Inference this Message failed, whose taken-in Messages read as failed."""
+def _advanced_run(message: Message) -> RunId | None:
+    """The released Run whose taken-in Messages this Message read or failed."""
 
     payload = message.data
-    if isinstance(payload, StepExitRecorded) and payload.phase is RunPhase.FAILED:
+    if isinstance(payload, StepExitRecorded):
         return payload.run_id
     if isinstance(payload, RunChanged) and payload.run.phase is RunPhase.FAILED:
         return payload.run.invocation.run_id
@@ -326,15 +319,14 @@ def _channel_delivery_updates(
     channel_id: ChannelId,
     at: LogPosition,
     message: Message,
-    ended_step: StepProjectionFacts | None,
 ) -> list[PostedCommunicationMessage]:
     affected: set[MessageId] = set()
-    failed_run = _failed_run(message)
-    if failed_run is not None:
+    advanced_run = _advanced_run(message)
+    if advanced_run is not None:
         affected.update(
             entry.message_id
             for entry in state.inbox.all_entries()
-            if any(delivery.run_id == failed_run for delivery in entry.run_deliveries)
+            if any(delivery.run_id == advanced_run for delivery in entry.run_deliveries)
         )
     payload = message.data
     if isinstance(payload, InferenceAdmitted):
@@ -365,8 +357,6 @@ def _channel_delivery_updates(
                 affected.add(admission.communication_origin.message_id)
     if isinstance(payload, StepStarted):
         affected.update(payload.step.inbox_message_ids)
-    if ended_step is not None:
-        affected.update(ended_step.inbox_message_ids)
     if isinstance(payload, ConversationInputAssigned):
         affected.add(payload.origin.message_id)
     if isinstance(payload, RunAdmitted):
@@ -425,9 +415,6 @@ class ContextCommunicationRuntime(Protocol):
     async def snapshot(
         self, call_context: BoundaryCallContext, context_id: ContextId
     ) -> ContextState: ...
-    async def read_replay_step(
-        self, call_context: BoundaryCallContext, context_id: ContextId, step_id: StepId
-    ) -> StepProjectionFacts: ...
     async def require_context_access_held(self, context_id: ContextId) -> None: ...
     async def submit(
         self, call_context: MutationCallContext, context_id: ContextId, command: Command
@@ -612,28 +599,17 @@ def _reading_inference(
     for delivery in deliveries:
         if not delivery.read:
             continue
-        admission = state.code_runs.inference_for_public_id(delivery.run_id)
-        if admission is not None and admission.lifecycle is not None:
-            origin = admission.communication_origin
-            input_id = (
-                admission.origin.input_message_id
-                if origin is None
-                else origin.message_id
-            )
-            if (
-                admission.lifecycle.phase is InferencePhase.SUCCEEDED
-                and input_id == message_id
-            ):
-                return inference_public_id(admission.origin)
-            continue
-        run = run_by_id(state, delivery.run_id)
-        invocation = run.invocation
-        incoming = invocation.communication_origin
+        admission = require_inference(state, delivery.run_id)
+        origin = admission.communication_origin
         input_id = (
-            invocation.wake_message_id if incoming is None else incoming.message_id
+            admission.origin.input_message_id if origin is None else origin.message_id
         )
-        if run.phase is RunPhase.SUCCEEDED and input_id == message_id:
-            return InferenceAddress(str(invocation.run_id))
+        if (
+            admission.lifecycle is not None
+            and admission.lifecycle.phase is InferencePhase.SUCCEEDED
+            and input_id == message_id
+        ):
+            return inference_public_id(admission.origin)
     return None
 
 
@@ -682,15 +658,6 @@ def channel_message_view(
         )
     elif isinstance(content, InteractionRequestContent):
         # The request's exact owner is retained even when it belongs to another Context.
-        run = next(
-            (
-                item
-                for item in legacy_runs.retained_runs(state)
-                if item.invocation.context_id == content.context_id
-                and item.invocation.run_id == content.run_id
-            ),
-            None,
-        )
         admission = (
             state.code_runs.inference_for_public_id(content.run_id)
             if content.run_id is not None
@@ -710,9 +677,7 @@ def channel_message_view(
                 request_message_id=message.message_id,
                 owning_run_phase=RunPhase(admission.lifecycle.phase.value)
                 if admission is not None and admission.lifecycle is not None
-                else None
-                if run is None
-                else run.phase,
+                else None,
                 owned_without_run=content.run_id is None,
                 applies=content.context_id != state.record.context_id
                 or approval_still_applies(state, content, message.message_id),
@@ -735,11 +700,9 @@ def channel_message_view(
     )
     deliveries = []
     for delivery in recorded:
-        admission = state.code_runs.inference_for_public_id(delivery.run_id)
+        lifecycle = require_inference(state, delivery.run_id).lifecycle
         inference_failed = (
-            admission.lifecycle.phase is InferencePhase.FAILED
-            if admission is not None and admission.lifecycle is not None
-            else run_finally_failed(run_by_id(state, delivery.run_id))
+            lifecycle is not None and lifecycle.phase is InferencePhase.FAILED
         )
         # A claim consumes the Message without an Inference, so the delivery one
         # ended without reading stays recorded as pending.
@@ -1206,11 +1169,7 @@ class ChannelUseCases:
                             last, communication=state.communication
                         ),
                     ),
-                    has_active_run=state.code_runs.active_inference() is not None
-                    or any(
-                        run.phase not in SETTLED_RUN_PHASES
-                        for run in historical_runs(state)
-                    ),
+                    has_active_run=state.code_runs.active_inference() is not None,
                 )
             )
         return result
@@ -1460,24 +1419,8 @@ class ChannelUseCases:
 
         return await boundary_result(execute)
 
-    async def _ended_step(
-        self, call: BoundaryCallContext, state: ContextState, message: Message
-    ) -> StepProjectionFacts | None:
-        """The Step this Message ended, read alone when its history is not loaded."""
-
-        payload = message.data
-        if not isinstance(payload, StepExitRecorded):
-            return None
-        try:
-            return legacy_steps.find_step(state, payload.step_id)
-        except ContextHistoryNotLoaded:
-            return await self._runtime.read_replay_step(
-                call, state.record.context_id, payload.step_id
-            )
-
-    async def _changed(
+    def _changed(
         self,
-        call: BoundaryCallContext,
         state: ContextState,
         channel_id: ChannelId,
         at: LogPosition,
@@ -1499,13 +1442,7 @@ class ChannelUseCases:
                 )
                 changed.append(thread.root)
             return changed
-        return _channel_delivery_updates(
-            state,
-            channel_id,
-            at,
-            message,
-            await self._ended_step(call, state, message),
-        )
+        return _channel_delivery_updates(state, channel_id, at, message)
 
     async def _changed_views(
         self,
@@ -1526,7 +1463,7 @@ class ChannelUseCases:
             counts: Mapping[MessageId, int] | None,
             reads: StoredMessageReads | None = None,
         ) -> list[ChannelMessageView]:
-            changed = await self._changed(call, viewed, channel_id, at, message)
+            changed = self._changed(viewed, channel_id, at, message)
             if reads is not None:
                 viewed = await holding_settled_inputs(
                     reads, viewed, frozenset(item.message_id for item in changed)
