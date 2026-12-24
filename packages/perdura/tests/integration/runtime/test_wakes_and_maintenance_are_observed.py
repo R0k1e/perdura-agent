@@ -15,6 +15,7 @@ from time import time
 import anyio
 import pytest
 from anyio import to_thread
+from helpers.context_view import ContextView
 from helpers.conversation_runs import converse, personal_context_id
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -29,7 +30,6 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura import __main__ as cli_entrypoint
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.kernel.context.maintenance_effect import maintenance_runs
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, OccurredAt
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -91,13 +91,12 @@ async def test_wakes_and_a_maintenance_are_reported_from_recorded_state(
             runtime = state.services.runtime
             assert isinstance(runtime, ContextHostRuntime)
 
-            async def settled(admissions: int) -> ContextState:
+            async def settled(admissions: int) -> ContextView:
                 return await wait_for_context_state(
                     state,
                     context_id=context_id,
-                    predicate=lambda snapshot: len(snapshot.code_runs.admissions)
-                    == admissions
-                    and snapshot.code_runs.active_inference() is None,
+                    predicate=lambda snapshot: len(snapshot.inferences) == admissions
+                    and snapshot.active_inference is None,
                     what=f"{admissions} settled inferences",
                 )
 
@@ -112,6 +111,7 @@ async def test_wakes_and_a_maintenance_are_reported_from_recorded_state(
             await settled(4)
             await converse(host, context_id, "What did we say?")
             final = await settled(5)
+            stored = await runtime.snapshot(ContextId(context_id))
 
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 wakes = await _observe(tmp_path, capsys, "wakes", "--since", "1h")
@@ -142,7 +142,7 @@ async def test_wakes_and_a_maintenance_are_reported_from_recorded_state(
     assert rows[1]["messages_sent"] == 1
     assert rows[4]["context_edits"] == 1
     assert {row["inference_id"] for row in rows} == {
-        str(item.origin.operation_id) for item in final.code_runs.admissions
+        str(item.origin.operation_id) for item in final.inferences
     }
     assert all(row["inputs"] for row in rows)
     assert (summary["empty"], summary["succeeded"]) == (1, 5)
@@ -165,5 +165,5 @@ async def test_wakes_and_a_maintenance_are_reported_from_recorded_state(
     assert (run["read_back_calls"], run["read_back_refs"]) == (1, 1)
     assert run["read_back_share"] == pytest.approx(1 / run["folded_refs"])
     # A settlement recorded without the effect is listed without its sizes.
-    (unmeasured,) = maintenance_runs(final, {})
+    (unmeasured,) = maintenance_runs(stored, {})
     assert (unmeasured.phase, unmeasured.before_tokens) == ("succeeded", None)

@@ -24,7 +24,6 @@ from perdura.abi.context import ContextLifecycle
 from perdura.api.http.plane import HttpPlane
 from perdura.api.http.router_catalog import PLANE_ROUTES
 from perdura.infra.plugin.context_package_materialization import ContextPluginRuntime
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
@@ -142,7 +141,7 @@ async def test_a_closed_context_is_read_while_its_views_are_released(
                 predicate=lambda current: answered(current, asked),
                 what="the workspace to answer",
             )
-            inference = str(inference_read_facts(state)[-1].inference_id)
+            inference = str(state.inference_facts[-1].inference_id)
             archived = await host.sdk.workspaces.archive(
                 SdkContextId(str(closed)),
                 PublicWorkspaceArchiveRequest(expected_revision=state.record.revision),

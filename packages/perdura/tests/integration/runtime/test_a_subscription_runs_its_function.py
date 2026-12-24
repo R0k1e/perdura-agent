@@ -13,6 +13,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -27,7 +28,6 @@ from perdura.abi.plugin.events import FIRE_EVENT_TIMER, FireEventTimer
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.scheduling.models import SchedulePhase
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.primitive.identities import CommandId, ContextId, MessageId
@@ -67,19 +67,19 @@ async def _open_workspace(host, key: str) -> tuple[ContextHostRuntime, ContextId
     return runtime, ContextId(str(created.unwrap().context_id))
 
 
-async def _subscribed(host, context: ContextId) -> ContextState:
+async def _subscribed(host, context: ContextId) -> ContextView:
     opened = await wait_for_context_state(
         host_server_state(host.app),
         context_id=str(context),
-        predicate=lambda state: bool(state.code_runs.settled) and parked(state),
+        predicate=lambda state: bool(state.code_run_ends) and parked(state),
         what="the Workspace to subscribe its timer",
     )
-    (registration,) = opened.code_runs.settled
+    (registration,) = opened.code_run_ends
     assert registration.outcome is CodeRunOutcome.SUCCEEDED, (
         registration.detail,
         registration.traceback,
     )
-    assert opened.schedules.schedules
+    assert opened.schedules
     return opened
 
 
@@ -88,7 +88,7 @@ async def _fire(
 ) -> None:
     (schedule,) = (
         item
-        for item in runtime.resident_state(context).schedules.schedules
+        for item in (await view_context(runtime, context)).schedules
         if item.phase is SchedulePhase.PENDING
     )
     await runtime.commands.submit(
@@ -110,10 +110,10 @@ async def _fire(
     )
 
 
-def _subscription_runs(state: ContextState, opened: ContextState):
+def _subscription_runs(state: ContextView, opened: ContextView):
     """The CodeRuns settled after the Workspace subscribed."""
 
-    return state.code_runs.settled[len(opened.code_runs.settled) :]
+    return state.code_run_ends[len(opened.code_run_ends) :]
 
 
 async def _firings(host, context: ContextId) -> list[dict[str, object]]:
@@ -207,6 +207,6 @@ async def test_a_subscription_without_an_action_wakes_the_model_with_the_event(
             woken = str(inference.received_payloads[-1]["messages"])
             assert '"fire_ordinal": 1' in woken
             assert '"action": null' in woken
-            assert not _subscription_runs(runtime.resident_state(context), opened)
+            assert not _subscription_runs(await view_context(runtime, context), opened)
             (firing,) = await _firings(host, context)
             assert firing["execution"]["kind"] == "wake"

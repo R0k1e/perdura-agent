@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
     converse,
     personal_context_id,
@@ -38,7 +39,6 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
@@ -158,19 +158,19 @@ def _open_rates(origin: VersionedOrigin, when: str) -> str:
     )
 
 
-async def _settled(host: LaneHost, context: str, count: int) -> ContextState:
+async def _settled(host: LaneHost, context: str, count: int) -> ContextView:
     """The complete state once ``count`` CodeRuns have settled."""
 
     runtime = host_server_state(host.app).services.runtime
     # A Host that just started opens the Context here.
-    await runtime.contexts.current(ContextId(context))
+    await view_context(runtime.contexts, ContextId(context))
     await wait_for_context_state(
         host_server_state(host.app),
         context_id=context,
-        predicate=lambda snapshot: len(snapshot.code_runs.settled) >= count,
+        predicate=lambda snapshot: len(snapshot.code_run_ends) >= count,
         what=f"{count} CodeRuns to settle",
     )
-    return await runtime.contexts.snapshot(ContextId(context))
+    return await view_context(runtime.contexts, ContextId(context))
 
 
 def _value(settlement: CodeRunSettlement) -> str:
@@ -178,34 +178,32 @@ def _value(settlement: CodeRunSettlement) -> str:
     return settlement.value_excerpt or ""
 
 
-def _reads(state: ContextState) -> list[SourceRead]:
-    return [
-        read for operation in state.operations.operations for read in operation.sources
-    ]
+def _reads(state: ContextView) -> list[SourceRead]:
+    return [read for operation in state.operations for read in operation.sources]
 
 
-def _bill(state: ContextState) -> Path:
+def _bill(state: ContextView) -> Path:
     return Path(
         next(read.source for read in _reads(state) if read.source.endswith("bill.txt"))
     )
 
 
-def _goals(state: ContextState) -> list[str]:
-    return [item.goal for item in state.work.items]
+def _goals(state: ContextView) -> list[str]:
+    return [item.goal for item in state.work_items]
 
 
-def _cards(state: ContextState) -> list[PostedCommunicationMessage]:
+def _cards(state: ContextView) -> list[PostedCommunicationMessage]:
     return [
         message
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
     ]
 
 
-def _texts(state: ContextState) -> list[str]:
+def _texts(state: ContextView) -> list[str]:
     return [
         message.content.text
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, TextMessageContent)
     ]
 
@@ -241,12 +239,12 @@ async def test_a_message_resting_on_an_updated_file_is_not_sent(
 
             await converse(host, context, "Pay it")
             refused = await _settled(host, context, 2)
-            seen = _value(refused.code_runs.settled[-1])
+            seen = _value(refused.code_run_ends[-1])
             assert f"stale {read.source} | {read.version} | digest" in seen
             assert "Pay 100" not in _texts(refused)
             (failed,) = [
                 operation
-                for operation in refused.operations.operations
+                for operation in refused.operations
                 if operation.request.based_on
             ]
             assert failed.outcome is OperationOutcome.FAILED
@@ -255,7 +253,7 @@ async def test_a_message_resting_on_an_updated_file_is_not_sent(
 
             await converse(host, context, "Read it again")
             paid = await _settled(host, context, 3)
-            assert "done" in _value(paid.code_runs.settled[-1])
+            assert "done" in _value(paid.code_run_ends[-1])
             assert _texts(paid).count("Pay 120") == 1
 
 
@@ -278,7 +276,7 @@ async def test_an_unchanged_file_lets_one_effect_commit_after_a_restart(
         async with open_lane_host(tmp_path) as host:
             await converse(host, context, "Pay it")
             state = await _settled(host, context, 2)
-            assert "done" in _value(state.code_runs.settled[-1])
+            assert "done" in _value(state.code_run_ends[-1])
             assert _goals(state).count("Pay 100") == 1
             # The comparison asked the model nothing.
             assert len(inference.received_payloads) == 2
@@ -308,7 +306,7 @@ async def test_a_file_changed_while_the_host_was_down_stops_the_effect(
         async with open_lane_host(tmp_path) as host:
             await converse(host, context, "Pay it")
             state = await _settled(host, context, 2)
-            seen = _value(state.code_runs.settled[-1])
+            seen = _value(state.code_run_ends[-1])
             assert seen.strip("'").startswith("stale")
             assert seen.strip("'").endswith("| None")
             assert "Pay 100" not in _goals(state)
@@ -360,10 +358,8 @@ async def test_a_changed_instruction_stops_what_rested_on_it(
             assert changed.status_code == 200, changed.text
             await converse(host, context, "Finish it")
             after = await _settled(host, context, 2)
-            assert "stale revision 0 | revision 1" in _value(
-                after.code_runs.settled[-1]
-            )
-            (item,) = after.work.items
+            assert "stale revision 0 | revision 1" in _value(after.code_run_ends[-1])
+            (item,) = after.work_items
             assert item.phase is WorkPhase.ACTIVE
 
 
@@ -414,16 +410,16 @@ async def test_a_replaced_template_stops_the_delivery_built_from_it(
 
             await converse(host, context, "Deliver it")
             stopped = await _settled(host, context, 2)
-            assert "stale" in _value(stopped.code_runs.settled[-1])
-            (item,) = stopped.work.items
+            assert "stale" in _value(stopped.code_run_ends[-1])
+            (item,) = stopped.work_items
             assert item.phase is WorkPhase.ACTIVE
             assert item.results == ()
-            assert stopped.resources.records == ()
+            assert stopped.resources == ()
 
             await converse(host, context, "Use the new template")
             delivered = await _settled(host, context, 3)
-            assert "completed" in _value(delivered.code_runs.settled[-1])
-            (item,) = delivered.work.items
+            assert "completed" in _value(delivered.code_run_ends[-1])
+            (item,) = delivered.work_items
             assert item.phase is WorkPhase.COMPLETED
             assert [read.source for read in item.sources] == [str(template)]
 
@@ -447,7 +443,7 @@ async def test_code_that_rewrote_its_own_source_may_act_on_it(
             )
             await converse(host, context, "Correct the bill")
             state = await _settled(host, context, 1)
-            assert "done done" in _value(state.code_runs.settled[-1])
+            assert "done done" in _value(state.code_run_ends[-1])
 
 
 @pytest.mark.anyio
@@ -492,7 +488,7 @@ async def test_concurrent_code_is_held_to_the_version_it_read_itself(
             )
             await converse(host, context, "Read it twice")
             state = await _settled(host, context, 5)
-            values = [_value(item) for item in state.code_runs.settled]
+            values = [_value(item) for item in state.code_run_ends]
             assert sum("stale" in value for value in values) == 1
             assert "old" not in _goals(state)
             assert _goals(state).count("new") == 1
@@ -543,7 +539,7 @@ async def test_a_page_is_compared_by_the_version_it_states(
                 } == {"tagged.txt", "dated.txt", "plain.txt"}
                 await converse(host, context, "Act on them")
                 acted = await _settled(host, context, 2)
-                assert _value(acted.code_runs.settled[-1]) == (
+                assert _value(acted.code_run_ends[-1]) == (
                     "['done', 'done', 'refused']"
                 )
                 assert origin.statuses.count(304) == 2
@@ -554,7 +550,7 @@ async def test_a_page_is_compared_by_the_version_it_states(
                 )
                 await converse(host, context, "Act on them again")
                 stopped = await _settled(host, context, 3)
-                assert _value(stopped.code_runs.settled[-1]) == (
+                assert _value(stopped.code_run_ends[-1]) == (
                     "['stale', 'stale', 'refused']"
                 )
                 assert not any("after" in text for text in _goals(stopped))
@@ -593,7 +589,7 @@ async def test_a_page_that_cannot_be_compared_stops_the_effect(
                 await converse(host, context, "Act on them")
                 state = await _settled(host, context, 2)
                 # A removed page changed; one without a version cannot be told.
-                assert _value(state.code_runs.settled[-1]) == "['stale', 'refused']"
+                assert _value(state.code_run_ends[-1]) == "['stale', 'refused']"
                 assert _goals(state) == []
 
 
@@ -631,10 +627,10 @@ async def test_code_that_read_more_than_is_recorded_cannot_be_cited_whole(
                 (folder / f"{index}.txt").write_text(str(index))
             await converse(host, context, "Read them all")
             read = await _settled(host, context, 2)
-            _value(read.code_runs.settled[-1])
+            _value(read.code_run_ends[-1])
             await converse(host, context, "Act on them")
             state = await _settled(host, context, 3)
-            assert _value(state.code_runs.settled[-1]) == "['refused', 'done']"
+            assert _value(state.code_run_ends[-1]) == "['refused', 'done']"
             assert _goals(state) == ["last"]
 
 
@@ -672,7 +668,7 @@ async def test_a_read_is_recorded_while_another_thread_resolves_a_path(
             context = await personal_context_id(host)
             await converse(host, context, "Read the bill")
             state = await _settled(host, context, 1)
-            _value(state.code_runs.settled[-1])
+            _value(state.code_run_ends[-1])
             assert [Path(read.source).name for read in _reads(state)] == ["bill.txt"]
 
 
@@ -743,19 +739,17 @@ async def test_a_file_message_and_a_card_rest_on_their_sources(
 
             await converse(host, context, "Send it")
             stopped = await _settled(host, context, 2)
-            assert (
-                _value(stopped.code_runs.settled[-1]) == "['stale', 'stale', 'stale']"
-            )
+            assert _value(stopped.code_run_ends[-1]) == "['stale', 'stale', 'stale']"
             assert "Pay 100" not in _texts(stopped)
             assert _cards(stopped) == []
-            assert stopped.resources.records == ()
+            assert stopped.resources == ()
 
             await converse(host, context, "Send the new one")
             sent = await _settled(host, context, 3)
-            assert "sent" in _value(sent.code_runs.settled[-1])
+            assert "sent" in _value(sent.code_run_ends[-1])
             (message,) = (
                 posted
-                for posted in sent.communication.all_messages()
+                for posted in sent.messages
                 if getattr(posted.content, "text", None) == "Pay 200"
             )
             assert [item.name for item in message.attachments] == ["letter.txt"]
@@ -798,7 +792,7 @@ async def test_a_source_that_changes_while_a_person_decides_stops_the_opening(
                 host_server_state(host.app),
                 context_id=context,
                 predicate=lambda state: bool(_cards(state))
-                or len(state.code_runs.settled) > 1,
+                or len(state.code_run_ends) > 1,
                 what="the folder card",
             )
             (card,) = _cards(asked)
@@ -814,7 +808,7 @@ async def test_a_source_that_changes_while_a_person_decides_stops_the_opening(
             )
             assert answered.status_code == 200, answered.text
             state = await _settled(host, context, 2)
-            assert _value(state.code_runs.settled[-1]).strip("'").startswith("stale")
+            assert _value(state.code_run_ends[-1]).strip("'").startswith("stale")
             contexts = host_server_state(host.app).services.runtime.state.contexts
             assert [
                 entry

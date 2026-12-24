@@ -33,6 +33,7 @@ from helpers.context_completion import (
     run_outcome,
     wait_for_context_completion,
 )
+from helpers.context_view import ContextView, view_context
 from helpers.grounded_work_prelude import (
     GROUNDED_WORK_PRELUDE_STEPS,
     grounded_programs,
@@ -86,9 +87,6 @@ from perdura.infra.config.paths import instance_config_path
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.scheduling.status import context_execution_status
-from perdura.kernel.context.state import ContextState
 from perdura.plugins.builtin.browser.browser_results import BROWSER_READ_CHAR_BUDGET
 from perdura.plugins.builtin.browser.operation_budget import IN_STEP_BOUND_MS
 from perdura.primitive.identities import ContextId, OperationId
@@ -121,10 +119,10 @@ pytestmark = pytest.mark.contract_family("runtime.browser")
 async def _wait_for_stored_state(
     store_root: Path,
     context_id: ContextId,
-    predicate: Callable[[ContextState], bool],
+    predicate: Callable[[ContextView], bool],
     *,
     what: str,
-) -> ContextState:
+) -> ContextView:
     """Poll the stored Context state, history included, until it holds."""
 
     with anyio.move_on_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -140,22 +138,22 @@ async def _wait_for_stored_state(
     )
 
 
-def _settled_count(state: ContextState) -> int:
-    return len(state.code_runs.settled)
+def _settled_count(state: ContextView) -> int:
+    return len(state.code_run_ends)
 
 
-def _settlement(state: ContextState, index: int) -> CodeRunSettlement:
+def _settlement(state: ContextView, index: int) -> CodeRunSettlement:
     """The settlement of the Context's `index`th CodeRun, in submission order."""
 
-    settled = state.code_runs.settlement(state.code_runs.records[index].code_run_id)
+    settled = state.code_run_end(state.code_runs[index].code_run_id)
     assert settled is not None, index
     return settled
 
 
-def _idle(state: ContextState) -> bool:
+def _idle(state: ContextView) -> bool:
     """No inference is active and none waits to start."""
 
-    return state.code_runs.active_inference() is None and not state.code_runs.pending
+    return state.active_inference is None and not state.open_code_runs
 
 
 async def _run_steps(store_root: Path, run: RunOutcome):
@@ -909,7 +907,7 @@ async def _delivered_waits_facet(
         def expected_waits_settled(current):
             waits = tuple(
                 item
-                for item in current.operations.operations
+                for item in current.operations
                 if item.returned_handle
                 and str(item.request.name) in _DELIVERED_WAIT_CALLS.values()
             )
@@ -944,7 +942,7 @@ async def _delivered_waits_facet(
         waits_settled.set()
     assert isinstance(completed, Success), completed
     run = completed.unwrap()
-    assert context_execution_status(run.state).value in {"idle", "waiting"}, run
+    assert run.state.status.value in {"idle", "waiting"}, run
     assert run.error is None, run
 
     report = await read_written_json_object(
@@ -957,7 +955,7 @@ async def _delivered_waits_facet(
     for key, operation_id in json_object(
         report["operations"], context="delivered wait operations"
     ).items():
-        operation = state.operations.require(OperationId(str(operation_id)))
+        operation = state.operation(OperationId(str(operation_id)))
         operations[key] = {
             "call": str(operation.request.name),
             "outcome": None if operation.outcome is None else operation.outcome.value,
@@ -2489,7 +2487,7 @@ async def _session_end_observation(
                 state = await read_test_context_state(
                     store_root, ContextId(run.context_id)
                 )
-                operations = state.operations.operations
+                operations = state.operations
                 ends: list[JsonValue] = []
                 for operation in operations:
                     if str(operation.request.name) not in _SESSION_END_OPERATIONS:
@@ -2728,7 +2726,7 @@ await scenario_work.complete()
                 )
                 presses = [
                     operation
-                    for operation in state.operations.operations
+                    for operation in state.operations
                     if str(operation.request.name) == "browser.keyboard.press"
                 ]
                 assert [operation.outcome.value for operation in presses] == [
@@ -2807,8 +2805,8 @@ report = {"title": page_title, "value": condition_value["value"]}
                     owner = SdkContextId(context.context_id)
                     first = await wait_for_context_completion(client, owner)
                     assert isinstance(first, Success), first
-                    before = state.services.runtime.resident_state(
-                        ContextId(context.context_id)
+                    before = await view_context(
+                        state.services.runtime, ContextId(context.context_id)
                     )
                     # A later Run keeps this same page without a stored
                     # endpoint rule while the instance allows network access.
@@ -2839,12 +2837,12 @@ report = {"title": page_title, "value": condition_value["value"]}
                             third = _settlement(parked, 2)
                             assert third.outcome is CodeRunOutcome.SUCCEEDED, third
                             assert (
-                                parked.code_runs.records[2].inference_id
-                                != before.code_runs.records[-1].inference_id
+                                parked.code_runs[2].inference_id
+                                != before.code_runs[-1].inference_id
                             )
                             (pending,) = (
                                 item
-                                for item in parked.operations.operations
+                                for item in parked.operations
                                 if str(item.operation_id).startswith("handle:browser:")
                             )
                             assert pending.phase is not OperationPhase.SETTLED
@@ -2856,22 +2854,16 @@ report = {"title": page_title, "value": condition_value["value"]}
                         and run_outcome(current).status is not RunOutcomeStatus.PENDING,
                         what="the resumed browser wait result to be read",
                     )
-                    assert len(completed.code_runs.records) == 5
-                    assert (
-                        completed.code_runs.admissions[0]
-                        == before.code_runs.admissions[0]
-                    )
+                    assert len(completed.code_runs) == 5
+                    assert completed.inferences[0] == before.inferences[0]
                     assert all(
                         _settlement(completed, index).outcome
                         is CodeRunOutcome.SUCCEEDED
                         for index in range(5)
-                    ), [
-                        (item.outcome, item.detail)
-                        for item in completed.code_runs.settled
-                    ]
+                    ), [(item.outcome, item.detail) for item in completed.code_run_ends]
                     (settled_wait,) = (
                         item
-                        for item in completed.operations.operations
+                        for item in completed.operations
                         if str(item.operation_id).startswith("handle:browser:")
                     )
                     assert settled_wait.outcome is OperationOutcome.SUCCEEDED
@@ -2957,8 +2949,8 @@ except OperationFailed as error:
                     owner = SdkContextId(context.context_id)
                     completed = await wait_for_context_completion(client, owner)
                     assert isinstance(completed, Success), completed
-                    before = state.services.runtime.resident_state(
-                        ContextId(context.context_id)
+                    before = await view_context(
+                        state.services.runtime, ContextId(context.context_id)
                     )
                     changed = await dashboard.patch(
                         "/ui-api/v1/settings/instance",
@@ -2986,13 +2978,11 @@ except OperationFailed as error:
                         what="the successor execution to report its network refusal",
                     )
                     assert (
-                        after.code_runs.records[2].inference_id
-                        != before.code_runs.records[-1].inference_id
+                        after.code_runs[2].inference_id
+                        != before.code_runs[-1].inference_id
                     )
                     assert run_outcome(after).status is not RunOutcomeStatus.PENDING
-                    assert (
-                        after.code_runs.admissions[0] == before.code_runs.admissions[0]
-                    )
+                    assert after.inferences[0] == before.inferences[0]
                     third = _settlement(after, 2)
                     assert third.outcome is CodeRunOutcome.SUCCEEDED, third
                     assert await read_written_json_object(
@@ -3222,17 +3212,17 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                             )
 
                         def source_ready(current):
-                            for settled in current.code_runs.settled:
+                            for settled in current.code_run_ends:
                                 if settled.outcome is not CodeRunOutcome.SUCCEEDED:
                                     raise AssertionError(
                                         (settled.outcome, settled.detail)
                                     )
-                            for fact in inference_read_facts(current):
+                            for fact in current.inference_facts:
                                 if fact.error is not None:
                                     raise AssertionError(fact.error)
                             parents = tuple(
                                 item
-                                for item in current.operations.operations
+                                for item in current.operations
                                 if str(item.request.name)
                                 == (
                                     "browser.page.wait_for_function"
@@ -3253,7 +3243,7 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                             claim_id = parent.origin.claim_message_id
                             code_settled = any(
                                 item.claim.claim_id == claim_id
-                                for item in current.code_runs.settled
+                                for item in current.code_run_ends
                             )
                             if not native_child:
                                 return current.code_runs.running_claim(
@@ -3268,13 +3258,13 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                                     and isinstance(parent.request.arguments, dict)
                                     and item.request.arguments.get("browser_id")
                                     != parent.request.arguments.get("browser_id")
-                                    for item in current.operations.operations
+                                    for item in current.operations
                                 )
                             return code_settled and any(
                                 item.phase is OperationPhase.EXECUTING
                                 and item.host_handle_source_operation_id
                                 == parent.operation_id
-                                for item in current.operations.operations
+                                for item in current.operations
                             )
 
                         ready = await wait_for_context_state(
@@ -3306,8 +3296,8 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                             )
                             assert changed.status_code == 200, changed.text
                         assert source_ready(
-                            host.services.runtime.resident_state(
-                                ContextId(context.context_id)
+                            await view_context(
+                                host.services.runtime, ContextId(context.context_id)
                             )
                         )
                         origin.release.set()
@@ -3340,20 +3330,22 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                                         and item.outcome is OperationOutcome.SUCCEEDED
                                         and str(item.request.name)
                                         == "browser.page.wait_for_function"
-                                        for item in current.operations.operations
+                                        for item in current.operations
                                     ),
                                     what="the real browser wait to complete after its network response",
                                 )
                         if not native_child:
                             (pinned,) = tuple(
                                 item
-                                for item in ready.operations.operations
+                                for item in ready.operations
                                 if str(item.request.name) == "browser.page.evaluate"
                                 and expression_of(item) == scheduled
                             )
-                            actual_pinned = host.services.runtime.resident_state(
-                                ContextId(context.context_id)
-                            ).operations.require(pinned.operation_id)
+                            actual_pinned = (
+                                await view_context(
+                                    host.services.runtime, ContextId(context.context_id)
+                                )
+                            ).operation(pinned.operation_id)
                             assert actual_pinned.phase is OperationPhase.SETTLED
                             assert actual_pinned.outcome is OperationOutcome.SUCCEEDED
                             assert actual_pinned.origin == pinned.origin
@@ -3361,12 +3353,10 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                             finished = await wait_for_context_state(
                                 host,
                                 context_id=context.context_id,
-                                predicate=lambda current: bool(
-                                    current.code_runs.settled
-                                ),
+                                predicate=lambda current: bool(current.code_run_ends),
                                 what="the independent browser's bounded call to finish the original CodeRun",
                             )
-                            original = finished.code_runs.settled[0]
+                            original = finished.code_run_ends[0]
                             if current_none:
                                 # Withdrawing the Context's network changed the
                                 # authority the running CodeRun was admitted
@@ -3387,16 +3377,16 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                                 str(item.request.name) == "browser.page.evaluate"
                                 and expression_of(item) == step_expression
                                 and item.outcome is OperationOutcome.SUCCEEDED
-                                for item in finished.operations.operations
+                                for item in finished.operations
                             )
-                        current = host.services.runtime.resident_state(
-                            ContextId(context.context_id)
+                        current = await view_context(
+                            host.services.runtime, ContextId(context.context_id)
                         )
                         assert not any(
                             isinstance(message.content, InteractionRequestContent)
                             and isinstance(message.content.request, ApprovalRequest)
                             and message.content.request.waits_for_decision
-                            for message in current.communication.all_messages()
+                            for message in current.messages
                         )
                         assert (
                             ready.record.permission_goal_epoch
@@ -3405,8 +3395,8 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                     finally:
                         origin.release.set()
                         origin.release_step.set()
-                        current = host.services.runtime.resident_state(
-                            ContextId(context.context_id)
+                        current = await view_context(
+                            host.services.runtime, ContextId(context.context_id)
                         )
                         archived = await client.workspaces.archive(
                             owner,

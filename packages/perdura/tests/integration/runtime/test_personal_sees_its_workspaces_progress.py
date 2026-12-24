@@ -9,6 +9,7 @@ from the Workspace's current state; a hidden row returns once it changes.
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_context_observation import wait_for_context_state
@@ -17,7 +18,6 @@ from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import configure_local_provider, execute_python_turn
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ChooseOneResponse,
@@ -42,10 +42,10 @@ me.context.state[:] = [e for e in me.context.state if e["kind"] != "workspace"]
 rows[0]"""
 
 
-def _cards(state: ContextState) -> list[str]:
+def _cards(state: ContextView) -> list[str]:
     return [
         str(message.message_id)
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
     ]
 
@@ -83,7 +83,7 @@ async def test_the_directory_row_follows_the_workspace_and_its_delegation(
             started = await wait_for_context_state(
                 server,
                 context_id=personal_id,
-                predicate=lambda state: bool(state.code_runs.settled),
+                predicate=lambda state: bool(state.code_run_ends),
                 what="Personal to delegate the sum",
             )
             (delegation,) = started.delegations
@@ -92,14 +92,14 @@ async def test_the_directory_row_follows_the_workspace_and_its_delegation(
                 server,
                 context_id=ledger,
                 predicate=lambda state: any(
-                    item.waiting_for is not None for item in state.work.items
+                    item.waiting_for is not None for item in state.work_items
                 ),
                 what="the ledger to wait for the person's choice",
             )
             row = (
                 f'{ledger}  waiting for the user  "Keep the ledger"\n'
                 f"  delegated {delegation.work_item_id} "
-                f"[{waiting.work.get(delegation.work_item_id).phase.value}] "
+                f"[{waiting.find_work_item(delegation.work_item_id).phase.value}] "
                 "3 of 5 entries read"
             )
 
@@ -110,10 +110,10 @@ async def test_the_directory_row_follows_the_workspace_and_its_delegation(
             read = await wait_for_context_state(
                 server,
                 context_id=personal_id,
-                predicate=lambda state: len(state.code_runs.settled) == 2,
+                predicate=lambda state: len(state.code_run_ends) == 2,
                 what="Personal's code to read and hide the row",
             )
-            assert read.code_runs.settled[-1].value_excerpt == repr(row)
+            assert read.code_run_ends[-1].value_excerpt == repr(row)
             asked = _current_state_at(inference, "how-is-the-ledger")
             assert f"[workspace:{ledger}]" in asked
             assert "3 of 5 entries read" in asked
@@ -124,7 +124,7 @@ async def test_the_directory_row_follows_the_workspace_and_its_delegation(
                 server,
                 context_id=personal_id,
                 predicate=lambda state: any(
-                    note.text == "You are welcome." for note in state.code_runs.notes
+                    note.text == "You are welcome." for note in state.notes
                 ),
                 what="Personal to answer with the row hidden",
             )
@@ -159,7 +159,7 @@ async def test_the_directory_row_follows_the_workspace_and_its_delegation(
                 server,
                 context_id=personal_id,
                 predicate=lambda state: any(
-                    note.text == "Nothing is left." for note in state.code_runs.notes
+                    note.text == "Nothing is left." for note in state.notes
                 ),
                 what="Personal to answer after the delegation ended",
             )

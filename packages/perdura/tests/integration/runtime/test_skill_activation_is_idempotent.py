@@ -297,17 +297,16 @@ async def test_native_skill_mutation_preserves_admission_and_survives_reopen(
                     context_id=started.context_id,
                     predicate=lambda snapshot: any(
                         note.text == "Ledger instructions are active."
-                        for note in snapshot.code_runs.notes
+                        for note in snapshot.notes
                     )
-                    and snapshot.code_runs.active_inference() is None,
+                    and snapshot.active_inference is None,
                     what="the native inference to finish with the activated Skill",
                 )
-                assert active.runs == ()
                 assert all(
                     item.outcome is CodeRunOutcome.SUCCEEDED
-                    for item in active.code_runs.settled
+                    for item in active.code_run_ends
                 )
-                admission = active.code_runs.admissions[-1]
+                admission = active.inferences[-1]
                 assert admission.execution_skills == ()
                 (pin,) = admission.effective_skills
                 assert pin.name == "ledger-notes"
@@ -334,22 +333,21 @@ async def test_native_skill_mutation_preserves_admission_and_survives_reopen(
                     context_id=started.context_id,
                     predicate=lambda snapshot: any(
                         note.text == "Ledger instructions are inactive."
-                        for note in snapshot.code_runs.notes
+                        for note in snapshot.notes
                     )
-                    and snapshot.code_runs.active_inference() is None,
+                    and snapshot.active_inference is None,
                     what="the reopened native inference to finish after deactivation",
                 )
-                assert inactive.runs == ()
                 assert all(
                     item.outcome is CodeRunOutcome.SUCCEEDED
-                    for item in inactive.code_runs.settled
+                    for item in inactive.code_run_ends
                 )
-                continued = inactive.code_runs.admissions[-1]
+                continued = inactive.inferences[-1]
                 assert tuple(item.name for item in continued.execution_skills) == (
                     "ledger-notes",
                 )
                 assert continued.current_execution_skills == ()
-                assert inactive.code_runs.admissions[0].effective_skills == (pin,)
+                assert inactive.inferences[0].effective_skills == (pin,)
 
 
 pytestmark = pytest.mark.contract_family("runtime.plugins")

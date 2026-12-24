@@ -61,10 +61,10 @@ async def test_code_starts_under_permissions_changed_while_its_process_opens(
             settled = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda state: bool(state.code_runs.settled),
+                predicate=lambda state: bool(state.code_run_ends),
                 what="the code to end",
             )
-    (code_run,) = settled.code_runs.settled
+    (code_run,) = settled.code_run_ends
     assert code_run.outcome is CodeRunOutcome.SUCCEEDED, code_run.detail
     assert code_run.value_excerpt == "2"
     before, after = opened
@@ -103,7 +103,7 @@ async def test_code_keeps_its_process_when_permissions_change_while_they_are_rea
             await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: bool(state.code_runs.settled) and parked(state),
+                predicate=lambda state: bool(state.code_run_ends) and parked(state),
                 what="the first code to leave its process idle",
             )
             monkeypatch.setattr(
@@ -113,10 +113,10 @@ async def test_code_keeps_its_process_when_permissions_change_while_they_are_rea
             settled = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: len(state.code_runs.settled) == 2,
+                predicate=lambda state: len(state.code_run_ends) == 2,
                 what="the second code to end",
             )
     assert changed == [context]
-    code_run = settled.code_runs.settled[-1]
+    code_run = settled.code_run_ends[-1]
     assert code_run.outcome is CodeRunOutcome.SUCCEEDED, code_run.detail
     assert code_run.value_excerpt == "True"

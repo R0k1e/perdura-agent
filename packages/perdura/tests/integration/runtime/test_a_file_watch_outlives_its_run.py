@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from helpers.builtin_plugins import builtins_with_edited_source
+from helpers.context_view import ContextView
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -20,7 +21,6 @@ from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
 )
 from perdura.kernel.context.events.models import EventSubscriptionRecord
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
@@ -33,21 +33,21 @@ await events.subscribe(source=events.source.file.watch(["inbox/*.txt"]))"""
 _EDITED = frozenset({"claude-code-provider", "litellm", "weixin"})
 
 
-def _watch(state: ContextState) -> EventSubscriptionRecord:
+def _watch(state: ContextView) -> EventSubscriptionRecord:
     (watch,) = (
         record
-        for record in state.events.subscriptions
+        for record in state.subscriptions
         if str(record.subscription.origin) == "agent"
     )
     return watch
 
 
-def _is_idle(state: ContextState) -> bool:
+def _is_idle(state: ContextView) -> bool:
     """Whether every admitted inference ended and no code waits to run."""
     return (
-        bool(state.code_runs.admissions)
-        and state.code_runs.active_inference() is None
-        and not state.code_runs.pending
+        bool(state.inferences)
+        and state.active_inference is None
+        and not state.open_code_runs
     )
 
 
@@ -79,7 +79,7 @@ async def test_a_watch_fires_after_its_run_and_a_release_with_other_builtins(
                 predicate=lambda state: inbox.is_dir()
                 and any(
                     str(record.subscription.origin) == "agent"
-                    for record in state.events.subscriptions
+                    for record in state.subscriptions
                 )
                 and _is_idle(state),
                 what="the Agent to watch its inbox",
@@ -107,7 +107,7 @@ async def test_a_watch_fires_after_its_run_and_a_release_with_other_builtins(
             )
             assert after.subscription.source == before.subscription.source
             assert after.last_fired_message_id is not None
-            woken = woke.code_runs.admissions[-1]
+            woken = woke.inferences[-1]
             assert after.last_fired_message_id in {
                 woken.request_message_id,
                 *woken.additional_input_ids,

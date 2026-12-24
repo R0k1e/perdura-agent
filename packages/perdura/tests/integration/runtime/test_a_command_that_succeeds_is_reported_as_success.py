@@ -142,8 +142,8 @@ async def _refusals_observation(
                     inference=inference,
                 )
                 settlements = [
-                    run.state.code_runs.settlement(record.code_run_id)
-                    for record in run.state.code_runs.records
+                    run.state.code_run_end(record.code_run_id)
+                    for record in run.state.code_runs
                 ]
                 assert settlements and all(
                     item is not None and item.outcome is CodeRunOutcome.SUCCEEDED

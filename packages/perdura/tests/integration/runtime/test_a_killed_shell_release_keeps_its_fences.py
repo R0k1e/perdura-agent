@@ -10,6 +10,7 @@ from pathlib import Path
 import aiosqlite
 import anyio
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
@@ -20,7 +21,6 @@ from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.syscall.messages import (
     SYSCALL_EXECUTION_STARTED,
     SYSCALL_REQUESTED,
@@ -48,13 +48,12 @@ _STARTED = "The command is started."
 _TOLD_OF_THE_STOP = "The Host stopped while the command was being written."
 
 
-def _told_of_the_stop(snapshot: ContextState) -> bool:
+def _told_of_the_stop(snapshot: ContextView) -> bool:
     """The interrupted CodeRun settled and the inference it woke ended."""
 
     return any(
-        item.outcome is CodeRunOutcome.INTERRUPTED
-        for item in snapshot.code_runs.settled
-    ) and any(note.text == _TOLD_OF_THE_STOP for note in snapshot.code_runs.notes)
+        item.outcome is CodeRunOutcome.INTERRUPTED for item in snapshot.code_run_ends
+    ) and any(note.text == _TOLD_OF_THE_STOP for note in snapshot.notes)
 
 
 class _Cut(BaseModel):
@@ -133,18 +132,18 @@ async def test_the_shell_release_fence_survives_host_loss(
                 predicate=_told_of_the_stop,
                 what="the interrupted shell invocation to settle",
             )
-            snapshot = await host_server_state(host.app).services.runtime.snapshot(
-                evidence.context_id
+            snapshot = await view_context(
+                host_server_state(host.app).services.runtime, evidence.context_id
             )
             (invocation,) = (
                 record
-                for record in snapshot.operations.operations
+                for record in snapshot.operations
                 if record.request.name == "shell.spawn"
             )
             assert invocation.operation_id == evidence.operation_id
             assert invocation.outcome is OperationOutcome.OUTCOME_UNKNOWN
             assert not marker.exists()
-            assert len(snapshot.code_runs.records) == 1
+            assert len(snapshot.code_runs) == 1
         # The model is told once that the Host stopped while its code ran.
         assert inference.request_count == 1
 
@@ -165,14 +164,14 @@ async def test_a_shell_effect_is_not_repeated_after_its_terminal_commit(
             # The settled invocation is history, which a full snapshot loads.
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 while True:
-                    snapshot = await runtime.snapshot(evidence.context_id)
-                    operation = snapshot.operations.get(evidence.operation_id)
+                    snapshot = await view_context(runtime, evidence.context_id)
+                    operation = snapshot.find_operation(evidence.operation_id)
                     if (
                         operation is not None
                         and operation.phase is OperationPhase.SETTLED
                     ):
                         break
                     await anyio.sleep(0.1)
-            operation = snapshot.operations.require(evidence.operation_id)
+            operation = snapshot.operation(evidence.operation_id)
             assert operation.outcome is OperationOutcome.SUCCEEDED
     assert marker.read_text(encoding="utf-8").splitlines() == ["executed"]

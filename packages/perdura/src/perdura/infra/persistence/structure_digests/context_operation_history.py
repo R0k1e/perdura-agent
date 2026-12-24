@@ -8,6 +8,6 @@ from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 
 STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
     ActorStatePartition.CONTEXT_OPERATION_HISTORY: PersistedStructure(
-        digest="b01f99bc83b40a6df0180cb7b1cf79e9c5a4be5d63d23ac7a7186953c9ee5e4e"  # pragma: allowlist secret
+        digest="b2ff2718d119b92680ac9982408e860bab7b017f3abb54198002429eb41d5a8a"  # pragma: allowlist secret
     ),
 }

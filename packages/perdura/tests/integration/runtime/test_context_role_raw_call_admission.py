@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import (
     converse,
     permitted_personal_context,
@@ -26,7 +27,6 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import RunId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -38,18 +38,18 @@ pytestmark = pytest.mark.contract_family("runtime.context")
 
 
 def _calls_of_request(
-    state: ContextState, run_id: RunId, operation: str
+    state: ContextView, run_id: RunId, operation: str
 ) -> tuple[OperationRecord, ...]:
     if native_execution():
         records = tuple(
             call
-            for code_run in state.code_runs.records_of(run_id)
+            for code_run in state.code_runs_of(run_id)
             if code_run.claim_id is not None
-            for call in state.operations.of_code_run(code_run.claim_id)
+            for call in state.operations_of(code_run.claim_id)
         )
     else:
         records = tuple(
-            record for record in state.operations.operations if record.run_id == run_id
+            record for record in state.operations if record.run_id == run_id
         )
     return tuple(record for record in records if str(record.request.name) == operation)
 
@@ -149,5 +149,5 @@ async def test_raw_context_creation_refuses_unavailable_role_without_provisionin
             assert not any(
                 isinstance(posted.content, InteractionRequestContent)
                 and isinstance(posted.content.request, ApprovalRequest)
-                for posted in state.communication.all_messages()
+                for posted in state.messages
             )

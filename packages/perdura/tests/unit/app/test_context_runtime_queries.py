@@ -2,7 +2,8 @@
 
 import anyio
 import pytest
-from helpers.context_execution import bind_responsible, read_responsible
+from helpers.context_execution import bind_responsible
+from helpers.native_work import INFERENCE, active_inference, with_inference
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy, HostSecurity
@@ -24,10 +25,9 @@ from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings import instance_execution_settings_with_origin
@@ -35,9 +35,15 @@ from perdura.kernel.instance.settings_models import (
     InstanceSettingField,
     InstanceSettingsState,
 )
-from perdura.kernel.legacy.runs import run_by_id
-from perdura.kernel.run.models import RunInvocation
-from perdura.primitive.identities import ContextId, OperationId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress
+
+_ADMITTED = InferenceAddress(str(INFERENCE))
+
+
+def _admitted_configuration(state: ContextState) -> ResolvedContext:
+    return state.inference_configuration(
+        active_inference(state).configuration_ref.sha256
+    )
 
 
 class Snapshots:
@@ -64,18 +70,7 @@ class Snapshots:
         )
         initial = bind_responsible(initial)
         child = initial.record
-        admitted = admit_run(
-            initial,
-            RunInvocation(
-                context_id=child.context_id,
-                run_id=RunId("one"),
-                operation_id=OperationId("invoke"),
-            ),
-            ContextLineage(nodes=(root, child)),
-            configuration=resolve_context(ContextLineage(nodes=(root, child))),
-            responsible=read_responsible(initial),
-            system_recovery_ceiling=3,
-        )
+        admitted = with_inference(initial, ContextLineage(nodes=(root, child)))
         self.states = {
             root.context_id: ContextState(
                 record=root.model_copy(
@@ -100,7 +95,7 @@ class Snapshots:
 
 
 @pytest.mark.anyio
-async def test_live_configuration_reads_complete_lineage_but_run_uses_its_own_snapshot():
+async def test_live_configuration_reads_complete_lineage_but_an_inference_uses_its_own_snapshot():
     port = Snapshots()
     queries = ContextRuntimeQueries(
         port,
@@ -115,10 +110,12 @@ async def test_live_configuration_reads_complete_lineage_but_run_uses_its_own_sn
         ContextId("child"),
     )
     port.reads.clear()
-    frozen = await queries.plugin_configuration(ContextId("child"), RunId("one"))
+    frozen = await queries.plugin_configuration(ContextId("child"), _ADMITTED)
     assert frozen.settings.user_timezone == "UTC"
     with pytest.raises(LookupError):
-        await queries.plugin_configuration(ContextId("child"), RunId("foreign"))
+        await queries.plugin_configuration(
+            ContextId("child"), InferenceAddress("foreign")
+        )
 
 
 @pytest.mark.anyio
@@ -135,11 +132,13 @@ async def test_runtime_configuration_inside_admission_keeps_current_access_check
     async with coordinator.hold():
         await queries.require_context_access(ContextId("child"))
         live = await queries.plugin_configuration(ContextId("child"), None)
-        frozen = await queries.plugin_configuration(ContextId("child"), RunId("one"))
+        frozen = await queries.plugin_configuration(ContextId("child"), _ADMITTED)
         assert live.settings.user_timezone == "Asia/Tokyo"
         assert frozen.settings.user_timezone == "UTC"
         with pytest.raises(LookupError):
-            await queries.plugin_configuration(ContextId("child"), RunId("foreign"))
+            await queries.plugin_configuration(
+                ContextId("child"), InferenceAddress("foreign")
+            )
         root = port.states[ContextId("root")]
         port.states[ContextId("root")] = root.model_copy(
             update={
@@ -217,7 +216,7 @@ async def test_dispatch_access_rejects_closed_ancestor_but_history_remains_reada
     )
     with pytest.raises(ContextAccessDenied):
         await queries.require_context_access(ContextId("child"))
-    configuration = await queries.plugin_configuration(ContextId("child"), RunId("one"))
+    configuration = await queries.plugin_configuration(ContextId("child"), _ADMITTED)
     assert materializer.configurations == [configuration]
 
 
@@ -289,9 +288,9 @@ async def test_frozen_execution_configuration_ignores_later_context_controls_and
         materializer=materializer,
     )
 
-    configuration = await queries.configuration_for(previous, RunId("one"))
+    configuration = await queries.configuration_for(previous, _ADMITTED)
 
-    assert configuration == run_by_id(previous, RunId("one")).configuration
+    assert configuration == _admitted_configuration(previous)
     assert configuration.settings.user_timezone == "UTC"
     assert materializer.configurations == [configuration]
 
@@ -309,8 +308,8 @@ async def test_held_configuration_query_uses_the_existing_coordinator_once():
     )
     state = port.states[ContextId("child")]
     async with coordinator.hold():
-        resolved = await queries.configuration_for_held(state, RunId("one"))
-    assert resolved == run_by_id(state, RunId("one")).configuration
+        resolved = await queries.configuration_for_held(state, _ADMITTED)
+    assert resolved == _admitted_configuration(state)
     assert materializer.configurations == [resolved]
 
 
@@ -336,7 +335,7 @@ async def test_held_lineage_query_accepts_newer_runtime_facts_for_same_owner():
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("run_id", [None, RunId("one")])
+@pytest.mark.parametrize("run_id", [None, _ADMITTED])
 async def test_canonical_configuration_read_preserves_provenance_without_resources(
     run_id,
 ):
@@ -359,7 +358,7 @@ async def test_canonical_configuration_read_preserves_provenance_without_resourc
     assert prepared == read
     assert materializer.configurations == [prepared]
     with pytest.raises(LookupError):
-        await queries.read_configuration(state, RunId("foreign"))
+        await queries.read_configuration(state, InferenceAddress("foreign"))
 
 
 @pytest.mark.anyio

@@ -240,7 +240,7 @@ async def test_empty_code_is_refused_and_the_inference_goes_on(
     # The empty code is refused at its turn and submits no CodeRun.
     assert len(steps) == 1
     assert steps[-1].error is None
-    assert [turn.code_run_id is not None for turn in run.state.code_runs.turns] == [
+    assert [turn.code_run_id is not None for turn in run.state.turns] == [
         False,
         True,
         False,

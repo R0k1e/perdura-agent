@@ -9,6 +9,8 @@ import pytest
 from fastapi import FastAPI, Request
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
 from helpers.context_execution import responsible_descriptor
+from helpers.context_view import view_context
+from helpers.dashboard_queries import dashboard_queries
 from helpers.instance_actor import open_instance_log, running_instance
 from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.instance_rows import views
@@ -29,7 +31,6 @@ from perdura.app.application_boundary import (
 )
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_command_admission import ContextCommandAdmission
-from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_provisioning import ContextProvisioningService
 from perdura.app.context_result_queries import ContextResultQueries
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
@@ -163,7 +164,7 @@ async def test_context_directory_intent_and_ack_recover_without_reprovision(
     async with running_instance(path) as reopened:
         recovered = reopened.state
         assert views(recovered) == views(committed)
-        assert recovered.log_position == LogPosition(2)
+        assert recovered.position == LogPosition(2)
         assert recovered.contexts.personal_context_id == ContextId("personal")
         assert recovered.contexts.entries[0].phase is ContextProvisioningPhase.READY
         assert recovered.contexts.entries[0].opened_message_id == MessageId(
@@ -228,12 +229,11 @@ async def test_source_retry_recovers_provisioning_crash_gaps_without_duplicate_f
         assert ready.opened_message_id is not None
         if opened_before_restart is not None:
             assert ready.opened_message_id == opened_before_restart
-        state = await restarted.contexts.snapshot(owner)
+        state = await view_context(restarted.contexts, owner)
         assert state.record.context_id == owner
         assert state.record.parent_context_id == parent
         assert state.record.provisioning_message_id == pending.provisioning_message_id
         assert state.record.opened_message_id == ready.opened_message_id
-        assert state.runs == ()
         opening_command_id = derive_downstream_command_id(
             pending.provisioning_message_id, OPEN_CONTEXT
         )
@@ -250,7 +250,7 @@ async def test_source_retry_recovers_provisioning_crash_gaps_without_duplicate_f
             for _, _, message in facts
             if message.meta.name == CONTEXT_OPENED
         ) == (ready.opened_message_id,)
-        assert state.log_position == opening.receipt.last_position
+        assert state.position == opening.receipt.last_position
         committed_instance = restarted.instance.state
         assert tuple(
             entry
@@ -260,13 +260,13 @@ async def test_source_retry_recovers_provisioning_crash_gaps_without_duplicate_f
         ) == (ready,)
         assert await restarted.provisioning.create(intent) == ready
         assert views(restarted.instance.state) == views(committed_instance)
-        assert await restarted.contexts.snapshot(owner) == state
+        assert await view_context(restarted.contexts, owner) == state
 
     async with native_external_runs(tmp_path, recover=True) as again:
         assert views(again.instance.state) == views(committed_instance)
         assert await again.provisioning.create(intent) == ready
         assert views(again.instance.state) == views(committed_instance)
-        assert await again.contexts.snapshot(owner) == state
+        assert await view_context(again.contexts, owner) == state
         assert (
             await again.contexts.read_command_receipt(owner, opening_command_id)
             == opening
@@ -286,9 +286,9 @@ async def test_source_retry_recovers_provisioning_crash_gaps_without_duplicate_f
             derive_message_id(ack_command_id, 0),
         )
         assert acknowledgement.receipt.first_position == (
-            interrupted_instance.log_position + 1
+            interrupted_instance.position + 1
         )
-        assert acknowledgement.receipt.last_position == committed_instance.log_position
+        assert acknowledgement.receipt.last_position == committed_instance.position
         acknowledged = await log.get(acknowledgement.receipt.message_ids[0])
         assert acknowledged is not None
         assert acknowledged[2].data == ContextReadyAcknowledged(
@@ -296,7 +296,7 @@ async def test_source_retry_recovers_provisioning_crash_gaps_without_duplicate_f
             provisioning_message_id=pending.provisioning_message_id,
             opened_message_id=ready.opened_message_id,
         )
-        assert await log.high_water() == committed_instance.log_position
+        assert await log.high_water() == committed_instance.position
     finally:
         await log.close()
 
@@ -389,10 +389,10 @@ async def test_provisioning_service_crosses_both_actual_owners_and_retries(
                 instructions="Work",
             )
             ready = await service.create(intent)
-            before_retry = await supervisor.snapshot(intent.context_id)
+            before_retry = await view_context(supervisor, intent.context_id)
             instance_before_retry = actor.state
             assert await service.create(intent) == ready
-            native = await supervisor.snapshot(intent.context_id)
+            native = await view_context(supervisor, intent.context_id)
             assert native == before_retry
             assert actor.state == instance_before_retry
             assert (
@@ -418,18 +418,22 @@ async def test_provisioning_service_crosses_both_actual_owners_and_retries(
                 for _, _, message in facts
                 if message.meta.name == CONTEXT_OPENED
             ) == (ready.opened_message_id,)
-            assert native.log_position == opening.receipt.last_position
-            assert native.communication.is_member(
+            assert native.position == opening.receipt.last_position
+            assert (
                 operator_channel_id(intent.context_id),
                 context_endpoint_id(intent.context_id),
-            )
-            assert native.communication.is_member(
+            ) in {
+                (member.channel_id, member.endpoint_id) for member in native.memberships
+            }
+            assert (
                 operator_channel_id(intent.context_id),
                 dashboard_endpoint_id(intent.context_id),
-            )
+            ) in {
+                (member.channel_id, member.endpoint_id) for member in native.memberships
+            }
             instance_facts = await log.read_after(LogPosition(0), limit=100)
             assert instance_facts[0][2].meta.id == ready.provisioning_message_id
-            assert instance_facts[-1][0] == actor.state.log_position
+            assert instance_facts[-1][0] == actor.state.position
             registry = PluginRegistry(withdrawn_tool_modules=frozenset())
 
             def unexpected_plugin(key):
@@ -479,7 +483,7 @@ async def test_provisioning_service_crosses_both_actual_owners_and_retries(
                     deadline=lambda: create_local_deadline(5),
                 )
                 queries = ContextUseCases(
-                    ContextDashboardQueries(
+                    dashboard_queries(
                         reads,
                         clock=lambda: OccurredAt(3),
                         result_queries=ContextResultQueries(

@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from helpers.computing_step import private_marker
+from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -24,7 +25,6 @@ from perdura.api.http.deps import HostServerState
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -59,10 +59,10 @@ async def stopped_waiting_for(handle):
 """
 
 
-def _result_reads(state: ContextState) -> list[OperationRecord]:
+def _result_reads(state: ContextView) -> list[OperationRecord]:
     return [
         record
-        for record in state.operations.operations
+        for record in state.operations
         if record.request.name == "operation.result.read"
     ]
 
@@ -114,10 +114,10 @@ async def test_an_inference_code_run_reads_its_context_as_me(
             settled = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda state: bool(state.code_runs.settled),
+                predicate=lambda state: bool(state.code_run_ends),
                 what="the inference CodeRun to read me",
             )
-            (code_run,) = settled.code_runs.settled
+            (code_run,) = settled.code_run_ends
             assert code_run.outcome is CodeRunOutcome.SUCCEEDED, code_run.traceback
             channel = operator_channel_id(ContextId(context))
             assert code_run.value_excerpt == repr(
@@ -164,12 +164,10 @@ async def test_a_stopped_await_leaves_the_operation_running_for_the_next_await(
                 await post_directed_message(host, context, "Download the sample")
                 server = host_server_state(host.app)
 
-                def awaited_twice(state: ContextState) -> bool:
+                def awaited_twice(state: ContextView) -> bool:
                     # A second read exists only once the bounded wait stopped
                     # and the code awaited the same Handle again.
-                    return len(_result_reads(state)) == 2 or bool(
-                        state.code_runs.settled
-                    )
+                    return len(_result_reads(state)) == 2 or bool(state.code_run_ends)
 
                 await _expire_the_recorded_wait(server, tmp_path, context)
                 waiting = await wait_for_context_state(
@@ -178,26 +176,26 @@ async def test_a_stopped_await_leaves_the_operation_running_for_the_next_await(
                     predicate=awaited_twice,
                     what="the CodeRun to stop one wait and start the next",
                 )
-                assert waiting.code_runs.running, waiting.code_runs.settled
+                assert waiting.running_code, waiting.code_run_ends
                 assert any(
                     record.request.name == "web.download"
                     and record.phase is OperationPhase.EXECUTING
-                    for record in waiting.operations.operations
+                    for record in waiting.operations
                 )
                 origin.release.set()
                 settled = await wait_for_context_state(
                     server,
                     context_id=context,
-                    predicate=lambda state: bool(state.code_runs.settled),
+                    predicate=lambda state: bool(state.code_run_ends),
                     what="the second wait to return the downloaded file",
                 )
-                (code_run,) = settled.code_runs.settled
+                (code_run,) = settled.code_run_ends
                 assert code_run.outcome is CodeRunOutcome.SUCCEEDED, code_run.traceback
                 assert code_run.value_excerpt == "(True, 131072)"
                 assert any(
                     record.request.name == "web.download"
                     and record.outcome is OperationOutcome.SUCCEEDED
-                    for record in settled.operations.operations
+                    for record in settled.operations
                 )
 
 
@@ -241,16 +239,16 @@ async def test_a_cancelled_await_ends_its_code_run_and_a_later_code_run_reads_th
                 stopped = await wait_for_context_state(
                     server,
                     context_id=context,
-                    predicate=lambda state: bool(state.code_runs.settled),
+                    predicate=lambda state: bool(state.code_run_ends),
                     what="the CodeRun that stopped waiting to settle",
                 )
-                (first,) = stopped.code_runs.settled
+                (first,) = stopped.code_run_ends
                 assert first.outcome is CodeRunOutcome.SUCCEEDED, first.traceback
                 assert first.value_excerpt == "True"
                 assert any(
                     record.request.name == "web.download"
                     and record.phase is OperationPhase.EXECUTING
-                    for record in stopped.operations.operations
+                    for record in stopped.operations
                 )
                 (read,) = _result_reads(stopped)
                 assert read.outcome is OperationOutcome.CANCELLED
@@ -258,9 +256,9 @@ async def test_a_cancelled_await_ends_its_code_run_and_a_later_code_run_reads_th
                 settled = await wait_for_context_state(
                     server,
                     context_id=context,
-                    predicate=lambda state: len(state.code_runs.settled) == 2,
+                    predicate=lambda state: len(state.code_run_ends) == 2,
                     what="the later CodeRun to read the downloaded file",
                 )
-                second = settled.code_runs.settled[-1]
+                second = settled.code_run_ends[-1]
                 assert second.outcome is CodeRunOutcome.SUCCEEDED, second.traceback
                 assert second.value_excerpt == "131072"

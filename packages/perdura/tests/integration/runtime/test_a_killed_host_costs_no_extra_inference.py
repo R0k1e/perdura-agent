@@ -13,6 +13,7 @@ from multiprocessing.connection import Connection
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
     answered,
     personal_context_id,
@@ -35,7 +36,6 @@ from perdura.infra.runtime.execution.code_inference import RegistryCodeInference
 from perdura.kernel.context.code_run_definitions import CLAIM_CODE_RUN
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.kernel.context.definitions import ADMIT_CONVERSATION_INFERENCE
-from perdura.kernel.context.state import ContextState
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
@@ -74,8 +74,8 @@ def _host_until_cut(root: Path, connection: Connection, cut: str) -> None:
                 cut == "message"
                 and command.name == ADMIT_CONVERSATION_INFERENCE
                 and (
-                    await host_state().services.runtime.current(context_id)
-                ).code_runs.admissions
+                    await view_context(host_state().services.runtime, context_id)
+                ).inferences
             ):
                 hold_host_at_cut(connection, b"")
             return await submit(self, context_id, command, **kwargs)
@@ -94,8 +94,8 @@ def _host_until_cut(root: Path, connection: Connection, cut: str) -> None:
                 await wait_for_context_state(
                     host_state(),
                     context_id=context,
-                    predicate=lambda state: bool(state.code_runs.running)
-                    and (cut == "code" or state.code_runs.active_inference() is None),
+                    predicate=lambda state: bool(state.running_code)
+                    and (cut == "code" or state.active_inference is None),
                     what="the job to run",
                 )
                 if cut == "code":
@@ -111,16 +111,16 @@ _LAST = "Anything else?"
 _HOST_STOPPED = "The Host stopped while this CodeRun ran"
 
 
-def _idle(state: ContextState) -> bool:
+def _idle(state: ContextView) -> bool:
     return (
-        state.code_runs.active_inference() is None
-        and not state.code_runs.pending
-        and not any(item.unowned and item.channel_id for item in state.inbox.entries)
-        and bool(state.code_runs.admissions)
+        state.active_inference is None
+        and not state.open_code_runs
+        and not any(item.unowned and item.channel_id for item in state.open_inputs)
+        and bool(state.inferences)
     )
 
 
-async def _answered(host: LaneHost) -> ContextState:
+async def _answered(host: LaneHost) -> ContextView:
     """The Context once nothing waits, and once more input would have woken it."""
 
     context = await personal_context_id(host)
@@ -140,7 +140,7 @@ async def _answered(host: LaneHost) -> ContextState:
 
 
 def _require_one_inference_each(
-    state: ContextState, inference: QueuedInferenceServer, *, asked: int
+    state: ContextView, inference: QueuedInferenceServer, *, asked: int
 ) -> None:
     """One inference for each message asked and the closing one, and no other."""
 
@@ -151,16 +151,16 @@ def _require_one_inference_each(
         if _HOST_STOPPED in payload
     ]
     # Code that ran at the kill is told; one test cut kills before any ran.
-    assert bool(told) is bool(state.code_runs.settled)
+    assert bool(told) is bool(state.code_run_ends)
     assert all(
-        item.outcome is CodeRunOutcome.INTERRUPTED for item in state.code_runs.settled
+        item.outcome is CodeRunOutcome.INTERRUPTED for item in state.code_run_ends
     )
 
 
 def _require_each_ran_once(
-    state: ContextState, inference: QueuedInferenceServer, *, asked: int
+    state: ContextView, inference: QueuedInferenceServer, *, asked: int
 ) -> None:
-    admissions = state.code_runs.admissions
+    admissions = state.inferences
     assert len(admissions) == asked + 1
     assert all(
         item.lifecycle is not None and item.lifecycle.phase is InferencePhase.SUCCEEDED
@@ -201,7 +201,7 @@ async def test_a_stopped_host_costs_no_extra_inference(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda state: bool(state.code_runs.running),
+                predicate=lambda state: bool(state.running_code),
                 what="the job to run",
             )
         async with open_lane_host(root) as host:
@@ -225,7 +225,7 @@ async def test_code_that_ends_before_the_replay_asks_for_it_answers_its_inferenc
                 await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=self.context_id,
-                    predicate=lambda state: bool(state.code_runs.settled),
+                    predicate=lambda state: bool(state.code_run_ends),
                     what="the code to end before the replay",
                 )
                 return await replay(self, **kwargs)
@@ -233,7 +233,7 @@ async def test_code_that_ends_before_the_replay_asks_for_it_answers_its_inferenc
             monkeypatch.setattr(RegistryCodeInference, "complete", after_the_code)
             state = await _answered(host)
         _require_each_ran_once(state, inference, asked=1)
-        (code,) = state.code_runs.settled
+        (code,) = state.code_run_ends
         assert code.outcome is CodeRunOutcome.SUCCEEDED
         assert any(
             "counted 42" in payload
@@ -279,7 +279,7 @@ async def test_a_replay_that_fails_leaves_the_interrupted_code_to_the_next_infer
             )
         phases = [
             None if item.lifecycle is None else item.lifecycle.phase
-            for item in state.code_runs.admissions
+            for item in state.inferences
         ]
         assert phases == [InferencePhase.FAILED, InferencePhase.SUCCEEDED]
         assert _HOST_STOPPED in json.dumps(inference.received_payloads[-1])

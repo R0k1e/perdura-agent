@@ -11,6 +11,7 @@ from helpers.builtin_plugins import (
     builtins_with_edited_source,
     shipped_package_module,
 )
+from helpers.context_view import view_context
 from helpers.conversation_runs import (
     converse,
     permitted_personal_context,
@@ -39,7 +40,6 @@ from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.identities import ContextId
 
@@ -200,13 +200,11 @@ async def _answers(host: LaneHost, context_id: str, text: str) -> None:
     """The parked Context takes the message and parks again."""
 
     inference = await converse(host, context_id, text)
-    after = await host_server_state(host.app).services.runtime.snapshot(
-        ContextId(context_id)
+    after = await view_context(
+        host_server_state(host.app).services.runtime, ContextId(context_id)
     )
     (fact,) = (
-        item
-        for item in inference_read_facts(after)
-        if str(item.inference_id) == inference
+        item for item in after.inference_facts if str(item.inference_id) == inference
     )
     assert fact.phase is RunPhase.SUCCEEDED, fact.error
 
@@ -215,14 +213,14 @@ async def _wakes(host: LaneHost, context_id: str) -> None:
     """The work that was waiting when the Host stopped goes on with what it held."""
 
     services = host_server_state(host.app)
-    await services.services.runtime.snapshot(ContextId(context_id))
+    await view_context(services.services.runtime, ContextId(context_id))
     after = await wait_for_context_state(
         services,
         context_id=context_id,
-        predicate=lambda state: len(state.code_runs.settled) == 2 and parked(state),
+        predicate=lambda state: len(state.code_run_ends) == 2 and parked(state),
         what="the waiting work to go on",
     )
-    woken = after.code_runs.settled[-1]
+    woken = after.code_run_ends[-1]
     assert woken.outcome is CodeRunOutcome.SUCCEEDED, woken.traceback
 
 
@@ -237,10 +235,10 @@ async def _waiting_workspace(host: LaneHost) -> str:
     state = await wait_for_context_state(
         host_server_state(host.app),
         context_id=workspace_id,
-        predicate=lambda state: bool(state.code_runs.settled) and parked(state),
+        predicate=lambda state: bool(state.code_run_ends) and parked(state),
         what="the workspace to wait for its next request",
     )
-    (subscribed,) = state.code_runs.settled
+    (subscribed,) = state.code_run_ends
     assert subscribed.outcome is CodeRunOutcome.SUCCEEDED, subscribed.traceback
     return workspace_id
 

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 from helpers.active_inference import admit_active_inference
-from helpers.native_external_runs import historical_external_runs
+from helpers.native_external_runs import native_external_runs
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.notice.message import (
@@ -57,7 +57,7 @@ async def test_close_rereads_the_exact_inference_after_cancellation_is_refused(
         content_authority=MessageAuthority.RUNTIME,
         component_id=RuntimeComponentId("test.close-race"),
     )
-    async with historical_external_runs(tmp_path) as opened:
+    async with native_external_runs(tmp_path) as opened:
         owner, admission = await admit_active_inference(opened)
         inference_id = admission.origin.operation_id
         before = await opened.contexts.snapshot(owner)

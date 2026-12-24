@@ -8,6 +8,7 @@ from pathlib import Path
 import httpx
 import pytest
 from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
+from helpers.context_view import view_context
 from helpers.host_context_observation import (
     PARK_PROGRAM,
     parked,
@@ -32,7 +33,6 @@ from helpers.tool_sandbox_lane_support import json_object, read_written_json_obj
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import ContextId as RuntimeContextId
 from perdura.sdk import (
     AddressableChannelInteractionRequestData,
@@ -167,12 +167,12 @@ async def test_recovered_run_keeps_its_skill_package_and_pending_confirmation(
                     state,
                     context_id=started.context_id,
                     predicate=lambda snapshot: parked(snapshot)
-                    and len(snapshot.code_runs.settled) == 1,
+                    and len(snapshot.code_run_ends) == 1,
                     what="the first inference to park with its confirmation pending",
                 )
-                (asked,) = initial.code_runs.settled
+                (asked,) = initial.code_run_ends
                 assert asked.outcome is CodeRunOutcome.SUCCEEDED, asked
-                admitted = initial.code_runs.admissions[0]
+                admitted = initial.inferences[0]
                 requests = await client.channels.list_messages(
                     ContextId(started.context_id),
                     ChannelId(started.channel_id),
@@ -212,11 +212,11 @@ async def test_recovered_run_keeps_its_skill_package_and_pending_confirmation(
                     ended = await wait_for_context_state(
                         state,
                         context_id=started.context_id,
-                        predicate=lambda snapshot: len(snapshot.code_runs.settled) >= 3
+                        predicate=lambda snapshot: len(snapshot.code_run_ends) >= 3
                         and parked(snapshot),
                         what="the inference ending after repeated sandbox loss",
                     )
-                    failed_execution = inference_read_facts(ended)[-1]
+                    failed_execution = ended.inference_facts[-1]
                     recovery_input = await client.channels.send_message(
                         ContextId(started.context_id),
                         ChannelId(started.channel_id),
@@ -230,13 +230,11 @@ async def test_recovered_run_keeps_its_skill_package_and_pending_confirmation(
                         state,
                         context_id=started.context_id,
                         predicate=lambda snapshot: parked(snapshot)
-                        and len(inference_read_facts(snapshot))
-                        > len(inference_read_facts(ended))
-                        and inference_read_facts(snapshot)[-1].phase
-                        is RunPhase.SUCCEEDED,
+                        and len(snapshot.inference_facts) > len(ended.inference_facts)
+                        and snapshot.inference_facts[-1].phase is RunPhase.SUCCEEDED,
                         what="a fresh inference retaining the unanswered confirmation",
                     )
-                    assert failed_execution in inference_read_facts(recovered)
+                    assert failed_execution in recovered.inference_facts
                 retained_requests = await client.channels.list_messages(
                     ContextId(started.context_id),
                     ChannelId(started.channel_id),
@@ -272,17 +270,17 @@ async def test_recovered_run_keeps_its_skill_package_and_pending_confirmation(
                     idempotency_key=IdempotencyKey("skill-recovery:answered"),
                 )
                 assert isinstance(answered, Success), answered
-                code_runs = len(recovered.code_runs.settled) + 1 if sandbox_death else 2
+                code_runs = len(recovered.code_run_ends) + 1 if sandbox_death else 2
                 completed = await wait_for_context_state(
                     state,
                     context_id=started.context_id,
                     predicate=lambda snapshot: parked(snapshot)
-                    and len(snapshot.code_runs.settled) == code_runs,
+                    and len(snapshot.code_run_ends) == code_runs,
                     what="the inference that read the answer to end",
                 )
-                assert (
-                    inference_read_facts(completed)[-1].phase is RunPhase.SUCCEEDED
-                ), inference_read_facts(completed)[-1]
+                assert completed.inference_facts[-1].phase is RunPhase.SUCCEEDED, (
+                    completed.inference_facts[-1]
+                )
                 steps = await read_test_context_steps(
                     store_root, ContextId(started.context_id)
                 )
@@ -313,19 +311,17 @@ async def test_recovered_run_keeps_its_skill_package_and_pending_confirmation(
                     context="recovered confirmation report",
                 )
                 assert report == {"confirmed": True}
-                snapshot = state.services.runtime.resident_state(
-                    RuntimeContextId(started.context_id)
+                snapshot = await view_context(
+                    state.services.runtime, RuntimeContextId(started.context_id)
                 )
-                first = snapshot.code_runs.inference_admission(
-                    admitted.origin.operation_id
-                )
+                first = snapshot.find_inference(admitted.origin.operation_id)
                 assert first is not None
                 assert first.origin == admitted.origin
                 assert first.configuration_ref == admitted.configuration_ref
                 assert first.execution_skills == admitted.execution_skills
                 # The inference that read the answer carries the Skill the first
                 # one activated.
-                answering = snapshot.code_runs.admissions[-1]
+                answering = snapshot.inferences[-1]
                 assert [pin.name for pin in answering.effective_skills] == [
                     "vendor-onboarding"
                 ], answering.effective_skills

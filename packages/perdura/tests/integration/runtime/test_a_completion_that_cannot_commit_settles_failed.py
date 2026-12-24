@@ -113,5 +113,5 @@ async def test_an_end_that_cannot_be_recorded_leaves_the_outcome_unknown(
         assert report["category"] == "internal"
 
         # The Operation reached its terminal state rather than staying pending.
-        operation = state.operations.require(OperationId(str(report["operation_id"])))
+        operation = state.operation(OperationId(str(report["operation_id"])))
         assert operation.outcome is OperationOutcome.OUTCOME_UNKNOWN, operation

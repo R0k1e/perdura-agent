@@ -12,12 +12,12 @@ from pathlib import Path
 
 import psutil
 import pytest
+from helpers.context_view import ContextView
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.queued_inference import code_tool_turn, scripted_inference
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec
@@ -28,13 +28,13 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.sandbox")]
 _CONTEXTS = 20
 
 
-def _code_ran(state: ContextState) -> bool:
+def _code_ran(state: ContextView) -> bool:
     """Its code settled; the process that ran it stays resident until idle."""
 
     return (
-        len(state.code_runs.records) == 1
-        and state.code_runs.records[0].settled_message_id is not None
-        and state.code_runs.active_inference() is None
+        len(state.code_runs) == 1
+        and state.code_runs[0].settled_message_id is not None
+        and state.active_inference is None
     )
 
 

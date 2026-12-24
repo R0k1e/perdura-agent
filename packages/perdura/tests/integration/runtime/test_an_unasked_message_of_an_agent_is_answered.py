@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import converse, permitted_workspace_context
 from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_context_observation import wait_for_context_state
@@ -13,7 +14,6 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import configure_local_provider, execute_python_turn
 from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
-from perdura.kernel.context.state import ContextState
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -30,15 +30,15 @@ _DELEGATES = (
 )
 
 
-def _answering(state: ContextState) -> list[InferenceAdmission]:
+def _answering(state: ContextView) -> list[InferenceAdmission]:
     told = {
         message.message_id
-        for message in state.communication.all_messages()
+        for message in state.messages
         if _NEWS in message.content.model_dump_json()
     }
     return [
         admission
-        for admission in state.code_runs.admissions
+        for admission in state.inferences
         if admission.origin.input_message_id in told
         or told.intersection(admission.additional_input_ids)
     ]
@@ -98,7 +98,7 @@ while not Path({release!r}).exists():
             await converse(host, context_id, "Count the ledger")
             Path(release).touch()
 
-            def told(state: ContextState) -> bool:
+            def told(state: ContextView) -> bool:
                 return any(
                     _phase(admission)
                     in {InferencePhase.SUCCEEDED, InferencePhase.FAILED}
@@ -113,7 +113,7 @@ while not Path({release!r}).exists():
             )
     assert [
         admission.lifecycle.failure
-        for admission in state.code_runs.admissions
+        for admission in state.inferences
         if admission.lifecycle is not None and admission.lifecycle.failure
     ] == []
     assert [_phase(admission) for admission in _answering(state)] == [
@@ -121,6 +121,6 @@ while not Path({release!r}).exists():
     ]
     assert len(_parent_inputs(inference)) == 1
     # What was said stays in the context of the requests after it.
-    (kept,) = (entry for entry in state.context_sections.tail if _NEWS in entry.text)
+    (kept,) = (entry for entry in state.sections.tail if _NEWS in entry.text)
     # The child is named by its Context id, which me.get resolves.
     assert re.search(r" from a_[a-z0-9]+ ", kept.text), kept.text

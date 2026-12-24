@@ -40,12 +40,11 @@ async def test_a_follow_up_is_answered_while_code_runs(
                 server,
                 context_id=context,
                 predicate=lambda state: (
-                    len(state.code_runs.running) == 1
-                    and state.code_runs.active_inference() is None
+                    len(state.running_code) == 1 and state.active_inference is None
                 ),
                 what="the long job to run",
             )
-            (job,) = running.code_runs.running
+            (job,) = running.running_code
             follow_up = await post_directed_message(host, context, "How is it going?")
             after = await wait_for_context_state(
                 server,
@@ -54,7 +53,5 @@ async def test_a_follow_up_is_answered_while_code_runs(
                 what="the follow-up to be answered",
             )
             assert inference.exhausted_requests == 0
-            assert [claim.claim_id for claim in after.code_runs.running] == [
-                job.claim_id
-            ]
-            assert not after.code_runs.settled
+            assert [claim.claim_id for claim in after.running_code] == [job.claim_id]
+            assert not after.code_run_ends

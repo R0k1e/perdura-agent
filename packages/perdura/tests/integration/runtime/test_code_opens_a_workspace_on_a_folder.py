@@ -8,6 +8,7 @@ whose code a restart interrupted still opens its workspace once approved.
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -23,10 +24,7 @@ from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
 )
-from perdura.kernel.communication.queries import interaction_response_for
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -47,21 +45,17 @@ def project(tmp_path: Path) -> Path:
     return folder
 
 
-def _cards(state: ContextState) -> list[PostedCommunicationMessage]:
+def _cards(state: ContextView) -> list[PostedCommunicationMessage]:
     return [
         message
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
     ]
 
 
-def _open_cards(state: ContextState) -> list[PostedCommunicationMessage]:
-    return [
-        card
-        for card in _cards(state)
-        if interaction_response_for(state.communication, card.message_id) is None
-    ]
+def _open_cards(state: ContextView) -> list[PostedCommunicationMessage]:
+    return [card for card in _cards(state) if state.answer_to(card.message_id) is None]
 
 
 def _asked_folders(card: PostedCommunicationMessage) -> list[str]:
@@ -107,12 +101,12 @@ async def _wait_for_card(host: LaneHost, personal_id: str, *, asked: int):
     state = await wait_for_context_state(
         host_server_state(host.app),
         context_id=personal_id,
-        predicate=lambda current: bool(current.code_runs.settled)
+        predicate=lambda current: bool(current.code_run_ends)
         or (len(_cards(current)) == asked and bool(_open_cards(current))),
         what=f"folder card {asked} to be asked",
     )
-    assert not state.code_runs.settled, [
-        (run.outcome, run.detail, run.traceback) for run in state.code_runs.settled
+    assert not state.code_run_ends, [
+        (run.outcome, run.detail, run.traceback) for run in state.code_run_ends
     ]
     (card,) = _open_cards(state)
     return card
@@ -159,10 +153,10 @@ async def test_one_approval_opens_one_workspace_on_the_folder(
             settled = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=personal_id,
-                predicate=lambda state: bool(state.code_runs.settled),
+                predicate=lambda state: bool(state.code_run_ends),
                 what="the second approval to let the code finish",
             )
-            (run,) = settled.code_runs.settled
+            (run,) = settled.code_run_ends
             assert run.outcome is CodeRunOutcome.SUCCEEDED, run.traceback
             assert run.value_excerpt == "True"
             assert _folder_workspaces(host, personal_id) == [str(project.resolve())] * 2
@@ -212,10 +206,10 @@ async def test_a_refused_folder_raises_in_the_waiting_code(
             settled = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=personal_id,
-                predicate=lambda state: bool(state.code_runs.settled),
+                predicate=lambda state: bool(state.code_run_ends),
                 what="the refusal to reach the waiting code",
             )
-            (run,) = settled.code_runs.settled
+            (run,) = settled.code_run_ends
             assert run.outcome is CodeRunOutcome.SUCCEEDED, run.traceback
             assert run.value_excerpt == "(True, True)"
             assert len(_cards(settled)) == 1
@@ -256,21 +250,20 @@ async def test_an_approved_folder_opens_after_a_host_restart_ended_its_code(
             await wait_for_context_state(
                 server,
                 context_id=personal_id,
-                predicate=lambda state: bool(state.code_runs.settled),
+                predicate=lambda state: bool(state.code_run_ends),
                 what="the interrupted code to be recorded",
             )
             await _answer(host, personal_id, card, decision="approve")
             settled = await wait_for_context_state(
                 server,
                 context_id=personal_id,
-                predicate=lambda state: len(inference_read_facts(state)) == 3
+                predicate=lambda state: len(state.inference_facts) == 3
                 and all(
-                    fact.phase is RunPhase.SUCCEEDED
-                    for fact in inference_read_facts(state)
+                    fact.phase is RunPhase.SUCCEEDED for fact in state.inference_facts
                 ),
                 what="the Agent to hear that the approved folder is open",
             )
-            (interrupted,) = settled.code_runs.settled
+            (interrupted,) = settled.code_run_ends
             assert interrupted.outcome is CodeRunOutcome.INTERRUPTED
             assert [item.message_id for item in _cards(settled)] == [card.message_id]
             assert _folder_workspaces(host, personal_id) == [str(project.resolve())]
@@ -308,10 +301,9 @@ async def test_a_refused_folder_may_be_asked_again_for_the_next_request(
             await wait_for_context_state(
                 server,
                 context_id=personal_id,
-                predicate=lambda state: len(inference_read_facts(state)) == 2
+                predicate=lambda state: len(state.inference_facts) == 2
                 and all(
-                    fact.phase is RunPhase.SUCCEEDED
-                    for fact in inference_read_facts(state)
+                    fact.phase is RunPhase.SUCCEEDED for fact in state.inference_facts
                 ),
                 what="the Agent to answer the refusal",
             )
@@ -320,20 +312,19 @@ async def test_a_refused_folder_may_be_asked_again_for_the_next_request(
                 server,
                 context_id=personal_id,
                 predicate=lambda state: len(_cards(state)) == 2
-                or len(state.code_runs.settled) == 2,
+                or len(state.code_run_ends) == 2,
                 what="the next request to ask for the folder again",
             )
-            assert len(asked.code_runs.settled) == 1, [
-                (run.outcome, run.detail, run.traceback)
-                for run in asked.code_runs.settled
+            assert len(asked.code_run_ends) == 1, [
+                (run.outcome, run.detail, run.traceback) for run in asked.code_run_ends
             ]
             (card,) = _open_cards(asked)
             await _answer(host, personal_id, card, decision="approve")
             settled = await wait_for_context_state(
                 server,
                 context_id=personal_id,
-                predicate=lambda state: len(state.code_runs.settled) == 2,
+                predicate=lambda state: len(state.code_run_ends) == 2,
                 what="the approved folder to be opened",
             )
-            assert settled.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
+            assert settled.code_run_ends[-1].outcome is CodeRunOutcome.SUCCEEDED
             assert _folder_workspaces(host, personal_id) == [str(project.resolve())]

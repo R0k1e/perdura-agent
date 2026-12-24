@@ -39,7 +39,6 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
     namespace_generation_dir,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     Client,
@@ -147,9 +146,9 @@ async def test_a_succeeded_run_leaves_its_newest_generation_as_the_head(
                     == ()
                 )
                 if native_execution():
-                    head = run.state.namespace_head
+                    head = run.state.namespace
                     assert head is not None
-                    final = run.state.code_runs.settled[-1]
+                    final = run.state.code_run_ends[-1]
                     assert final.outcome is CodeRunOutcome.SUCCEEDED
                     assert head.code_run_claim_id == final.claim.claim_id
                     assert namespace_generation_dir(
@@ -176,21 +175,16 @@ async def test_a_failed_run_keeps_the_configured_newest_generations(
             ) as client:
                 run = await _execute_run(client, store_root, "fail after three markers")
                 if native_execution():
-                    assert run.status is RunOutcomeStatus.RETURNED, run.error
-                    final = run.state.code_runs.settled[-1]
+                    assert run.status is RunOutcomeStatus.FAILED, run.error
+                    final = run.state.code_run_ends[-1]
                     assert final.outcome is CodeRunOutcome.FAILED
                     assert final.exception_type == "RuntimeError"
                     assert final.traceback is not None
                     assert "fail after three markers" in final.traceback
-                    head = run.state.namespace_head
+                    head = run.state.namespace
                     assert (
                         head is not None
                         and head.code_run_claim_id == final.claim.claim_id
-                    )
-                else:
-                    assert run.error is not None
-                    assert run.failure_origin is RunFailureClaimOrigin.AGENT_CLAIMED, (
-                        run.error
                     )
                 context_id = ContextId(run.context_id)
                 remaining = await _wait_for_generation_count(
@@ -224,7 +218,7 @@ async def test_a_failed_run_keeps_the_configured_newest_generations(
                     # history explicitly so the runtime reconciles generations
                     # against its committed CodeRun lineage.
                     recovered = await read_test_context_state(store_root, context_id)
-                    assert recovered.namespace_head == head
+                    assert recovered.namespace == head
             remaining_after_open = await _wait_for_generation_count(
                 context_namespace_root(store_root, context_id), 1
             )

@@ -64,9 +64,8 @@ async def test_a_text_only_inference_reads_idle_after_it_finishes(
             await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda state: bool(state.code_runs.admissions)
-                and state.code_runs.admissions[-1].lifecycle.phase
-                is InferencePhase.SUCCEEDED,
+                predicate=lambda state: bool(state.inferences)
+                and state.inferences[-1].lifecycle.phase is InferencePhase.SUCCEEDED,
                 what="the text-only inference to finish",
             )
             await _settles_to(host, context_id, (False, False))
@@ -97,7 +96,7 @@ async def test_a_finished_inference_awaiting_nothing_reads_idle(
                 host_server_state(host.app),
                 context_id=context_id,
                 predicate=lambda state: any(
-                    note.text == answer for note in state.code_runs.notes
+                    note.text == answer for note in state.notes
                 ),
                 what="the inference to finish without submitting work",
             )

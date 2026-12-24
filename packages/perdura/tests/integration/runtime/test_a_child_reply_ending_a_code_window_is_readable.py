@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 
 import pytest
+from helpers.context_view import view_context
 from helpers.goal_routed_inference import GoalRoutedInferenceServer
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -133,19 +134,19 @@ async def test_a_child_reply_that_ends_a_window_is_read_by_its_id(
                 context_id=str(parent_id),
                 predicate=lambda state: any(
                     code.outcome is not CodeRunOutcome.INTERRUPTED
-                    for code in state.code_runs.settled
+                    for code in state.code_run_ends
                 ),
                 what="the parent's code to read the waiting answer",
             )
-            (read,) = parent.code_runs.settled
+            (read,) = parent.code_run_ends
             assert read.outcome is CodeRunOutcome.SUCCEEDED, read.traceback
             (child_id,) = server.services.runtime.state.contexts.descendant_context_ids(
                 parent_id
             )
-            child = await server.services.runtime.context_snapshot(child_id)
+            child = await view_context(server.services.runtime, child_id)
             (pong,) = [
                 message
-                for message in child.communication.messages
+                for message in child.recent_messages
                 if isinstance(message.content, TextMessageContent)
                 and message.content.text == "pong"
             ]

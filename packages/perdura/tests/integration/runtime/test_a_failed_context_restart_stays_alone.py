@@ -61,7 +61,7 @@ async def test_a_context_whose_restart_fails_stops_alone(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=workspace,
-                predicate=lambda state: bool(state.code_runs.running),
+                predicate=lambda state: bool(state.running_code),
                 what="the code to run",
             )
             reject_commits(context_store_path(root, ContextId(workspace)))

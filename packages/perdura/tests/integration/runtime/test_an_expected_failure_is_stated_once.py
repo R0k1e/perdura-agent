@@ -16,6 +16,7 @@ from helpers.context_completion import (
     RunOutcomeStatus,
     wait_for_store_completion,
 )
+from helpers.context_view import view_context
 from helpers.grounded_work_prelude import OBSERVE_INPUT_PROGRAM
 from helpers.host_state import host_server_state
 from helpers.http_app import (
@@ -108,8 +109,9 @@ async def _two_failures(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObje
             context_id = ContextId(run.context_id)
             code_runs = await read_test_context_steps(store_root, context_id)
             assert len(code_runs) == len(turns), code_runs
-            state = await host_server_state(app).services.runtime.snapshot(
-                RuntimeContextId(str(run.context_id))
+            state = await view_context(
+                host_server_state(app).services.runtime,
+                RuntimeContextId(str(run.context_id)),
             )
             observation: JsonObject = {}
             for failure, index in _FAILING_CODE_RUNS.items():
@@ -118,7 +120,7 @@ async def _two_failures(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObje
                     context_id,
                     code_runs[index + 1].step_id,
                 )
-                settlement = state.code_runs.settlement(
+                settlement = state.code_run_end(
                     CodeRunId(str(code_runs[index].step_id))
                 )
                 assert settlement is not None

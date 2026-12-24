@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -21,7 +22,6 @@ from helpers.queued_inference import ProviderRequest, ScriptedTurn, code_tool_tu
 from perdura.abi.context import ContextLifecycle
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.primitive.identities import ContextId
 
@@ -64,7 +64,7 @@ def _report(host: LaneHost, context_id: str, name: str) -> object:
     )
 
 
-async def _until(host: LaneHost, context_id: str, predicate, what: str) -> ContextState:
+async def _until(host: LaneHost, context_id: str, predicate, what: str) -> ContextView:
     return await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
@@ -80,12 +80,11 @@ async def _until_reported(host: LaneHost, context_id: str, name: str) -> object:
         context_id,
         lambda state: path.exists()
         or any(
-            code.outcome is not CodeRunOutcome.SUCCEEDED
-            for code in state.code_runs.settled
+            code.outcome is not CodeRunOutcome.SUCCEEDED for code in state.code_run_ends
         ),
         f"the {name} report or a failed CodeRun",
     )
-    assert path.exists(), [code.traceback for code in observed.code_runs.settled]
+    assert path.exists(), [code.traceback for code in observed.code_run_ends]
     return _report(host, context_id, name)
 
 
@@ -137,20 +136,19 @@ async def test_a_workspace_reopens_its_helper_but_not_personal(
             await _until(
                 host,
                 parent_id,
-                lambda state: bool(state.code_runs.notes)
-                and not state.code_runs.pending,
+                lambda state: bool(state.notes) and not state.open_code_runs,
                 "the opening inference to conclude",
             )
 
             working = await _until(
                 host,
                 helper_id,
-                lambda state: bool(state.code_runs.settled),
+                lambda state: bool(state.code_run_ends),
                 "the helper to start its unfinished work",
             )
-            (started,) = working.code_runs.settled
+            (started,) = working.code_run_ends
             assert started.outcome is CodeRunOutcome.SUCCEEDED, started.traceback
-            assert [item.phase for item in working.work.items] == [WorkPhase.ACTIVE]
+            assert [item.phase for item in working.work_items] == [WorkPhase.ACTIVE]
 
             parent_phases["PHASE-REOPEN"] = code_tool_turn(
                 "Reopen the helper.", _reopen_program(helper_id, personal_id)

@@ -16,13 +16,13 @@ import select
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.losing_watcher import LosingNativeNotifications
 from helpers.queued_inference import execute_python_turn, scripted_inference
 from perdura.abi.plugin.events import FileEventSource
-from perdura.kernel.context.state import ContextState
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
@@ -34,11 +34,11 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.events")]
 
 
-def _watch(snapshot: ContextState) -> tuple[FileEventSource, int] | None:
+def _watch(snapshot: ContextView) -> tuple[FileEventSource, int] | None:
     return next(
         (
             (record.subscription.source, record.fire_count)
-            for record in snapshot.events.subscriptions
+            for record in snapshot.subscriptions
             if isinstance(record.subscription.source, FileEventSource)
             and record.subscription.source.directory is not None
         ),
@@ -117,7 +117,7 @@ async def test_a_native_file_watch_wakes_the_idle_workspace(
                 predicate=lambda current: (watch := _watch(current)) is not None
                 and watch[1] == 1
                 # The firing started a second inference, which has ended.
-                and len(current.code_runs.admissions) == 2
+                and len(current.inferences) == 2
                 and parked(current),
                 what="the file Event to wake the native workspace",
             )
