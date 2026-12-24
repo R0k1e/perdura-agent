@@ -12,7 +12,7 @@ recorded_at = 2026-12-25
 statement = "Authorized limits for the Git reads of an update, for the setup commands of remote access and for the desktop button, with an ending that a process cannot ignore."
 
 [change.contract]
-version = 1
+version = 2
 approved_base = "dde15639127fc6d1c67ad7bfd2924dc7c095db9c" # pragma: allowlist secret
 
 [[change.contract.requirements]]
@@ -27,12 +27,17 @@ acceptance = ["A test runs a command that ignores the request to stop and the ca
 
 [[change.contract.requirements]]
 id = "REQ-003"
-outcome = "The desktop button that allows opening the app does not hold the window, and its command has an end."
-acceptance = ["A test runs a command that ignores the request to stop and the call returns with an error."]
+outcome = "The desktop button that allows opening the app does not hold the window, its command has an end, and the page shows the reason when it fails."
+acceptance = ["A test runs a command that ignores the request to stop and the call returns with an error.", "A test per language shows the reason on the page after the button fails."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "A Plugin validation, a Plugin dependency installation and an environment build whose process hangs each end with a reason a person can act on."
+acceptance = ["A test with a hanging process for each of the three reads the reason: what did not finish, that it was ended, and what to do."]
 
 [change.contract.autonomy]
 allowed = ["Choose the limits", "Share one ending between the remote access commands"]
-requires_confirmation = ["Any limit on the pull or the installer", "Any limit on commit hooks", "Any new text in the desktop window"]
+requires_confirmation = ["Any limit on the pull or the installer", "Any limit on commit hooks", "Any new text in the desktop window beyond the reason of the failed button"]
 
 [[change.execution.steps]]
 id = "STEP-001"
@@ -47,4 +52,9 @@ action = "Give the remote access commands one ending: stop, grace time, kill."
 [[change.execution.steps]]
 id = "STEP-003"
 requirements = ["REQ-003"]
-action = "Run the desktop button's commands off the window's thread with a limit."
+action = "Run the desktop button's commands off the window's thread with a limit, and show why they failed."
+
+[[change.execution.steps]]
+id = "STEP-004"
+requirements = ["REQ-004"]
+action = "Test the three with a hanging process and repair the reasons that name only an internal timeout."
