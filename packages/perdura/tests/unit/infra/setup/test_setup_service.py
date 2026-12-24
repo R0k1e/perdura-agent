@@ -291,7 +291,6 @@ def _build_service(
         storage=storage,
     )
     backend = SecretOperationBackend(
-        tmp_path / "setup-secret-operations.json",
         LocalSecretBackend(tmp_path / "setup-secrets.json"),
     )
     service = SetupService(

@@ -549,16 +549,13 @@ async def web_request_execution(
             name=name,
         )
         command_id = CommandId("web-fixture-secret-" + name)
-        selected = executor.secret_backend.set(command_id, key, value)
-        executor.secret_backend.mark_committed(command_id)
-        if selected.revision is None:
-            raise ValueError("Fixture secret operation has no committed revision")
+        revision = executor.secret_backend.set(command_id, key, value)
         identity = derive_secret_binding_id(command_id, SecretName(name))
         records.append(
             InstanceSecretBinding(
                 name=SecretName(name),
                 binding_identity=identity,
-                revision=selected.revision,
+                revision=revision,
             )
         )
         bindings[name] = SecretBindingMetadata(

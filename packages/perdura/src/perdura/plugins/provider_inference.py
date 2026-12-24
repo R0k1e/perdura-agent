@@ -19,6 +19,7 @@ from collections.abc import (
 )
 
 import anyio
+import httpx
 from anyio.to_thread import run_sync
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.json import JsonValue, is_string_object_dict
@@ -135,14 +136,15 @@ def responses_function_call(
 
 
 def stop_sequence_list(value: object, *, provider: str) -> list[str]:
+    """The configured stop sequences; an empty one names no place to stop."""
     if value is None:
         return []
     if isinstance(value, str):
-        return [value]
-    if isinstance(value, list):
+        return [value] if value else []
+    if isinstance(value, list | tuple):
         texts = [item for item in value if isinstance(item, str)]
         if len(texts) == len(value):
-            return texts
+            return [text for text in texts if text]
     raise ValueError(f"Invalid {provider} stop value: expected string or list[str]")
 
 
@@ -150,10 +152,29 @@ def truncate_at_first_stop(
     content: str, stop_sequences: Sequence[str]
 ) -> tuple[str, bool]:
     """The content before the earliest stop sequence, and whether one matched."""
-    found = [
-        index for stop in stop_sequences if stop and (index := content.find(stop)) >= 0
-    ]
+    found = [index for stop in stop_sequences if (index := content.find(stop)) >= 0]
     return (content[: min(found)], True) if found else (content, False)
+
+
+def read_stream_event(line: str) -> dict[str, object] | None:
+    """The JSON object one server-sent line carries, or None for any other line.
+
+    A data line that is not valid JSON lost part of the reply, so it ends the
+    attempt as a transport failure. Skipping it would leave a silently wrong
+    answer.
+    """
+    if not line.startswith("data:"):
+        return None
+    data = line.removeprefix("data:").strip()
+    if not data or data == "[DONE]":
+        return None
+    try:
+        event = json.loads(data)
+    except json.JSONDecodeError as exc:
+        raise httpx.RemoteProtocolError(
+            f"The model stream carried an event that is not valid JSON: {exc}"
+        ) from exc
+    return event if is_string_object_dict(event) else None
 
 
 def reported_count(usage: object, key: str) -> int | None:

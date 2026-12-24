@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "secret-writes-commit-once"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24: a secret write stores its value under an immutable derived revision and then commits the command that names it, so the secret backend keeps no second copy of the current revision and no receipt state machine."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized replacing the secret backend's receipts file, two-phase state machine and startup receipt reconciliation with one value write followed by one domain commit, as a member of the approved architecture consolidation plan, without losing an existing feature."
+
+[change.contract]
+version = 1
+approved_base = "ff3099e119a4f1cf49a2e1bdb001497b333e9ba6" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A secret value is written under a revision derived from its command, binding and value, and only the committed Instance or Context state decides which revision is in force."
+acceptance = ["A Host stopped between the value write and the commit keeps the previous secret in force after restart.", "Repeating a committed command returns the same revision and changes nothing; reusing its command identity with another value is refused.", "A repeated older command never removes or replaces the revision in force."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Rotation and Instance removal delete the superseded value after the commit, and a value no committed state names is deleted after the next Host start has read every Context; an unreadable Context keeps every value."
+acceptance = ["Rotation leaves one stored value for the binding.", "After a restart, an uncommitted value and a value whose removal was interrupted are gone while every bound secret still resolves."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Secrets stored before this change resolve without migration, and the retired receipts file is removed."
+acceptance = ["A store upgraded from an earlier storage revision with a bound secret written by the previous backend resolves it after Host start."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "No secret value, and no unkeyed digest of one, reaches domain state, a log, an error or a diagnostic."
+acceptance = ["A failed write, a refused reuse and a failed cleanup name no value."]
+
+[change.contract.autonomy]
+allowed = ["Choose the derivation, module names and cleanup trigger", "Update tests that read the retired receipts interface", "Retire the persisted contract entry and fixture of the receipts file"]
+requires_confirmation = ["Any change to which secret an execution may resolve"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004"]
+action = "Rewrite the secret operation backend and its callers, delete receipt reconciliation, collect unreferenced values after Host start, then run the crash, replay, rotation, removal and upgraded-store scenarios."

@@ -25,6 +25,7 @@ from perdura.abi.tool.results import ToolCallRecord
 from perdura.app.code_run_fact import CodeRunFact
 from perdura.app.model_failure_view import dashboard_model_failure
 from perdura.app.operation_views import operation_view, payload_excerpt
+from perdura.app.turn_usage_view import usage_view
 from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunDetailView,
     DashboardCodeRunErrorView,
@@ -46,8 +47,8 @@ from perdura.kernel.context.work.operations import operation_work_item_id
 from perdura.kernel.execution.agent_prompt import render_agent_provider_messages
 from perdura.kernel.execution.models import StepError
 from perdura.kernel.execution.observation_render import executed_line_count
-from perdura.kernel.execution.operation_history_index import recorded_model_id
 from perdura.kernel.execution.usage import (
+    inference_usage_record,
     operation_duration_ms,
     step_execution_ms,
 )
@@ -257,22 +258,14 @@ def _completion(state: ContextState, step: StepProjection) -> ModelCompletion | 
 def step_usage(
     state: ContextState, step: StepProjection
 ) -> tuple[DashboardTurnUsageView | None, int | None]:
-    """What the model call that wrote a Step's code used, and how long it took."""
+    """What the model request that wrote a Step's code used, and how long it took."""
 
     operation = state.operations.decision_of(step.step_id)
     if operation is None:
         return None, None
-    completion = _completion(state, step)
-    usage = None
-    if completion is not None:
-        usage = DashboardTurnUsageView(
-            model_id=recorded_model_id(operation),
-            input_tokens=completion.usage.input_tokens or 0,
-            cached_input_tokens=completion.usage.cached_input_tokens or 0,
-            cache_write_input_tokens=completion.usage.cache_write_input_tokens or 0,
-            output_tokens=completion.usage.output_tokens or 0,
-        )
-    return usage, operation_duration_ms(operation)
+    record = inference_usage_record(state, state.record.context_id, operation)
+    calls = () if record is None else record.calls
+    return usage_view(calls) if calls else None, operation_duration_ms(operation)
 
 
 def step_detail(

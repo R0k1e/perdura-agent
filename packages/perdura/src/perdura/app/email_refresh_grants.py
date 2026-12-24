@@ -266,4 +266,8 @@ class EmailRefreshGrants:
             ),
             deadline=self.contexts.new_deadline(),
         )
-        await self.settings.finalize_secret_batch(prepared)
+        if prepared:
+            settled = await self.contexts.snapshot(context_id)
+            await self.settings.finalize_secret_batch(
+                prepared, before=state.record, after=settled.record
+            )

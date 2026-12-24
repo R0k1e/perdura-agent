@@ -424,9 +424,7 @@ def _harness(tmp_path, *, agent: bool = False):
         )
     )
     runtime = _Runtime(registry)
-    backend = SecretOperationBackend(
-        tmp_path / "operations.json", LocalSecretBackend(tmp_path / "secrets.json")
-    )
+    backend = SecretOperationBackend(LocalSecretBackend(tmp_path / "secrets.json"))
     config = build_test_config_service(
         tmp_path, secret_backend=backend, instance_state=lambda: runtime.state
     )

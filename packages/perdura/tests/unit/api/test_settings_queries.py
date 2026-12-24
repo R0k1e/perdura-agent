@@ -46,7 +46,6 @@ class _Runtime:
 def _settings(tmp_path: Path, config: ConfigService) -> SettingsUseCases:
     return SettingsUseCases(
         SecretOperationBackend(
-            tmp_path / "operations.json",
             LocalSecretBackend(tmp_path / "secrets.json"),
         ),
         config,
