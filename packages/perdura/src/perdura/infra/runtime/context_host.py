@@ -10,6 +10,7 @@ from perdura.abi.notice.message_name import MessageName
 from perdura.app.context_actor_access import (
     ContextChangeSubscription,
     ContextLogAdvanceSubscription,
+    ready_context_entry,
 )
 from perdura.app.context_command_admission import ContextCommandAdmission
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
@@ -97,6 +98,11 @@ class ContextHostRuntime:
             entry.intent.context_id
             for entry in self.state.contexts.entries
             if entry.phase is ContextProvisioningPhase.READY
+        )
+
+    async def require_owner(self, context_id: ContextId) -> None:
+        await self.contexts.ensure_context(
+            ready_context_entry(self.state.contexts, context_id)
         )
 
     async def context_snapshot(self, context_id: ContextId) -> ContextNow:

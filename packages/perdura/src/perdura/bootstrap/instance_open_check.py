@@ -22,7 +22,6 @@ from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.infra.persistence.instance.damage_before_switch import (
     unreadable_before_switch,
 )
-from perdura.kernel.context.now import ContextNow
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.identities import ContextId
@@ -35,8 +34,8 @@ class ContextOwners(Protocol):
     @property
     def state(self) -> InstanceRows: ...
 
-    async def context_snapshot(self, context_id: ContextId) -> ContextNow:
-        """Open the Context and read who it is."""
+    async def require_owner(self, context_id: ContextId) -> None:
+        """Open the Context's owner, or raise that it cannot serve."""
         ...
 
 
@@ -71,7 +70,7 @@ async def open_every_context(
             continue
         context_id = entry.intent.context_id
         try:
-            await runtime.context_snapshot(context_id)
+            await runtime.require_owner(context_id)
         except ContextRuntimeUnavailableError as error:
             cause = error.__cause__ if error.__cause__ is not None else error
             refusal = ContextOpenRefusal(

@@ -34,7 +34,6 @@ from perdura.app.plugin_host.registry_contracts import (
 )
 from perdura.app.plugin_host.validation.model import RuleSeverity, Violation
 from perdura.app.resource_use_cases import ResourceApplicationService
-from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.instance.plugin_catalog import PluginCatalogPackage
 from perdura.kernel.instance.rows import InstanceRows
@@ -80,7 +79,9 @@ class PluginInstanceRuntime(PluginCatalogRuntime, Protocol):
 
 
 class PluginLibraryRuntime(PluginInstanceRuntime, ContextReads, Protocol):
-    async def context_snapshot(self, context_id: ContextId) -> ContextNow: ...
+    async def require_owner(self, context_id: ContextId) -> None:
+        """Open the Context's owner, or raise that it cannot serve."""
+        ...
 
 
 def _binding_load_report(
