@@ -367,3 +367,17 @@ it.each([Locale.EN, Locale.ZH_CN])("states a browser crash as the cause of a Cod
     setLocale(Locale.EN);
   }
 });
+
+describe("a request that a closed Agent refused", () => {
+  it.each([
+    { reason: "context_not_open", lifecycle: "closed", statement: "failure.agentClosed" },
+    { reason: "context_not_open", lifecycle: "closing", statement: "failure.agentClosing" },
+    { reason: "ancestor_not_open", lifecycle: "closed", statement: "failure.parentAgentClosed" },
+    { reason: "ancestor_not_open", lifecycle: "closing", statement: "failure.parentAgentClosing" },
+  ] as const)("states $reason while $lifecycle instead of a missing permission", ({ reason, lifecycle, statement }) => {
+    const failure = new ApiError(403, { kind: "problem", problem: { code: "forbidden", detail: { reason, context_id: "owner", lifecycle }, message: "refused", request_id: "req-1" } });
+    const { container, unmount } = renderNote(<FailureNote failure={failure} />);
+    expect(container.querySelector(".failure-note__statement")?.textContent).toBe(t(statement));
+    unmount();
+  });
+});

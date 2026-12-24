@@ -253,6 +253,14 @@ browser-local; workspace archive and restore use the canonical lifecycle
 commands. The archived directory is a presentation of those recorded states.
 A failed source does not lend its last label to another connection.
 
+`infra/platform/agentOpenness.ts` states once whether the Host takes a message,
+name or instructions for an Agent, from the detail read's `layer`, `lifecycle`
+and `reopens_on_message`. The composer, the work menu, the metadata editor and
+failure notes read it there. A refusal by a closed or closing Agent is presented
+from its typed reason and lifecycle, and makes that Agent's detail and settings
+read again. A settings control without a draft shows the stored value, and its
+failed change stays visible until a later change is saved.
+
 Work chrome reads the selected Context title through the same exact Context
 query cache as its route. It owns the one title and visible lifecycle controls;
 directory actions reuse the same mutation authority. Metadata editing is inline
