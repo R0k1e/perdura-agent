@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "testing-a-chat-account-only-checks-it"
+
+[change.source]
+kind = "human_direction"
+summary = "The feature proof of 2026-12-25 found that testing a chat account always answers that it failed."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "The defects that the feature proof found are fixed before the core is replaced, each with the test that shows it."
+
+[change.contract]
+version = 1
+approved_base = "846428e609c5a9b03adfc50a6a959dd0b1cdea8e" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Testing a chat account answers whether the vendor accepts its credentials, and saves and starts nothing."
+acceptance = ["A Telegram token that the vendor accepts tests ok, a refused one does not, and neither leaves an account behind."]
+
+[change.contract.autonomy]
+allowed = ["Change how the account test checks credentials", "Change its tests"]
+requires_confirmation = ["A change of the public interface"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Ask the vendor through the provider's own check and answer with its verdict."
