@@ -259,9 +259,6 @@ known-third-party = ["litellm"]
 # its interface tests build real git fixtures and run the gate as a subprocess
 # with test-owned argv.
 "packages/perdura/tests/unit/tooling/test_check_no_silent_rewind.py" = ["S603", "S607"]
-# validation_receipt.py tests invoke fixed repository validation commands and
-# test-owned temporary receipt paths; no command component is user-derived.
-"packages/perdura/tests/unit/tooling/test_validation_receipt.py" = ["S603", "S607"]
 # Release authority tooling tests invoke fixed repository scripts through uv;
 # repository and fixture paths are test-owned CLI inputs, never user commands.
 "packages/perdura/tests/unit/tooling/test_ci_validation_authority.py" = ["S603"]
@@ -379,22 +376,17 @@ known-third-party = ["litellm"]
 "tools/perdura_development/scripts/validation/validation_cache.py" = ["S603"]
 # static_schedule.py starts the commands quality_gate.sh already listed. Each
 # argv is a list, never a shell. The width helper and the status publisher are
-# imported in the parent so the environment audit does not follow them from a
-# top-level import.
+# imported where the parent uses them.
 "tools/perdura_development/scripts/validation/static_schedule.py" = [
     "PLC0415",
     "S603",
     "S607",
 ]
 # The prompt checker imports the allocator and the success cache inside the
-# functions that need them, so the environment audit does not follow those
-# modules from the checker entry.
+# functions that need them.
 "tools/perdura_development/scripts/validation/check_prompt_references.py" = [
     "PLC0415",
 ]
-# validation receipts invoke the fixed `uv --version` against the repository
-# root; the subprocess boundary is intentional and has no shell interpolation.
-"tools/perdura_development/scripts/validation/validation_receipt.py" = ["S603", "S607"]
 # Commit-message deletion detection invokes one literal read-only Git command;
 # the --ref gate mode interpolates only the caller-supplied ref into a fixed
 # git diff argv, never a shell.
@@ -416,20 +408,8 @@ known-third-party = ["litellm"]
 # dashboard_release_input.py runs one fixed `mise exec -- npm run build`; the
 # only interpolated argument is a checkout path the caller already owns, and
 # there is no shell. The release-state report imports the shared cache root
-# inside that function so the environment audit does not follow Git from it.
+# inside that function.
 "tools/perdura_development/scripts/validation/dashboard_release_input.py" = [
-    "PLC0415",
-    "S603",
-    "S607",
-]
-# The local-gate checker inserts the repository root before importing its
-# launch contract, so that import cannot sit in the sorted import block. It
-# reads `node --version` as cache identity, and imports the width helper and
-# the worker inside the parent audit. The node command is a fixed list and
-# does not install Node.
-".github/ci/checks/check_local_gate_environment.py" = [
-    "E402",
-    "I001",
     "PLC0415",
     "S603",
     "S607",
