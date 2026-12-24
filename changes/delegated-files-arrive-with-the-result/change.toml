@@ -20,6 +20,11 @@ id = "REQ-001"
 outcome = "Every Agent that delegated a task holds its own copy of each file the task delivered, whatever the task was delegated for, and its code can open it."
 acceptance = ["Code that awaited a task delegated for a chat message or a timer opens the file at the path in the result.", "An Agent that did not wait opens the file at the path its next input names.", "Nobody is sent the files unasked."]
 
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A reply in a chat that is refused as a command is told to the Agent it answered only under the rule that routes an ordinary message."
+acceptance = ["A reply received by another account, or by none, reaches no Agent."]
+
 [change.contract.autonomy]
 allowed = ["Choose where the end of a delegation records the files", "Choose the wording of the documentation"]
 requires_confirmation = ["Any message to a person that was not sent before"]
@@ -28,3 +33,8 @@ requires_confirmation = ["Any message to a person that was not sent before"]
 id = "STEP-001"
 requirements = ["REQ-001"]
 action = "Record the delegator's copies of the files with the end of the delegation, show their paths, and prove it for a chat and for a timer."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Route the notice of a refused reply by the receiving account, as an ordinary message is routed."
