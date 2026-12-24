@@ -52,7 +52,7 @@ _INPUTS = "context.inbox_entry"
 _SETTLED_INPUTS = "context.inbox_settled"
 # Every Operation in the order it was asked for, and the ones still open again.
 _OPERATIONS = "context.operation"
-_OPEN_OPERATIONS = "context.current_operation"
+_CURRENT_OPERATIONS = "context.current_operation"
 
 _REQUESTED = "communication.delivery_requested"
 _DELIVERED = "communication.delivery_succeeded"
@@ -546,17 +546,18 @@ def _add_operations(connection: sqlite3.Connection, sends: Iterable[_Send]) -> N
         (key, body)
         for _asked, key, body in heapq.merge(held, added, key=lambda item: item[0])
     ]
-    still_open = {
+    # A Message reads its send after the end too, so each send stays current.
+    current = {
         record.key: record.fields
-        for record in released_records(connection, _OPEN_OPERATIONS)
-    } | {key: body for _asked, key, body in added if body["phase"] != "settled"}
+        for record in released_records(connection, _CURRENT_OPERATIONS)
+    } | {key: body for _asked, key, body in added}
     position = _position(connection)
     for partition, records in (
         (_OPERATIONS, everything),
-        # Its readers expect the open ones in the same order.
+        # Its readers expect these in the same order.
         (
-            _OPEN_OPERATIONS,
-            [(key, still_open[key]) for key, _body in everything if key in still_open],
+            _CURRENT_OPERATIONS,
+            [(key, current[key]) for key, _body in everything if key in current],
         ),
     ):
         drop_partition(connection, partition)
