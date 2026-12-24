@@ -21,6 +21,7 @@ from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
+from helpers.opening_order import open_after_the_first_message
 from helpers.queued_inference import (
     execute_python_turn,
     return_expression,
@@ -31,8 +32,6 @@ from helpers.tool_sandbox_lane_support import (
     read_written_json_object,
 )
 from perdura.abi.plugin.endpoint import context_endpoint_id
-from perdura.api.http.deps import HostServerState
-from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.kernel.communication.context_opening import parent_context_channel_id
 from perdura.kernel.context.code_run_state import (
     CodeRunOrigin,
@@ -129,32 +128,6 @@ async def _run_to_completion(
     return result.unwrap()
 
 
-def _open_the_child_after_its_activation(
-    host: HostServerState, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Admit the child's opening only once its parent's Message is waiting."""
-
-    dispatch = ContextConversationDispatcher.dispatch_pending_context_conversation
-
-    async def dispatch_after_activation(
-        self: ContextConversationDispatcher, context_id: ContextId
-    ) -> None:
-        state = await host.services.runtime.current(context_id)
-        if (
-            state.record.instructions == _CHILD_INSTRUCTIONS
-            and not state.code_runs.admissions
-            and not any(entry.channel_id is not None for entry in state.inbox.entries)
-        ):
-            return
-        await dispatch(self, context_id)
-
-    monkeypatch.setattr(
-        ContextConversationDispatcher,
-        "dispatch_pending_context_conversation",
-        dispatch_after_activation,
-    )
-
-
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "activation_waits", (False, True), ids=("as-it-comes", "activation-waits")
@@ -193,8 +166,10 @@ async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
             if activation_waits:
-                _open_the_child_after_its_activation(
-                    host_server_state(app), monkeypatch
+                open_after_the_first_message(
+                    host_server_state(app),
+                    monkeypatch,
+                    lambda state: state.record.instructions == _CHILD_INSTRUCTIONS,
                 )
             transport = httpx.ASGITransport(app=app)
             async with Client.connect(
