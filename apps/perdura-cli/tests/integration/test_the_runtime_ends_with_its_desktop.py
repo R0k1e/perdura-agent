@@ -30,6 +30,7 @@ from helpers.queued_inference import reserve_local_port
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import host_subprocess_environment
 from perdura.infra.persistence.security.api_token import InstanceApiToken
+from perdura.infra.runtime.host_restart import read_host_restart
 from perdura.primitive.logging import HOST_LOG_RELATIVE_PATH
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -167,7 +168,9 @@ async def test_the_runtime_stops_when_its_desktop_is_gone(
         f"was {ending.value}"
     )
     host_log = (instance_dir / HOST_LOG_RELATIVE_PATH).read_text(encoding="utf-8")
-    assert _SHUTDOWN_COMPLETE in host_log, host_log[-4000:]
+    # One Host served and stopped: the supervisor started no other in its place.
+    assert host_log.count(_SHUTDOWN_COMPLETE) == 1, host_log[-4000:]
+    assert read_host_restart(instance_dir) is None
     assert _RESOURCES_RELEASED in host_log, host_log[-4000:]
 
 
