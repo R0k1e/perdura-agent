@@ -21,6 +21,7 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneHandleOperation,
     AgentDataPlaneNamespaceObservation,
 )
+from perdura.abi.tool.handle_status import ReferenceState
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.execution.observation_render import to_single_line
 from perdura.kernel.execution.variable_memory import is_oversized_resident_variable
@@ -252,7 +253,8 @@ def _handle_row_pairs(handle: AgentDataPlaneHandleObservation) -> list[str]:
         if key != "paused" or value is True
     )
     states = handle.state.states()
-    if states.reference.value != "live":
+    # A present reference is the usual case; only gone or unknown is stated.
+    if states.reference is not ReferenceState.PRESENT:
         pairs.append(f"reference={states.reference.value}")
     if states.session is not None:
         pairs.append(f"session={states.session.value}")

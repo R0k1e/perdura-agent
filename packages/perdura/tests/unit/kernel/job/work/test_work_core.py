@@ -24,6 +24,7 @@ from perdura.kernel.context.work.models import (
     WorkItemRecord,
     WorkPhase,
     WorkResultInput,
+    WorkStarted,
     WorkState,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
@@ -277,6 +278,21 @@ def test_completion_refuses_nonactive_items_without_changing_them(
         )
     assert state.require(WorkItemId("item")).phase is phase
     assert state.require(WorkItemId("item")).results == ()
+
+
+def test_a_stored_start_of_an_active_item_replays_as_no_change() -> None:
+    """Earlier builds stored a start right after each create; replay keeps it."""
+
+    item = WorkItemRecord(
+        work_item_id=WorkItemId("item"),
+        context_id=ContextId("context"),
+        goal="Report",
+        phase=WorkPhase.ACTIVE,
+    )
+    state = WorkState(items=(item,))
+    assert (
+        reduce_work_started(state, WorkStarted(work_item_id=item.work_item_id)) == state
+    )
 
 
 def test_start_reopens_completed_work_but_not_cancelled_work() -> None:
