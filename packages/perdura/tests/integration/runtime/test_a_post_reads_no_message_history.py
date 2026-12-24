@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import anyio
 import pytest
 from helpers.aging_context import open_aging_context, recover_aging_context
 from helpers.long_history import agent_post, maintained_history
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.kernel.communication.message_commands import POST_MESSAGE
 from perdura.kernel.context.actor import HELD_GROWTH_BEFORE_RESELECTION
+from perdura.kernel.context.state import CurrentContextState
 from perdura.kernel.messaging.command_refusal import CommandRefusal
 from perdura.primitive.identities import MessageId
 
@@ -72,3 +75,29 @@ async def test_posts_into_a_long_history_read_only_their_own_identities(
     async with open_aging_context(tmp_path, reopen=True) as reopened:
         assert reopened.state == recovered.current_view()
         assert reopened.state.log_position == installed.log_position
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("history", [0, 5])
+async def test_a_view_that_holds_every_message_is_not_the_complete_state(
+    tmp_path: Path, history: int
+) -> None:
+    async with open_aging_context(tmp_path, initial_state=maintained_history(history)):
+        pass
+    async with open_aging_context(
+        tmp_path, reopen=True, history_idle_seconds=0.05
+    ) as context:
+        await context.ask("post", POST_MESSAGE, agent_post(MessageId("post"), 0))
+        # The decision state holds every Message of so short a history; the
+        # complete state a reader asks for is the one the store recovers.
+        complete = await context.actor.complete_state()
+        definitions = context.definitions
+        recovered = await recover_aging_context(tmp_path, definitions)
+        assert complete == recovered
+        await context.ask("again", POST_MESSAGE, agent_post(MessageId("again"), 1))
+        # Released after it goes unused, it reads its history back.
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            while not isinstance(context.actor.state, CurrentContextState):
+                await anyio.sleep(0.05)
+        reloaded = await context.actor.complete_state()
+        assert reloaded == await recover_aging_context(tmp_path, definitions)
