@@ -92,6 +92,12 @@ class Snapshots:
             CHILD: state.model_copy(update={"runs": (run,)}),
         }
 
+    async def read_resource_grants(
+        self, context_id: ContextId
+    ) -> tuple[ContextResourceGrant, ...]:
+        state = await self.current(context_id)
+        return state.record.declarations.resource_grants
+
     async def current(self, context_id: ContextId) -> ContextState:
         return (await self.snapshot(context_id)).current_view()
 
