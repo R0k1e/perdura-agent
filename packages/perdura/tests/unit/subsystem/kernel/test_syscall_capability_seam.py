@@ -5,10 +5,8 @@ A network leaving with approval never is refused before the effect runs, and
 that refusal is the policy failure the sandbox process sees.
 """
 
-import asyncio
 import json
 from queue import SimpleQueue
-from time import time
 
 import pytest
 from anyio import create_task_group, to_thread
@@ -20,6 +18,11 @@ from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.permission_failure import permission_failure
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
+from perdura.abi.execution.sandbox_submission import (
+    SandboxSubmission,
+    SandboxSubmissionKind,
+    SubmissionToken,
+)
 from perdura.abi.execution.syscall import (
     OperationFailed,
     RecordedSyscallFailure,
@@ -154,10 +157,16 @@ async def test_host_object_policy_controls_the_real_sandbox_syscall_transport(
             self._runtime_identity = "fixture-runtime"
             self._context_id = owner
             self._run_id = boundary.template.run_id
-            self._pending_operation_ids = set()
             self._abandoned_waits = {}
             self._code_run_ends = {}
-            self._code_run_submissions = {}
+            step = boundary.template.step_id
+            self._code_run_submissions = {
+                str(step): SandboxSubmission(
+                    kind=SandboxSubmissionKind.CODE_RESOURCE,
+                    token=SubmissionToken(str(step)),
+                    ordinal=0,
+                )
+            }
             self._on_syscall = Handler()
 
     process = TransportPeer()
@@ -169,12 +178,6 @@ async def test_host_object_policy_controls_the_real_sandbox_syscall_transport(
         runtime_identity="fixture-runtime",
     )
     sandbox.current_step_id = boundary.template.step_id
-    sandbox.current_deadline_at = (
-        time()
-        + boundary.template.deadline_factory().remaining_seconds(
-            asyncio.get_running_loop().time()
-        )
-    )
     queue: SimpleQueue[bytes] = SimpleQueue()
     sandbox.channel_writer = queue
 

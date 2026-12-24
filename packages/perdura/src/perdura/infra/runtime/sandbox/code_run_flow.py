@@ -58,10 +58,6 @@ from perdura.infra.runtime.sandbox.deadline_stop import (
     make_track_line,
 )
 from perdura.infra.runtime.sandbox.exec_output import shm_put_python_value_impl
-from perdura.infra.runtime.sandbox.function_provenance import (
-    ToolMaps,
-    sync_fn_registrations,
-)
 from perdura.infra.runtime.sandbox.patches import code_run_file_check
 from perdura.infra.runtime.sandbox.process_state import (
     CURRENT_SUBMISSION_SCOPE,
@@ -444,7 +440,6 @@ def start_code_run(
     msg: dict[str, Any],
     ctx: SandboxProcessContext,
     ns: dict[str, Any],
-    tool_maps: ToolMaps,
     loop: asyncio.AbstractEventLoop,
 ) -> None:
     """Start one CodeRun as its own task beside any already running."""
@@ -483,7 +478,7 @@ def start_code_run(
     host.runs[token] = run
     _SCOPES[token] = scope
     run.main = loop.create_task(
-        greenback.with_portal_run(_run, host, run, code, ns, tool_maps),
+        greenback.with_portal_run(_run, host, run, code, ns),
         name=f"code-run:{token}",
         context=context,
     )
@@ -531,7 +526,6 @@ def cancel_code_run(
     msg: dict[str, Any],
     ctx: SandboxProcessContext,
     _ns: dict[str, Any],
-    _tool_maps: ToolMaps,
     _loop: asyncio.AbstractEventLoop,
 ) -> None:
     """Raise CancelledError in one CodeRun's tasks only."""
@@ -658,7 +652,6 @@ async def _run(
     run: CodeRunTask,
     code: str,
     ns: dict[str, Any],
-    tool_maps: ToolMaps,
 ) -> None:
     ctx = host.ctx
     report: dict[str, Any] = {
@@ -753,10 +746,6 @@ async def _run(
         _SCOPES.pop(run.token, None)
     try:
         bind_submitted_handles(ns)
-        sync_fn_registrations(ns, ctx, tool_maps)
-        drain = getattr(ns, "drain_module_changes", None)
-        if callable(drain):
-            drain()
         report["file_writes"] = ctx.resolved_step_file_writes()
         report["file_reads"] = ctx.resolved_step_file_reads()
         reads = ctx.take_source_reads()

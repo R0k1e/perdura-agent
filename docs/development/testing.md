@@ -90,8 +90,7 @@ not their implementation layout.
 store and retires it with the process. `PluginContext.for_plugin` may fill absent
 driver, shell and egress collaborators; an existing Host collaborator wins.
 
-The sandbox exposes `PersistentShell`, `ToolMaps`, `build_tool_maps`,
-`update_tool_maps`, `build_system_namespace`, `bind_top_level_tool`, `write_msg`,
+The sandbox exposes `PersistentShell`, `build_system_namespace`, `bind_top_level_tool`, `write_msg`,
 `normalize_vfs_error`, `stderr_text` and `filesystem_proposal_veto` for component
 execution and refusal observations. `generation_tables` returns a storage
 generation's table names. File Event tests register explicit subscriptions;

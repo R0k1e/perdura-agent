@@ -2037,9 +2037,7 @@ SECCOMP_ADMITTED_SYSCALLS: Final[tuple[str, ...]] = (
     "rt_sigprocmask",
     "rt_sigreturn",
     "sigaltstack",
-    # The sandbox arms its own interval timer to stop a block's code at its
-    # compute deadline (deadline_stop.py). setitimer takes no process argument
-    # and signals only its caller.
+    # setitimer takes no process argument and signals only its caller.
     "setitimer",
     # alarm is setitimer(ITIMER_REAL) in whole seconds. glibc's alarm() issues
     # it on x86-64 and setitimer on arm64, so only x86-64 would refuse it.
