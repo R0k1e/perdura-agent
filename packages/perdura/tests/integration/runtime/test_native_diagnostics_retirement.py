@@ -10,7 +10,12 @@ import pytest
 from helpers.context_completion import run_outcome
 from helpers.context_view import view_context
 from helpers.host_context_observation import wait_for_personal_context
-from helpers.http_sdk_lane_app import application_services, headers, open_lane_host
+from helpers.http_sdk_lane_app import (
+    LaneHost,
+    application_services,
+    headers,
+    open_lane_host,
+)
 from helpers.queued_inference import (
     execute_python_turn,
     return_expression,
@@ -25,9 +30,17 @@ from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
     open_builtin_plugin_package_snapshot,
 )
+from perdura.kernel.context.resolution import ResolvedContext
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.host")]
+
+
+async def _inference_configurations(
+    host: LaneHost, context_id: ContextId
+) -> tuple[ResolvedContext, ...]:
+    view = await view_context(application_services(host).runtime, context_id)
+    return tuple(view.configuration_of(inference) for inference in view.inferences)
 
 
 async def test_release_retired_builtin_before_reopen_preserves_personal_history(
@@ -165,10 +178,12 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
                     for item in bindings["bindings"]
                     if item["name"] == "observability"
                 )
-                historical_pins = (
-                    await view_context(application_services(host).runtime, personal)
-                ).definition_pins
-                assert any(pin.name == "observability" for pin in historical_pins)
+                settled_id = ContextId(str(settled.context_id))
+                kept = await _inference_configurations(host, settled_id)
+                assert [
+                    "observability" in {plugin.name for plugin in configuration.plugins}
+                    for configuration in kept
+                ] == [True]
                 context_settings = await host.http.get(
                     f"/ui-api/v1/contexts/{personal}/settings"
                 )
@@ -214,9 +229,8 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
         assert plugins.status_code == 200, plugins.text
         remaining = tuple(item["local_binding"] for item in plugins.json()["bindings"])
         assert old_pin not in remaining
-        assert (
-            await view_context(application_services(reopened).runtime, personal)
-        ).definition_pins == historical_pins
+        # What the settled Inference ran under does not follow the new source.
+        assert await _inference_configurations(reopened, settled_id) == kept
         settings = application_services(reopened).runtime.state.settings
         assert (
             settings.trace_enabled,

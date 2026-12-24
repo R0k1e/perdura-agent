@@ -40,6 +40,7 @@ from helpers.active_code_run import create_native_context as create_native_conte
 from helpers.active_inference import admit_active_inference
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_definitions import fixture_delivery_policy
+from helpers.context_view import view_context
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
 from helpers.python_values import encoded_python_value
 
@@ -84,7 +85,7 @@ async def start_native_code(
 ) -> CodeRunClaim:
     """Commit the CodeRun an active Inference submits and the claim that runs it."""
 
-    state = await opened.contexts.snapshot(context_id)
+    state = await view_context(opened.contexts, context_id)
     submit_id = CommandId(f"{admission.origin.operation_id}:{label}:submit")
     code_run_id, _ = code_run_id_forms(submit_id)
     submission = CodeRunSubmission(
@@ -92,7 +93,7 @@ async def start_native_code(
         context_id=context_id,
         canonical_code="pass",
         inputs=CodeRuntimePreparation(args=encoded_python_value({})),
-        goal_revision=state.code_runs.goal_revision.value,
+        goal_revision=state.goal_revision,
         inference_origin=admission.origin,
         inference_turn=0,
     )
