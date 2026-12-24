@@ -7,6 +7,7 @@ import datetime
 import pytest
 from helpers.conversation_state import conversation_of
 from helpers.long_context_history import long_context
+from helpers.upgraded_history import upgraded_state
 from perdura.abi.execution.process_boundary import (
     FileEnforcementStrength,
     ProcessBoundaryDegradation,
@@ -81,17 +82,19 @@ def _context_state(
     steps: tuple[StepProjection, ...],
     operations: NativeOperationState,
 ) -> ContextState:
-    return ContextState(
-        record=_BASE.record,
-        communication=_BASE.communication,
-        runs=(
-            _BASE.runs[0].model_copy(
-                update={"step_ids": tuple(step.step_id for step in steps)}
+    return upgraded_state(
+        ContextState(
+            record=_BASE.record,
+            communication=_BASE.communication,
+            runs=(
+                _BASE.runs[0].model_copy(
+                    update={"step_ids": tuple(step.step_id for step in steps)}
+                ),
             ),
-        ),
-        steps=steps,
-        conversation=conversation_of(steps),
-        operations=operations,
+            steps=steps,
+            conversation=conversation_of(steps),
+            operations=operations,
+        )
     )
 
 
