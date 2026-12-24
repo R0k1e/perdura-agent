@@ -15,13 +15,14 @@ from pathlib import Path
 
 import anyio
 import pytest
-from fastapi.routing import APIRoute
 from helpers.conversation_runs import answered, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import scripted_inference
 from perdura.abi.context import ContextLifecycle
+from perdura.api.http.plane import HttpPlane
+from perdura.api.http.router_catalog import PLANE_ROUTES
 from perdura.infra.plugin.context_package_materialization import ContextPluginRuntime
 from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.resolution import ResolvedContext
@@ -55,14 +56,14 @@ _ALWAYS_ANSWERED = (
 )
 
 
-def _reads(host: LaneHost, values: dict[str, str]) -> dict[str, str]:
+def _reads(values: dict[str, str]) -> dict[str, str]:
     """Each read route that these values complete, and its address."""
 
     return {
         route.path: route.path.format(**values)
-        for route in host.app.routes
-        if isinstance(route, APIRoute)
-        and "GET" in (route.methods or ())
+        for plane in (HttpPlane.PUBLIC, HttpPlane.DASHBOARD)
+        for route in PLANE_ROUTES[plane]
+        if "GET" in (route.methods or ())
         and not route.path.endswith(_STREAMS)
         and set(route.param_convertors) <= set(values)
         and {"context_id", "workspace_id"} & set(route.param_convertors)
@@ -104,7 +105,7 @@ async def _answers_every_read(
         "inference_id": inference,
         "name": "tool-web",
     }
-    reads = _reads(host, values)
+    reads = _reads(values)
     async with _views_released_as_built(monkeypatch, closed):
         disturbed = await _statuses(host, reads)
     undisturbed = await _statuses(host, reads)
