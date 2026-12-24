@@ -593,8 +593,10 @@ def _configured_checker(cfg: _PatchConfig, tmp_roots: list[str]) -> _Confinement
 def code_run_file_check(boot: _PatchConfig, limit: _PatchConfig) -> _ConfinementChecker:
     """Hold one CodeRun's file functions below what its process may do.
 
-    It decides for Python's file functions only. The process's OS sandbox
-    stays the wider one, so it is no boundary against native code.
+    It decides for Python's file functions only and is guidance, not a
+    boundary: code inside a Python process can always find a way round a check
+    in that process. The boundary is the process's OS sandbox, which stays the
+    wider one here.
     """
 
     # Only a process with a private temporary directory may write there freely.
@@ -621,7 +623,6 @@ def code_run_file_check(boot: _PatchConfig, limit: _PatchConfig) -> _Confinement
 _UNCAPTURED_MUTATIONS = (
     ("mkdir", 0, "path"),
     ("symlink", 1, "dst"),
-    ("link", 1, "dst"),
     ("chmod", 0, "path"),
     ("utime", 0, "path"),
 )
@@ -653,6 +654,53 @@ def _limit_uncaptured_mutations() -> None:
 
     for function, position, name in _UNCAPTURED_MUTATIONS:
         os.__dict__[function] = limited(function, position, name)
+
+
+def _check_mutations_without_a_host_form(
+    ctx: SandboxProcessContext, check_workdir_confinement: _ConfinementChecker
+) -> None:
+    """Check hard links and named pipes for every caller.
+
+    A hard link gives its source a second name through which it can be changed,
+    so the source counts as written.
+    """
+
+    native_link, native_mkfifo = os.link, os.mkfifo
+
+    def link(
+        src: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+        dst: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+        *,
+        src_dir_fd: int | None = None,
+        dst_dir_fd: int | None = None,
+        follow_symlinks: bool = True,
+    ) -> None:
+        _reject_dir_fd_relative_call(
+            "os.link", src_dir_fd, dst_dir_fd, suppressed=ctx._write_capture_suppressed
+        )
+        check_workdir_confinement(src, is_write=True)
+        check_workdir_confinement(dst, is_write=True)
+        native_link(
+            src,
+            dst,
+            src_dir_fd=src_dir_fd,
+            dst_dir_fd=dst_dir_fd,
+            follow_symlinks=follow_symlinks,
+        )
+
+    def mkfifo(
+        path: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+        mode: int = 0o666,
+        *,
+        dir_fd: int | None = None,
+    ) -> None:
+        _reject_dir_fd_relative_call(
+            "os.mkfifo", dir_fd, suppressed=ctx._write_capture_suppressed
+        )
+        check_workdir_confinement(path, is_write=True)
+        native_mkfifo(path, mode, dir_fd=dir_fd)
+
+    os.__dict__.update(link=link, mkfifo=mkfifo)
 
 
 class _SubmissionThread(threading.Thread):
@@ -1765,6 +1813,7 @@ def install_patches(
         write_capture_threshold_bytes=int(raw_threshold),
     )
     _limit_uncaptured_mutations()
+    _check_mutations_without_a_host_form(ctx, capture_confinement)
     _carry_the_submission_into_threads()
     python_file_io.install_python_file_io(ctx, check_workdir_confinement)
 

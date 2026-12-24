@@ -147,8 +147,10 @@ is answered while background code runs. One process runs all of an Agent's code:
   ended is not limited by it.
 - Beside running code with wider flags, new code starts under its own. The Host
   applies them to each call, and the process applies them to Python's file
-  functions. This is not an operating-system boundary: the process's OS sandbox
-  stays the wider one until no code runs in it. A thread or subprocess
+  functions. That second check is guidance, not a boundary: code inside a
+  Python process can always find a way round a check in that process. The
+  boundary is the process's OS sandbox, which stays the wider one until no code
+  runs in it. A thread or subprocess
   the code starts, and native code that opens files itself, meet only that
   sandbox.
 
@@ -1041,7 +1043,8 @@ repointing an alias cannot transfer its observation to another target.
 
 The installed Python interception surface compares the bounded current bytes
 against any known version before calling `open`, `os.open`, `io.FileIO`,
-`truncate`, `rename`, or `replace`. Unknown bytes raise at the Agent-code line
+`truncate`, `rename`, or `replace`; the C module behind `io` counts as `io`,
+except for the import system. Unknown bytes raise at the Agent-code line
 and leave the target untouched; genuine new-file creation remains allowed.
 Deletion (`unlink`, `remove`, `rmdir`, `rmtree`) intercepts for confinement and
 capture without comparing a grant. The existing write-capture threshold bounds

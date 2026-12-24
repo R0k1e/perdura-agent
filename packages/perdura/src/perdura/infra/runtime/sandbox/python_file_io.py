@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import _io
 import base64
 import builtins
 import io
@@ -454,6 +455,34 @@ def metadata(value: JsonValue) -> os.stat_result:
     )
 
 
+def _check_the_c_module_of_io() -> None:
+    """Give the C module behind `io` the functions `io` has now.
+
+    The import system reads modules through that module, and `open_code` opens
+    its file through `_io.open` once a check here has passed. Neither is a new
+    request of the Agent, so both stay native.
+    """
+
+    native_callers = (
+        "<frozen importlib",
+        "<frozen zipimport",
+        os.path.dirname(__file__) + os.sep,
+    )
+
+    def checked(name: str):
+        native, public = _io.__dict__[name], io.__dict__[name]
+
+        def call(*args, **kwargs):
+            caller = sys._getframe(1).f_code.co_filename
+            chosen = native if caller.startswith(native_callers) else public
+            return chosen(*args, **kwargs)
+
+        return call
+
+    for name in ("open", "FileIO", "open_code"):
+        _io.__dict__[name] = checked(name)
+
+
 def install_python_file_io(ctx: SandboxProcessContext, check: ProfileCheck) -> None:
     owner = PythonFileIO(ctx, check)
     native_realpath = os.path.realpath
@@ -904,3 +933,4 @@ def install_python_file_io(ctx: SandboxProcessContext, check: ProfileCheck) -> N
         fstat=fstat,
         ftruncate=truncate,
     )
+    _check_the_c_module_of_io()
