@@ -43,6 +43,7 @@ from perdura.kernel.context.partitions.channel import (
 )
 from perdura.kernel.context.partitions.code_run import (
     CONTEXT_CODE_RUN_ACTIVE,
+    CONTEXT_CODE_RUN_ARCHIVE,
     CONTEXT_CODE_RUN_PENDING,
     CONTEXT_CODE_RUN_RECORD,
     CONTEXT_CODE_RUN_SETTLED,
@@ -366,6 +367,9 @@ CONTEXT_HISTORY_LEGACY_KINDS: frozenset[str] = frozenset(
 CONTEXT_HISTORY_KINDS: dict[ActorStatePartition, frozenset[str]] = {
     CONTEXT_RUN.partition: CONTEXT_HISTORY_LEGACY_KINDS,
     CONTEXT_INBOX_SETTLED.partition: frozenset((str(CONTEXT_INBOX_SETTLED.kind),)),
+    CONTEXT_CODE_RUN_ARCHIVE.partition: frozenset(
+        (str(CONTEXT_CODE_RUN_ARCHIVE.kind),)
+    ),
 }
 
 
@@ -746,6 +750,7 @@ def assemble_context_state(
         prompt_definitions=PromptDefinitionState(
             records=CONTEXT_PROMPT_DEFINITION.payloads(materialization)
         ),
+        archived_code_runs=CONTEXT_CODE_RUN_ARCHIVE.payloads(materialization),
     )
     if state.current_steps != CONTEXT_CURRENT_STEP.payloads(
         materialization

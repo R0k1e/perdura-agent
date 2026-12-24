@@ -358,7 +358,7 @@ measured size needed for the write capture bound. It materializes the version
 projection and reseals the current-state root without
 rewriting the log. The remaining transforms of `released_upgrade` are
 transforms, one module each, that run on the unpublished copy in one fixed
-order and leave the log as it was; the order also names transforms that change
+order and keep every log row as it was; the order also names transforms that change
 nothing yet. It first
 (`pending_event_firings`) materializes outstanding eligible callback
 occurrences from committed fire
@@ -386,6 +386,22 @@ record and rebuilds the `message_index` table from the Message records.
 Before the object merge (`active_work`) it stores each WorkItem a released
 build left created, which it recorded as `ready`, as active, since a WorkItem
 now starts when it is created.
+Next (`retired_work`) it turns each retired Run into the Inference admission
+it was, each Step into a CodeRun record numbered as the Step was and an
+archived CodeRun that keeps the code, its output, the calls it made and how
+it ended, without the prompt the Step was shown, and each model call into an
+Inference turn with the usage of every provider call. The converted model-call
+Operations, the Run and Step records and the conversation lineage go.
+Every existing log row stays byte-identical at its position. Work that was
+open when the Host stopped is settled as recovery at open would have settled
+it, and only that work appends rows: the terminal facts recovery would have
+written (an Inference ended paused, cancelled, or failed with "Execution
+stopped before it finished"; an Operation cancelled or with its outcome
+unknown), in the same transaction as the converted records, after the last
+row. They are current Messages the current reader decodes, and they wake no
+Agent and send nothing: the input such a Run answered stays for the Context.
+Work whose end a stored Message states, such as a Run that waited for input,
+points to that Message, and a store with no open work gains no row.
 Earlier development revisions were
 never shipped and no step
 reads them, so a store carrying any other revision is refused without

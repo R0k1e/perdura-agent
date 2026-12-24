@@ -12,6 +12,8 @@ in the native shape:
   usage of every provider call it made and the reason each failed call ended;
 - the Step's other Operations name the CodeRun instead of the Step.
 
+A Run that waited for input had ended its Inference with the Step exit that
+left it waiting; that Message states the end and nothing is appended for it.
 What a stopped Host left open is settled here, by the rules the Host applied
 when it opened such a store: an operator's pause or cancel ends its Run
 paused or cancelled; a pausing Run ends paused and a cancelling one cancelled;
@@ -67,9 +69,22 @@ from perdura.kernel.context.inference_admission import (
     INFERENCE_TERMINATED,
     TERMINATE_INFERENCE,
     InferenceTerminated,
+    TerminateInference,
 )
+from perdura.kernel.context.message_migrations import context_message_version
+from perdura.kernel.context.partitions.code_run import (
+    CONTEXT_CODE_RUN_ARCHIVE,
+    CONTEXT_CODE_RUN_RECORD,
+)
+from perdura.kernel.context.partitions.inference import (
+    CONTEXT_INFERENCE_ADMISSION,
+    CONTEXT_INFERENCE_TURN,
+)
+from perdura.kernel.context.partitions.operation import CONTEXT_CURRENT_OPERATION
+from perdura.kernel.context.partitions.operation_history import CONTEXT_OPERATION
 from perdura.kernel.execution.models import ErrorCategory
-from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.command import Command, default_fingerprint_projector
+from perdura.kernel.messaging.command_registry import hash_command_fingerprint
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
     derive_message_id,
@@ -96,10 +111,15 @@ from perdura.primitive.identities import (
 from perdura.primitive.json import JsonObject, JsonValue
 from pydantic import BaseModel, ConfigDict
 
-from ..record_payload import unpack_record_payload
+from ..codec import encode_message_payload
+from ..payload_bytes import encode_payload_bytes
+from ..record_payload import pack_record_payload, unpack_record_payload
+from .retired import captured_payload, drop_retired, stored_under, write_retired
 
 _LEGACY = "context.legacy_execution"
-_OPERATION_PARTITIONS = ("context.operation", "context.operation_history")
+# Where a released build kept Operations: the current ones, and every one.
+_CURRENT_OPERATIONS = stored_under(CONTEXT_CURRENT_OPERATION)
+_OPERATION_PARTITIONS = (_CURRENT_OPERATIONS, stored_under(CONTEXT_OPERATION))
 _MODEL_INFER = "model.infer"
 _ADMISSIONS = "context.inference_admission"
 _PROVIDER_CODES = frozenset(code.value for code in ProviderErrorCode)
@@ -284,8 +304,11 @@ def _stopped() -> RunFailure:
     )
 
 
+# A Run that waited for input had ended its Inference: the next input admits
+# a new one, and the Step exit that left it waiting states the end.
 _SETTLED_PHASES = {
     "succeeded": InferencePhase.SUCCEEDED,
+    "waiting": InferencePhase.SUCCEEDED,
     "failed": InferencePhase.FAILED,
     "cancelled": InferencePhase.CANCELLED,
     "paused": InferencePhase.PAUSED,
@@ -324,7 +347,7 @@ def _ending(run: _Run, *, control: str | None, at: float) -> _Ending | None:
             )
         )
     asked = run.phase
-    if asked in {"queued", "running", "waiting"} and control in {"pause", "cancel"}:
+    if asked in {"queued", "running"} and control in {"pause", "cancel"}:
         asked = "pausing" if control == "pause" else "cancelling"
     phase, failure = {
         "pausing": (InferencePhase.PAUSED, None),
@@ -349,7 +372,16 @@ def _ending(run: _Run, *, control: str | None, at: float) -> _Ending | None:
         ),
         data=data,
     )
-    command = Command(command_id=command_id, name=TERMINATE_INFERENCE, data=data)
+    command = Command(
+        command_id=command_id,
+        name=TERMINATE_INFERENCE,
+        data=TerminateInference(
+            **data.model_dump(),
+            message_id=message.meta.id,
+            occurred_at=message.meta.at,
+            source=_SOURCE,
+        ),
+    )
     return _Ending(
         InferenceLifecycle(
             phase=phase,
@@ -695,10 +727,12 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
         for run_id, run in runs.items()
         if (ending := _ending(run, control=control.get(run_id), at=at)) is not None
     }
+    # A Run the native runtime already admitted is settled by it at open.
     settlements.extend(
         ending.settlement
-        for ending in endings.values()
+        for run_id, ending in endings.items()
         if ending.settlement is not None
+        and runs[run_id].invocation.operation_id not in admitted
     )
     completions: dict[str, _Completion] = {}
     turns: list[InferenceTurnRecord] = []
@@ -772,4 +806,185 @@ def _pending_control(connection: sqlite3.Connection) -> dict[str, str]:
     return {}
 
 
-__all__ = ["RetiredWork", "model_call_turn", "read_retired_work"]
+# The legacy kinds the native records and the archive replace, with the
+# conversation lineage that numbered and chained the Steps.
+_CONVERTED_KINDS = (
+    "run",
+    "step",
+    "current_step",
+    "step_prompt",
+    "prompt_definition",
+    "conversation",
+)
+
+
+def convert_retired_work(connection: sqlite3.Connection) -> None:
+    """Store a Context's Runs and Steps as native records and their archive.
+
+    Every log row stays as it was, at its position. The terminal facts that
+    settle what the stopped Host left open are appended after them, in this
+    transaction; work that had ended, or whose end a stored Message states,
+    appends none.
+    """
+
+    work = read_retired_work(connection)
+    if work is None:
+        return
+    position = _append_settlements(connection, work.settlements)
+    write_retired(
+        connection,
+        CONTEXT_INFERENCE_ADMISSION,
+        [(str(item.origin.operation_id), item, position) for item in work.admissions],
+    )
+    write_retired(
+        connection,
+        CONTEXT_INFERENCE_TURN,
+        [(str(item.message_id), item, position) for item in work.turns],
+    )
+    write_retired(
+        connection,
+        CONTEXT_CODE_RUN_RECORD,
+        [(str(item.code_run_id), item, position) for item in work.records],
+    )
+    write_retired(
+        connection,
+        CONTEXT_CODE_RUN_ARCHIVE,
+        [(str(item.code_run_id), item, position) for item in work.archive],
+    )
+    for partition, kept in work.operations.items():
+        _rewrite_operations(
+            connection,
+            partition,
+            {
+                str(operation.operation_id): operation
+                for operation in kept
+                # Only Operations still open are current ones.
+                if partition != _CURRENT_OPERATIONS
+                or operation.phase is not OperationPhase.SETTLED
+            },
+            position=position,
+        )
+    connection.executemany(
+        "DELETE FROM actor_state_record WHERE partition = ? AND record_key = ?",
+        [
+            (_LEGACY, key)
+            for (key,) in connection.execute(
+                "SELECT record_key FROM actor_state_record WHERE partition = ?",
+                (_LEGACY,),
+            ).fetchall()
+            if str(key).partition("\0")[0] in _CONVERTED_KINDS
+        ],
+    )
+    # The merged legacy partition stays in the catalog, empty or not.
+    _recount(connection, _LEGACY, required=True)
+
+
+def _append_settlements(
+    connection: sqlite3.Connection,
+    settlements: Iterable[tuple[Command, tuple[Message, ...]]],
+) -> int:
+    """Append each settlement's Messages to the log; the log's last position."""
+
+    for command, messages in settlements:
+        fingerprint = hash_command_fingerprint(
+            name=command.name,
+            projected_data=default_fingerprint_projector(
+                type(command.data)
+            ).project_input(command.data),
+        )
+        connection.executemany(
+            "INSERT INTO message_log (command_id, command_name, "
+            "command_fingerprint, batch_index, batch_size, message_id, name, "
+            "source, occurred_at, reply_to, caused_by, schema_version, data_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    command.command_id,
+                    command.name,
+                    fingerprint,
+                    index,
+                    len(messages),
+                    message.meta.id,
+                    message.meta.name,
+                    message.meta.source.model_dump_json(),
+                    message.meta.at,
+                    message.meta.reply_to,
+                    message.meta.caused_by,
+                    context_message_version(message.meta.name),
+                    encode_payload_bytes(encode_message_payload(message)),
+                )
+                for index, message in enumerate(messages)
+            ],
+        )
+    (position,) = connection.execute(
+        "SELECT coalesce(max(seq), 0) FROM message_log"
+    ).fetchone()
+    # The current state is the state after the appended facts.
+    connection.execute(
+        "UPDATE actor_state_root SET position = ? WHERE singleton = 1", (position,)
+    )
+    return int(position)
+
+
+def _rewrite_operations(
+    connection: sqlite3.Connection,
+    partition: str,
+    kept: Mapping[str, NativeOperationRecord],
+    *,
+    position: int,
+) -> None:
+    """Keep these Operations of a partition, rewritten, and drop the rest."""
+
+    rows = connection.execute(
+        "SELECT record_key, payload_json FROM actor_state_record WHERE partition = ?",
+        (partition,),
+    ).fetchall()
+    for key, stored in rows:
+        payload = unpack_record_payload(stored)
+        operation_id = str(json.loads(payload)["operation_id"])
+        operation = kept.get(operation_id)
+        if operation is None:
+            connection.execute(
+                "DELETE FROM actor_state_record WHERE partition = ? AND record_key = ?",
+                (partition, key),
+            )
+            continue
+        text, digest = captured_payload(operation)
+        if text == payload:
+            continue
+        connection.execute(
+            "UPDATE actor_state_record SET payload_json = ?, payload_sha256 = ?, "
+            "last_changed_position = ? WHERE partition = ? AND record_key = ?",
+            (pack_record_payload(text), digest, position, partition, key),
+        )
+    _recount(connection, partition, position=position)
+
+
+def _recount(
+    connection: sqlite3.Connection,
+    partition: str,
+    *,
+    position: int | None = None,
+    required: bool = False,
+) -> None:
+    """Restate a partition's record count; drop an empty one not required."""
+
+    (count,) = connection.execute(
+        "SELECT count(*) FROM actor_state_record WHERE partition = ?", (partition,)
+    ).fetchone()
+    if not count and not required:
+        drop_retired(connection, partition)
+        return
+    connection.execute(
+        "UPDATE actor_state_partition SET record_count = ?, "
+        "last_changed_position = max(last_changed_position, ?) WHERE partition = ?",
+        (count, position or 0, partition),
+    )
+
+
+__all__ = [
+    "RetiredWork",
+    "convert_retired_work",
+    "model_call_turn",
+    "read_retired_work",
+]

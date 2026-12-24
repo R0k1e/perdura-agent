@@ -3,7 +3,8 @@
 Each case copies one Instance of `released_step_work_1`, which a v0.1.4 Host
 left stopped in one Step-era state, upgrades every store of it with the
 registered chain, and reads every record of every store back into its state.
-The log of each store is kept as it was, and the file holds no free pages.
+Every log row of each store stays at its position, and the file holds no free
+pages.
 """
 
 from __future__ import annotations
@@ -81,7 +82,9 @@ async def test_a_released_instance_upgrades_and_every_record_decodes(
     assert len(instance.contexts.entries) == len(context_stores)
     delivered = False
     for store in stores:
-        assert _log(store) == logs[store]
+        # Every row stays at its position; only the facts that settle work a
+        # stopped Host left open follow them.
+        assert _log(store)[: len(logs[store])] == logs[store]
         with sqlite3.connect(f"file:{store}?immutable=1", uri=True) as connection:
             assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
             assert connection.execute("PRAGMA freelist_count").fetchone() == (0,)

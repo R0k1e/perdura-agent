@@ -2,8 +2,8 @@
 
 Each kind's records move from the partition revision 5 kept them in to their
 object's partition: the record key gains the kind as its first part, the
-payload stays as it was stored, and each kind's records take the consecutive
-ordinals of the kind's band, in the order they had.
+payload stays as it was stored, and each kind's records keep their ordinals
+within the kind's band, in the order they had.
 """
 
 from __future__ import annotations
@@ -84,9 +84,11 @@ def _stage(
             "WHERE partition = ? ORDER BY ordinal",
             (source,),
         ).fetchall()
-        if [int(ordinal) for _, ordinal in rows] != list(range(count)):
+        # Ordinals only order a partition's records; an earlier transform may
+        # have removed some, leaving gaps.
+        if len(rows) != count:
             raise ValueError(
-                "A partition's records do not fill its count before the object "
+                "A partition's records differ from its count before the object "
                 f"merge; partition={source!r}"
             )
         moved = [

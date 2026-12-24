@@ -13,39 +13,44 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from helpers.aging_context import aging_definitions
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOutcome,
     SyscallError,
 )
+from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.provider import ProviderErrorCode, UsageMetrics
 from perdura.infra.persistence.instance.generation_upgrade_runner import (
     run_message_log_generation_upgrades,
 )
 from perdura.infra.persistence.message_log import released_upgrade
+from perdura.infra.persistence.message_log.codec import (
+    decode_stored_message,
+    stored_row,
+)
 from perdura.infra.persistence.message_log.current_state_record import (
     read_current_state_partitions,
 )
 from perdura.infra.persistence.message_log.released_upgrade.retired_work import (
-    RetiredWork,
+    convert_retired_work,
     model_call_turn,
-    read_retired_work,
 )
 from perdura.kernel.context.archived_code_run import ArchivedCodeRunStatus
 from perdura.kernel.context.code_run_state import InferencePhase, InferenceTurnRecord
 from perdura.kernel.context.current_state import assemble_context_state
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.usage import (
-    ModelCall,
-    job_spend,
-    spend_of,
-    turn_calls,
+from perdura.kernel.context.inference_admission import (
+    INFERENCE_TERMINATED,
+    InferenceTerminated,
 )
-from perdura.kernel.legacy.runs import run_names
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.usage import job_spend, turn_calls
 from perdura.kernel.legacy.steps import retained_steps
 from perdura.kernel.messaging.actor_state_partitions import CONTEXT_STATE_PARTITIONS
 from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.syscall.messages import SYSCALL_CANCELLED, SYSCALL_OUTCOME_UNKNOWN
 
 pytestmark = [
     pytest.mark.anyio,
@@ -56,17 +61,31 @@ pytestmark = [
 _RELEASED = Path(__file__).parents[3] / "fixtures/persisted/released_step_work_1"
 _SCENARIOS = sorted(path.name for path in _RELEASED.iterdir() if path.is_dir())
 _STOPPED = "Execution stopped before it finished"
+_ENDED_RUN_PHASES = {
+    RunPhase.SUCCEEDED,
+    RunPhase.FAILED,
+    RunPhase.CANCELLED,
+    RunPhase.PAUSED,
+    RunPhase.WAITING,
+}
+_SETTLEMENT_NAMES = {
+    INFERENCE_TERMINATED,
+    SYSCALL_CANCELLED,
+    SYSCALL_OUTCOME_UNKNOWN,
+}
 
 # How the Host that stopped left each scenario's Inferences, once settled.
 _ENDED = {
     "awaiting_approval": {InferencePhase.FAILED},
     "delegated": {InferencePhase.SUCCEEDED},
+    "instance_settings": set(),
     "killed_cancel": {InferencePhase.CANCELLED},
     "killed_effect": {InferencePhase.FAILED},
     "killed_last": {InferencePhase.FAILED},
     "killed_pause": {InferencePhase.PAUSED},
     "killed_python": {InferencePhase.FAILED},
     "model_never_answered": {InferencePhase.FAILED},
+    "retired_subscriptions": {InferencePhase.SUCCEEDED},
     "stopped_between_steps": {InferencePhase.FAILED},
     "three_steps": {InferencePhase.SUCCEEDED},
     "two_steps": {InferencePhase.SUCCEEDED},
@@ -84,6 +103,24 @@ async def _upgraded(tmp_path: Path, scenario: str) -> tuple[Path, ...]:
     return contexts
 
 
+async def _unconverted(
+    tmp_path: Path, scenario: str, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, ...]:
+    """The upgrade without the conversion: Runs and Steps as the build left them."""
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            released_upgrade,
+            "RELEASED_UPGRADE_TRANSFORMS",
+            tuple(
+                transform
+                for transform in released_upgrade.RELEASED_UPGRADE_TRANSFORMS
+                if transform is not convert_retired_work
+            ),
+        )
+        return await _upgraded(tmp_path, scenario)
+
+
 def _state(store: Path) -> ContextState:
     return assemble_context_state(
         read_current_state_partitions(
@@ -92,100 +129,126 @@ def _state(store: Path) -> ContextState:
     )
 
 
-def _work(store: Path) -> RetiredWork:
-    """The Context's retired work; one that never ran has none to convert."""
-
+def _log(store: Path) -> list[tuple[object, ...]]:
     with sqlite3.connect(f"file:{store}?immutable=1", uri=True) as connection:
-        work = read_retired_work(connection)
-    return work or RetiredWork(
-        admissions=(),
-        records=(),
-        archive=(),
-        turns=(),
-        operations={},
-        removed_operations=frozenset(),
+        return connection.execute("SELECT * FROM message_log ORDER BY seq").fetchall()
+
+
+def _appended(store: Path, source: Path) -> tuple[Message, ...]:
+    """The Messages the upgrade appended after the rows the source holds."""
+
+    rows = _log(store)
+    before = _log(source)
+    assert rows[: len(before)] == before
+    definitions = aging_definitions()
+    return tuple(
+        decode_stored_message(
+            stored_row(row, path=store, scope=MessageScope.CONTEXT),
+            path=store,
+            scope=MessageScope.CONTEXT,
+            definitions=definitions,
+        )
+        for row in rows[len(before) :]
     )
 
 
 @pytest.mark.parametrize("scenario", _SCENARIOS)
 async def test_retired_work_keeps_every_step_call_and_cost(
-    tmp_path: Path, scenario: str
+    tmp_path: Path, scenario: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for store in await _upgraded(tmp_path, scenario):
-        state = _state(store)
-        work = _work(store)
-        turns = work.turns
-        steps = retained_steps(state)
+    sources = await _unconverted(tmp_path / "source", scenario, monkeypatch)
+    stores = await _upgraded(tmp_path / "upgraded", scenario)
+    for source, store in zip(sources, stores, strict=True):
+        before, after = _state(source), _state(store)
+        steps = retained_steps(before)
 
-        assert [record.seq for record in work.records] == sorted(
-            int(step.seq) for step in steps
-        )
-        assert [item.code_run_id for item in work.archive] == [
-            record.code_run_id for record in work.records
+        assert (after.runs, after.steps) == ((), ())
+        assert [record.code_run_id for record in after.code_runs.records] == [
+            step.step_id for step in steps
         ]
-        answered = {turn.code_run_id for turn in turns}
-        assert all(item.code for item in work.archive if item.code_run_id in answered)
+        assert [record.seq for record in after.code_runs.records] == [
+            int(step.seq) for step in steps
+        ]
+        assert [item.code_run_id for item in after.archived_code_runs] == [
+            step.step_id for step in steps
+        ]
+        assert [
+            admission.origin.run_id for admission in after.code_runs.admissions
+        ] == [run.invocation.run_id for run in before.runs]
+        answered = {turn.code_run_id for turn in after.code_runs.turns}
+        assert all(
+            item.code
+            for item in after.archived_code_runs
+            if item.code_run_id in answered
+        )
         # Every provider call, its tokens, cost and failures, as each usage
-        # output sums them: the Steps' requests before, their turns after.
-        after = spend_of(
-            (
-                *(call for turn in turns for call in turn_calls(turn)),
-                *(call for turn in state.code_runs.turns for call in turn_calls(turn)),
-                *(
-                    ModelCall(model_id=entry.record.model_id, usage=entry.record.usage)
-                    for entry in run_names(state)
-                ),
-            )
-        )
-        assert after == job_spend(state)
-        kept = tuple(
-            operation
-            for operations in work.operations.values()
-            for operation in operations
-        )
-        assert not {str(operation.operation_id) for operation in kept} & (
-            work.removed_operations
+        # output sums them: the Steps' model calls before, their turns after.
+        assert job_spend(after) == job_spend(before)
+        assert not any(
+            operation.request.name == "model.infer"
+            for operation in after.operations.operations
         )
         assert all(
             operation.outcome is not None
-            for operation in kept
+            for operation in after.operations.operations
             if isinstance(operation.origin, CodeRunOperationOrigin)
         )
 
 
 @pytest.mark.parametrize("scenario", _SCENARIOS)
 async def test_what_a_stopped_host_left_open_is_settled_as_it_would_be(
-    tmp_path: Path, scenario: str
+    tmp_path: Path, scenario: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    sources = await _unconverted(tmp_path / "source", scenario, monkeypatch)
+    stores = await _upgraded(tmp_path / "upgraded", scenario)
     ended: set[InferencePhase] = set()
-    for store in await _upgraded(tmp_path, scenario):
-        work = _work(store)
-        committed = {
-            message.meta.id: message
-            for _command, messages in work.settlements
-            for message in messages
+    for source, store in zip(sources, stores, strict=True):
+        state = _state(store)
+        appended = {message.meta.id: message for message in _appended(store, source)}
+        logged = {str(row[6]) for row in _log(source)}
+        open_runs = {
+            str(run.invocation.run_id)
+            for run in _state(source).runs
+            if run.phase not in _ENDED_RUN_PHASES
         }
-        settled_by = {}
-        for admission in work.admissions:
+        for admission in state.code_runs.admissions:
             lifecycle = admission.lifecycle
             assert lifecycle is not None
             ended.add(lifecycle.phase)
-            if lifecycle.terminal_message_id in committed:
-                settled_by[str(admission.origin.run_id)] = lifecycle.terminal_message_id
+            terminal = lifecycle.terminal_message_id
+            if str(admission.origin.run_id) in open_runs:
+                # Open work ends with the fact recovery at open would write.
+                message = appended[terminal]
+                assert isinstance(message.data, InferenceTerminated)
+                assert message.data.phase is lifecycle.phase
                 if lifecycle.phase is InferencePhase.FAILED:
-                    assert lifecycle.failure is not None
-                    assert lifecycle.failure.developer.summary == _STOPPED
-        for record, archived in zip(work.records, work.archive, strict=True):
-            if archived.status is ArchivedCodeRunStatus.INTERRUPTED:
-                assert record.settled_message_id == settled_by.get(str(record.run_id))
+                    assert message.data.failure is not None
+                    assert message.data.failure.developer.summary == _STOPPED
+            else:
+                # Work that ended points to the Message that states its end.
+                assert str(terminal) in logged
+        assert all(
+            message.meta.name in _SETTLEMENT_NAMES for message in appended.values()
+        )
+        if not open_runs:
+            assert not appended
+        for record, archived in zip(
+            state.code_runs.records, state.archived_code_runs, strict=True
+        ):
             assert record.settled_at is not None
+            if archived.status is ArchivedCodeRunStatus.INTERRUPTED:
+                assert str(record.settled_message_id) in {*logged, *map(str, appended)}
+        # The appended facts wake nothing: no input arrives for them.
+        assert {entry.message_id for entry in state.inbox.entries} <= {
+            entry.message_id for entry in _state(source).inbox.entries
+        }
     assert ended == _ENDED[scenario]
 
 
 async def test_a_model_call_states_each_failed_provider_call_first(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (store,) = await _upgraded(tmp_path, "three_steps")
+    (store,) = await _unconverted(tmp_path, "three_steps", monkeypatch)
     call = next(
         operation
         for operation in _state(store).operations.operations
@@ -316,8 +379,7 @@ async def test_an_interrupted_upgrade_repeated_writes_the_same_records(
     assert [store.relative_to(tmp_path / "again") for store in again] == [
         store.relative_to(tmp_path / "once") for store in once
     ]
+    # The archive, the turns and the facts that settle what the Host left
+    # open are read from the source alone, so a repeat writes them again.
     for first, repeated in zip(once, again, strict=True):
         assert _stored(repeated) == _stored(first)
-        # The archive, the turns and the settlement of what the Host left
-        # open are read from the store alone, so a repeat reads them again.
-        assert _work(repeated) == _work(first)

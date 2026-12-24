@@ -27,6 +27,7 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.communication.reducer import CommunicationState
+from perdura.kernel.context.archived_code_run import ArchivedCodeRun
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CODE_RUN_STILL_RUNNING,
@@ -180,6 +181,8 @@ class ContextState(BaseModel):
     references: tuple[ReferenceRecord, ...] = ()
     definition_pins: tuple[ContextDefinitionPin, ...] = ()
     code_runs: CodeRunState = CodeRunState()
+    # What the Agent did in each CodeRun a released build ran as a Step.
+    archived_code_runs: tuple[ArchivedCodeRun, ...] = ()
     maintained_history: MaintainedContextHistory | None = None
     # The editable model context: standing, history and tail lists.
     context_sections: ContextSections = ContextSections()
@@ -976,7 +979,17 @@ class ContextState(BaseModel):
             raise ValueError(
                 "Pending event firings require ordered, eligible owned occurrences"
             )
-        known_runs = frozenset(identities)
+        # A Run a released build recorded is known by the Inference it became.
+        known_runs = frozenset(
+            (
+                *identities,
+                *(
+                    admission.origin.run_id
+                    for admission in self.code_runs.admissions
+                    if admission.origin.run_id is not None
+                ),
+            )
+        )
         named = tuple(entry.run_id for entry in self.run_names)
         if len(named) != len(set(named)) or not set(named) <= known_runs:
             raise ValueError("A recorded Run name belongs to one known Run")
@@ -1195,16 +1208,25 @@ class ContextState(BaseModel):
         items: tuple[WorkItemRecord, ...],
         find_step: Callable[[StepId], StepProjection | None],
     ) -> None:
+        # A Step a released build recorded is now the CodeRun it became.
+        recorded = {
+            str(record.code_run_id): record.run_id for record in self.code_runs.records
+        }
+
+        def run_of(step_id: StepId) -> RunId | None:
+            step = find_step(step_id)
+            return recorded.get(str(step_id)) if step is None else step.run_id
+
         for item in items:
             if item.context_id != self.record.context_id:
                 raise ValueError("WorkItems must belong to their owning Context")
             if (item.created_by_run_id is None) != (item.created_from_step_id is None):
                 raise ValueError("Work creation provenance requires both Run and Step")
-            if item.created_from_step_id is not None:
-                created = find_step(item.created_from_step_id)
-                if created is None or created.run_id != item.created_by_run_id:
-                    raise ValueError("Work creation must name its actual Run and Step")
-            if any(find_step(step_id) is None for step_id in item.activity_step_ids):
+            if item.created_from_step_id is not None and (
+                run_of(item.created_from_step_id) != item.created_by_run_id
+            ):
+                raise ValueError("Work creation must name its actual Run and Step")
+            if any(run_of(step_id) is None for step_id in item.activity_step_ids):
                 raise ValueError("Work activity must reference committed Context Steps")
 
 
@@ -1241,6 +1263,14 @@ def _require_namespace_producer(
             "A namespace lineage entry must name its own generation-bearing CodeRun"
         )
     step = find_step(entry.step_id) if entry.step_id is not None else None
+    if step is None and any(
+        # A Step a released build recorded is now the CodeRun it became.
+        str(record.code_run_id) == str(entry.step_id)
+        and record.run_id == entry.run_id
+        and record.settled_message_id == entry.generation.step_terminal_message_id
+        for record in code_runs.records
+    ):
+        return
     if (
         step is None
         or step.run_id != entry.run_id
@@ -1269,6 +1299,14 @@ def _distinct(
         if not isinstance(config, UnreadRunConfiguration):
             distinct.setdefault(configuration_digest(config), config)
     return tuple(distinct.values())
+
+
+def held_archived_code_runs(state: ContextState) -> tuple[ArchivedCodeRun, ...]:
+    """The archived CodeRuns this value holds: all of them, or none unread.
+
+    Current state is read without them; its commits keep the stored ones.
+    """
+    return state.__dict__["archived_code_runs"]
 
 
 def _held_steps(state: ContextState) -> tuple[StepProjection, ...]:
@@ -1556,9 +1594,16 @@ def _require_operation_owner(
             *(settlement.claim for settlement in state.code_runs.settled),
             *state.code_runs.running,
         )
-        if operation.run_id is not None or not any(
-            claim.claim_id == claim_message_id and claim.context_id == context_id
-            for claim in claims
+        # A CodeRun a released build ran as a Step keeps only its record.
+        if operation.run_id is not None or not (
+            any(
+                claim.claim_id == claim_message_id and claim.context_id == context_id
+                for claim in claims
+            )
+            or any(
+                record.claim_id == claim_message_id
+                for record in state.code_runs.records
+            )
         ):
             raise ValueError("CodeRun operation requires its exact Context claim")
     if isinstance(operation.origin, CodeOperationOrigin):
@@ -1671,6 +1716,8 @@ def _current_history(state: ContextState) -> _CurrentHistory:
             for owner, step_id in state.communication.posting_steps()
             if owner == context_id and step_id in index.steps
         )
+    # Work a released build recorded names Steps that are now CodeRuns.
+    chosen &= index.steps.keys()
     positions = sorted(index.steps[step_id] for step_id in chosen)
     runs = {run.invocation.run_id: run for run in state.runs}
     operations = state.operations
@@ -1860,7 +1907,14 @@ def _history_guard(subject: str) -> property:
 # field overrides. The values stay in the instance, where `current_steps`,
 # `current_operations` and the planner's projections read them.
 _HISTORY_FIELDS = frozenset(
-    ("steps", "operations", "step_prompts", "prompt_definitions", "value_index")
+    (
+        "steps",
+        "operations",
+        "step_prompts",
+        "prompt_definitions",
+        "value_index",
+        "archived_code_runs",
+    )
 )
 for _subject in sorted(_HISTORY_FIELDS):
     setattr(CurrentContextState, _subject, _history_guard(_subject))
