@@ -106,10 +106,6 @@ def _work(store: Path) -> RetiredWork:
     )
 
 
-def _turns(work: RetiredWork) -> tuple[InferenceTurnRecord, ...]:
-    return tuple(InferenceTurnRecord.model_validate(turn) for turn in work.turns)
-
-
 @pytest.mark.parametrize("scenario", _SCENARIOS)
 async def test_retired_work_keeps_every_step_call_and_cost(
     tmp_path: Path, scenario: str
@@ -117,7 +113,7 @@ async def test_retired_work_keeps_every_step_call_and_cost(
     for store in await _upgraded(tmp_path, scenario):
         state = _state(store)
         work = _work(store)
-        turns = _turns(work)
+        turns = work.turns
         steps = retained_steps(state)
 
         assert [record.seq for record in work.records] == sorted(
@@ -239,7 +235,7 @@ async def test_a_model_call_states_each_failed_provider_call_first(
         }
     )
 
-    def turn(operation: NativeOperationRecord) -> dict[str, object]:
+    def turn(operation: NativeOperationRecord) -> InferenceTurnRecord:
         result = model_call_turn(
             operation,
             code_run_id="code-run",
@@ -253,21 +249,24 @@ async def test_a_model_call_states_each_failed_provider_call_first(
         return result
 
     answered = turn(retried)
-    assert answered["usages"][:2] == [spent, None]  # type: ignore[index]
-    assert answered["failure_codes"] == ["rate_limited", "timeout"]
+    assert answered.usages[:2] == (UsageMetrics.model_validate(spent), None)
+    assert answered.failure_codes == (
+        ProviderErrorCode.RATE_LIMITED,
+        ProviderErrorCode.TIMEOUT,
+    )
     refused = turn(failed)
-    assert refused["finish_reason"] == "error"
-    assert refused["failure_codes"] == ["rate_limited", "transport_failed"]
-    assert [
-        None if usage is None else UsageMetrics.model_validate(usage)
-        for usage in refused["usages"]  # type: ignore[union-attr]
-    ] == [None, UsageMetrics.model_validate(spent)]
-    assert "failure_codes" not in turn(unnamed)
+    assert refused.finish_reason == "error"
+    assert refused.failure_codes == (
+        ProviderErrorCode.RATE_LIMITED,
+        ProviderErrorCode.TRANSPORT_FAILED,
+    )
+    assert refused.usages == (None, UsageMetrics.model_validate(spent))
+    assert turn(unnamed).failure_codes == ()
     # Every usage output reads each call failed, with its reason when known.
     assert [
         (call.failed, call.reason)
         for result in (answered, refused, turn(unnamed))
-        for call in turn_calls(InferenceTurnRecord.model_validate(result))
+        for call in turn_calls(result)
     ] == [
         (True, ProviderErrorCode.RATE_LIMITED),
         (True, ProviderErrorCode.TIMEOUT),

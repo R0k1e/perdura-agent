@@ -28,7 +28,6 @@ import json
 import sqlite3
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any
 
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
@@ -45,7 +44,7 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.plugin.provider import ProviderErrorCode
+from perdura.abi.plugin.provider import ProviderErrorCode, UsageMetrics
 from perdura.kernel.context.archived_code_run import (
     ArchivedCodeRun,
     ArchivedCodeRunError,
@@ -61,6 +60,7 @@ from perdura.kernel.context.code_run_state import (
     InferenceAdmission,
     InferenceLifecycle,
     InferencePhase,
+    InferenceTurnRecord,
 )
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
 from perdura.kernel.context.inference_admission import (
@@ -78,6 +78,7 @@ from perdura.kernel.operation.records import NativeOperationRecord, NativeOperat
 from perdura.kernel.run.failure import RunFailure
 from perdura.kernel.syscall.commands import (
     RecordSyscallCancelled,
+    RecordSyscallOutcomeUnknown,
     decide_record_cancelled,
     decide_record_outcome_unknown,
 )
@@ -92,6 +93,7 @@ from perdura.primitive.identities import (
     OperationId,
     RuntimeComponentId,
 )
+from perdura.primitive.json import JsonObject, JsonValue
 from pydantic import BaseModel, ConfigDict
 
 from ..record_payload import unpack_record_payload
@@ -114,23 +116,27 @@ class _Frozen(BaseModel):
 
 
 class _Origin(_Frozen):
-    channel_id: str | None = None
     message_id: str
-    source_context_id: str | None = None
+
+
+class _Driver(_Frozen):
+    model_id: str | None = None
 
 
 class _Invocation(_Frozen):
     run_id: str
     operation_id: str
     context_id: str
-    communication_origin: dict[str, Any] | None = None
+    communication_origin: JsonObject | None = None
     wake_message_id: str | None = None
     recovery_of: str | None = None
 
     @property
     def input_message_id(self) -> str | None:
         origin = self.communication_origin
-        return self.wake_message_id if origin is None else origin.get("message_id")
+        if origin is None:
+            return self.wake_message_id
+        return _Origin.model_validate(origin).message_id
 
 
 class _Run(_Frozen):
@@ -142,14 +148,57 @@ class _Run(_Frozen):
     settled_at: float | None = None
     transition_message_id: str | None = None
     transitioned_at: float | None = None
-    configuration_ref: dict[str, Any]
-    error: dict[str, Any] | None = None
+    configuration_ref: JsonObject
+    error: JsonObject | None = None
     pause_requested: bool = False
     cancellation_reason: str | None = None
     permission_goal_epoch: int = 0
     responsible_endpoint_id: str
-    execution_skills: tuple[dict[str, Any], ...] = ()
-    driver: dict[str, Any] = {}
+    execution_skills: tuple[JsonObject, ...] = ()
+    driver: _Driver = _Driver()
+
+
+class _Developer(_Frozen):
+    summary: str | None = None
+
+
+class _StepError(_Frozen):
+    developer: _Developer | None = None
+    category: str | None = None
+    location: str | None = None
+    failure_code: str | None = None
+    return_not_taken: bool = False
+
+
+class _Terminal(_Frozen):
+    kind: str | None = None
+    interrupted_before_code: bool = False
+    error: _StepError | None = None
+
+
+class _TextOutput(_Frozen):
+    display: str | None = None
+    total_characters: int | None = None
+
+
+class _ToolCall(_Frozen):
+    invocation_key: str
+    parent_invocation_key: str | None = None
+    tool_name: str | None = None
+    name: str | None = None
+    args: JsonValue = None
+    result: JsonValue = None
+    error: str | None = None
+    source_line: int | None = None
+    duration_ms: float | None = None
+
+
+class _Execution(_Frozen):
+    canonical_code: str | None = None
+    text_output: _TextOutput | None = None
+    intent_summary: str | None = None
+    execution_ms: float | None = None
+    tool_calls: tuple[_ToolCall, ...] = ()
 
 
 class _Step(_Frozen):
@@ -159,11 +208,34 @@ class _Step(_Frozen):
     mode: str = "normal"
     started_at: float
     started_message_id: str
-    terminal: dict[str, Any] | None = None
+    terminal: _Terminal | None = None
     terminal_at: float | None = None
     terminal_message_id: str | None = None
-    execution: dict[str, Any] | None = None
+    execution: _Execution | None = None
     work_item_ids: tuple[str, ...] = ()
+
+
+class _SubmittedCall(_Frozen):
+    arguments: JsonValue = None
+
+
+class _Attempt(_Frozen):
+    code: str
+    usage: UsageMetrics | None = None
+
+
+class _Completion(_Frozen):
+    """What a Step's model call answered."""
+
+    content: str | None = None
+    finish_reason: str | None = None
+    tool_calls: tuple[_SubmittedCall, ...] = ()
+    usage: UsageMetrics | None = None
+    prior_attempts: tuple[_Attempt, ...] = ()
+
+
+class _Seq(_Frozen):
+    seq: int
 
 
 @dataclass(frozen=True)
@@ -173,9 +245,8 @@ class RetiredWork:
     admissions: tuple[InferenceAdmission, ...]
     records: tuple[CodeRunRecord, ...]
     archive: tuple[ArchivedCodeRun, ...]
-    # Turn records in the shape of `InferenceTurnRecord`, with the reason of
-    # each failed provider call (`failure_codes`).
-    turns: tuple[dict[str, Any], ...]
+    # With the reason of each failed provider call.
+    turns: tuple[InferenceTurnRecord, ...]
     # Every Operation a Step made other than its model calls, rewritten to
     # name its CodeRun and settled when it was open, by partition.
     operations: Mapping[str, tuple[NativeOperationRecord, ...]]
@@ -188,7 +259,7 @@ class RetiredWork:
 
 def _payloads(
     connection: sqlite3.Connection, partition: str, kind: str | None = None
-) -> Iterable[tuple[str, dict[str, Any]]]:
+) -> Iterable[tuple[str, JsonObject]]:
     rows = connection.execute(
         "SELECT record_key, payload_json FROM actor_state_record "
         "WHERE partition = ? ORDER BY ordinal",
@@ -198,7 +269,8 @@ def _payloads(
         name, _, rest = str(key).partition("\0")
         if kind is not None and (name != kind or not rest):
             continue
-        yield str(key), json.loads(unpack_record_payload(payload))
+        record: JsonObject = json.loads(unpack_record_payload(payload))
+        yield str(key), record
 
 
 def _stopped() -> RunFailure:
@@ -322,7 +394,7 @@ def _admission(
             "admitted_at": run.admitted_at or run.started_at,
             "request_message_id": request,
             "communication_origin": invocation.communication_origin,
-            "model_id": run.driver.get("model_id"),
+            "model_id": run.driver.model_id,
             "configuration_ref": RunConfigurationRef.model_validate(
                 run.configuration_ref
             ),
@@ -338,64 +410,67 @@ def _admission(
 
 def _status(step: _Step) -> ArchivedCodeRunStatus:
     terminal = step.terminal
-    if terminal is None or terminal.get("interrupted_before_code"):
+    if terminal is None or terminal.interrupted_before_code:
         return ArchivedCodeRunStatus.INTERRUPTED
-    error = terminal.get("error") or {}
-    if error.get("return_not_taken"):
+    if terminal.error is not None and terminal.error.return_not_taken:
         return ArchivedCodeRunStatus.SUCCEEDED
     return {
         "completed": ArchivedCodeRunStatus.SUCCEEDED,
         "failed": ArchivedCodeRunStatus.FAILED,
         "error": ArchivedCodeRunStatus.FAILED,
         "cancelled": ArchivedCodeRunStatus.CANCELLED,
-    }.get(str(terminal.get("kind")), ArchivedCodeRunStatus.INTERRUPTED)
+    }.get(str(terminal.kind), ArchivedCodeRunStatus.INTERRUPTED)
 
 
-def _submitted_code(completion: Mapping[str, Any] | None) -> str | None:
+def _submitted_code(completion: _Completion | None) -> str | None:
     """The code the model submitted, for a Step stopped before it recorded it."""
 
-    for call in (completion or {}).get("tool_calls") or ():
-        code = (call.get("arguments") or {}).get("code")
+    for call in () if completion is None else completion.tool_calls:
+        arguments = call.arguments
+        code = arguments.get("code") if isinstance(arguments, dict) else None
         if isinstance(code, str) and code:
             return code
     return None
 
 
-def _archived(step: _Step, completion: Mapping[str, Any] | None) -> ArchivedCodeRun:
-    execution = step.execution or {}
-    output = execution.get("text_output") or {}
-    display = str(output.get("display") or "")
-    error = (step.terminal or {}).get("error")
+def _archived(step: _Step, completion: _Completion | None) -> ArchivedCodeRun:
+    execution = step.execution or _Execution()
+    output = execution.text_output or _TextOutput()
+    display = output.display or ""
+    error = None if step.terminal is None else step.terminal.error
+    summary = (
+        None if error is None or error.developer is None else error.developer.summary
+    )
     return ArchivedCodeRun(
         code_run_id=step.step_id,
         status=_status(step),
-        code=execution.get("canonical_code") or _submitted_code(completion),
+        code=execution.canonical_code or _submitted_code(completion),
         stdout=display,
-        stdout_omitted=max(0, int(output.get("total_characters") or 0) - len(display)),
+        stdout_omitted=max(0, (output.total_characters or 0) - len(display)),
         error=None
-        if not error
+        if error is None
         else ArchivedCodeRunError(
-            summary=str((error.get("developer") or {}).get("summary") or _STOPPED),
-            category=error.get("category"),
-            location=error.get("location"),
-            failure_code=error.get("failure_code"),
+            summary=summary or _STOPPED,
+            category=error.category,
+            location=error.location,
+            failure_code=error.failure_code,
         ),
-        execution_ms=execution.get("execution_ms"),
+        execution_ms=execution.execution_ms,
         tool_calls=tuple(
             ArchivedToolCall(
-                key=str(call["invocation_key"]),
-                parent_key=call.get("parent_invocation_key"),
-                name=str(call.get("tool_name") or call.get("name") or "call"),
-                arguments=call.get("args"),
-                result=call.get("result"),
-                error=call.get("error"),
-                source_line=call.get("source_line"),
-                duration_ms=max(0.0, float(call.get("duration_ms") or 0.0)),
+                key=call.invocation_key,
+                parent_key=call.parent_invocation_key,
+                name=call.tool_name or call.name or "call",
+                arguments=call.args,
+                result=call.result,
+                error=call.error,
+                source_line=call.source_line,
+                duration_ms=max(0.0, call.duration_ms or 0.0),
             )
-            for call in execution.get("tool_calls") or ()
+            for call in execution.tool_calls
         ),
-        reply=None if completion is None else (completion.get("content") or None),
-        finish_reason=None if completion is None else completion.get("finish_reason"),
+        reply=None if completion is None else (completion.content or None),
+        finish_reason=None if completion is None else completion.finish_reason,
     )
 
 
@@ -404,8 +479,7 @@ def _record(
 ) -> CodeRunRecord:
     """The CodeRun a Step was; an open one ends with its Run's settlement."""
 
-    execution = step.execution or {}
-    title = execution.get("intent_summary") or None
+    title = None if step.execution is None else step.execution.intent_summary
     ended = step.terminal is not None
     return CodeRunRecord(
         seq=seq,
@@ -415,7 +489,7 @@ def _record(
         origin=CodeRunOrigin.INFERENCE
         if step.mode == "normal"
         else CodeRunOrigin.MAINTENANCE,
-        title=None if title is None else str(title)[:CODE_RUN_TITLE_CHARS],
+        title=title[:CODE_RUN_TITLE_CHARS] if title else None,
         inference_id=None if run is None else run.invocation.operation_id,
         run_id=step.run_id,
         claim_id=MessageId(step.started_message_id),
@@ -441,7 +515,7 @@ def model_call_turn(
     model_id: str | None,
     seq: int,
     turn: int,
-) -> dict[str, Any] | None:
+) -> InferenceTurnRecord | None:
     """The Inference turn a settled model call of a Step becomes.
 
     Its usages are those of every provider call the request made, the failed
@@ -452,57 +526,58 @@ def model_call_turn(
 
     if operation.outcome is None:
         return None
-    usages: list[Any] = []
+    usages: list[UsageMetrics | None] = []
     codes: list[str] = []
     if operation.outcome is OperationOutcome.SUCCEEDED:
-        completion = None if operation.result is None else operation.result.value
-        if not isinstance(completion, dict):
+        completion = _completion(operation)
+        if completion is None:
             return None
-        for attempt in completion.get("prior_attempts") or ():
-            usages.append(attempt.get("usage"))
-            codes.append(str(attempt["code"]))
-        usages.append(completion.get("usage"))
-        finish = str(completion.get("finish_reason") or "stop")
+        for attempt in completion.prior_attempts:
+            usages.append(attempt.usage)
+            codes.append(attempt.code)
+        usages.append(completion.usage)
+        finish = completion.finish_reason or "stop"
     else:
         error = operation.error
         if error is None:
             return None
         for attempt in error.prior_attempts:
-            usages.append(
-                None if attempt.usage is None else attempt.usage.model_dump(mode="json")
-            )
+            usages.append(attempt.usage)
             codes.append(str(attempt.code))
         if error.provider_called:
-            usages.append(
-                None if error.usage is None else error.usage.model_dump(mode="json")
-            )
+            usages.append(error.usage)
             codes.append(str(error.code))
         finish = FAILED_REQUEST_FINISH_REASON
     arguments = operation.request.arguments
     driver = arguments.get("driver") if isinstance(arguments, dict) else None
     named = driver.get("model_id") if isinstance(driver, dict) else None
-    return {
-        "seq": seq,
-        "message_id": str(
-            operation.terminal_message_id or operation.request_message_id
-        ),
-        "run_id": run_id,
-        "inference_id": inference_id,
-        "turn": turn,
-        "requested_at": operation.requested_at,
-        "completed_at": operation.terminal_at,
-        "model_id": named if isinstance(named, str) and named else model_id,
-        "finish_reason": finish,
-        "usages": usages,
-        # The reasons stand by position for the failed calls, so they are kept
-        # only when each is a provider's reason; otherwise none is known.
-        **(
-            {"failure_codes": codes}
-            if codes and all(code in _PROVIDER_CODES for code in codes)
-            else {}
-        ),
-        "code_run_id": code_run_id,
-    }
+    return InferenceTurnRecord.model_validate(
+        {
+            "seq": seq,
+            "message_id": operation.terminal_message_id or operation.request_message_id,
+            "run_id": run_id,
+            "inference_id": inference_id,
+            "turn": turn,
+            "requested_at": operation.requested_at,
+            "completed_at": operation.terminal_at,
+            "model_id": named if isinstance(named, str) and named else model_id,
+            "finish_reason": finish,
+            "usages": tuple(usages),
+            # The reasons stand by position for the failed calls, so they are
+            # kept only when each is a provider's reason; otherwise none is.
+            "failure_codes": tuple(codes)
+            if all(code in _PROVIDER_CODES for code in codes)
+            else (),
+            "code_run_id": code_run_id,
+        }
+    )
+
+
+def _completion(operation: NativeOperationRecord) -> _Completion | None:
+    """What a model call that succeeded answered."""
+
+    value = None if operation.result is None else operation.result.value
+    return _Completion.model_validate(value) if isinstance(value, dict) else None
 
 
 def _settle(
@@ -519,15 +594,19 @@ def _settle(
     if command is None:
         return operation, None
     state = NativeOperationState(operations=(operation,))
-    decide = (
-        decide_record_cancelled
-        if isinstance(command.data, RecordSyscallCancelled)
-        else decide_record_outcome_unknown
-    )
-    messages = decide(command.data, state)
+    data = command.data
+    if isinstance(data, RecordSyscallCancelled):
+        messages = decide_record_cancelled(data, state)
+    elif isinstance(data, RecordSyscallOutcomeUnknown):
+        messages = decide_record_outcome_unknown(data, state)
+    else:
+        return operation, None
     for message in messages:
         state = reduce_syscall_message(state, message)
-    return state.require(operation.operation_id), (command, messages)
+    settled = state.require(operation.operation_id)
+    if not isinstance(settled, NativeOperationRecord):
+        return operation, None
+    return settled, (command, messages)
 
 
 def _step_numbers(
@@ -536,7 +615,7 @@ def _step_numbers(
     """Each Step's number among every CodeRun of its Context."""
 
     seqs = sorted(
-        int(payload["seq"])
+        _Seq.model_validate(payload).seq
         for _key, payload in _payloads(connection, "context.code_run", "record")
     )
     numbers = {}
@@ -621,18 +700,19 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
         for ending in endings.values()
         if ending.settlement is not None
     )
-    completions: dict[str, Mapping[str, Any]] = {}
-    turns: list[dict[str, Any]] = []
+    completions: dict[str, _Completion] = {}
+    turns: list[InferenceTurnRecord] = []
     per_run: dict[str, int] = {}
     for operation in sorted(models.values(), key=lambda item: item.requested_at):
         step = step_by_id[str(getattr(operation.origin, "step_id", ""))]
         run = runs.get(step.run_id)
-        if (
-            operation.outcome is OperationOutcome.SUCCEEDED
-            and operation.result is not None
-            and isinstance(operation.result.value, dict)
-        ):
-            completions[step.step_id] = operation.result.value
+        completion = (
+            _completion(operation)
+            if operation.outcome is OperationOutcome.SUCCEEDED
+            else None
+        )
+        if completion is not None:
+            completions[step.step_id] = completion
         turn = (
             None
             if run is None
@@ -641,7 +721,7 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
                 code_run_id=step.step_id,
                 run_id=step.run_id,
                 inference_id=run.invocation.operation_id,
-                model_id=run.driver.get("model_id"),
+                model_id=run.driver.model_id,
                 seq=len(turns),
                 turn=per_run.get(step.run_id, 0),
             )
@@ -683,6 +763,8 @@ def _pending_control(connection: sqlite3.Connection) -> dict[str, str]:
 
     for _key, payload in _payloads(connection, "context.metadata"):
         record = payload.get("record", payload)
+        if not isinstance(record, dict):
+            continue
         execution = record.get("control_execution_id")
         action = record.get("control_action")
         if execution is not None and action in {"pause", "cancel"}:
