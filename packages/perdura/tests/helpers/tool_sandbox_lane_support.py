@@ -235,7 +235,7 @@ async def execute_agent_program(
     if report.status is RunOutcomeStatus.FAILED or report.state.record.paused:
         raise AssertionError(
             f"execute_agent_program: task={task!r} Context work failed; context_id={report.context_id} "
-            f"status={report.status.value} origin={report.failure_origin} "
+            f"status={report.status.value} "
             f"error={report.error!r}"
         )
     return report

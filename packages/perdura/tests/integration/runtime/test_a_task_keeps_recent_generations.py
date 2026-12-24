@@ -39,7 +39,6 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
     namespace_generation_dir,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     Client,
@@ -176,7 +175,7 @@ async def test_a_failed_run_keeps_the_configured_newest_generations(
             ) as client:
                 run = await _execute_run(client, store_root, "fail after three markers")
                 if native_execution():
-                    assert run.status is RunOutcomeStatus.RETURNED, run.error
+                    assert run.status is RunOutcomeStatus.FAILED, run.error
                     final = run.state.code_run_ends[-1]
                     assert final.outcome is CodeRunOutcome.FAILED
                     assert final.exception_type == "RuntimeError"
@@ -186,11 +185,6 @@ async def test_a_failed_run_keeps_the_configured_newest_generations(
                     assert (
                         head is not None
                         and head.code_run_claim_id == final.claim.claim_id
-                    )
-                else:
-                    assert run.error is not None
-                    assert run.failure_origin is RunFailureClaimOrigin.AGENT_CLAIMED, (
-                        run.error
                     )
                 context_id = ContextId(run.context_id)
                 remaining = await _wait_for_generation_count(

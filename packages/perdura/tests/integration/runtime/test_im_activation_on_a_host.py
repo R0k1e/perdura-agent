@@ -472,7 +472,7 @@ async def _run(
                     for operation in settled.operations
                     if operation.request.name == "im.activation"
                 ],
-                "instructions": completed.unwrap().model_dump(mode="json"),
+                "instructions": completed.unwrap().output,
             }
         )
         assert received[0].sender_endpoint_id == destination.endpoint_id
