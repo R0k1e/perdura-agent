@@ -5,13 +5,20 @@ from pathlib import Path
 
 import pytest
 from perdura.abi.plugin.media import MediaBoundaryError
-from perdura.abi.plugin.provider import ModelReasoningContinuity
+from perdura.abi.plugin.provider import LLMMessage, ModelReasoningContinuity
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.kernel.messaging.idempotency import derive_resource_id
 from perdura.plugins.builtin.openai_codex_provider.input_protocol import (
-    chat_messages_to_responses_input,
+    codex_request_input,
 )
 from perdura.primitive.idempotency import IdempotencyKey
+
+
+def codex_input(
+    messages: list[LLMMessage], *, model: str = ""
+) -> list[dict[str, object]]:
+    _instructions, items = codex_request_input(messages, model=model)
+    return items
 
 
 @pytest.mark.parametrize(
@@ -37,7 +44,7 @@ from perdura.primitive.idempotency import IdempotencyKey
 def test_chat_messages_to_responses_input_uses_call_id_for_function_call(
     case_value_1: str, case_value_2: str
 ) -> None:
-    items = chat_messages_to_responses_input(
+    items = codex_input(
         [
             {"role": "user", "content": "Run terminal"},
             {
@@ -62,6 +69,29 @@ def test_chat_messages_to_responses_input_uses_call_id_for_function_call(
     assert function_output["call_id"] == case_value_1
 
 
+def test_a_blank_reply_beside_a_call_replays_the_call_alone() -> None:
+    call = {
+        "id": "call_1",
+        "type": "function",
+        "function": {"name": "terminal", "arguments": "{}"},
+    }
+
+    items = codex_input(
+        [
+            {"role": "user", "content": "go"},
+            {"role": "assistant", "content": "\n", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "call_1", "content": "\n"},
+        ]
+    )
+
+    assert [item.get("type") or item.get("role") for item in items] == [
+        "user",
+        "function_call",
+        "function_call_output",
+    ]
+    assert items[-1]["output"] == "\n"
+
+
 def test_chat_messages_to_responses_input_omits_prior_reasoning_only() -> None:
     continuity = ModelReasoningContinuity(
         model_id="gpt-5-codex",
@@ -74,7 +104,7 @@ def test_chat_messages_to_responses_input_omits_prior_reasoning_only() -> None:
             },
         ],
     )
-    items = chat_messages_to_responses_input(
+    items = codex_input(
         [
             {"role": "user", "content": "think hard"},
             {
@@ -106,7 +136,7 @@ def test_chat_messages_to_responses_input_drops_reasoning_continuity_on_model_mi
             },
         ],
     )
-    items = chat_messages_to_responses_input(
+    items = codex_input(
         [
             {"role": "user", "content": "think hard"},
             {
@@ -138,7 +168,7 @@ def test_chat_messages_to_responses_input_strips_reasoning_from_all_assistants()
             {"type": "reasoning", "id": "rs_ccc", "encrypted_content": "enc_3"},
         ],
     )
-    items = chat_messages_to_responses_input(
+    items = codex_input(
         [
             {"role": "user", "content": "think hard"},
             {
@@ -186,7 +216,7 @@ def test_chat_messages_to_responses_input_omits_captured_message_copies() -> Non
             },
         ],
     )
-    items = chat_messages_to_responses_input(
+    items = codex_input(
         [
             {"role": "user", "content": "inspect"},
             {
@@ -210,7 +240,7 @@ def test_chat_messages_to_responses_input_omits_captured_message_copies() -> Non
 def test_chat_messages_to_responses_input_preserves_user_image_parts_as_input_image() -> (
     None
 ):
-    items = chat_messages_to_responses_input(
+    items = codex_input(
         [
             {
                 "role": "user",
@@ -253,7 +283,7 @@ def test_chat_messages_to_responses_input_converts_media_ref_png_to_input_image(
     stored = store.put(png_bytes)
     resource_id = derive_resource_id(IdempotencyKey(f"shown-image:{stored.digest}"))
 
-    items = chat_messages_to_responses_input(
+    items = codex_input(
         [
             {
                 "role": "user",
@@ -294,7 +324,7 @@ def test_chat_messages_to_responses_input_reports_media_boundary_hash_error(
     resource_path = store.resolve_content_path(stored.locator)
 
     with pytest.raises(MediaBoundaryError) as exc_info:
-        chat_messages_to_responses_input(
+        codex_input(
             [
                 {
                     "role": "user",
@@ -336,7 +366,7 @@ def test_a_replayed_call_keeps_its_media_result_without_earlier_reasoning(
         items=[{"type": "reasoning", "id": "rs_1", "encrypted_content": "enc"}],
     )
 
-    items = chat_messages_to_responses_input(
+    items = codex_input(
         [
             {"role": "user", "content": "question"},
             {

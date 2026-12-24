@@ -20,7 +20,6 @@ from perdura.infra.config.paths import (
     PerduraPaths,
     default_base_config_path,
     instance_secrets_dir,
-    instance_secrets_operations_path,
 )
 from perdura.infra.config.sdk_environment import configure_host_sdk_environment
 from perdura.infra.config.store import ConfigStore
@@ -107,7 +106,6 @@ def build_cli_provider_dependencies(
     ):
         plugin_registry = build_builtin_plugin_registry(provider_packages)
         secret_backend = SecretOperationBackend(
-            instance_secrets_operations_path(paths.instance_dir),
             build_secret_backend(
                 bootstrap_config.runtime.security.secret_backend,
                 instance_secrets_dir(paths.instance_dir),

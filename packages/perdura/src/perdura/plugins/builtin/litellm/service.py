@@ -122,7 +122,6 @@ from perdura.plugins.builtin.litellm.response_shape import (
     provider_error_from_exception,
     require_first_choice,
 )
-from perdura.plugins.builtin.litellm.responses_input import project_responses_input
 from perdura.plugins.builtin.litellm.sdk import litellm, record_output_item_chunk
 from perdura.plugins.builtin.litellm.search import (
     litellm_anthropic_messages_search,
@@ -140,14 +139,20 @@ from perdura.plugins.media_renderer import (
     media_input_ref,
     prepare_media_bytes,
     render_presentation_artifacts,
+    selects_the_whole_pdf,
 )
 from perdura.plugins.provider_inference import (
-    largest_reported,
     read_function_tool,
     require_bound_model,
-    require_cache_within_input,
+    stop_sequence_list,
     take_prompt_cache_directive,
     take_tool_choice_policy,
+    truncate_at_first_stop,
+)
+from perdura.plugins.provider_responses import (
+    function_call_parts,
+    project_responses_input,
+    read_openai_usage,
 )
 from perdura.primitive.identities import ContextId, RunId, StepId
 from perdura.primitive.text_redaction import sanitize_diagnostic_text
@@ -186,99 +191,18 @@ def _request_metadata(arguments: Mapping[str, object]) -> dict[str, object]:
     }
 
 
-def _raw_field(raw_usage: object, name: str) -> object:
-    if isinstance(raw_usage, dict):
-        raw_usage_map = {str(key): item for key, item in raw_usage.items()}
-        return raw_usage_map.get(name)
-    return getattr(raw_usage, name, None)
-
-
-def _usage_value(raw_usage: object, *names: str) -> int | None:
-    """The first candidate field a provider actually reported, or None.
-
-    Candidate names are mutually-exclusive spellings from different response
-    shapes (e.g. Responses API `input_tokens` vs Chat Completions
-    `prompt_tokens`), tried in order. A present, non-negative value wins
-    immediately -- including an explicit ``0`` -- so a provider-reported zero
-    stays distinguishable from a field the provider never sent
-    (USAGE-AUTH-001).
-    A negative value is provider garbage, not a quantity; it is skipped like a
-    missing field rather than surfaced as a fabricated positive count.
-    """
-    for name in names:
-        value = _raw_field(raw_usage, name)
-        if not isinstance(value, str | int | float) or isinstance(value, bool):
-            continue
-        try:
-            parsed = int(value)
-        except (TypeError, ValueError):
-            continue
-        if parsed < 0:
-            continue
-        return parsed
-    return None
-
-
-def _usage_nested_value(raw_usage: object, *path: str) -> int | None:
-    current: object = raw_usage
-    for name in path:
-        current = _raw_field(current, name)
-    if not isinstance(current, str | int | float) or isinstance(current, bool):
-        return None
-    try:
-        parsed = int(current)
-    except (TypeError, ValueError):
-        return None
-    return parsed if parsed >= 0 else None
-
-
 def _usage_metrics_from_raw(
     *,
     raw_usage: object,
     model: str,
     cost: float,
 ) -> UsageMetrics:
-    """Read the token counts litellm's raw usage payload actually reports.
-
-    A field the provider did not send stays None all the way through: no
-    count here is ever estimated from message or completion text
-    (USAGE-AUTH-002).
-    """
-    input_tokens = _usage_value(raw_usage, "input_tokens", "prompt_tokens")
-    output_tokens = _usage_value(raw_usage, "output_tokens", "completion_tokens")
-    cached_input_tokens = largest_reported(
-        _usage_nested_value(raw_usage, "input_tokens_details", "cached_tokens"),
-        _usage_nested_value(raw_usage, "prompt_tokens_details", "cached_tokens"),
-    )
-    cache_write_input_tokens = largest_reported(
-        _usage_nested_value(raw_usage, "input_tokens_details", "cache_write_tokens"),
-        _usage_nested_value(raw_usage, "prompt_tokens_details", "cache_write_tokens"),
-    )
-    total_tokens = _usage_value(raw_usage, "total_tokens")
-    # completion_tokens_details.reasoning_tokens is the Chat Completions
-    # shape (OpenAI o-series); output_tokens_details.reasoning_tokens is the
-    # Responses API shape. Exactly one is ever present for one call.
-    reasoning_tokens = largest_reported(
-        _usage_nested_value(raw_usage, "completion_tokens_details", "reasoning_tokens"),
-        _usage_nested_value(raw_usage, "output_tokens_details", "reasoning_tokens"),
-    )
-    require_cache_within_input(
-        provider="litellm",
-        model=model,
-        input_tokens=input_tokens,
-        cached=cached_input_tokens,
-        writes=cache_write_input_tokens,
-        output_tokens=output_tokens,
-    )
-    return UsageMetrics(
-        input_tokens=input_tokens,
-        cached_input_tokens=cached_input_tokens,
-        cache_write_input_tokens=cache_write_input_tokens,
-        output_tokens=output_tokens,
-        total_tokens=total_tokens,
-        reasoning_tokens=reasoning_tokens,
-        total_cost=cost,
-        cost_basis=CostBasis.PRICE_TABLE if cost > 0.0 else CostBasis.NONE,
+    """The reported token counts beside the cost litellm's price table gives."""
+    return read_openai_usage(raw_usage, provider="litellm", model=model).model_copy(
+        update={
+            "total_cost": cost,
+            "cost_basis": CostBasis.PRICE_TABLE if cost > 0.0 else CostBasis.NONE,
+        }
     )
 
 
@@ -373,65 +297,6 @@ def _reasoning_content_from_responses_output(output: Sequence[object]) -> str | 
     return "".join(parts) or None
 
 
-def _merge_stop_sequences(
-    base_stop: Sequence[str] | None, call_stop: Sequence[str] | None
-) -> list[str]:
-    """Merge model-level and call-level stop sequences with deduplication."""
-    base_list = list(base_stop) if base_stop is not None else []
-    call_list = list(call_stop) if call_stop is not None else []
-    merged_stop = list(dict.fromkeys(base_list + call_list))
-    return merged_stop
-
-
-def _stop_sequences(value: object) -> tuple[str, ...]:
-    """Validate one provider stop-sequence setting at the adapter boundary."""
-
-    if value is None:
-        return ()
-    if isinstance(value, str):
-        return (value,)
-    if not isinstance(value, list | tuple):
-        raise ValueError(
-            "litellm_service._stop_sequences: expected text or a text sequence; "
-            f"actual_type={type(value).__name__!r} value={value!r}"
-        )
-    normalized: list[str] = []
-    for item in value:
-        if not isinstance(item, str):
-            raise ValueError(
-                "litellm_service._stop_sequences: expected every sequence member "
-                f"to be text; actual_type={type(item).__name__!r} value={item!r}"
-            )
-        normalized.append(item)
-    return tuple(normalized)
-
-
-def _truncate_at_first_stop(
-    content: str, stop_sequences: Sequence[str] | None
-) -> tuple[str, str]:
-    """Truncate content at the first matching stop sequence.
-
-    Returns the possibly truncated content and the stop sequence that matched,
-    or an empty string when no stop sequence was found.
-    """
-    if not stop_sequences:
-        return content, ""
-
-    matched_stop = ""
-    stop_index = len(content)
-    for stop_sequence in stop_sequences:
-        candidate_index = content.find(stop_sequence)
-        if candidate_index == -1:
-            continue
-        if candidate_index < stop_index:
-            stop_index = candidate_index
-            matched_stop = stop_sequence
-
-    if not matched_stop:
-        return content, ""
-    return content[:stop_index], matched_stop
-
-
 _FIRST_CHUNK_LATENCY_ATTRIBUTE = "llm.ttft_ms"
 
 
@@ -452,6 +317,9 @@ def _record_first_token_latency(requested_at: float) -> None:
     )
 
 
+_stops = partial(stop_sequence_list, provider="LiteLLM")
+
+
 class _TextChunks:
     """Append-only output with bounded overlap for cross-chunk stop matching."""
 
@@ -466,7 +334,7 @@ class _TextChunks:
             self.parts.append(delta)
             return False
         candidate = self.tail + delta
-        retained, stop = _truncate_at_first_stop(candidate, self.stops)
+        retained, stop = truncate_at_first_stop(candidate, self.stops)
         if stop:
             self.parts.append(retained)
             self.tail = ""
@@ -972,13 +840,6 @@ def _file_block(block: dict[str, object], path: str) -> dict[str, object]:
     }
 
 
-def _selects_the_whole_pdf(source: MediaInputRef, plan: MediaPresentationPlan) -> bool:
-    """Whether the planned pages are every page, so the source goes as it is."""
-    return source.page_count is not None and plan.pages == tuple(
-        range(1, source.page_count + 1)
-    )
-
-
 def _image_not_accepted_block(block: dict[str, object]) -> dict[str, object]:
     """The text standing where an image the model does not accept would be."""
     filename = block.get("filename")
@@ -1304,7 +1165,7 @@ def _output_limit_body(
     arguments as content."""
 
     return output_limit_calls(
-        _function_call_parts(items),
+        function_call_parts(items),
         assistant_text,
         location="LiteLLMService._output_limit_body",
     )
@@ -1343,21 +1204,9 @@ def _tool_calls_from_output_items(items: Sequence[object]) -> NativeCalls:
     the response.
     """
     return _native_calls_or_invalid(
-        _function_call_parts(items),
+        function_call_parts(items),
         location="LiteLLMService._tool_calls_from_output_items",
     )
-
-
-def _function_call_parts(items: Sequence[object]) -> list[NativeCallPart]:
-    return [
-        NativeCallPart(
-            call_id=_value(item, "call_id") or _value(item, "id"),
-            name=_value(item, "name"),
-            arguments=_value(item, "arguments"),
-        )
-        for item in items
-        if _value(item, "type") == "function_call"
-    ]
 
 
 def _native_calls_or_invalid(
@@ -1986,7 +1835,7 @@ class LiteLLMService:
             image_block = _image_url_block_from_media_ref(block)
             return None if image_block is None else [image_block]
         if plan.kind == MediaPresentationKind.DIRECT_DOCUMENT:
-            if _selects_the_whole_pdf(source, plan):
+            if selects_the_whole_pdf(plan):
                 file_block = _file_block_from_media_ref(block)
                 return None if file_block is None else [file_block]
             return [
@@ -2163,10 +2012,12 @@ class LiteLLMService:
                 timeout,
             )
 
-        base_stop = _stop_sequences(self.inference_args.get("stop"))
-        call_stop = _stop_sequences(kwargs.get("stop"))
         _ = completion_kwargs.pop("stop", None)
-        merged_stop = _merge_stop_sequences(base_stop, call_stop)
+        merged_stop = list(
+            dict.fromkeys(
+                (*_stops(self.inference_args.get("stop")), *_stops(kwargs.get("stop")))
+            )
+        )
         if merged_stop:
             completion_kwargs["stop"] = merged_stop
 
@@ -2208,7 +2059,7 @@ class LiteLLMService:
             raise LiteLLMInvalidResponse(
                 "Responses request for a stream returned a single response"
             )
-        accumulated = _TextChunks(_stop_sequences(completion_kwargs.get("stop")))
+        accumulated = _TextChunks(_stops(completion_kwargs.get("stop")))
         reasoning_parts: list[str] = []
         last_response: Any = None  # Type-boundary rationale: Responses event payload has no exported stable Python type
         finish_reason = ""
@@ -2309,9 +2160,8 @@ class LiteLLMService:
             # A reasoning item states `content` as null rather than omitting it.
             for part in getattr(item, "content", None) or ():
                 content += getattr(part, "text", "") or ""
-        content, matched_stop = _truncate_at_first_stop(
-            content,
-            completion_kwargs.get("stop"),
+        content, matched_stop = truncate_at_first_stop(
+            content, _stops(completion_kwargs.get("stop"))
         )
         terminal = _responses_terminal_finish(response, "")
         finish_reason = terminal.finish_reason
@@ -2351,7 +2201,7 @@ class LiteLLMService:
             raise LiteLLMInvalidResponse(
                 "Chat request for a stream returned a single response"
             )
-        accumulated = _TextChunks(_stop_sequences(completion_kwargs.get("stop")))
+        accumulated = _TextChunks(_stops(completion_kwargs.get("stop")))
         reasoning_parts: list[str] = []
         thinking_blocks: list[JsonObject] = []
         finish_reason = ""
@@ -2448,8 +2298,8 @@ class LiteLLMService:
         response = await litellm.acompletion(**completion_kwargs)
         usage.observe(response)
         content, _usage, reasoning_content, tool_calls = self._parse_response(response)
-        content, matched_stop = _truncate_at_first_stop(
-            content, completion_kwargs.get("stop")
+        content, matched_stop = truncate_at_first_stop(
+            content, _stops(completion_kwargs.get("stop"))
         )
         choice = require_first_choice(
             response,
