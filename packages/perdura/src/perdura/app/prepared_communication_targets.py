@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import Protocol
 
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.run_inbox_delivery import InputClaimKind
@@ -24,6 +24,7 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
 )
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.app.outside_conversations import RequesterConversation
 from perdura.app.plugin_host.runtime_config_binding import (
     project_context_runtime_config,
 )
@@ -42,6 +43,7 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.communication.queries import channel_by_id, message_by_id
 from perdura.kernel.context.code_run_state import ContextInferenceOrigin
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
@@ -54,9 +56,6 @@ from perdura.primitive.identities import (
     RunId,
     SecretRevision,
 )
-
-if TYPE_CHECKING:
-    pass
 
 
 class ChannelTargetAuthority(Protocol):
@@ -255,8 +254,8 @@ class PreparedRequesterApprovalRoute:
 class RequesterApprovalTargets(Protocol):
     async def prepare(
         self,
-        state: ContextState,
-        asker: ContextInferenceOrigin,
+        now: ContextNow,
+        asked: RequesterConversation,
         reader: CommunicationEndpoint,
     ) -> PreparedRequesterApprovalRoute | None: ...
 
@@ -369,15 +368,11 @@ class CurrentRequesterApprovalTargets:
 
     async def prepare(
         self,
-        state: ContextState,
-        asker: ContextInferenceOrigin,
+        now: ContextNow,
+        asked: RequesterConversation,
         reader: CommunicationEndpoint,
     ) -> PreparedRequesterApprovalRoute | None:
-        selected = requester_approval_source(state, asker)
-        if selected is None:
-            return None
-        channel_id, sender = selected
-        descriptor = sender.descriptor
+        descriptor = asked.person.descriptor
         if (
             not isinstance(descriptor, ImEndpointDescriptor)
             or descriptor.profile_owner is None
@@ -385,8 +380,7 @@ class CurrentRequesterApprovalTargets:
             or descriptor.session is None
         ):
             raise ValueError("Canonical requester has no exact IM profile")
-        communication = state.communication
-        configuration = await self.configurations.configuration_for_held(state)
+        configuration = await self.configurations.configuration_for_held(now)
         view = self.configurations.runtime_for(configuration)
         config_service = project_context_runtime_config(
             PluginName(descriptor.platform),
@@ -432,23 +426,11 @@ class CurrentRequesterApprovalTargets:
             or reader.descriptor.session is None
         ):
             raise ValueError("Approval reader must be its canonical Dashboard endpoint")
-        members = tuple(
-            sorted(
-                {
-                    *(
-                        item.endpoint_id
-                        for item in communication.memberships
-                        if item.channel_id == channel_id
-                    ),
-                    reader.endpoint_id,
-                }
-            )
-        )
         return PreparedRequesterApprovalRoute(
-            channel_id=channel_id,
+            channel_id=asked.channel_id,
             targets=(
                 DirectDeliveryTarget(
-                    endpoint_id=sender.endpoint_id,
+                    endpoint_id=asked.person.endpoint_id,
                     provider_target=ImDeliveryTarget(
                         kind=DeliveryTargetKind.IM,
                         provider=descriptor.platform,
@@ -470,7 +452,7 @@ class CurrentRequesterApprovalTargets:
                     ),
                 ),
             ),
-            members=members,
+            members=tuple(sorted({*asked.members, reader.endpoint_id})),
         )
 
 

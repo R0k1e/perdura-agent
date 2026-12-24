@@ -138,6 +138,7 @@ from perdura.kernel.syscall.commands import (
 )
 from perdura.kernel.syscall.operation_rows import OPERATION_COMMANDS
 from perdura.primitive.identities import (
+    ChannelId,
     CommandName,
     ContextId,
     MessageId,
@@ -212,6 +213,7 @@ class LivedContext(StoredContext):
         *,
         claims: tuple[MessageId, ...] = (),
         inference_id: str | None = None,
+        channel_id: ChannelId | None = None,
     ) -> InferenceAdmission:
         """An Inference is admitted to answer one message."""
 
@@ -225,7 +227,7 @@ class LivedContext(StoredContext):
                     context_id=context_id,
                     operation_id=identity,
                     communication_origin=RunCommunicationOrigin(
-                        channel_id=operator_channel_id(context_id),
+                        channel_id=channel_id or operator_channel_id(context_id),
                         source_context_id=context_id,
                         message_id=message_id,
                     ),
