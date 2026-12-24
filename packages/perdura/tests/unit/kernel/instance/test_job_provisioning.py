@@ -21,7 +21,6 @@ from perdura.kernel.instance.context_provisioning_definitions import (
     ProvisionContext,
 )
 from perdura.kernel.instance.definition_core import core_command_definitions
-from perdura.kernel.instance.definitions import instance_message_definitions
 from perdura.kernel.instance.settings_models import InstanceSettingsState
 from perdura.kernel.instance.transitions import apply_instance_fact
 from perdura.primitive.identities import (
@@ -75,7 +74,6 @@ def test_provisioning_commits_one_context_intent_before_store_readiness() -> Non
     assert fact.meta.name == CONTEXT_PROVISIONING
     assert fact.meta.at == command.occurred_at
     assert fact.data == intent
-    {str(item.name): item for item in instance_message_definitions()}
     provisioned = apply_instance_fact(state, fact)
     assert provisioned.contexts.personal_context_id == intent.context_id
     entry = provisioned.contexts.entries[0]
