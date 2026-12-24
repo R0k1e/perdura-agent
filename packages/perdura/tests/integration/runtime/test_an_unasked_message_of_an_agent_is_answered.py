@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -72,6 +73,7 @@ async def test_the_parent_answers_its_child_once(
     root = tmp_path / "instance"
     release = str(tmp_path / "release")
     waits = f"""import asyncio
+import re
 from pathlib import Path
 while not Path({release!r}).exists():
     await asyncio.sleep(0.05)
@@ -120,4 +122,5 @@ while not Path({release!r}).exists():
     assert len(_parent_inputs(inference)) == 1
     # What was said stays in the context of the requests after it.
     (kept,) = (entry for entry in state.context_sections.tail if _NEWS in entry.text)
-    assert "from context:" in kept.text
+    # The child is named by its Context id, which me.get resolves.
+    assert re.search(r" from a_[a-z0-9]+ ", kept.text), kept.text

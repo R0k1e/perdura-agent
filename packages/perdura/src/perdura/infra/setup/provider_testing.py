@@ -467,9 +467,11 @@ def _provider_capability(
     if capability is None:
         # An unregistered provider name: this stand-in carries no executor and
         # decides nothing, and states the Chat Completions protocol only so the
-        # test has a constructible capability to read.
+        # test has a constructible capability to read. It admits any API base, so
+        # the registry refuses the name and lists the providers to use instead.
         return ProviderCapability(
             provider_name=provider_name,
             wire_protocol=WireProtocol.OPENAI_CHAT_COMPLETIONS,
+            supports_custom_base_url=True,
         )
     return capability

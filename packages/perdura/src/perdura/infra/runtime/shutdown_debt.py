@@ -13,7 +13,9 @@ from perdura.infra.persistence.instance.store_layout import instance_private_roo
 from perdura.infra.process.process_liveness import (
     ProcessIdentity,
     capture_process_identity,
+    same_process,
 )
+from perdura.infra.process.stored_process_identity import StoredProcessIdentity
 from perdura.infra.runtime.instance_root_lease import InstanceRootLease
 from perdura.infra.runtime.sandbox.process_home import (
     UnreleasedProcessHome,
@@ -65,7 +67,7 @@ class OwnedSocketIdentity(BaseModel):
 class ShutdownDebtRecord(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    processes: tuple[ProcessIdentity, ...] = ()
+    processes: tuple[StoredProcessIdentity, ...] = ()
     hub_sockets: tuple[OwnedSocketIdentity, ...] = ()
     entries: tuple[UnreleasedProcessHome, ...] = ()
 
@@ -131,17 +133,21 @@ class ShutdownDebtPublication:
         return True
 
 
-def _reclaim_process(identity: ProcessIdentity) -> None:
+def _reclaim_process(identity: ProcessIdentity) -> bool:
+    """End the recorded process; False when a live one may or may not be it."""
     try:
         process = psutil.Process(identity.pid)
-        if capture_process_identity(identity.pid) != identity:
-            return
-        if process.status() == psutil.STATUS_ZOMBIE:
-            return
+        live = capture_process_identity(identity.pid)
+        same = False if live is None else same_process(identity, live)
+        if same is False or process.status() == psutil.STATUS_ZOMBIE:
+            return True
+        if same is None:
+            return False
         process.kill()
         process.wait(timeout=5.0)
     except psutil.NoSuchProcess:
-        return
+        pass
+    return True
 
 
 async def reclaim_shutdown_debt(
@@ -158,8 +164,20 @@ async def reclaim_shutdown_debt(
     except FileNotFoundError:
         return ShutdownDebtRecord()
     record = ShutdownDebtRecord.model_validate_json(raw)
-    for identity in record.processes:
-        await to_thread.run_sync(_reclaim_process, identity)
+    undecided = [
+        identity
+        for identity in record.processes
+        if not await to_thread.run_sync(_reclaim_process, identity)
+    ]
+    if undecided:
+        # The record holds start times only, and the clock has moved since. The
+        # process may still use what the record names, and it may be a stranger,
+        # so neither is touched and the next start asks again.
+        logger.warning(
+            "[shutdown_debt] kept outstanding resources whose processes may live: {}",
+            undecided,
+        )
+        return record
     for socket in record.hub_sockets:
         await to_thread.run_sync(socket.reclaim)
     for home in record.entries:

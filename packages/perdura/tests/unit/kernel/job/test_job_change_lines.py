@@ -8,6 +8,7 @@ from helpers.context_execution import bind_responsible, read_responsible
 from helpers.conversation_state import validated_conversation_state
 from helpers.inbox_eligibility import message_is_inbox_eligible
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -16,6 +17,7 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_name import MessageName
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
@@ -31,8 +33,16 @@ from perdura.kernel.context.change import (
     context_changed_messages,
     line_addresses_context,
 )
+from perdura.kernel.context.code_run_definitions import INFERENCE_REQUEST_RECORDED
+from perdura.kernel.context.code_run_state import (
+    ContextInferenceOrigin,
+    InferenceAdmission,
+    InferenceLifecycle,
+    InferencePhase,
+)
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.inference_admission import INFERENCE_TERMINATED
+from perdura.kernel.context.interrupted_request import OpenModelRequest
 from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     CONTEXT_METADATA_CHANGED,
@@ -63,6 +73,8 @@ from perdura.kernel.context.work.transform import work_change_lines
 from perdura.kernel.execution.models import (
     AttemptOrdinal,
 )
+from perdura.kernel.execution.provider_calls import InterruptedCall
+from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
@@ -175,9 +187,11 @@ def test_a_title_rename_preserves_the_goal_and_emits_its_metadata_fact() -> None
     assert isinstance(canonical.data, ContextMetadataChanged)
     assert canonical.data.title == "Renamed"
     assert canonical.meta.name == CONTEXT_METADATA_CHANGED
-    # A goal revision also ends the active Inference; a rename does not.
+    # A goal revision also ends the active Inference and records the model
+    # request it had open; a rename does neither.
     assert definition.emitted_message_names == (
         CONTEXT_METADATA_CHANGED,
+        INFERENCE_REQUEST_RECORDED,
         INFERENCE_TERMINATED,
     )
     changed = (
@@ -186,6 +200,70 @@ def test_a_title_rename_preserves_the_goal_and_emits_its_metadata_fact() -> None
         .reducer(state, canonical)
     )
     assert changed.record.instructions == state.record.instructions
+
+
+def test_only_a_goal_revision_records_the_open_model_request() -> None:
+    state, request = _asking_state()
+    definition = _metadata_definition()
+    revision = _instructions_request(state, "Draft the announcement")
+
+    revised = definition.decision(revision, state, request)
+    renamed = definition.decision(
+        revision.model_copy(update={"title": "Renamed", "instructions": None}),
+        state,
+        request,
+    )
+
+    assert [message.meta.name for message in revised] == [
+        CONTEXT_METADATA_CHANGED,
+        INFERENCE_REQUEST_RECORDED,
+        INFERENCE_TERMINATED,
+    ]
+    assert revised[1].data == request.record(_OWNER)
+    assert [message.meta.name for message in renamed] == [CONTEXT_METADATA_CHANGED]
+
+
+def _asking_state() -> tuple[ContextState, OpenModelRequest]:
+    """A Context whose active Inference waits for its first provider call."""
+
+    state = bind_responsible(
+        ContextState(
+            record=ContextRecord(
+                context_id=_OWNER,
+                parent_context_id=None,
+                layer=AgentRole.PERSONAL,
+                title="Context",
+                instructions=_GOAL,
+                opened_message_id=MessageId("opened"),
+            ),
+        )
+    )
+    origin = ContextInferenceOrigin(
+        operation_id=OperationId("asking"), input_message_id=MessageId("input")
+    )
+    admission = InferenceAdmission(
+        context_id=_OWNER,
+        origin=origin,
+        admission_message_id=MessageId("admitted"),
+        admitted_at=OccurredAt(2),
+        request_message_id=MessageId("input"),
+        configuration_ref=configuration_ref(
+            resolve_context(ContextLineage(nodes=(state.record,)))
+        ),
+        request_flags=RequestFlags(),
+        permission_goal_epoch=0,
+        goal_revision=0,
+        responsible_endpoint_id=context_endpoint_id(_OWNER),
+        lifecycle=InferenceLifecycle(phase=InferencePhase.QUEUED),
+    )
+    return state.model_copy(
+        update={"code_runs": state.code_runs.with_inference_admission(admission)}
+    ), OpenModelRequest(
+        origin=origin,
+        turn=0,
+        requested_at=OccurredAt(3),
+        interrupted=InterruptedCall(usage=None),
+    )
 
 
 def _metadata_definition():

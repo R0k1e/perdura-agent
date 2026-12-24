@@ -71,14 +71,19 @@ def test_result_versions_replay_contiguously(count: int) -> None:
     )
     state = _apply(state, tuple(facts))
     for index in range(1, count + 1):
-        started = decide_start(
-            StartWorkItem(
-                work_item_id=item_id,
-                message_id=MessageId(f"start-{index}"),
-                occurred_at=OccurredAt(index * 2),
-            ),
-            state.work,
-            ScheduleState(),
+        # A created item is active; each later version follows a reopen.
+        started = (
+            ()
+            if index == 1
+            else decide_start(
+                StartWorkItem(
+                    work_item_id=item_id,
+                    message_id=MessageId(f"start-{index}"),
+                    occurred_at=OccurredAt(index * 2),
+                ),
+                state.work,
+                ScheduleState(),
+            )
         )
         state = _apply(state, started)
         completed = decide_complete(

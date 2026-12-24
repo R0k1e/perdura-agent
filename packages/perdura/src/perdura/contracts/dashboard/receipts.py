@@ -2,7 +2,7 @@
 
 from enum import StrEnum
 
-from perdura.abi.observability import FailedModelCallsView
+from perdura.abi.observability import FailedModelCallsView, MeasuredCostView
 from perdura.contracts.dashboard.activity import DashboardWorkActivityItem
 from perdura.contracts.dashboard.contexts import (
     DashboardContextContinuationView,
@@ -58,6 +58,9 @@ class DashboardReceiptPeriod(_ReceiptView):
     # Provider calls that gave their request no answer; the tokens and the cost
     # above include them.
     failed_calls: FailedModelCallsView = Field(default_factory=FailedModelCallsView)
+    # The cost without the calls that reported no usage, and how many those are.
+    measured_cost: MeasuredCostView = Field(default_factory=MeasuredCostView)
+    unmeasured_call_count: int = Field(default=0, ge=0)
     received_count: int = Field(ge=0)
     answered_count: int = Field(ge=0)
     recorded_days: tuple[float, ...] = ()

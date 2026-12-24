@@ -144,15 +144,22 @@ def test_the_llm_driver_retains_the_exact_instruction_it_was_given() -> None:
 
 
 @pytest.mark.parametrize("payload", [{"seconds": 1.0}, {"cron_expr": "* * * * *"}])
-@pytest.mark.parametrize("bound", [None, 0, -1])
-def test_recurring_timer_refuses_a_missing_or_nonpositive_bound(
-    payload: dict[str, object], bound: int | None
+def test_a_recurring_timer_without_a_bound_fires_until_cancelled(
+    payload: dict[str, object],
 ) -> None:
     member = TimerEverySource if "seconds" in payload else TimerCronSource
-    if bound is not None:
-        payload = {**payload, "max_fires": bound}
+
+    assert member.model_validate(payload).max_fires is None
+
+
+@pytest.mark.parametrize("payload", [{"seconds": 1.0}, {"cron_expr": "* * * * *"}])
+@pytest.mark.parametrize("bound", [0, -1])
+def test_recurring_timer_refuses_a_nonpositive_bound(
+    payload: dict[str, object], bound: int
+) -> None:
+    member = TimerEverySource if "seconds" in payload else TimerCronSource
     with pytest.raises(ValidationError):
-        member.model_validate(payload)
+        member.model_validate({**payload, "max_fires": bound})
 
 
 def test_an_absolute_timer_cannot_also_be_recurring() -> None:

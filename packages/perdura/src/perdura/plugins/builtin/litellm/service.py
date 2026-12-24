@@ -999,9 +999,7 @@ def _chat_body_reaches_a_conversation_wire(provider: str) -> bool:
     Messages wire for the provider declaring that protocol -- the same reason
     this builder marks `cache_control` blocks there rather than setting
     `prompt_cache_key`. That one declared wire carries no conversation header.
-    Every other Chat route does, including the non-catalogued neutral `custom`
-    name, which declares no capability and reaches an OpenAI-compatible
-    endpoint.
+    Every other Chat route does.
     """
 
     return (
@@ -1369,6 +1367,61 @@ def unsupported_request_parameters(
     )
 
 
+_TOOL_PARAMETERS = ("tools", "tool_choice")
+
+
+# The litellm handlers that send the conversation and leave the tools out.
+_ROUTES_WITHOUT_TOOLS = frozenset(
+    {
+        "a2a",
+        "custom",
+        "databricks_agent",
+        "langflow",
+        "langgraph",
+        "text-completion-openai",
+    }
+)
+
+
+def _require_a_route_that_carries_tools(arguments: Mapping[str, object]) -> None:
+    """Refuse model arguments that would send the request without its tools.
+
+    An Agent acts only through its tool. litellm sends such a request anyway
+    and the reply reads as a success, so nothing later would show the loss.
+    """
+    named = arguments.get("custom_llm_provider")
+    if named in _ROUTES_WITHOUT_TOOLS:
+        raise ValueError(
+            f"The request parameter custom_llm_provider={named!r} selects a "
+            "route that cannot send the Agent's tool. Remove it. For an "
+            "OpenAI-compatible endpoint, use the provider 'openai' with the "
+            "endpoint's API base."
+        )
+    dropped = arguments.get("additional_drop_params")
+    if isinstance(dropped, list | tuple) and "tools" in dropped:
+        raise ValueError(
+            "The request parameter additional_drop_params removes the Agent's "
+            "tool. Remove 'tools' from it."
+        )
+    body = arguments.get("extra_body")
+    if isinstance(body, Mapping) and "tools" in body:
+        raise ValueError(
+            "The request parameter extra_body replaces the Agent's tool. Remove "
+            "'tools' from it."
+        )
+
+
+def _allowing_tools(configured: object) -> list[object]:
+    """litellm's pass-through list, with the tool parameters on it.
+
+    litellm removes a parameter its model table does not list for a model. The
+    table can lag or misread a gateway's model name, so the endpoint decides:
+    it takes the tool, or refuses the request in its own words.
+    """
+    stated = configured if isinstance(configured, list | tuple) else ()
+    return list(dict.fromkeys((*stated, *_TOOL_PARAMETERS)))
+
+
 class DroppedParameterReports:
     """Which (model, dropped parameter set) pairs were already reported."""
 
@@ -1628,7 +1681,11 @@ class LiteLLMService:
             completion_kwargs["api_key"] = self.api_key
         _DROPPED_PARAMETER_REPORTS.report(
             litellm_model,
-            unsupported_request_parameters(litellm_model, self.provider, kwargs),
+            unsupported_request_parameters(
+                litellm_model,
+                self.provider,
+                (name for name in kwargs if name not in _TOOL_PARAMETERS),
+            ),
         )
         logger.opt(lazy=True).debug(
             "[LLM] Request: {}", lambda: self._safe_request_metadata(completion_kwargs)
@@ -2010,6 +2067,12 @@ class LiteLLMService:
                 temperature,
                 normalized_request_kwargs,
                 timeout,
+            )
+
+        if completion_kwargs.get("tools"):
+            _require_a_route_that_carries_tools(completion_kwargs)
+            completion_kwargs["allowed_openai_params"] = _allowing_tools(
+                completion_kwargs.get("allowed_openai_params")
             )
 
         _ = completion_kwargs.pop("stop", None)

@@ -27,7 +27,7 @@ const item = (context_id: string, goal: string, outcome: DashboardReceiptRowOutp
   context_id, work_item_id: goal, goal, outcome, phase: "active", pending_requests: [], results: [], unseen: false, unread_message_count: 0, version: 0,
   summary: { context_id, cursor: "1", observed_at: 60, originating_requests: [], created_at, outcome_at: null,
     elapsed_seconds: 10, active_seconds: 5, waiting_on_person_seconds: 0, code_run_count: 1, request_count: 0, open_request_count: 0,
-    input_tokens: 16, output_tokens: 5, cost_basis: "estimated", cost: 0.01 },
+    input_tokens: 16, output_tokens: 5, cost_basis: "estimated", cost: 0.01, unmeasured_call_count: 0 },
 });
 
 const unmeasured = (context_id: string) => ({ ...item(context_id, "", "running", 0).summary, active_seconds: 0, code_run_count: 0, input_tokens: 0, output_tokens: 0, cost_basis: "unknown", cost: null });

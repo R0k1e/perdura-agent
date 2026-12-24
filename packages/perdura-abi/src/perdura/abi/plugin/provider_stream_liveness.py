@@ -18,7 +18,6 @@ from enum import StrEnum, unique
 import anyio
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.json import JsonValue
-from perdura.abi.plugin.provider import ProviderAttempt
 
 __all__ = [
     "ProviderRequestStopped",
@@ -94,17 +93,7 @@ class ProviderRequestStopped(Exception):
     not the provider's answer, so no ``ProviderError`` stands for it and no
     inference failure is reported; a caller that holds a Step leaves it open
     for the next start to recover.
-
-    ``calls`` are the provider calls of this request that had ended before the
-    stop, oldest first. The provider billed them, and the next start asks
-    again without knowing of them.
     """
-
-    def __init__(
-        self, message: str, *, calls: tuple[ProviderAttempt, ...] = ()
-    ) -> None:
-        super().__init__(message)
-        self.calls = calls
 
 
 class ProviderStop:

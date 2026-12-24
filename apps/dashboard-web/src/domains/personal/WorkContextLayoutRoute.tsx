@@ -52,6 +52,9 @@ function workspaceTotals(root: DashboardContextSummaryViewOutput, totals: readon
   // A Context with nothing measured has an unknown cost but adds no spend.
   const measured = totals.filter(item => item.code_run_count > 0 || item.input_tokens > 0 || item.output_tokens > 0);
   const unknown = measured.length === 0 || measured.some(item => item.cost == null);
+  // A part whose every call went unmeasured adds to the count, not to the cost.
+  const costs = measured.filter(item => item.input_tokens > 0 || item.output_tokens > 0).map(item => item.measured_cost);
+  const known = costs.length > 0 && costs.every(item => item?.total_cost != null);
   return {
     ...root,
     active_seconds: totals.reduce((seconds, item) => seconds + item.active_seconds, 0),
@@ -61,6 +64,12 @@ function workspaceTotals(root: DashboardContextSummaryViewOutput, totals: readon
     cost: unknown ? null : measured.reduce((cost, item) => cost + (item.cost ?? 0), 0),
     cost_basis: unknown ? "unknown" : measured.some(item => item.cost_basis === "subscription") ? "subscription"
       : measured.some(item => item.cost_basis === "estimated") ? "estimated" : "billed",
+    unmeasured_call_count: totals.reduce((count, item) => count + (item.unmeasured_call_count ?? 0), 0),
+    measured_cost: !known ? undefined : {
+      total_cost: costs.reduce((cost, item) => cost + (item?.total_cost ?? 0), 0),
+      cost_basis: costs.some(item => item?.cost_basis === "estimated") ? "estimated" : "price_table",
+      includes_subscription: costs.some(item => item?.includes_subscription === true),
+    },
   };
 }
 

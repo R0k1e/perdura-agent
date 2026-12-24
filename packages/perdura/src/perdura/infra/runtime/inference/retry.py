@@ -36,6 +36,7 @@ from perdura.infra.telemetry.otel import CompletionCaptureConfig, get_tracer
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.infra.telemetry.startup import try_active
 from perdura.kernel.execution.profile_config import RetryConfig
+from perdura.kernel.execution.provider_calls import ProviderCallLog
 from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
@@ -108,6 +109,7 @@ class RetryWrappedLLMService:
         run_id: RunId | None = None,
         step_id: StepId | None = None,
         inference_id: OperationId | None = None,
+        calls: ProviderCallLog | None = None,
     ) -> InferenceResult:
         startup = try_active()
         if startup is not None:
@@ -145,6 +147,7 @@ class RetryWrappedLLMService:
                 run_id=run_id,
                 step_id=step_id,
                 inference_id=inference_id,
+                calls=ProviderCallLog() if calls is None else calls,
             )
             if not is_successful(result):
                 # One choke point for every _complete_with_retries exit path
@@ -206,6 +209,7 @@ class RetryWrappedLLMService:
         stream_idle_timeout_seconds: float,
         temperature: float,
         request_kwargs: dict[str, object] | None,
+        calls: ProviderCallLog,
         context_id: ContextId | None = None,
         run_id: RunId | None = None,
         step_id: StepId | None = None,
@@ -226,7 +230,6 @@ class RetryWrappedLLMService:
                     model_name=model_name,
                     attempt=attempt,
                     during="before_attempt",
-                    calls=prior_attempts,
                 )
             remaining = deadline.remaining_seconds(anyio.current_time())
             if remaining <= 0.0:
@@ -238,6 +241,7 @@ class RetryWrappedLLMService:
                         prior_attempts=prior_attempts,
                     )
                 )
+            calls.start()
             try:
                 result = await self._one_provider_attempt(
                     messages,
@@ -248,11 +252,11 @@ class RetryWrappedLLMService:
                     request_kwargs=request_kwargs,
                     remaining=remaining,
                     attempt=attempt,
-                    prior_attempts=prior_attempts,
                 )
             except TimeoutError:
                 # The call was made and cancelled; whatever it measured is
                 # lost with it.
+                calls.end(ProviderAttempt(code=ProviderErrorCode.TIMEOUT))
                 return Failure(
                     _inference_deadline_error(
                         model_name=model_name,
@@ -264,6 +268,7 @@ class RetryWrappedLLMService:
                 )
             if is_successful(result):
                 completion = result.unwrap()
+                calls.answer(completion)
                 _record_received_calls(request_span, completion)
                 _attach_completion_capture(
                     request_span,
@@ -285,6 +290,7 @@ class RetryWrappedLLMService:
                 )
 
             error = result.failure()
+            calls.end(*error.calls())
             if provider_stop_marked():
                 # The stop ended this attempt's wait, or raced its answer:
                 # either way the request ends with the stop, not this error.
@@ -293,7 +299,6 @@ class RetryWrappedLLMService:
                     attempt=attempt,
                     during="attempt",
                     attempt_error=error,
-                    calls=(*prior_attempts, *error.calls()),
                 )
             if prior_attempts:
                 error = error.model_copy(
@@ -393,7 +398,6 @@ class RetryWrappedLLMService:
                             model_name=model_name,
                             attempt=attempt,
                             during="retry_backoff",
-                            calls=prior_attempts,
                         )
             except TimeoutError:
                 return Failure(
@@ -418,7 +422,6 @@ class RetryWrappedLLMService:
         request_kwargs: dict[str, object] | None,
         remaining: float,
         attempt: int,
-        prior_attempts: tuple[ProviderAttempt, ...],
     ) -> InferenceResult:
         """One provider call, ended by its deadline or this host's stop.
 
@@ -464,7 +467,6 @@ class RetryWrappedLLMService:
                 model_name=model_name,
                 attempt=attempt,
                 during="attempt",
-                calls=prior_attempts,
             )
         error = settled.get("error")
         if isinstance(error, Exception):
@@ -699,7 +701,6 @@ def _stopped_by_host(
     model_name: str,
     attempt: int,
     during: str,
-    calls: tuple[ProviderAttempt, ...],
     attempt_error: ProviderError | None = None,
 ) -> ProviderRequestStopped:
     """Log that this host's stop ended the request, and the exception ending it.
@@ -719,8 +720,7 @@ def _stopped_by_host(
     )
     return ProviderRequestStopped(
         f"the host stop ended the inference request model={model_name!r} "
-        f"attempt={attempt} during={during}",
-        calls=calls,
+        f"attempt={attempt} during={during}"
     )
 
 

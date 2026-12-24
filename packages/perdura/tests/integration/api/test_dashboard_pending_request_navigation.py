@@ -48,7 +48,7 @@ _REQUEST_PROGRAM = execute_python_turn(
     "Preparing one pending release confirmation.",
     f"""pending_request = me.dashboard.request_confirmation(
     {_REQUEST_TITLE!r},
-    {_REQUEST_BODY!r},
+    body={_REQUEST_BODY!r},
 )
 """
     + return_expression(),

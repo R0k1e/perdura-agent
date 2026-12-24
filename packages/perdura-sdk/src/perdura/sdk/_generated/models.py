@@ -1716,14 +1716,6 @@ class TimerAtSource(BaseModel):
     )
 
 
-class MaxFires(RootModel[int]):
-    model_config = ConfigDict(
-        defer_build=True,
-        frozen=True,
-    )
-    root: Annotated[int, Field(ge=1, title="Max Fires")]
-
-
 class TimerCronSource(BaseModel):
     """
     Re-arm at each instant one cron expression names.
@@ -1738,7 +1730,7 @@ class TimerCronSource(BaseModel):
     kind: Annotated[Literal[EventSourceKind.TIMER], Field(title="Kind")] = (
         EventSourceKind.TIMER
     )
-    max_fires: Annotated[MaxFires | None, Field(title="Max Fires")] = None
+    max_fires: Annotated[int | None, Field(title="Max Fires")] = None
     schedule: Annotated[Literal[TimerScheduleKind.CRON], Field(title="Schedule")] = (
         TimerScheduleKind.CRON
     )
@@ -1772,7 +1764,7 @@ class TimerEverySource(BaseModel):
     kind: Annotated[Literal[EventSourceKind.TIMER], Field(title="Kind")] = (
         EventSourceKind.TIMER
     )
-    max_fires: Annotated[MaxFires | None, Field(title="Max Fires")] = None
+    max_fires: Annotated[int | None, Field(title="Max Fires")] = None
     schedule: Annotated[Literal[TimerScheduleKind.EVERY], Field(title="Schedule")] = (
         TimerScheduleKind.EVERY
     )

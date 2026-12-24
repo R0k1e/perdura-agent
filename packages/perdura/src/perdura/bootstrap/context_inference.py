@@ -16,6 +16,7 @@ from perdura.app.code_tool_loop import CodeRunStateAccess
 from perdura.app.code_windows import CodeWindows
 from perdura.app.context_maintenance import request_maintenance
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.app.open_model_requests import OpenModelRequests
 from perdura.infra.runtime.execution.code_inference import RegistryCodeInference
 from perdura.infra.runtime.execution.model_request import (
     inference_request_failed,
@@ -111,6 +112,7 @@ class ContextCodeInferenceExecutor:
     facts: GatherInferenceFacts
     state_access: CodeRunStateAccess | None = None
     code_windows: CodeWindows = field(default_factory=CodeWindows)
+    open_requests: OpenModelRequests = field(default_factory=OpenModelRequests)
 
     async def __call__(
         self, state: ContextState, execution: InferenceExecution
@@ -154,6 +156,7 @@ class ContextCodeInferenceExecutor:
             retry=configured.retry,
             state_access=self.state_access,
             code_windows=self.code_windows,
+            open_requests=self.open_requests,
             skill_update=partial(self.facts.skill_update, execution),
         )
         maintenance = admission.maintenance

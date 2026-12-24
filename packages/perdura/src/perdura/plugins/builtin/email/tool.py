@@ -628,7 +628,6 @@ class EmailHandle(BaseHandle):
             return ToolCallOutcome(
                 return_value=listed,
                 gist=result.gist,
-                receipt_payload=result.receipt_payload,
             )
 
         @classmethod
