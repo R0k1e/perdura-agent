@@ -13,8 +13,8 @@ platform-gated `acquire()` path is not needed to prove this contract.
 
 from __future__ import annotations
 
+import json
 import os
-import socket
 import sys
 from pathlib import Path
 
@@ -42,11 +42,7 @@ from perdura.infra.runtime.sandbox.process_home import (
     TaskProcessHomeNamespace,
     UnreleasedProcessHome,
 )
-from perdura.infra.runtime.sandbox.temp_root import (
-    allocate_sandbox_socket_path,
-)
 from perdura.infra.runtime.shutdown_debt import (
-    OwnedSocketIdentity,
     ShutdownDebtPublication,
     ShutdownDebtRecord,
     reclaim_shutdown_debt,
@@ -191,21 +187,26 @@ async def test_failed_reclaim_preserves_the_durable_resource_statement(
     )
 
 
-async def test_reclaim_preserves_a_replacement_at_an_owned_socket_path(
+async def test_a_statement_that_names_shared_sockets_still_reconciles(
     tmp_path: Path,
 ) -> None:
-    path = allocate_sandbox_socket_path("debt-test")
-    with socket.socket(socket.AF_UNIX) as owned:
-        owned.bind(str(path))
-        identity = OwnedSocketIdentity.capture(path)
-        await _publish_debt(tmp_path, ShutdownDebtRecord(hub_sockets=(identity,)))
-        path.unlink()
-        path.write_text("replacement", encoding="utf-8")
+    """A Host that stopped before each sandbox had its own channel wrote these."""
 
-        await reclaim_shutdown_debt(tmp_path)
+    path = shutdown_debt_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps(
+            {
+                "processes": [],
+                "hub_sockets": [{"path": "/gone.sock", "device": 1, "inode": 1}],
+                "entries": [],
+            }
+        ),
+        encoding="utf-8",
+    )
 
-        assert path.read_text(encoding="utf-8") == "replacement"
-        path.unlink()
+    assert (await reclaim_shutdown_debt(tmp_path)).is_clean
+    assert not path.exists()
 
 
 async def test_reclaim_does_not_signal_a_recycled_process_identity(

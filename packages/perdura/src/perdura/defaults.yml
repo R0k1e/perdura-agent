@@ -56,10 +56,8 @@ runtime:
     variable_memory_top_n: 8
     # The longest a sandbox may be silent before the host acts on the silence.
     # At boot it bounds the connection; afterwards it is the interval between
-    # readings of whether the subprocess is still alive and still addressable,
-    # and libzmq's own heartbeat is derived from it.
+    # readings of whether the subprocess is still alive and still running.
     sandbox_silence_timeout: 30.0
-    sandbox_zmq_hwm: 1000
     # Pre-booted sandbox interpreters a macOS Seatbelt launch binds instead of
     # starting one; 0 starts every sandbox itself. Linux always starts its own.
     sandbox_spare_processes: 1

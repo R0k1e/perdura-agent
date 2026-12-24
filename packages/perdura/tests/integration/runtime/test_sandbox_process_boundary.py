@@ -2,7 +2,7 @@
 
 Every test drives the real ``SandboxProcess`` public surface (start, control
 commands, syscall dispatch, close) plus the real workdir artifacts it owns. The
-ZMQ hub and the launch command are the only stand-ins: they are the true
+channel and the launch command are the only stand-ins: they are the true
 external edges (transport and OS process image). A test whose contract is a
 resource the real sandbox image itself creates keeps both edges real instead.
 """
@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
+import socket
 import sys
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -32,6 +33,7 @@ from helpers.native_run_execution import (
 from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
 from helpers.python_values import encoded_python_value
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.sandbox_channel import StandInChannel
 from helpers.sandbox_process_launch import (
     bootstrap_peer,
     compile_sandbox_process_launch,
@@ -50,7 +52,6 @@ from perdura.abi.execution.process_boundary import (
 )
 from perdura.abi.execution.python_value import PythonValueRef
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.sandbox import SandboxPeerCapability
 from perdura.abi.execution.sandbox_submission import (
     SandboxSubmission,
     SandboxSubmissionKind,
@@ -114,7 +115,7 @@ from perdura.infra.runtime.sandbox.process import (
     SandboxProcessState,
 )
 from perdura.infra.runtime.sandbox.python_value import materialize_python_value
-from perdura.infra.runtime.sandbox.zmq_hub import ZMQHub
+from perdura.infra.runtime.sandbox.sandbox_channel import SandboxChannel
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
@@ -171,78 +172,6 @@ _RUN_ID = RunId("sandbox-boundary-run")
 _SANDBOX_STDERR_PREFIX = "[sandbox stderr] "
 
 type BoundaryMessage = dict[str, Any]
-type Responder = Callable[[BoundaryMessage], BoundaryMessage | None]
-
-
-class _BoundaryHub:
-    """Stand-in for the ZMQ transport between host and sandbox subprocess."""
-
-    def __init__(
-        self,
-        *,
-        ready: bool = True,
-        responder: Responder | None = None,
-    ) -> None:
-        self.cmd_addr = "ipc:///tmp/perdura-recovered-boundary-cmd.sock"
-        self.evt_addr = "ipc:///tmp/perdura-recovered-boundary-evt.sock"
-        self.sent: list[BoundaryMessage] = []
-        self.handlers: dict[str, Callable[[BoundaryMessage], None]] = {}
-        self.sent_event = asyncio.Event()
-        self._ready = ready
-        self._responder = responder
-        self._never_ready = anyio.Event()
-
-    async def ensure_started(self) -> None:
-        return None
-
-    async def stop(self) -> None:
-        return None
-
-    def register(
-        self, task_id: str, handler: Callable[[BoundaryMessage], None]
-    ) -> SandboxPeerCapability:
-        self.handlers[task_id] = handler
-        return SandboxPeerCapability(token="a" * 43)
-
-    def unregister(self, task_id: str) -> None:
-        self.handlers.pop(task_id, None)
-
-    async def await_connected(self, task_id: str, timeout: float) -> BoundaryMessage:
-        del task_id, timeout
-        if self._ready:
-            return {"type": "zmq_connected"}
-        await self._never_ready.wait()
-        raise RuntimeError("unreachable CONNECTED wait")
-
-    async def await_ready(self, task_id: str, timeout: float) -> BoundaryMessage:
-        del task_id, timeout
-        if self._ready:
-            return {"type": "sandbox_ready"}
-        await self._never_ready.wait()
-        raise RuntimeError("unreachable READY wait")
-
-    async def send_to(
-        self, task_id: str, msg: BoundaryMessage, *, deadline: LocalDeadline
-    ) -> None:
-        del deadline
-        self.sent.append(msg)
-        self.sent_event.set()
-        if self._responder is None:
-            return
-        reply = self._responder(msg)
-        handler = self.handlers.get(task_id)
-        if reply is None or handler is None:
-            return
-        handler(reply)
-
-    def messages_of_type(self, message_type: str) -> list[BoundaryMessage]:
-        return [msg for msg in self.sent if msg.get("type") == message_type]
-
-    async def wait_for_type(self, message_type: str) -> BoundaryMessage:
-        while not self.messages_of_type(message_type):
-            self.sent_event.clear()
-            await self.sent_event.wait()
-        return self.messages_of_type(message_type)[0]
 
 
 class _LogWatch:
@@ -294,14 +223,14 @@ def _managed_boundary() -> ResolvedProcessBoundary:
         kind=ProcessBoundaryKind.MANAGED_PROCESS,
         guarantees=(
             ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,
-            ProcessBoundaryGuarantee.ZMQ_HANDSHAKE_TIMEOUT,
+            ProcessBoundaryGuarantee.HANDSHAKE_TIMEOUT,
         ),
     )
 
 
 async def _sandbox(
     workdir: Path,
-    hub: _BoundaryHub,
+    channel: StandInChannel,
     registry: ProcessRegistry,
     *,
     monkeypatch: pytest.MonkeyPatch,
@@ -310,6 +239,7 @@ async def _sandbox(
     egress_socket_path: Path | None = None,
     exports_view: bool = True,
 ) -> SandboxProcess:
+    channel.install(monkeypatch)
     workdir.mkdir(parents=True, exist_ok=True)
     runtime_root = context_runtime_root(workdir.parent, _CONTEXT_ID)
     runtime_artifacts_root = context_runtime_artifacts_root(workdir.parent, _CONTEXT_ID)
@@ -348,7 +278,6 @@ async def _sandbox(
                 sandbox_silence_timeout=silence_timeout,
             ),
             runtime_identity=_TASK_ID,
-            zmq_hub=hub,
             silence_timeout=silence_timeout,
             process_boundary=_managed_boundary(),
             process_registry=registry,
@@ -465,11 +394,11 @@ async def test_sandbox_stderr_levels_stay_observable_after_boot(
     tmp_path: Path,
     process_registry: ProcessRegistry,
 ) -> None:
-    hub = _BoundaryHub()
+    channel = StandInChannel()
     registry = process_registry
     sandbox = await _sandbox(
         tmp_path / "workdir",
-        hub,
+        channel,
         registry,
         monkeypatch=monkeypatch,
         child_program=_STDERR_LEVEL_CHILD,
@@ -514,10 +443,14 @@ async def test_buffered_crash_snippet_survives_child_exit_before_handshake(
     process_registry: ProcessRegistry,
 ) -> None:
     workdir = tmp_path / "workdir"
-    hub = _BoundaryHub(ready=False)
+    channel = StandInChannel(connected=False)
     registry = process_registry
     sandbox = await _sandbox(
-        workdir, hub, registry, monkeypatch=monkeypatch, child_program=_CRASHING_CHILD
+        workdir,
+        channel,
+        registry,
+        monkeypatch=monkeypatch,
+        child_program=_CRASHING_CHILD,
     )
 
     try:
@@ -545,10 +478,10 @@ async def test_a_launcher_that_exits_before_the_view_export_reports_its_stderr(
     process_registry: ProcessRegistry,
 ) -> None:
     workdir = tmp_path / "workdir"
-    hub = _BoundaryHub(ready=False)
+    channel = StandInChannel(connected=False)
     sandbox = await _sandbox(
         workdir,
-        hub,
+        channel,
         process_registry,
         monkeypatch=monkeypatch,
         child_program=_CRASHING_CHILD,
@@ -580,11 +513,11 @@ async def test_expected_termination_is_orderly_and_keeps_pending_work_alive(
     tmp_path: Path,
     process_registry: ProcessRegistry,
 ) -> None:
-    hub = _BoundaryHub()
+    channel = StandInChannel()
     registry = process_registry
     sandbox = await _sandbox(
         tmp_path / "workdir",
-        hub,
+        channel,
         registry,
         monkeypatch=monkeypatch,
         child_program=_IDLE_CHILD,
@@ -600,7 +533,7 @@ async def test_expected_termination_is_orderly_and_keeps_pending_work_alive(
             await sandbox.start()
             pending = asyncio.create_task(sandbox.check_code("value = 1"))
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                await hub.wait_for_type("check_code")
+                await channel.wait_for_type("check_code")
 
             assert sandbox.lifecycle_state is SandboxProcessState.CONNECTED
             sandbox.kill_process(reason="exec_step_cancelled")
@@ -629,11 +562,11 @@ async def test_patch_configuration_exists_only_under_the_run_artifacts_root(
     workdir = tmp_path / "workdir"
     workdir.mkdir(parents=True)
     record_path = tmp_path / "patch-config-observed.json"
-    hub = _BoundaryHub(ready=False)
+    channel = StandInChannel(connected=False)
     registry = process_registry
     sandbox = await _sandbox(
         workdir,
-        hub,
+        channel,
         registry,
         monkeypatch=monkeypatch,
         child_program=_patch_config_probe_child(record_path),
@@ -664,10 +597,10 @@ async def test_patch_configuration_is_cleaned_after_the_sandbox_boots(
     process_registry: ProcessRegistry,
 ) -> None:
     workdir = tmp_path / "workdir"
-    hub = _BoundaryHub()
+    channel = StandInChannel()
     registry = process_registry
     sandbox = await _sandbox(
-        workdir, hub, registry, monkeypatch=monkeypatch, child_program=_IDLE_CHILD
+        workdir, channel, registry, monkeypatch=monkeypatch, child_program=_IDLE_CHILD
     )
     patch_config_path = sandbox_patch_config_path(
         context_runtime_artifacts_root(workdir.parent, _CONTEXT_ID),
@@ -725,11 +658,11 @@ async def test_malformed_control_payload_raises_contextual_boundary_failure(
             "tools": "not-a-list",
         }
 
-    hub = _BoundaryHub(responder=_malformed_exec_module)
+    channel = StandInChannel(responder=_malformed_exec_module)
     registry = process_registry
     sandbox = await _sandbox(
         tmp_path / "workdir",
-        hub,
+        channel,
         registry,
         monkeypatch=monkeypatch,
         child_program=_IDLE_CHILD,
@@ -783,11 +716,11 @@ async def test_media_reference_results_cross_the_boundary_as_data(
         ) -> None:
             del step_id, deadline_at, writes
 
-    hub = _BoundaryHub()
+    channel = StandInChannel()
     registry = process_registry
     sandbox = await _sandbox(
         tmp_path / "workdir",
-        hub,
+        channel,
         registry,
         monkeypatch=monkeypatch,
         child_program=_IDLE_CHILD,
@@ -796,12 +729,12 @@ async def test_media_reference_results_cross_the_boundary_as_data(
     try:
         await sandbox.start()
         sandbox.set_syscall_handler(_Handler())
-        hub.handlers[_TASK_ID](
+        channel.deliver(
             _syscall_request_message(operation_id="operation-media", name="file.read")
         )
 
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            result_message = await hub.wait_for_type("syscall_result")
+            result_message = await channel.wait_for_type("syscall_result")
     finally:
         await sandbox.aclose()
 
@@ -841,11 +774,11 @@ async def test_a_resolved_write_that_rode_an_earlier_message_survives_the_kill(
             del deadline_at
             carried.append((step_id, writes))
 
-    hub = _BoundaryHub()
+    channel = StandInChannel()
     registry = process_registry
     sandbox = await _sandbox(
         tmp_path / "workdir",
-        hub,
+        channel,
         registry,
         monkeypatch=monkeypatch,
         child_program=_IDLE_CHILD,
@@ -868,10 +801,10 @@ async def test_a_resolved_write_that_rode_an_earlier_message_survives_the_kill(
                 "after_text": None,
             }
         ]
-        hub.handlers[_TASK_ID](message)
+        channel.deliver(message)
 
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            await hub.wait_for_type("syscall_result")
+            await channel.wait_for_type("syscall_result")
 
         # The Host has already recorded the write -- confirmed before the
         # kill below, not inferred from the kill's absence of effect.
@@ -908,11 +841,11 @@ async def test_late_syscall_request_after_close_is_dropped(
         ) -> None:
             del step_id, deadline_at, writes
 
-    hub = _BoundaryHub()
+    channel = StandInChannel()
     registry = process_registry
     sandbox = await _sandbox(
         tmp_path / "workdir",
-        hub,
+        channel,
         registry,
         monkeypatch=monkeypatch,
         child_program=_IDLE_CHILD,
@@ -920,7 +853,7 @@ async def test_late_syscall_request_after_close_is_dropped(
 
     await sandbox.start()
     sandbox.set_syscall_handler(_Handler())
-    transport_handler = hub.handlers[_TASK_ID]
+    transport_handler = channel.deliver
     await sandbox.aclose()
 
     transport_handler(
@@ -928,7 +861,7 @@ async def test_late_syscall_request_after_close_is_dropped(
     )
 
     assert invoked == []
-    assert hub.messages_of_type("syscall_result") == []
+    assert channel.messages_of_type("syscall_result") == []
     assert sandbox.lifecycle_state is SandboxProcessState.CLOSED
     assert registry.live_count == 0
 
@@ -959,11 +892,11 @@ async def test_in_flight_syscall_result_after_close_never_reaches_transport(
         ) -> None:
             del step_id, deadline_at, writes
 
-    hub = _BoundaryHub()
+    channel = StandInChannel()
     registry = process_registry
     sandbox = await _sandbox(
         tmp_path / "workdir",
-        hub,
+        channel,
         registry,
         monkeypatch=monkeypatch,
         child_program=_IDLE_CHILD,
@@ -971,7 +904,7 @@ async def test_in_flight_syscall_result_after_close_never_reaches_transport(
 
     await sandbox.start()
     sandbox.set_syscall_handler(_Handler())
-    hub.handlers[_TASK_ID](
+    channel.deliver(
         _syscall_request_message(operation_id="operation-inflight", name="file.read")
     )
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -980,7 +913,7 @@ async def test_in_flight_syscall_result_after_close_never_reaches_transport(
     await sandbox.aclose()
     release.set()
 
-    assert hub.messages_of_type("syscall_result") == []
+    assert channel.messages_of_type("syscall_result") == []
     assert sandbox.lifecycle_state is SandboxProcessState.CLOSED
     assert registry.live_count == 0
 
@@ -998,7 +931,7 @@ async def test_closing_a_sandbox_returns_while_an_egress_connection_is_open(
     for it: the close has to end them, not wait for them.
     """
 
-    hub = _BoundaryHub()
+    channel = StandInChannel()
     registry = process_registry
     with TemporaryDirectory() as socket_root:
         # Not `tmp_path`: a Unix socket path has a hard length limit that the
@@ -1006,7 +939,7 @@ async def test_closing_a_sandbox_returns_while_an_egress_connection_is_open(
         egress_socket = Path(socket_root) / "task.sock"
         sandbox = await _sandbox(
             tmp_path / "workdir",
-            hub,
+            channel,
             registry,
             monkeypatch=monkeypatch,
             child_program=_IDLE_CHILD,
@@ -1029,7 +962,7 @@ async def test_closing_a_sandbox_returns_while_an_egress_connection_is_open(
     assert not egress_socket.exists()
     assert sandbox.lifecycle_state is SandboxProcessState.CLOSED
     assert registry.live_count == 0
-    assert hub.handlers == {}
+    assert not channel.is_open
 
 
 async def test_closing_a_sandbox_returns_while_a_syscall_handler_outlives_its_cancel(
@@ -1081,11 +1014,11 @@ async def test_closing_a_sandbox_returns_while_a_syscall_handler_outlives_its_ca
         ) -> None:
             del step_id, deadline_at, writes
 
-    hub = _BoundaryHub()
+    channel = StandInChannel()
     registry = process_registry
     sandbox = await _sandbox(
         tmp_path / "workdir",
-        hub,
+        channel,
         registry,
         monkeypatch=monkeypatch,
         child_program=_IDLE_CHILD,
@@ -1093,7 +1026,7 @@ async def test_closing_a_sandbox_returns_while_a_syscall_handler_outlives_its_ca
 
     await sandbox.start()
     sandbox.set_syscall_handler(_SettlingHandler())
-    hub.handlers[_TASK_ID](
+    channel.deliver(
         _syscall_request_message(operation_id="operation-settling", name="file.read")
     )
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -1110,7 +1043,7 @@ async def test_closing_a_sandbox_returns_while_a_syscall_handler_outlives_its_ca
             await settled.wait()
     assert sandbox.lifecycle_state is SandboxProcessState.CLOSED
     assert registry.live_count == 0
-    assert hub.handlers == {}
+    assert not channel.is_open
 
 
 async def test_closing_twice_concurrently_closes_once_and_both_callers_return(
@@ -1124,11 +1057,11 @@ async def test_closing_twice_concurrently_closes_once_and_both_callers_return(
     exactly this, and so does ``start``'s own failure branch.
     """
 
-    hub = _BoundaryHub()
+    channel = StandInChannel()
     registry = process_registry
     sandbox = await _sandbox(
         tmp_path / "workdir",
-        hub,
+        channel,
         registry,
         monkeypatch=monkeypatch,
         child_program=_IDLE_CHILD,
@@ -1143,7 +1076,7 @@ async def test_closing_twice_concurrently_closes_once_and_both_callers_return(
 
     assert sandbox.lifecycle_state is SandboxProcessState.CLOSED
     assert registry.live_count == 0
-    assert hub.handlers == {}
+    assert not channel.is_open
 
 
 async def test_closing_a_sandbox_whose_handshake_never_completed_terminates(
@@ -1153,11 +1086,11 @@ async def test_closing_a_sandbox_whose_handshake_never_completed_terminates(
 ) -> None:
     """A close issued against a pending handshake settles both it and ``start``."""
 
-    hub = _BoundaryHub(ready=False)
+    channel = StandInChannel(connected=False)
     registry = process_registry
     sandbox = await _sandbox(
         tmp_path / "workdir",
-        hub,
+        channel,
         registry,
         monkeypatch=monkeypatch,
         child_program=_IDLE_CHILD,
@@ -1166,8 +1099,7 @@ async def test_closing_a_sandbox_whose_handshake_never_completed_terminates(
 
     start_task = asyncio.create_task(sandbox.start())
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        while _TASK_ID not in hub.handlers or sandbox.pid is None:
-            await asyncio.sleep(0.05)
+        await channel.opened.wait()
 
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
         await sandbox.aclose()
@@ -1178,30 +1110,34 @@ async def test_closing_a_sandbox_whose_handshake_never_completed_terminates(
     assert isinstance(settled[0], BaseException)
     assert sandbox.lifecycle_state is SandboxProcessState.CLOSED
     assert registry.live_count == 0
-    assert hub.handlers == {}
+    assert not channel.is_open
 
 
-class _ShmCreationRecordingHub(ZMQHub):
-    """The real transport, recording every segment the sandbox announces."""
+def _record_announced_segments(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """Every segment a sandbox announces over its real channel, by purpose."""
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.created_purposes: dict[str, str] = {}
+    purposes: dict[str, str] = {}
+    open_channel = SandboxChannel.open
 
-    def register(
-        self, task_id: str, handler: Callable[[BoundaryMessage], None]
-    ) -> SandboxPeerCapability:
-        def _recording(msg: BoundaryMessage) -> None:
+    async def open_recorded(
+        endpoint: socket.socket,
+        *,
+        on_message: Callable[[BoundaryMessage], None],
+        on_end: Callable[[], None],
+    ) -> SandboxChannel:
+        def recording(msg: BoundaryMessage) -> None:
             if msg.get("type") == "shm_created":
-                self.created_purposes[str(msg["uid"])] = str(msg["purpose"])
-            handler(msg)
+                purposes[str(msg["uid"])] = str(msg["purpose"])
+            on_message(msg)
 
-        return super().register(task_id, _recording)
+        return await open_channel(endpoint, on_message=recording, on_end=on_end)
+
+    monkeypatch.setattr(SandboxChannel, "open", open_recorded)
+    return purposes
 
 
 async def _live_sandbox(
     runtime_root: Path,
-    hub: ZMQHub,
     registry: ProcessRegistry,
     *,
     context_id: ContextId = _CONTEXT_ID,
@@ -1242,7 +1178,6 @@ async def _live_sandbox(
             run_id=_RUN_ID,
             security_config=SecurityConfig(sandbox_silence_timeout=30.0),
             runtime_identity=_TASK_ID,
-            zmq_hub=hub,
             silence_timeout=30.0,
             process_boundary=boundary,
             process_registry=registry,
@@ -1259,9 +1194,8 @@ async def test_successful_sandbox_close_retires_its_allocation_domain(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, process_registry: ProcessRegistry
 ) -> None:
     owners = tmp_path / "owners"
-    hub = ZMQHub()
     sandbox = await _live_sandbox(
-        tmp_path / "live", hub, process_registry, shared_blob_owners_root=owners
+        tmp_path / "live", process_registry, shared_blob_owners_root=owners
     )
     try:
         for _ in range(2):
@@ -1272,7 +1206,6 @@ async def test_successful_sandbox_close_retires_its_allocation_domain(
             assert tuple(owners.iterdir()) == ()
     finally:
         await sandbox.aclose()
-        await hub.stop()
 
 
 class _PlainSandboxSyscalls:
@@ -1326,10 +1259,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
 ) -> None:
     owner = ContextId("personal")
     root = tmp_path / "instance"
-    hub = ZMQHub()
-    sandbox = await _live_sandbox(
-        tmp_path / "code", hub, process_registry, context_id=owner
-    )
+    sandbox = await _live_sandbox(tmp_path / "code", process_registry, context_id=owner)
     entered = anyio.Event()
     release = anyio.Event()
     origins: list[CodeRunOperationOrigin] = []
@@ -1783,14 +1713,12 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             assert materialize_python_value(values.read(settlement.result)) == 42
     finally:
         await sandbox.aclose()
-        await hub.stop()
 
 
 async def test_managed_code_reuses_one_live_python_process(
     tmp_path: Path, process_registry: ProcessRegistry
 ) -> None:
-    hub = ZMQHub()
-    sandbox = await _live_sandbox(tmp_path / "code", hub, process_registry)
+    sandbox = await _live_sandbox(tmp_path / "code", process_registry)
     sandbox.set_syscall_handler(_PlainSandboxSyscalls())
     try:
         await sandbox.start()
@@ -1899,7 +1827,7 @@ async def test_managed_code_reuses_one_live_python_process(
         assert not generation.handle_bindings
         await sandbox.aclose()
 
-        restored = await _live_sandbox(tmp_path / "restored", hub, process_registry)
+        restored = await _live_sandbox(tmp_path / "restored", process_registry)
         restored.set_syscall_handler(_PlainSandboxSyscalls())
         try:
             await restored.start()
@@ -1922,15 +1850,13 @@ async def test_managed_code_reuses_one_live_python_process(
             await restored.aclose()
     finally:
         await sandbox.aclose()
-        await hub.stop()
 
 
 async def test_a_death_between_turns_names_the_code_that_ran_last(
     tmp_path: Path, process_registry: ProcessRegistry
 ) -> None:
-    hub = ZMQHub()
     root = tmp_path / "code"
-    sandbox = await _live_sandbox(root, hub, process_registry)
+    sandbox = await _live_sandbox(root, process_registry)
     sandbox.set_syscall_handler(_PlainSandboxSyscalls())
     core_dump_root(root / "runtime", _TASK_ID).mkdir(parents=True)
     # The code that started first runs last: the second only wakes it and waits.
@@ -1974,7 +1900,6 @@ await asyncio.Event().wait()
         )
     finally:
         await sandbox.aclose()
-        await hub.stop()
 
     assert all(isinstance(outcome, SandboxCrashError) for outcome in outcomes), outcomes
     dump = CoreDump.model_validate_json(
@@ -2019,10 +1944,9 @@ async def test_segments_the_sandbox_hands_over_are_released_once_consumed(
         return blob_namespace if nbytes == 16 else random_token(nbytes)
 
     monkeypatch.setattr(secrets, "token_urlsafe", task_token)
-    hub = _ShmCreationRecordingHub()
+    created_purposes = _record_announced_segments(monkeypatch)
     sandbox = await _live_sandbox(
         tmp_path / "live",
-        hub,
         process_registry,
         process_boundary=SHARED_LOOPBACK_BOUNDARY if strict else None,
     )
@@ -2054,13 +1978,12 @@ async def test_segments_the_sandbox_hands_over_are_released_once_consumed(
         second_snapshot = await sandbox.dump_current_task_namespace()
         surviving = {
             uid: purpose
-            for uid, purpose in hub.created_purposes.items()
+            for uid, purpose in created_purposes.items()
             if _segment_exists(uid)
         }
-        announced = sorted(hub.created_purposes.values())
+        announced = sorted(created_purposes.values())
     finally:
         await sandbox.aclose()
-        await hub.stop()
 
     assert finishing.exit is CodeRunExit.SUCCEEDED
     assert materialize_python_value(finishing.value) == 42
@@ -2103,8 +2026,7 @@ async def test_cancelling_one_live_handle_wait_keeps_the_other_waiter(
     handle_source: str,
     result: str | dict[str, str | int],
 ) -> None:
-    hub = ZMQHub()
-    sandbox = await _live_sandbox(tmp_path / "code", hub, process_registry)
+    sandbox = await _live_sandbox(tmp_path / "code", process_registry)
     reads: list[SandboxSyscallRequest] = []
     release = anyio.Event()
 
@@ -2178,4 +2100,3 @@ value
     finally:
         release.set()
         await sandbox.aclose()
-        await hub.stop()

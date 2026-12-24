@@ -266,7 +266,11 @@ class ContextRunClosing:
                     continue
                 try:
                     context_id = entry.intent.context_id
-                    if await read_lifecycle(context_id) is ContextLifecycle.CLOSED:
+                    if await read_lifecycle(
+                        context_id
+                    ) is ContextLifecycle.CLOSED and await self._has_open_descendant(
+                        directory, context_id, read_lifecycle
+                    ):
                         state = await self._contexts.current(context_id)
                         if state.record.lifecycle is not ContextLifecycle.CLOSED:
                             continue
@@ -277,6 +281,24 @@ class ContextRunClosing:
                     # A quarantined owner stays unavailable as before; its
                     # repair waits for the recovery that reopens it.
                     continue
+
+    @staticmethod
+    async def _has_open_descendant(
+        directory: ContextDirectory,
+        context_id: ContextId,
+        read_lifecycle: Callable[[ContextId], Awaitable[ContextLifecycle]],
+    ) -> bool:
+        """Whether the repair has anything to close, read without opening an owner."""
+
+        for descendant_id in directory.descendant_context_ids(context_id):
+            entry = directory.entry(descendant_id)
+            if (
+                entry is not None
+                and entry.phase is ContextProvisioningPhase.READY
+                and await read_lifecycle(descendant_id) is ContextLifecycle.OPEN
+            ):
+                return True
+        return False
 
     async def close_open_descendants_held(
         self, context_id: ContextId, *, closing_revision: int

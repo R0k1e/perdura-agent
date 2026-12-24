@@ -231,7 +231,7 @@ def compose_context_lifecycle_services(
                 still_closed,
             )
         ),
-        subscribe=activity.subscribe,
+        subscribe=activity.subscribe_changes,
         diagnostics=runtime_diagnostic_sink,
         cleanup_timeout_seconds=shutdown_deadline,
         stop_clock=shutdown_clock,

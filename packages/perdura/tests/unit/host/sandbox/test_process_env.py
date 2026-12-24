@@ -80,8 +80,6 @@ def test_sandbox_env_forces_local_litellm_cost_map() -> None:
     sandbox_env = build_sandbox_env(
         host_environment=real_host_execution_snapshot(),
         host_execution=HostExecutionPolicy(),
-        cmd_addr="ipc://cmd",
-        evt_addr="ipc://evt",
         patch_config_path=Path("/tmp/patch-config.json"),
         runtime_identity="run-1",
         blob_namespace="abcdefghijklmnopqrstuv",
@@ -100,8 +98,6 @@ def test_sandbox_env_forwards_the_resolved_log_level(
     sandbox_env = build_sandbox_env(
         host_environment=real_host_execution_snapshot(),
         host_execution=HostExecutionPolicy(),
-        cmd_addr="ipc://cmd",
-        evt_addr="ipc://evt",
         patch_config_path=Path("/tmp/patch-config.json"),
         runtime_identity="run-1",
         blob_namespace="abcdefghijklmnopqrstuv",
@@ -120,8 +116,6 @@ def test_sandbox_env_normalizes_an_invalid_log_level(
     sandbox_env = build_sandbox_env(
         host_environment=real_host_execution_snapshot(),
         host_execution=HostExecutionPolicy(),
-        cmd_addr="ipc://cmd",
-        evt_addr="ipc://evt",
         patch_config_path=Path("/tmp/patch-config.json"),
         runtime_identity="run-1",
         blob_namespace="abcdefghijklmnopqrstuv",
@@ -145,8 +139,6 @@ def test_sandbox_env_uses_the_platform_tmp_surface_without_workdir_side_effect(
     sandbox_env = build_sandbox_env(
         host_environment=real_host_execution_snapshot(),
         host_execution=HostExecutionPolicy(),
-        cmd_addr="ipc://cmd",
-        evt_addr="ipc://evt",
         patch_config_path=Path("/tmp/patch-config.json"),
         runtime_identity="run-1",
         blob_namespace="abcdefghijklmnopqrstuv",
@@ -182,8 +174,6 @@ def test_sandbox_env_overrides_tz_from_patch_config() -> None:
     sandbox_env = build_sandbox_env(
         host_environment=real_host_execution_snapshot(),
         host_execution=HostExecutionPolicy(),
-        cmd_addr="ipc://cmd",
-        evt_addr="ipc://evt",
         patch_config_path=Path("/tmp/patch-config.json"),
         runtime_identity="run-1",
         blob_namespace="abcdefghijklmnopqrstuv",
@@ -199,8 +189,6 @@ def test_sandbox_env_exports_patch_config_path_only() -> None:
     sandbox_env = build_sandbox_env(
         host_environment=real_host_execution_snapshot(),
         host_execution=HostExecutionPolicy(),
-        cmd_addr="ipc://cmd",
-        evt_addr="ipc://evt",
         patch_config_path=Path("/tmp/patch-config.json"),
         runtime_identity="run-1",
         blob_namespace="abcdefghijklmnopqrstuv",
@@ -251,7 +239,6 @@ def test_patch_config_contains_only_retained_process_resource_limits(
         media_inputs_root=tmp_path / "runtime" / "media-inputs",
         security_config=security_config,
         compute_ceilings=compute_ceilings,
-        high_water_mark=1000,
         builtin_module_specs=(
             BuiltinModuleSpec(
                 module_name="probe",
@@ -299,8 +286,6 @@ def test_a_sandbox_exports_no_import_path_to_the_processes_an_agent_starts() -> 
     sandbox_env = build_sandbox_env(
         host_environment=real_host_execution_snapshot(PYTHONPATH="/host/sources"),
         host_execution=HostExecutionPolicy(),
-        cmd_addr="ipc://cmd",
-        evt_addr="ipc://evt",
         patch_config_path=Path("/tmp/patch-config.json"),
         runtime_identity="run-1",
         blob_namespace="abcdefghijklmnopqrstuv",

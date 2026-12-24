@@ -8,6 +8,7 @@ instead of bringing the root back.
 
 from __future__ import annotations
 
+import os
 import shutil
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -33,6 +34,7 @@ from perdura.infra.persistence.security.mcp_oauth_state import (
     JsonFileMcpOAuthStateStore,
 )
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
+from perdura.infra.process.process_liveness import ProcessIdentity
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.execution.task_environment import (
     TaskEnvironmentSeedIdentity,
@@ -44,7 +46,6 @@ from perdura.infra.runtime.instance_cache import InstanceCache
 from perdura.infra.runtime.instance_root_lease import InstanceRootLease
 from perdura.infra.runtime.sandbox.blob_store import create_shared_blob_journal
 from perdura.infra.runtime.shutdown_debt import (
-    OwnedSocketIdentity,
     ShutdownDebtPublication,
     ShutdownDebtRecord,
     reclaim_shutdown_debt,
@@ -118,10 +119,10 @@ def _secrets(root: Path) -> Write:
 
 
 def _shutdown_evidence(root: Path) -> Write:
-    socket_path = root / "hub.sock"
     publication = ShutdownDebtPublication(root)
+    # The identity of a process that has already ended.
     record = ShutdownDebtRecord(
-        hub_sockets=(OwnedSocketIdentity(path=str(socket_path), device=1, inode=1),)
+        processes=(ProcessIdentity(pid=os.getpid(), create_time=1.0),)
     )
 
     async def write() -> object:

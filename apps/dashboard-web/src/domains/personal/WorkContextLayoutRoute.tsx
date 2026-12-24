@@ -14,8 +14,9 @@ import { ContextQueryView, PresentedFailureScope, SourceUnavailable, WorkPageLoa
 import { useHeldRead } from "@/infra/query/heldRead";
 import { viewWorkspaceTitle, useContextDetailQuery, useContextDirectoryQuery, useContextApplicationsQuery, useContextProgressQuery } from "./contextQueries";
 import { failureScope } from "@/infra/platform/failurePresentation";
+import { takesMessages } from "@/infra/platform/agentOpenness";
 import { useHeaderAgentStatus } from "./useHeaderAgentStatus";
-import { presentedStatusTone } from "./AgentStatusLine";
+import { closedAgentStatus, presentedStatusTone } from "./AgentStatusLine";
 import { RunningDuration } from "@/primitives/RunningDuration";
 import { WorkMetadataDialog, WorkMetadataText } from "./WorkMetadataEditor";
 import { useWorkReceiptPages } from "./useReceipt";
@@ -79,7 +80,7 @@ function WorkHead({ api, target, context, directory, unavailable, stoppedReason 
   const receipts = useWorkReceiptPages(context.layer !== "personal" ? api : null, target, directory);
   const root = receipts[0]?.data?.totals;
   const pages = receipts.flatMap(read => read.data === undefined ? [] : [read.data]);
-  const agentStatus = useHeaderAgentStatus(target, progress.data, context.lifecycle);
+  const agentStatus = useHeaderAgentStatus(target, progress.data, context);
   const [editing, setEditing] = useState<"title" | "instructions" | null>(null);
   const open = context.lifecycle === "open";
   // The Personal Agent's instructions are its internal system instruction, not a description for the reader.
@@ -93,7 +94,7 @@ function WorkHead({ api, target, context, directory, unavailable, stoppedReason 
     setEditing(field);
   };
   const status = unavailable || stoppedReason !== undefined ? { tone: "neutral" as const, word: t("personal.agentStatus.unavailable"), reason: stoppedReason }
-    : context.lifecycle === "closed" ? { tone: "neutral" as const, word: t("personal.archivedStatus") }
+    : context.lifecycle === "closed" ? { tone: "neutral" as const, word: closedAgentStatus(context).label }
     : progress.isError ? { tone: "neutral" as const, word: t("personal.agentStatus.unavailable") }
     : agentStatus === null ? null
     : {
@@ -107,7 +108,7 @@ function WorkHead({ api, target, context, directory, unavailable, stoppedReason 
     title={<WorkMetadataText field="title" heading text={title} />}
     status={status}
     actions={<div ref={actionsAnchor}><WorkspaceActionMenu target={target} title={title} lifecycle={context.lifecycle}
-      before={close => open && !personal && target.inferenceId === null ? <Grid columns="implicit" gap="tight" className="personal-work-action-list">
+      before={close => takesMessages(context) && !personal && target.inferenceId === null ? <Grid columns="implicit" gap="tight" className="personal-work-action-list">
         <Button role="menuitem" variant="row" onClick={() => openEditor("title", close)}><PencilSimple size={16} aria-hidden="true" />{t("personal.renameWork")}</Button>
         <Button role="menuitem" variant="row" onClick={() => openEditor("instructions", close)}><NotePencil size={16} aria-hidden="true" />{t("personal.editInstructions")}</Button>
       </Grid> : null}

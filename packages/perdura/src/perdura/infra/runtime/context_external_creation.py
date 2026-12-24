@@ -453,12 +453,12 @@ class LocalExternalContextCreation:
             try:
                 async with self.coordinator.hold():
                     await self.provisioning.create_held(entry.intent)
-                    # Whether creation completed is current state: start loads
-                    # no Context's history to answer it.
-                    state = await self.reads.current(
-                        recovered.call, entry.intent.context_id
+                    # Whether creation completed is committed metadata: start
+                    # opens no Context to answer it.
+                    metadata = await self.contexts.read_routing_metadata(
+                        entry.intent.context_id
                     )
-                    if state.record.creation_message_id is not None:
+                    if metadata.creation_message_id is not None:
                         continue
             except ContextRuntimeUnavailableError:
                 logger.warning(

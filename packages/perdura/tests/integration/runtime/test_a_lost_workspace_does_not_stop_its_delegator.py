@@ -6,13 +6,15 @@ and deleted, or quarantined by a failed load in the next Host lifetime.
 Personal still routes and admits the person's next message, still receives the
 other Workspace's result, reads one input stating that the owner is lost, and
 an `await` on the lost WorkItem raises instead of waiting. The WorkItem itself
-is left to its owner.
+is left to its owner. A loss is still told once, and holds nothing up, when
+Personal is idle and has dropped its history or opens again without it.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
+import anyio
 import pytest
 from helpers.conversation_runs import (
     answered,
@@ -24,17 +26,24 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import configure_local_provider, execute_python_turn
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.abi.runtime_diagnostics import (
+    RuntimeDiagnosticCode,
+    RuntimeDiagnosticDraft,
+)
 from perdura.infra.plugin.message_definition_package import (
     PinnedPluginMessageDefinitionPublicationLoader,
 )
+from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
+from perdura.kernel.context import actor
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.inbox.entries import inbox_entries_named
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import ContextId as SdkContextId
 from perdura.sdk import (
     IdempotencyKey,
@@ -61,6 +70,8 @@ _DELEGATE = (
     "'delegated'"
 )
 _AWAIT_ALPHA = _DELEGATE.replace("'delegated'", "await alpha")
+_START_SECONDS = 3.0
+_OWNER_LOST = parse_message_name("work.delegation_owner_lost")
 _TASKS = {
     "alpha-task": "await item.update(progress='alpha ' + 'halfway')",
     "beta-task": "await item.update(progress='beta ' + 'started')",
@@ -144,7 +155,7 @@ async def _archive(host: LaneHost, workspace: str) -> None:
         SdkContextId(workspace),
         PublicWorkspaceArchiveRequest(expected_revision=state.record.revision),
         wait_for_archived=True,
-        idempotency_key=IdempotencyKey("lost-archive"),
+        idempotency_key=IdempotencyKey(f"lost-archive:{workspace}"),
     )
     assert isinstance(archived, Success), archived
 
@@ -176,8 +187,72 @@ def _quarantine(monkeypatch: pytest.MonkeyPatch, workspace: str) -> None:
 def _notices(state: ContextState) -> list[JsonObject]:
     """The inputs that told this Context an owner of its delegated work is lost."""
 
-    name = parse_message_name("work.delegation_owner_lost")
-    return [dict(frame.body) for frame in inbox_entries_named(state, name)]
+    return [dict(frame.body) for frame in inbox_entries_named(state, _OWNER_LOST)]
+
+
+@pytest.fixture
+def observer_failures(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """What the Host said of each Context whose observers stopped."""
+
+    failures: list[str] = []
+    original = BindableRuntimeDiagnosticSink.publish
+
+    def publish(
+        self: BindableRuntimeDiagnosticSink, diagnostic: RuntimeDiagnosticDraft
+    ) -> None:
+        if diagnostic.code is RuntimeDiagnosticCode.CONTEXT_RESIDENCY_FAILED:
+            failures.append(f"{diagnostic.context_id}: {diagnostic.summary}")
+        original(self, diagnostic)
+
+    monkeypatch.setattr(BindableRuntimeDiagnosticSink, "publish", publish)
+    return failures
+
+
+async def _told_and_idle(host: LaneHost, personal: str, losses: int = 1) -> None:
+    """Wait until Personal has read the losses and nothing of it runs."""
+
+    await _opened(host, personal)
+    await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=personal,
+        predicate=lambda state: _idle(state)
+        and [key[3] for key in state.inbox.settled_key_set()].count(_OWNER_LOST)
+        == losses,
+        what="Personal to have read each loss",
+    )
+
+
+async def _opened(host: LaneHost, context_id: str) -> None:
+    """Wait until a Host that just started serves this Context."""
+
+    await host_server_state(host.app).services.runtime.current(ContextId(context_id))
+
+
+async def _history_dropped(host: LaneHost, context_id: str) -> None:
+    runtime = host_server_state(host.app).services.runtime
+    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+        while not isinstance(
+            await runtime.current(ContextId(context_id)), CurrentContextState
+        ):
+            await anyio.sleep(0.05)
+
+
+async def _told_once(
+    host: LaneHost, inference: DelegatedWorkInference, personal: str, *lost: MessageId
+) -> None:
+    """The next message is answered and each loss is one input."""
+
+    inference.answer_when("status-after-loss", "Still here.")
+    message = await post_directed_message(host, personal, "status-after-loss")
+    await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=personal,
+        predicate=lambda state: answered(state, message),
+        what="Personal to answer the message posted after the loss",
+    )
+    runtime = host_server_state(host.app).services.runtime
+    told = _notices(await runtime.snapshot(ContextId(personal)))
+    assert [notice["delegation_id"] for notice in told] == list(lost)
 
 
 async def _continue_past_the_loss(
@@ -266,7 +341,7 @@ async def test_a_closed_workspace_is_reported_once_to_its_delegator(
 
 
 async def test_a_quarantined_workspace_does_not_stop_its_delegator(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, observer_failures: list[str]
 ) -> None:
     with DelegatedWorkInference(
         execute_python_turn("Open both.", _OPEN), *("Noted.",) * 30, tasks=_TASKS
@@ -285,3 +360,62 @@ async def test_a_quarantined_workspace_does_not_stop_its_delegator(
             (notice,) = _notices(read)
             assert notice["work_item_id"] == alpha.work_item_id
             assert notice.get("last_progress") is None
+        assert not [said for said in observer_failures if personal in said]
+
+
+@pytest.mark.parametrize("loss", ("closed", "deleted", "quarantined"))
+async def test_a_loss_told_before_a_restart_is_not_told_again(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    observer_failures: list[str],
+    loss: str,
+) -> None:
+    with DelegatedWorkInference(
+        execute_python_turn("Open both.", _OPEN), *("Noted.",) * 30, tasks=_TASKS
+    ) as inference:
+        await configure_local_provider(tmp_path, inference.port, monkeypatch)
+        async with open_lane_host(tmp_path) as host:
+            personal, state = await _delegate(host, inference, _DELEGATE)
+            delegation = state.delegations[0]
+            alpha = str(delegation.receiver_context_id)
+            if loss != "quarantined":
+                await _archive(host, alpha)
+                await _told_and_idle(host, personal)
+            if loss == "deleted":
+                await _delete(host, alpha)
+        if loss == "quarantined":
+            _quarantine(monkeypatch, alpha)
+            async with open_lane_host(tmp_path) as host:
+                await _told_and_idle(host, personal)
+        observer_failures.clear()
+        async with open_lane_host(tmp_path) as host:
+            await _opened(host, personal)
+            # The message below loads the history. What Personal does at the
+            # Host's start runs without it, and is over well within this time.
+            await anyio.sleep(_START_SECONDS)
+            await _told_once(host, inference, personal, delegation.delegation_id)
+        assert not [said for said in observer_failures if personal in said]
+
+
+async def test_an_idle_delegator_hears_of_the_next_loss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, observer_failures: list[str]
+) -> None:
+    with DelegatedWorkInference(
+        execute_python_turn("Open both.", _OPEN), *("Noted.",) * 30, tasks=_TASKS
+    ) as inference:
+        await configure_local_provider(tmp_path, inference.port, monkeypatch)
+        async with open_lane_host(tmp_path) as host:
+            personal, state = await _delegate(host, inference, _DELEGATE)
+            alpha, beta = state.delegations
+        monkeypatch.setattr(actor, "HISTORY_IDLE_SECONDS", 0.5)
+        async with open_lane_host(tmp_path) as host:
+            for losses, lost in enumerate((alpha, beta), start=1):
+                await _history_dropped(host, personal)
+                workspace = str(lost.receiver_context_id)
+                await _opened(host, workspace)
+                await _archive(host, workspace)
+                await _told_and_idle(host, personal, losses)
+            await _told_once(
+                host, inference, personal, alpha.delegation_id, beta.delegation_id
+            )
+        assert not [said for said in observer_failures if personal in said]

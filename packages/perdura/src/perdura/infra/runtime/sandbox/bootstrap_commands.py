@@ -57,7 +57,6 @@ from perdura.infra.runtime.sandbox.syscall_bus import (
     SandboxCtxBus,
     write_msg,
 )
-from perdura.infra.runtime.sandbox.zmq_heartbeat import LIVENESS_PROBE_MESSAGE_TYPE
 from perdura.kernel.execution.handle_registry import (
     HANDLE_CLASS_REGISTRY,
     load_declared_handle_class,
@@ -102,22 +101,6 @@ def _require_namespace_dict(ns: ITaskExecutionNamespace) -> TaskExecutionNamespa
         "sandbox bootstrap expected TaskExecutionNamespace dict runtime; "
         f"got {type(ns).__name__}"
     )
-
-
-def _dispatch_liveness_probe(
-    _msg: dict[str, Any],
-    _ctx: SandboxProcessContext,
-    _ns: ITaskExecutionNamespace,
-    _tool_maps: ToolMaps,
-    _loop: asyncio.AbstractEventLoop,
-) -> None:
-    """Do nothing, by contract.
-
-    The host asks whether this peer is still addressable by sending; libzmq
-    answers, not this loop, which by construction is blocked when the question
-    is worth asking. Draining the frame here must therefore have no effect and
-    must never fail -- the probe is over long before it arrives.
-    """
 
 
 def _dispatch_syscall_result(
@@ -599,7 +582,6 @@ _SYNC_DISPATCH_HANDLERS: dict[
         None,
     ],
 ] = {
-    LIVENESS_PROBE_MESSAGE_TYPE: _dispatch_liveness_probe,
     "syscall_result": _dispatch_syscall_result,
     "load_tools": _dispatch_load_tools_inline,
     "unload_tools": _dispatch_unload_tools_inline,

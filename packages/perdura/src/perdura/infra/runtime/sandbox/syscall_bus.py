@@ -51,7 +51,7 @@ from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from typing import (
     TYPE_CHECKING,
-    Any,  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    Any,  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
 )
 
 from anyio import to_thread
@@ -135,17 +135,15 @@ def _json_default(obj: SyscallBoundaryValue) -> SyscallBoundaryValue:
 
 def write_msg(
     ctx: SandboxProcessContext, msg: dict[str, Any]
-) -> None:  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
-    """Enqueue a message for delivery to the parent process via ZMQ PUSH.
+) -> None:  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
+    """Queue one message to the Host on the channel's writer thread.
 
-    Uses ctx.write_queue (a SimpleQueue drained by a dedicated writer thread)
-    so that ZMQ backpressure (HWM) never blocks the asyncio event loop,
-    eliminating the PUSH/PULL deadlock risk that exists when send_multipart()
-    is called directly from async code.
-
-    Falls back to ctx.pub_socket.send_multipart() when write_queue is None
-    (e.g. in unit tests that mock pub_socket without setting up the writer thread).
+    The thread sends it, so a Host that reads slowly never blocks this
+    process's event loop, and a held loop never holds a queued message.
     """
+    writer = ctx.channel_writer
+    if writer is None:
+        raise RuntimeError("the sandbox channel is not open")
     message_type = msg.get("type")
     sequenced_message = msg
     # code_run_result settles the Host wait even when no Step identity was
@@ -167,10 +165,7 @@ def write_msg(
     # leaves no gap in the sequence the Host reads.
     if sequenced_message is not msg:
         ctx._execution_message_sequence += 1
-    if ctx.write_queue is not None:
-        ctx.write_queue.put([ctx.ipc_capability.encode(), payload])
-    else:
-        ctx.pub_socket.send_multipart([ctx.ipc_capability.encode(), payload])
+    writer.put(payload)
 
 
 def build_syscall_request(
@@ -180,7 +175,7 @@ def build_syscall_request(
     name: str,
     args: dict[
         str, Any
-    ],  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    ],  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
     tool_name: str | None = None,
     invocation_key: str | None = None,
     tool_effect: str | None = None,
@@ -236,7 +231,7 @@ async def _syscall(
     name: str,
     args: dict[
         str, Any
-    ],  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    ],  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
 ) -> SyscallBoundaryValue:
     """Core: send a syscall_request and await the kernel's response.
 
@@ -325,9 +320,9 @@ async def _do_syscall(
     name: str,
     args: dict[
         str, Any
-    ],  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    ],  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
 ) -> SyscallBoundaryValue:
-    """Send one syscall request over ZMQ and await the host-owned outcome."""
+    """Send one syscall request over the channel and await the host-owned outcome."""
     operation_id = ctx.next_operation_id()
     fut: asyncio.Future[
         Any
@@ -420,7 +415,7 @@ async def sys_call(
     ctx: SandboxProcessContext,
     resource_type: str,
     args: dict[str, Any]
-    | None = None,  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    | None = None,  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
 ) -> SyscallBoundaryValue:
     """The one kernel-crossing verb — a named one-shot kernel op.
 

@@ -4,6 +4,8 @@ import { t } from "@/infra/i18n/t";
 import type { TranslationKey } from "@/infra/i18n/t";
 import { ApiError, planeSaturationDetail } from "@/infra/platform/apiError";
 import type { ApiFailure, ApiProblemCode } from "@/infra/platform/apiError";
+import { closedAgentRefusal, type ClosedAgentRefusal } from "@/infra/platform/agentOpenness";
+import { ClosedAgentRecovery } from "@/infra/query/ClosedAgentRecovery";
 import type { DashboardModelFailureViewOutput, DashboardCodeRunErrorViewOutput } from "@/generated/ui/schemas";
 import { CodeBlock } from "@/primitives/CodeBlock";
 import { DisclosurePanel } from "@/primitives/DisclosurePanel";
@@ -67,7 +69,16 @@ export function presentApiFailure(
   };
 }
 
+function closedAgentStatement(refusal: ClosedAgentRefusal): string {
+  if (refusal.reason === "ancestor_not_open") return t(refusal.lifecycle === "closing" ? "failure.parentAgentClosing" : "failure.parentAgentClosed");
+  return t(refusal.lifecycle === "closing" ? "failure.agentClosing" : "failure.agentClosed");
+}
+
 function presentApiError(error: ApiError, aggregate: boolean): BackendFailurePresentation {
+  const closed = closedAgentRefusal(error);
+  if (closed !== null && error.failure.kind === "problem") {
+    return { kind: "problem", statement: closedAgentStatement(closed), originText: error.failure.problem.message, requestId: error.failure.problem.request_id };
+  }
   const saturation = planeSaturationDetail(error);
   if (saturation === null || error.failure.kind !== "problem") {
     return presentApiFailure(error.failure, error.status, aggregate);
@@ -159,12 +170,14 @@ export function FailureEvidence({ failure }: { failure: unknown }) {
 
 export function FailureNote({ className, context, aggregate = false, failure, children }: { className?: string; context?: string; aggregate?: boolean; failure: unknown; children?: ReactNode }) {
   if (failure === null || failure === undefined) return null;
+  const closed = closedAgentRefusal(failure);
   const hasEvidence = failure instanceof ApiError ? failure.failure.kind === "problem" || failure.transport !== null : typeof failure !== "string" && !(failure instanceof DashboardContractError);
   return <Grid columns="implicit" gap="tight" className={className === undefined ? "failure-note" : `failure-note ${className}`} role="alert">
     {context === undefined ? null : <p className="failure-note__context">{context}</p>}
     <p className="failure-note__statement">{failureStatement(failure, aggregate)}</p>
     {failureScope(failure)?.startsWith("context:") ? <p className="failure-note__context">{t(aggregate ? "failure.sourceRecovery" : "failure.contextRecovery")}</p> : null}
     {failure instanceof ConnectionError ? <p className="failure-note__context">{t("failure.connectionRecovery")}</p> : null}
+    {closed === null ? null : <ClosedAgentRecovery refusal={closed} />}
     {children}
     {hasEvidence ? <DisclosurePanel className="failure-note__details" summary={t(failure instanceof ConnectionError ? "failure.connectionDetails" : "failure.diagnosticDetails")}><FailureEvidence failure={failure} /></DisclosurePanel> : null}
   </Grid>;
