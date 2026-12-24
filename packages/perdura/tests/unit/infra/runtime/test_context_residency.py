@@ -830,10 +830,12 @@ async def test_a_wake_during_a_pass_is_reconciled_after_it(
             ports.pending_wake.set()
             await checkpoint()
             ports.owner_joined.set()
+            due = names or frozenset(ports.states)
+            while any(ports.events.count(("lifecycle", owner)) < 2 for owner in due):
+                await checkpoint()
             ports.closed.set()
-    visits = [owner for event, owner in ports.events if event == "lifecycle"]
-    again = {owner for owner in ports.states if visits.count(owner) == 2}
-    assert again == (names or set(ports.states))
+    for owner in ports.states:
+        assert ports.events.count(("lifecycle", owner)) == (2 if owner in due else 1)
 
 
 class _ControlledMonotonic:

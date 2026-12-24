@@ -16,6 +16,7 @@ from anyio import to_thread
 from anyio.abc import TaskGroup, TaskStatus
 from loguru import logger
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.context_resources import ContextResourceGrant
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -106,6 +107,7 @@ from perdura.kernel.context.partitions.declaration import (
     CONTEXT_PLUGIN_BINDING,
     CONTEXT_PLUGIN_CONFIGURATION,
     CONTEXT_PLUGIN_DISABLEMENT,
+    CONTEXT_RESOURCE_GRANT,
     CONTEXT_SECRET_BINDING,
 )
 from perdura.kernel.context.partitions.inference import CONTEXT_INFERENCE_ADMISSION
@@ -578,6 +580,40 @@ class ContextSupervisor:
         )
         require_context_metadata_owner(read_context_metadata(materialization), entry)
         return CONTEXT_SECRET_BINDING.payloads(materialization)
+
+    async def read_resource_grants(
+        self, context_id: ContextId
+    ) -> tuple[ContextResourceGrant, ...]:
+        """Read whom the Context shares its resources with, without opening its owner.
+
+        A failure is the caller's alone: it leaves the Context available.
+        """
+        entry = self._entry(context_id)
+        if context_id in self._quiescing:
+            raise ContextRuntimeUnavailableError(context_id)
+        if context_id in self._unavailable:
+            raise self._unavailable_error(context_id) from self._unavailable[context_id]
+        actor = self._actors.get(context_id)
+        if actor is not None:
+            return actor.state.record.declarations.resource_grants
+        try:
+            materialization = await to_thread.run_sync(
+                partial(
+                    read_current_state_partitions,
+                    context_store_path(self._instance_root, context_id),
+                    scope=MessageScope.CONTEXT,
+                    partitions=(
+                        CONTEXT_METADATA.partition,
+                        CONTEXT_RESOURCE_GRANT.partition,
+                    ),
+                )
+            )
+            require_context_metadata_owner(
+                read_context_metadata(materialization), entry
+            )
+        except Exception as error:
+            raise ContextRuntimeUnavailableError(context_id) from error
+        return CONTEXT_RESOURCE_GRANT.payloads(materialization)
 
     async def read_current_operation(
         self, context_id: ContextId, operation_id: OperationId

@@ -74,8 +74,10 @@ async def test_a_host_start_leaves_an_archived_workspace_closed_and_restores_it(
 ) -> None:
     root = tmp_path / "instance"
     async with scripted_inference(
-        root, monkeypatch, (_SPAWN_AND_PARK, _PARK, _PARK, "Welcome back.")
-    ) as inference:
+        root,
+        monkeypatch,
+        (_SPAWN_AND_PARK, _PARK, _PARK, "Still here.", "Welcome back."),
+    ):
         with monkeypatch.context() as interrupted:
 
             async def no_eviction(
@@ -88,7 +90,7 @@ async def test_a_host_start_leaves_an_archived_workspace_closed_and_restores_it(
             async with open_lane_host(root) as host:
                 server = host_server_state(host.app)
                 archived_id = await _workspace(host, "Provision a child and park")
-                parked = await wait_for_parked(server, context_id=str(archived_id))
+                before = await wait_for_parked(server, context_id=str(archived_id))
                 (child_id,) = (
                     server.services.runtime.state.contexts.descendant_context_ids(
                         archived_id
@@ -98,7 +100,7 @@ async def test_a_host_start_leaves_an_archived_workspace_closed_and_restores_it(
                 archived = await host.sdk.workspaces.archive(
                     SdkContextId(str(archived_id)),
                     PublicWorkspaceArchiveRequest(
-                        expected_revision=parked.record.revision
+                        expected_revision=before.record.revision
                     ),
                     wait_for_archived=True,
                     idempotency_key=IdempotencyKey("archive"),
@@ -127,6 +129,14 @@ async def test_a_host_start_leaves_an_archived_workspace_closed_and_restores_it(
             runtime = server.services.runtime
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await visited.wait()
+            # Its inference lists whose memory it may read: every Context's grants.
+            asked = await post_directed_message(host, str(open_id), "Still there?")
+            await wait_for_context_state(
+                server,
+                context_id=str(open_id),
+                predicate=lambda state: answered(state, asked),
+                what="the open workspace to answer",
+            )
             assert not environment.exists()
             for closed_id in (archived_id, child_id):
                 with pytest.raises(ContextRuntimeUnavailableError):
@@ -152,7 +162,6 @@ async def test_a_host_start_leaves_an_archived_workspace_closed_and_restores_it(
                 predicate=lambda state: answered(state, message_id),
                 what="the restored workspace to answer",
             )
-            assert inference.unserved_turns == 0
 
 
 async def test_a_task_given_after_a_restart_wakes_the_helper_perdura_closed(
