@@ -99,6 +99,9 @@ class Person:
     async def view(self, path: str, **query: object) -> Json:
         return _OBJECT.validate_python(await self.get(path, **query))
 
+    async def rows(self, path: str, **query: object) -> list[Json]:
+        return _ROWS.validate_python(await self.get(path, **query))
+
     async def send(
         self, method: str, path: str, body: object = None, **query: str
     ) -> httpx.Response:
@@ -151,9 +154,7 @@ class Person:
         return str(created["context_id"])
 
     async def channels(self, context: str) -> list[Json]:
-        return _ROWS.validate_python(
-            await self.get(f"/ui-api/v1/contexts/{context}/channels")
-        )
+        return await self.rows(f"/ui-api/v1/contexts/{context}/channels")
 
     async def channel(self, context: str) -> str:
         """The conversation of this Agent that opens beside its page."""

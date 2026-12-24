@@ -11,6 +11,9 @@ import base64
 import hashlib
 import io
 import json
+import os
+import shlex
+import sys
 import tarfile
 import zipfile
 from pathlib import Path
@@ -214,7 +217,34 @@ async def _configure(person: Person, *servers: Json) -> None:
     )
 
 
-async def test_an_import_states_its_parts_and_an_sse_server_answers_the_agent(
+def _codex_on_the_path(directory: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A `codex` command whose app server offers the Linear connector."""
+
+    directory.mkdir()
+    fixture = Path(__file__).parents[2] / "fixtures" / "codex_app_server.py"
+    command = directory / "codex"
+    command.write_text(
+        f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(fixture))}\n"
+    )
+    command.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{directory}{os.pathsep}{os.environ['PATH']}")
+
+
+_LINEAR = {
+    ".codex-plugin/plugin.json": json.dumps(
+        {"name": "linear", "version": "5.0.0", "description": "Manage Linear work."}
+    ).encode(),
+    ".app.json": json.dumps(
+        {"apps": {"linear": {"id": "asdk_app_fixturelinear"}}}
+    ).encode(),
+}
+
+_LIST_TEAMS = """linear = await mcp.connect("linear/linear")
+teams = await linear.call("linear.list_teams", limit=5, includeArchived=False)
+await me.dashboard.send(f"Teams: {teams}")"""
+
+
+async def test_an_import_states_its_parts_and_servers_answer_the_agent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = tmp_path / "instance"
@@ -226,6 +256,7 @@ async def test_an_import_states_its_parts_and_an_sse_server_answers_the_agent(
     ):
         await configure_local_provider(store, script.port, monkeypatch)
         vendors.route(monkeypatch)
+        _codex_on_the_path(tmp_path / "bin", monkeypatch)
         async with (
             running_mcp_fixture(_calendar("Standup"), sse=True) as url,
             open_lane_host(store) as host,
@@ -269,6 +300,12 @@ async def test_an_import_states_its_parts_and_an_sse_server_answers_the_agent(
             )
             assert await installed()
             await person.allows(context, "Next: Standup on Monday", "always")
+
+            # A Codex app connector answers through the installed `codex` command.
+            await _admit_and_bind(person, context, "linear", "5.0.0", _LINEAR)
+            script.when("Which teams are there?", _LIST_TEAMS)
+            await person.write(context, "Which teams are there?")
+            assert "R0k1e" in await person.allows(context, "Teams: ", "always")
 
 
 @pytest.mark.xfail(
@@ -329,7 +366,9 @@ async def test_the_agent_uses_the_servers_a_person_signed_in_to(
             assert asked["scope"] == ["events:read events:write"]
             assert (await _sign_in(person, configured, wider))["status"] == "authorized"
 
-            await _admit_and_bind(person, context, _package(url))
+            await _admit_and_bind(
+                person, context, "team-calendar", "1.2.0", _package(url)
+            )
             begun = await person.change(
                 "POST",
                 "/ui-api/v1/mcp/oauth/team-calendar%2Fcloud/begin",
@@ -349,30 +388,30 @@ async def test_the_agent_uses_the_servers_a_person_signed_in_to(
 
 
 async def _admit_and_bind(
-    person: Person, context: str, package: dict[str, bytes]
+    person: Person, context: str, name: str, version: str, package: dict[str, bytes]
 ) -> None:
     """Upload a package and give it to this Agent."""
 
     packed = io.BytesIO()
     with zipfile.ZipFile(packed, "w") as archive:
-        for name, content in package.items():
-            archive.writestr(name, content)
+        for path, content in package.items():
+            archive.writestr(path, content)
     admitted = await person.host.http.post(
         f"{_PLUGINS}/package",
-        files={"file": ("calendar.zip", packed.getvalue(), "application/zip")},
-        headers={"Idempotency-Key": "admit-calendar"},
+        files={"file": ("package.zip", packed.getvalue(), "application/zip")},
+        headers={"Idempotency-Key": f"admit-{name}"},
     )
     assert admitted.status_code == 200, admitted.text
     await person.change(
-        "POST", f"{_PLUGINS}/team-calendar/1.2.0/activate", scope="instance"
+        "POST", f"{_PLUGINS}/{name}/{version}/activate", scope="instance"
     )
     held = await person.view(f"/ui-api/v1/contexts/{context}/plugins")
     await person.change(
         "PATCH",
-        f"/ui-api/v1/contexts/{context}/plugins/team-calendar/binding",
+        f"/ui-api/v1/contexts/{context}/plugins/{name}/binding",
         {
             "expected_revision": held["revision"],
             "decision": "bind",
-            "version": "1.2.0",
+            "version": version,
         },
     )
