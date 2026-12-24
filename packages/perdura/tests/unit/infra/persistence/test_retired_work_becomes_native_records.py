@@ -31,6 +31,7 @@ from perdura.abi.plugin.provider import ProviderErrorCode, UsageMetrics
 from perdura.app.code_run_facts import code_run_facts
 from perdura.app.context_receipt_period import ReceiptPeriodFacts
 from perdura.app.context_receipt_projection import opening_receipt_item
+from perdura.app.receipt_buckets import ReceiptBuckets
 from perdura.infra.persistence.instance.generation_upgrade_runner import (
     run_message_log_generation_upgrades,
 )
@@ -620,7 +621,7 @@ async def test_every_reader_finds_the_name_of_a_released_run(tmp_path: Path) -> 
     assert display.recorded == admission.name
 
     # The naming call counts once, when the work it named ended.
-    assert ReceiptPeriodFacts.from_state(state).named_runs == (
+    assert ReceiptPeriodFacts.from_state(state, ReceiptBuckets()).named_runs == (
         (named, ended, admission.name),
     )
     calls = [
