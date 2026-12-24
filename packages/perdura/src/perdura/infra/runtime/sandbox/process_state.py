@@ -306,7 +306,6 @@ class SandboxSubprocessResources:
     # One sequence for every message this process sends, across concurrent
     # submissions, so the Host orders a result after the calls before it.
     _execution_message_sequence: int = 0
-    step_timeout: float | None = None
     _tool_invocation: ContextVar[_ToolInvocation | None] = field(
         default_factory=lambda: ContextVar(
             "perdura_tool_invocation",

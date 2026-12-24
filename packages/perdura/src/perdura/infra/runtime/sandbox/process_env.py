@@ -229,12 +229,8 @@ def build_patch_config(
             if sandbox_ctx_setter_spec is not None
             else None
         ),
-        "step_timeout": security_config.step_timeout,
         "variable_memory_hard_limit_bytes": security_config.variable_memory_hard_limit_bytes,
         "variable_memory_top_n": security_config.variable_memory_top_n,
-        "variable_memory_estimate_max_depth": security_config.variable_memory_estimate_max_depth,
-        "variable_memory_estimate_max_nodes": security_config.variable_memory_estimate_max_nodes,
-        "variable_memory_full_recompute_interval_steps": security_config.variable_memory_full_recompute_interval_steps,
         "context_id": str(context_id),
         "run_id": None if run_id is None else str(run_id),
         "timezone_name": timezone_name,

@@ -162,7 +162,6 @@ def _write_runtime_overlay(store_root: Path) -> None:
                         ),
                         # One attempt, so a repaired failure is one observation
                         # rather than one per replacement.
-                        "max_system_recovery_restarts": 0,
                         "max_kernel_recovery_attempts": 0,
                     },
                 }

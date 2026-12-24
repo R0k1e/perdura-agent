@@ -27,7 +27,6 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.sandbox_killing_inference import write_runtime_overlay
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import OperationOutcome, OperationRecord
 from perdura.abi.json import is_string_object_dict
@@ -346,7 +345,6 @@ async def test_a_run_past_its_last_recovery_fails_for_good(
     store = tmp_path / "instance"
     # The Host was killed while a Step's code ran; no recovery is left to it.
     context_id = _context_of(store, "killed_last")
-    write_runtime_overlay(store, {"execution": {"max_system_recovery_restarts": 0}})
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
             failed = await _settled(host, context_id)

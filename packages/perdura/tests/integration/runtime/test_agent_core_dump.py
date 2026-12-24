@@ -168,11 +168,6 @@ def _cpu_ceiling_overlay() -> dict[str, object]:
     }
 
 
-def _no_system_restart_overlay() -> dict[str, object]:
-    """Keep system recovery restarts off, so each turn is the next CodeRun."""
-    return {"execution": {"max_system_recovery_restarts": 0}}
-
-
 @contextmanager
 def _builtin_packages_without_email(
     package_roots: PluginPackageRootStore,
@@ -296,7 +291,6 @@ async def _no_death_observation(
             _ORDINARY_FAILURE_CODE,
             _ORDINARY_SUCCESS_CODE,
         ),
-        runtime=_no_system_restart_overlay(),
         task="exit from agent code, fail the ordinary way, and then carry on",
     ) as completed:
         state = await read_test_context_state(
@@ -391,7 +385,6 @@ async def _abort_observation(root: Path, monkeypatch: pytest.MonkeyPatch) -> Jso
         store_root,
         monkeypatch,
         responses=(_ABORT_CODE, _AFTER_ABORT_RETURN),
-        runtime=_no_system_restart_overlay(),
         task="abort the sandbox process and hand it to the diagnosis archive",
     ) as aborted:
         context_id = ContextId(aborted.context_id)

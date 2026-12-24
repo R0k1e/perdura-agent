@@ -27,7 +27,6 @@ from perdura.app.application_services import (
 )
 from perdura.app.config.derive import project_inference_config
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
-from perdura.app.config.provider_app_registry import ProviderAppConfigRegistry
 from perdura.app.config.service import ConfigService
 from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
@@ -146,7 +145,6 @@ from perdura.infra.runtime.instance_lock import InstanceLockHolder
 from perdura.infra.runtime.process_scratch import ProcessScratch, open_process_scratch
 from perdura.infra.runtime.registration import (
     RuntimeDriverRegistry,
-    build_vfs_dispatcher,
 )
 from perdura.infra.runtime.runtime_observer import (
     LogAdvanceObservation,
@@ -170,6 +168,7 @@ from perdura.infra.telemetry.runtime_diagnostics import (
 )
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.resource.models import ResourceScope
+from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import (
     ContextId,
 )
@@ -377,7 +376,6 @@ async def open_settings_command(
     bootstrap = resolve_final_bootstrap_config(
         config,
         paths=paths,
-        providers=provider_app_config_registry(),
     )
     _otel, security = project_runtime_host_config(bootstrap)
     async with hold_validated_instance_store(
@@ -441,7 +439,7 @@ async def open_settings_command(
                 instance_state=instance_state_provider,
                 plugin_registry=plugin_registry,
             )
-            dispatcher = build_vfs_dispatcher(bootstrap)
+            dispatcher = VFSDispatcher()
             driver_registry = RuntimeDriverRegistry(dispatcher, browser_driver=None)
             process_registry = ProcessRegistry(_RefusingProcessBroker())
             process_home_registry = ProcessHomeRegistry(process_registry)
@@ -590,14 +588,7 @@ async def open_settings_command(
                 )
 
 
-def provider_app_config_registry() -> ProviderAppConfigRegistry:
-    providers = ProviderAppConfigRegistry()
-    providers.close()
-    return providers
-
-
 __all__ = [
     "InstanceStateProvider",
     "open_settings_command",
-    "provider_app_config_registry",
 ]
