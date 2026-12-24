@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from perdura.kernel.run.models import RunNameEntry
+from perdura.kernel.run.name_record import RunNameRecord
 from perdura.primitive.identities import OperationId, RunId
 
 if TYPE_CHECKING:
@@ -12,7 +13,6 @@ if TYPE_CHECKING:
     from perdura.kernel.context.state import ContextState
     from perdura.kernel.run.models import (
         RunInvocation,
-        RunNameRecord,
         RunRecord,
     )
 

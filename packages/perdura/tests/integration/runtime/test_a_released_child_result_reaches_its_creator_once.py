@@ -1,0 +1,149 @@
+"""A result a released build's workspace published reaches Personal once.
+
+The released v0.1.4 told the Agent that opened a workspace of a completed
+WorkItem once the workspace's Run parked or ended. A Host stopped while that
+Run went on had not told it. After the upgrade, opening the workspace tells
+Personal, which wakes and reads it; a restart tells it nothing again, and it
+does not matter which store was upgraded first. A workspace stopped before
+it published anything tells nothing.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+from helpers.host_context_observation import parked, wait_for_context_state
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import open_lane_host
+from helpers.queued_inference import scripted_inference
+from perdura.infra.persistence.context.layout import context_store_path
+from perdura.infra.persistence.instance.generation_upgrade_runner import (
+    run_message_log_generation_upgrades,
+)
+from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
+from perdura.kernel.context.result_delivered import (
+    CONTEXT_RESULT_DELIVERED,
+    ContextResultDelivered,
+)
+from perdura.kernel.context.state import ContextState
+from perdura.primitive.identities import ContextId
+
+pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+
+_RELEASED = Path(__file__).parents[2] / "fixtures/persisted/released_step_work_1"
+
+
+def _released(tmp_path: Path, scenario: str) -> tuple[Path, ContextId, ContextId]:
+    root = tmp_path / "instance"
+    shutil.copytree(_RELEASED / scenario / "instance", root)
+    identities = json.loads((_RELEASED / scenario / "identities.json").read_text())
+    return (
+        root,
+        ContextId(identities["personal_id"]),
+        ContextId(identities["workspace_id"]),
+    )
+
+
+def _inferences(state: ContextState) -> tuple[InferenceAdmission, ...]:
+    return tuple(
+        item for item in state.code_runs.admissions if item.lifecycle is not None
+    )
+
+
+def _delivered(state: ContextState) -> list[ContextResultDelivered]:
+    return [
+        ContextResultDelivered.model_validate(entry.body)
+        for entry in state.inbox.all_entries()
+        if entry.name == CONTEXT_RESULT_DELIVERED
+    ]
+
+
+async def _told_once(
+    root: Path, personal: ContextId, workspace: ContextId, inference
+) -> ContextState:
+    async with open_lane_host(root) as host:
+        woken = await wait_for_context_state(
+            host_server_state(host.app),
+            context_id=personal,
+            predicate=lambda state: len(_inferences(state)) == 2 and parked(state),
+            what="Personal woken by the workspace's result",
+        )
+    (delivered,) = _delivered(woken)
+    assert delivered.context_id == workspace
+    assert delivered.title == "Tracker app"
+    assert [item.name for item in delivered.files] == ["tracker.html"]
+    (request,) = inference.received_payloads
+    assert "tracker.html" in json.dumps(request)
+    return woken
+
+
+async def test_a_result_the_host_stopped_before_telling_is_told_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, personal, workspace = _released(tmp_path, "child_published")
+    async with scripted_inference(root, monkeypatch, ["Seen."] * 4) as inference:
+        woken = await _told_once(root, personal, workspace, inference)
+        async with open_lane_host(root) as host:
+            server = host_server_state(host.app)
+            child = await wait_for_context_state(
+                server,
+                context_id=workspace,
+                predicate=parked,
+                what="the workspace to open again",
+            )
+            again = await wait_for_context_state(
+                server,
+                context_id=personal,
+                predicate=parked,
+                what="Personal after a restart",
+            )
+        assert inference.request_count == 1
+    (stopped,) = _inferences(child)
+    assert stopped.lifecycle is not None
+    assert stopped.lifecycle.phase is InferencePhase.FAILED
+    assert _delivered(again) == _delivered(woken)
+    assert len(_inferences(again)) == len(_inferences(woken))
+
+
+@pytest.mark.parametrize("first", ["creator", "child"])
+async def test_the_upgrade_order_of_the_two_stores_tells_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    root, personal, workspace = _released(tmp_path, "child_published")
+    instance = root / "_instance/db/domain.db"
+    creator = context_store_path(root, personal)
+    child = context_store_path(root, workspace)
+    for store in (creator, child) if first == "creator" else (child, creator):
+        await run_message_log_generation_upgrades(root, (instance, store))
+    async with scripted_inference(root, monkeypatch, ["Seen."] * 4) as inference:
+        await _told_once(root, personal, workspace, inference)
+
+
+async def test_a_workspace_stopped_before_it_published_tells_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, personal, workspace = _released(tmp_path, "child_unpublished")
+    async with scripted_inference(root, monkeypatch, ["Seen."] * 4) as inference:
+        async with open_lane_host(root) as host:
+            server = host_server_state(host.app)
+            child = await wait_for_context_state(
+                server,
+                context_id=workspace,
+                predicate=parked,
+                what="the workspace to open",
+            )
+            opener = await wait_for_context_state(
+                server,
+                context_id=personal,
+                predicate=parked,
+                what="Personal to open",
+            )
+        assert inference.request_count == 0
+    (stopped,) = _inferences(child)
+    assert stopped.lifecycle is not None
+    assert stopped.lifecycle.phase is InferencePhase.FAILED
+    assert _delivered(opener) == []
+    assert len(_inferences(opener)) == 1

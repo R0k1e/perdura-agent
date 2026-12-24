@@ -9,6 +9,7 @@ pages.
 
 from __future__ import annotations
 
+import json
 import shutil
 import sqlite3
 from pathlib import Path
@@ -25,8 +26,10 @@ from perdura.infra.persistence.message_log.current_state_record import (
 from perdura.infra.persistence.message_log.generation_upgrade import (
     CURRENT_MESSAGE_LOG_GENERATION,
 )
+from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
 from perdura.kernel.actor.instance_current_state import assemble_instance_state
 from perdura.kernel.context.current_state import assemble_context_state
+from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.messaging.actor_state_partitions import (
     CONTEXT_STATE_PARTITIONS,
     INSTANCE_STATE_PARTITIONS,
@@ -99,3 +102,43 @@ async def test_a_released_instance_upgrades_and_every_record_decodes(
         )
         delivered = delivered or bool(state.inbox.entries or state.inbox.settled)
     assert delivered
+
+
+def _work_phases(store: Path) -> dict[str, str]:
+    """Each stored WorkItem's goal and phase, as the released build stored it."""
+
+    with sqlite3.connect(f"file:{store}?immutable=1", uri=True) as connection:
+        rows = connection.execute(
+            "SELECT payload_json FROM actor_state_record "
+            "WHERE partition = 'context.work_item'"
+        ).fetchall()
+    items = [json.loads(unpack_record_payload(payload)) for (payload,) in rows]
+    return {str(item["goal"]): str(item["phase"]) for item in items}
+
+
+async def test_a_work_item_a_released_build_left_created_opens_active(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "instance"
+    shutil.copytree(_RELEASED / "retired_subscriptions" / "instance", root)
+    stores = tuple(sorted((root / "contexts").glob("*/domain.db")))
+    assert {
+        goal: phase for store in stores for goal, phase in _work_phases(store).items()
+    } == {"Keep the log": "ready"}
+
+    await run_message_log_generation_upgrades(
+        root, (root / "_instance/db/domain.db", *stores)
+    )
+
+    items = [
+        item
+        for store in stores
+        for item in assemble_context_state(
+            read_current_state_partitions(
+                store, scope=MessageScope.CONTEXT, partitions=CONTEXT_STATE_PARTITIONS
+            )
+        ).work.items
+    ]
+    assert [(item.goal, item.phase) for item in items] == [
+        ("Keep the log", WorkPhase.ACTIVE)
+    ]

@@ -41,7 +41,7 @@ from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.messaging.idempotency import derive_downstream_command_id
 from perdura.kernel.run.failure import RunFailure
-from perdura.kernel.run.models import RunNameRecord
+from perdura.kernel.run.name_record import RunNameRecord
 from perdura.primitive.carried_index import remember_carried
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.hash import sha256_hex

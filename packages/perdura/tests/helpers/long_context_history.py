@@ -114,9 +114,9 @@ from perdura.kernel.operation.records import (
 from perdura.kernel.run.models import (
     RunInvocation,
     RunNameEntry,
-    RunNameRecord,
     RunRecord,
 )
+from perdura.kernel.run.name_record import RunNameRecord
 from perdura.kernel.run.projections import StepProjection
 from perdura.kernel.syscall.messages import SYSCALL_REQUESTED, SyscallRequested
 from perdura.primitive.identities import (

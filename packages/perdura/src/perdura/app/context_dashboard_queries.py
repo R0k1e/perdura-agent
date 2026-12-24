@@ -246,7 +246,8 @@ from perdura.kernel.run.display_name import (
     run_displays,
 )
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
-from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunNameRecord, RunRecord
+from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
+from perdura.kernel.run.name_record import RunNameRecord
 from perdura.primitive.dashboard_seen import DashboardSeenKind
 from perdura.primitive.identities import (
     ChannelId,

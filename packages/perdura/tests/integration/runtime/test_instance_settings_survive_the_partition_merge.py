@@ -1,14 +1,14 @@
-"""An Instance store from revision 5 opens with the settings it had.
+"""An Instance store the released v0.1.4 wrote opens with the settings it had.
 
-Revision 6 keeps one current-state partition per Instance object. A real Host
-records plugin, IM, email and webhook settings; the store is then laid out as
-revision 5 left it and opened again, so the Host's own upgrade merges it.
+A released Host activated a Plugin and recorded a webhook with its secret and
+a delivery, a gateway profile and session, and an email connection and
+binding. The current Host upgrades the store when it opens it: its one
+partition per Instance object holds every setting, which reads the same
+after a restart.
 """
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import shutil
 import sqlite3
@@ -16,34 +16,12 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from helpers.email_delivery import email_delivery_account, email_delivery_credentials
 from helpers.http_sdk_lane_app import (
     LaneHost,
     application_services,
-    call_context,
     headers,
     open_lane_host,
 )
-from helpers.revision5_instance_partitions import split_instance_objects
-from helpers.sqlite_transaction import sqlite_transaction
-from perdura.abi.plugin.email import (
-    EmailBinding,
-    EmailBindingId,
-    EmailConnection,
-    EmailExecutionOwner,
-    email_connection_identity,
-)
-from perdura.abi.plugin.endpoint import im_session_endpoint_id
-from perdura.abi.plugin.gateway import (
-    GatewayProfile,
-    GatewaySession,
-    GatewaySessionId,
-    gateway_profile_id,
-)
-from perdura.abi.plugin.ownership import IMProfileOwner
-from perdura.abi.plugin.security import SecretBindingMetadata
-from perdura.abi.plugin.webhook import WebhookEndpointId, WebhookSecretRef
-from perdura.app.application_boundary import MutationCallContext
 from perdura.infra.persistence.instance.damage_before_switch import (
     unreadable_before_switch,
 )
@@ -57,37 +35,14 @@ from perdura.infra.persistence.instance.upgrade_snapshot import (
     upgrade_snapshot_store,
 )
 from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.instance.gateways import (
-    REGISTER_EMAIL_CONNECTION,
-    REGISTER_GATEWAY_PROFILE,
-    REGISTER_GATEWAY_SESSION,
-    SET_EMAIL_BINDING,
-    RegisterEmailConnection,
-    RegisterGatewayProfile,
-    RegisterGatewaySession,
-    SetEmailBinding,
-)
-from perdura.kernel.instance.webhooks import (
-    REGISTER_WEBHOOK_ENDPOINT,
-    RegisterWebhookEndpoint,
-    WebhookAuthKind,
-    WebhookEndpointConfig,
-)
-from perdura.kernel.messaging.command import Command
-from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import (
-    CommandId,
-    ContextId,
-    MessageId,
-    OccurredAt,
-    OperationId,
-    RunId,
-)
-from returns.result import Success
+from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.storage")]
 
-_SECRET = "merge-webhook-secret-value"  # pragma: allowlist secret
+_RELEASED = (
+    Path(__file__).parents[2]
+    / "fixtures/persisted/released_step_work_1/instance_settings"
+)
 _SECRET_NAME = "MERGE_WEBHOOK_SECRET"  # pragma: allowlist secret
 _OBJECT_PARTITIONS = (
     "instance.connection",
@@ -108,161 +63,6 @@ def _partitions(root: Path) -> tuple[str, ...]:
                 "SELECT partition FROM actor_state_partition ORDER BY partition"
             )
         )
-
-
-async def _submit(
-    host: LaneHost, name: str, command_name: object, data: object
-) -> None:
-    services = application_services(host)
-    command = Command(
-        command_id=CommandId(f"merge:{name}"),
-        name=command_name,  # type: ignore[arg-type]
-        data=data,  # type: ignore[arg-type]
-    )
-    await host.loop.run(lambda: services.runtime.submit_instance(command))
-
-
-async def _secret_binding(host: LaneHost) -> SecretBindingMetadata:
-    services = application_services(host)
-    written = await host.loop.run(
-        lambda: services.settings.dashboard_write_instance_secret(
-            MutationCallContext(
-                call=call_context("merge-secret"),
-                idempotency_key=IdempotencyKey("merge-secret"),
-            ),
-            services.runtime,
-            _SECRET_NAME,
-            _SECRET,
-        )
-    )
-    assert isinstance(written, Success)
-    binding = next(
-        item
-        for item in services.runtime.state.settings.secret_bindings
-        if item.name == _SECRET_NAME
-    )
-    return SecretBindingMetadata(
-        name=binding.name,
-        owner=IMProfileOwner.instance(),
-        binding_identity=binding.binding_identity,
-    )
-
-
-async def _record_settings(host: LaneHost) -> None:
-    activated = await host.http.post(
-        "/ui-api/v1/plugins/tool-web/0.1.0/activate",
-        params={"scope": "instance"},
-        headers=headers("merge-activate", "merge-activate"),
-    )
-    assert activated.status_code == 200, activated.text
-    credential = await _secret_binding(host)
-    await _submit(
-        host,
-        "webhook",
-        REGISTER_WEBHOOK_ENDPOINT,
-        RegisterWebhookEndpoint(
-            config=WebhookEndpointConfig(
-                endpoint_id=WebhookEndpointId("merge-endpoint"),
-                provider="merge",
-                auth_kind=WebhookAuthKind.HMAC_SHA256,
-                credential_ref=WebhookSecretRef(_SECRET_NAME),
-                credential_binding=credential,
-                deliver_only=True,
-            ),
-            message_id=MessageId("merge:webhook:0"),
-            occurred_at=OccurredAt(1.0),
-        ),
-    )
-    body = json.dumps({"event": "merge"}).encode("utf-8")
-    delivered = await host.http.post(
-        "/ingress/v1/webhooks/merge-endpoint",
-        content=body,
-        headers={
-            **headers("merge-webhook-delivery"),
-            "content-type": "application/json",
-            "x-webhook-signature": hmac.new(
-                _SECRET.encode("utf-8"), body, hashlib.sha256
-            ).hexdigest(),
-        },
-    )
-    assert delivered.status_code == 200, delivered.text
-    owner = IMProfileOwner.instance()
-    profile = GatewayProfile(
-        profile_id=gateway_profile_id(owner, "telegram", "main"),
-        owner=owner,
-        platform="telegram",
-        connection_name="main",
-    )
-    await _submit(
-        host,
-        "profile",
-        REGISTER_GATEWAY_PROFILE,
-        RegisterGatewayProfile(
-            profile=profile,
-            message_id=MessageId("merge:profile:0"),
-            occurred_at=OccurredAt(2.0),
-        ),
-    )
-    await _submit(
-        host,
-        "session",
-        REGISTER_GATEWAY_SESSION,
-        RegisterGatewaySession(
-            session=GatewaySession(
-                session_id=GatewaySessionId(
-                    im_session_endpoint_id("telegram", "main", "room")
-                ),
-                profile_id=profile.profile_id,
-                platform="telegram",
-                connection_name="main",
-            ),
-            message_id=MessageId("merge:session:0"),
-            occurred_at=OccurredAt(3.0),
-        ),
-    )
-    personal = application_services(host).runtime.state.contexts.personal_context_id
-    assert personal is not None
-    execution = EmailExecutionOwner(context_id=personal, run_id=RunId("merge-run"))
-    address = "agent@example.test"
-    connection = EmailConnection(
-        connection_id=email_connection_identity(
-            owner, "main", execution, acquisition_id=OperationId("merge-acquire")
-        ),
-        execution=execution,
-        owner=owner,
-        name="main",
-        email_address=address,
-        credential_selection=email_delivery_credentials(
-            email_delivery_account(address, owner=owner)
-        ),
-        acquisition_id=OperationId("merge-acquire"),
-    )
-    await _submit(
-        host,
-        "email-connection",
-        REGISTER_EMAIL_CONNECTION,
-        RegisterEmailConnection(
-            connection=connection,
-            message_id=MessageId("merge:email-connection:0"),
-            occurred_at=OccurredAt(4.0),
-        ),
-    )
-    await _submit(
-        host,
-        "email-binding",
-        SET_EMAIL_BINDING,
-        SetEmailBinding(
-            binding=EmailBinding(
-                binding_id=EmailBindingId("merge-binding"),
-                connection_id=connection.connection_id,
-                channel="inbox",
-                folder="INBOX",
-                owner_context_id=ContextId(personal),
-            ),
-            message_id=MessageId("merge:email-binding:0"),
-            occurred_at=OccurredAt(5.0),
-        ),
-    )
 
 
 async def _dashboard(host: LaneHost) -> dict[str, object]:
@@ -310,37 +110,37 @@ def _durable(state: InstanceState) -> dict[str, object]:
     )
 
 
-async def test_a_revision_5_instance_store_keeps_its_settings(tmp_path: Path) -> None:
+async def test_a_released_instance_store_keeps_its_settings(tmp_path: Path) -> None:
     root = tmp_path / "instance"
-    async with open_lane_host(root) as host:
-        await _record_settings(host)
-        before_views = await _dashboard(host)
-        before = application_services(host).runtime.state
-    assert _partitions(root) == _OBJECT_PARTITIONS
-    assert before.webhooks.endpoints and before.webhooks.deliveries
-    assert before.settings.secret_bindings
-    assert before.plugins.activations
-    assert before.gateways.profiles and before.gateways.sessions
-    assert before.gateways.email_connections and before.gateways.email_bindings
-    personal = before.contexts.personal_context_id
-    assert personal is not None
-    switched_from_merged = _switch_from(root, "switch-merged", tmp_path)
-
-    with sqlite_transaction(instance_message_log_path(root)) as connection:
-        split_instance_objects(connection)
-        connection.execute("PRAGMA user_version = 5")
-    assert len(_partitions(root)) == 22
-    switched_from_revision_5 = _switch_from(root, "switch-revision-5", tmp_path)
+    shutil.copytree(_RELEASED / "instance", root)
+    personal = ContextId(
+        json.loads((_RELEASED / "identities.json").read_text())["personal_id"]
+    )
+    switched = _switch_from(root, "switch-released", tmp_path)
 
     async with open_lane_host(root) as host:
-        after_views = await _dashboard(host)
-        after = application_services(host).runtime.state
+        views = await _dashboard(host)
+        opened = application_services(host).runtime.state
 
     assert _partitions(root) == _OBJECT_PARTITIONS
-    assert after_views == before_views
-    assert _durable(after) == _durable(before)
-    # A Context ready before the switch is found in a snapshot of either shape.
+    assert [str(item.config.endpoint_id) for item in opened.webhooks.endpoints] == [
+        "merge-endpoint"
+    ]
+    assert opened.webhooks.deliveries
+    assert [item.name for item in opened.settings.secret_bindings] == [_SECRET_NAME]
+    assert "tool-web" in {
+        str(activation.name) for activation in opened.plugins.activations
+    }
+    assert opened.gateways.profiles and opened.gateways.sessions
+    assert [str(item.binding_id) for item in opened.gateways.email_bindings] == [
+        "merge-binding"
+    ]
+    assert opened.gateways.email_connections
+    assert opened.contexts.personal_context_id == personal
+    async with open_lane_host(root) as host:
+        assert await _dashboard(host) == views
+        assert _durable(application_services(host).runtime.state) == _durable(opened)
+    # A Context ready before the switch is found in the released store.
     refusal = ValueError("refused after the switch")
-    for switched in (switched_from_merged, switched_from_revision_5):
-        assert unreadable_before_switch(switched, personal, refusal)
-        assert not unreadable_before_switch(switched, ContextId("absent"), refusal)
+    assert unreadable_before_switch(switched, personal, refusal)
+    assert not unreadable_before_switch(switched, ContextId("absent"), refusal)

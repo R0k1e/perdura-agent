@@ -69,7 +69,8 @@ from perdura.kernel.execution.usage import job_spend, turn_calls
 from perdura.kernel.legacy.steps import retained_steps
 from perdura.kernel.messaging.actor_state_partitions import CONTEXT_STATE_PARTITIONS
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.kernel.run.models import RunNameEntry, RunNameRecord
+from perdura.kernel.run.models import RunNameEntry
+from perdura.kernel.run.name_record import RunNameRecord
 from perdura.kernel.syscall.messages import SYSCALL_CANCELLED, SYSCALL_OUTCOME_UNKNOWN
 from perdura.primitive.identities import OccurredAt, RunId
 

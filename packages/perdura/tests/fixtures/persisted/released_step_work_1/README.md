@@ -18,6 +18,10 @@ the current revision reads. `identities.json` names each store's Contexts.
 | `two_steps` | Two Steps of one Run ended, the second after the first's output. |
 | `stopped_between_steps` | Stopped after one Step ended and before the next began. |
 | `work_fact_before_receipt` | Stopped after a WorkItem fact committed and before its receipt did. |
+| `instance_settings` | Activated a Plugin, registered a webhook with a secret and took one delivery, and registered a gateway profile and session, an email connection and an email binding. |
+| `retired_subscriptions` | A Task watched a folder with a message action and kept a timer with a command action, created a WorkItem it never started, then waited. |
+| `child_published` | Personal opened a workspace; the workspace completed a WorkItem with a file and was killed while its Run went on, before the build told Personal. |
+| `child_unpublished` | Personal opened a workspace, which was killed while its first Run worked, before it published anything. |
 
 ## Capture
 
@@ -67,6 +71,51 @@ from perdura.primitive.identities import MessageId
 from pydantic import BaseModel, ConfigDict
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
+
+import hashlib
+import hmac
+from helpers.email_delivery import email_delivery_account, email_delivery_credentials
+from helpers.http_sdk_lane_app import application_services, call_context
+from perdura.abi.plugin.email import (
+    EmailBinding,
+    EmailBindingId,
+    EmailConnection,
+    EmailExecutionOwner,
+    email_connection_identity,
+)
+from perdura.abi.plugin.endpoint import im_session_endpoint_id
+from perdura.abi.plugin.gateway import (
+    GatewayProfile,
+    GatewaySession,
+    GatewaySessionId,
+    gateway_profile_id,
+)
+from perdura.abi.plugin.ownership import IMProfileOwner
+from perdura.abi.plugin.security import SecretBindingMetadata
+from perdura.abi.plugin.webhook import WebhookEndpointId, WebhookSecretRef
+from perdura.app.application_boundary import MutationCallContext
+from perdura.kernel.instance.gateways import (
+    REGISTER_EMAIL_CONNECTION,
+    REGISTER_GATEWAY_PROFILE,
+    REGISTER_GATEWAY_SESSION,
+    SET_EMAIL_BINDING,
+    RegisterEmailConnection,
+    RegisterGatewayProfile,
+    RegisterGatewaySession,
+    SetEmailBinding,
+)
+from perdura.kernel.instance.webhooks import (
+    REGISTER_WEBHOOK_ENDPOINT,
+    RegisterWebhookEndpoint,
+    WebhookAuthKind,
+    WebhookEndpointConfig,
+)
+from perdura.kernel.messaging.command import Command
+from perdura.primitive.idempotency import IdempotencyKey
+from perdura.primitive.identities import CommandId, OccurredAt, OperationId, RunId
+from returns.result import Success
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec
+import json
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
@@ -411,6 +460,287 @@ async def test_capture_work_fact_before_receipt() -> None:
 
 async def test_capture_killed_last() -> None:
     await test_capture_killed("last")
+
+
+# What the person asked for at each file: quotes, lines and other scripts.
+_FOLDER_TEXT = """Summarize "yesterday's" mail, then file it under \\inbox.
+整理昨天的邮件 — è \t{done}"""
+_SUBSCRIBE = (
+    "await events.subscribe(source=events.source.file.watch(['*.txt']), "
+    f"action=events.action.msg({_FOLDER_TEXT!r}))\n"
+    "await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), "
+    "action=events.action.spawn(['bash', '-c', \"echo '早' >> log.txt\"]))\n"
+    "await work.create(goal='Keep the log', done_when=['The log is kept.'])\n"
+    "await suspend()"
+)
+
+
+async def test_capture_retired_subscriptions(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _store("retired_subscriptions")
+    turns = (execute_python_turn("Watch the workspace.", _SUBSCRIBE),)
+    async with scripted_inference(store, monkeypatch, turns) as inference:
+        async with open_lane_host(store) as host:
+            created = await host.sdk.contexts.create(
+                ContextCreateRequest(
+                    goal="Watch the workspace and keep the log.",
+                    spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
+                ),
+                idempotency_key=IdempotencyKey("retired-subscriptions"),
+            )
+            assert isinstance(created, Success), created
+            context_id = str(created.unwrap().context_id)
+            await _reached(
+                host,
+                context_id,
+                lambda state: len(state.events.subscriptions) >= 2
+                and inference.unserved_turns == 0
+                and len(state.work.items) == 1
+                and bool(state.runs)
+                and state.runs[-1].phase is RunPhase.WAITING,
+                "the Task to subscribe and wait",
+            )
+    _keep(store, "retired_subscriptions", context_id=context_id)
+
+
+# Instance settings: plugin, secret, webhook, IM and email.
+_SECRET = "merge-webhook-secret-value"  # pragma: allowlist secret
+_SECRET_NAME = "MERGE_WEBHOOK_SECRET"  # pragma: allowlist secret
+
+async def _submit(
+    host: LaneHost, name: str, command_name: object, data: object
+) -> None:
+    services = application_services(host)
+    command = Command(
+        command_id=CommandId(f"merge:{name}"),
+        name=command_name,  # type: ignore[arg-type]
+        data=data,  # type: ignore[arg-type]
+    )
+    await host.loop.run(lambda: services.runtime.submit_instance(command))
+
+
+async def _secret_binding(host: LaneHost) -> SecretBindingMetadata:
+    services = application_services(host)
+    written = await host.loop.run(
+        lambda: services.settings.dashboard_write_instance_secret(
+            MutationCallContext(
+                call=call_context("merge-secret"),
+                idempotency_key=IdempotencyKey("merge-secret"),
+            ),
+            services.runtime,
+            _SECRET_NAME,
+            _SECRET,
+        )
+    )
+    assert isinstance(written, Success)
+    binding = next(
+        item
+        for item in services.runtime.state.settings.secret_bindings
+        if item.name == _SECRET_NAME
+    )
+    return SecretBindingMetadata(
+        name=binding.name,
+        owner=IMProfileOwner.instance(),
+        binding_identity=binding.binding_identity,
+    )
+
+
+async def _record_settings(host: LaneHost) -> None:
+    activated = await host.http.post(
+        "/ui-api/v1/plugins/tool-web/0.1.0/activate",
+        params={"scope": "instance"},
+        headers=headers("merge-activate", "merge-activate"),
+    )
+    assert activated.status_code == 200, activated.text
+    credential = await _secret_binding(host)
+    await _submit(
+        host,
+        "webhook",
+        REGISTER_WEBHOOK_ENDPOINT,
+        RegisterWebhookEndpoint(
+            config=WebhookEndpointConfig(
+                endpoint_id=WebhookEndpointId("merge-endpoint"),
+                provider="merge",
+                auth_kind=WebhookAuthKind.HMAC_SHA256,
+                credential_ref=WebhookSecretRef(_SECRET_NAME),
+                credential_binding=credential,
+                deliver_only=True,
+            ),
+            message_id=MessageId("merge:webhook:0"),
+            occurred_at=OccurredAt(1.0),
+        ),
+    )
+    body = json.dumps({"event": "merge"}).encode("utf-8")
+    delivered = await host.http.post(
+        "/ingress/v1/webhooks/merge-endpoint",
+        content=body,
+        headers={
+            **headers("merge-webhook-delivery"),
+            "content-type": "application/json",
+            "x-webhook-signature": hmac.new(
+                _SECRET.encode("utf-8"), body, hashlib.sha256
+            ).hexdigest(),
+        },
+    )
+    assert delivered.status_code == 200, delivered.text
+    owner = IMProfileOwner.instance()
+    profile = GatewayProfile(
+        profile_id=gateway_profile_id(owner, "telegram", "main"),
+        owner=owner,
+        platform="telegram",
+        connection_name="main",
+    )
+    await _submit(
+        host,
+        "profile",
+        REGISTER_GATEWAY_PROFILE,
+        RegisterGatewayProfile(
+            profile=profile,
+            message_id=MessageId("merge:profile:0"),
+            occurred_at=OccurredAt(2.0),
+        ),
+    )
+    await _submit(
+        host,
+        "session",
+        REGISTER_GATEWAY_SESSION,
+        RegisterGatewaySession(
+            session=GatewaySession(
+                session_id=GatewaySessionId(
+                    im_session_endpoint_id("telegram", "main", "room")
+                ),
+                profile_id=profile.profile_id,
+                platform="telegram",
+                connection_name="main",
+            ),
+            message_id=MessageId("merge:session:0"),
+            occurred_at=OccurredAt(3.0),
+        ),
+    )
+    personal = application_services(host).runtime.state.contexts.personal_context_id
+    assert personal is not None
+    execution = EmailExecutionOwner(context_id=personal, run_id=RunId("merge-run"))
+    address = "agent@example.test"
+    connection = EmailConnection(
+        connection_id=email_connection_identity(
+            owner, "main", execution, acquisition_id=OperationId("merge-acquire")
+        ),
+        execution=execution,
+        owner=owner,
+        name="main",
+        email_address=address,
+        credential_selection=email_delivery_credentials(
+            email_delivery_account(address, owner=owner)
+        ),
+        acquisition_id=OperationId("merge-acquire"),
+    )
+    await _submit(
+        host,
+        "email-connection",
+        REGISTER_EMAIL_CONNECTION,
+        RegisterEmailConnection(
+            connection=connection,
+            message_id=MessageId("merge:email-connection:0"),
+            occurred_at=OccurredAt(4.0),
+        ),
+    )
+    await _submit(
+        host,
+        "email-binding",
+        SET_EMAIL_BINDING,
+        SetEmailBinding(
+            binding=EmailBinding(
+                binding_id=EmailBindingId("merge-binding"),
+                connection_id=connection.connection_id,
+                channel="inbox",
+                folder="INBOX",
+                owner_context_id=ContextId(personal),
+            ),
+            message_id=MessageId("merge:email-binding:0"),
+            occurred_at=OccurredAt(5.0),
+        ),
+    )
+
+
+async def test_capture_instance_settings() -> None:
+    store = _store("instance_settings")
+    async with open_lane_host(store) as host:
+        await _record_settings(host)
+        personal = application_services(host).runtime.state.contexts.personal_context_id
+    _keep(store, "instance_settings", personal_id=str(personal))
+
+
+_DELIVERS = """from pathlib import Path
+app = await work.create("Build the tracker app", refs=[me.context], done_when="The app file is ready.")
+await app.start()
+path = Path(me.workspace) / "tracker.html"
+path.write_text("<h1>Tracker</h1>")
+await app.complete(title="Tracker app", files=[path])
+"""
+_THEN_LONG = _LONG
+_SUSPENDS = "await suspend()"
+_NOTED = execute_python_turn("Noted.", "return")
+
+
+def _workspace_of(host: LaneHost, personal_id: str) -> str | None:
+    entries = host_server_state(host.app).services.runtime.state.contexts.entries
+    return next(
+        (
+            str(entry.intent.context_id)
+            for entry in entries
+            if entry.intent.parent_context_id == ContextId(personal_id)
+        ),
+        None,
+    )
+
+
+def _hold_while_child_runs(root: Path, connection: Connection, cut: str) -> None:
+    async def run(monkeypatch: pytest.MonkeyPatch) -> None:
+        if cut == "published":
+            turns = (_HAND_OFF, execute_python_turn("Deliver, then go on.", _DELIVERS + _THEN_LONG))
+        elif cut == "told":
+            turns = (
+                _HAND_OFF,
+                execute_python_turn("Deliver and wait.", _DELIVERS + _SUSPENDS),
+                _NOTED,
+                execute_python_turn("Go on.", _THEN_LONG),
+            )
+        else:
+            turns = (_HAND_OFF, execute_python_turn("Work on it.", _THEN_LONG))
+        async with scripted_inference(root, monkeypatch, turns):
+            async with open_lane_host(root) as host:
+                personal_id = await personal_context_id(host)
+                await post_directed_message(host, personal_id, "Build me a tracker app.")
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    while (workspace_id := _workspace_of(host, personal_id)) is None:
+                        await anyio.sleep(0.05)
+                if cut == "told":
+                    await _reached(
+                        host,
+                        personal_id,
+                        lambda state: len(state.runs) == 2
+                        and state.runs[-1].phase in _ENDED,
+                        "Personal woken by the delivered result",
+                    )
+                    await post_directed_message(host, workspace_id, "Go on with it.")
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    while not _marks(root):
+                        await anyio.sleep(0.05)
+                hold_host_at_cut(
+                    connection, _json.dumps([personal_id, workspace_id]).encode()
+                )
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        asyncio.run(run(monkeypatch))
+
+
+@pytest.mark.parametrize("cut", ["published", "told", "unpublished"])
+async def test_capture_child_running(cut: str) -> None:
+    name = f"child_{cut}"
+    store = _store(name)
+    personal_id, workspace_id = _json.loads(
+        await kill_host_at_cut(_hold_while_child_runs, store, cut)
+    )
+    _keep(store, name, personal_id=personal_id, workspace_id=workspace_id)
 ```
 
 The copy kept each Instance and Context `domain.db`, with the WAL a killed Host
@@ -418,6 +748,12 @@ left checkpointed into it as the next opening would, and each Context's
 `namespace`, `shared`, `resources` and `python-values` files. It left out the
 API token, credentials, secrets, configuration, traces, caches, Task
 environments and diagnostics; a consumer configures its own scripted provider.
+
+The copy compacts each database with `VACUUM`; the stores of the first
+capture, the eleven rows above `instance_settings`, were copied before that
+line was added. `child_told`, which the module also captures, is not kept:
+its workspace's delivering Run parked and told Personal, and the next message
+started a new Run, so the build never left a told result owed.
 
 ```python
 import json, shutil, sqlite3, sys
@@ -440,6 +776,7 @@ for scenario in sorted(p for p in src.iterdir() if p.is_dir()):
         connection = sqlite3.connect(target)
         connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         connection.execute("PRAGMA journal_mode=DELETE")
+        connection.execute("VACUUM")
         assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert connection.execute("PRAGMA user_version").fetchone()[0] == 1
         connection.close()

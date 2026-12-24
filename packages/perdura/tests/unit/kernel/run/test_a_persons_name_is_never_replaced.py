@@ -23,7 +23,7 @@ from perdura.kernel.context.metadata_commands import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.legacy.runs import recorded_name
-from perdura.kernel.run.models import RunNameRecord
+from perdura.kernel.run.name_record import RunNameRecord
 from perdura.kernel.run.naming_commands import (
     RUN_NAMED,
     RunNamed,

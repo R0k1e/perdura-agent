@@ -12,7 +12,8 @@ from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy.runs import recorded_name, run_by_id
-from perdura.kernel.run.models import RunNameEntry, RunNameRecord
+from perdura.kernel.run.models import RunNameEntry
+from perdura.kernel.run.name_record import RunNameRecord
 from perdura.primitive.identities import (
     ContextId,
     RunId,

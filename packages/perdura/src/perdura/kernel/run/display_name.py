@@ -30,7 +30,8 @@ from perdura.kernel.inbox.entries import inbox_entry
 from perdura.kernel.inbox.inputs import inbox_id
 from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy.runs import recorded_name, run_position
-from perdura.kernel.run.models import RunNameRecord, RunRecord
+from perdura.kernel.run.models import RunRecord
+from perdura.kernel.run.name_record import RunNameRecord
 from perdura.primitive.identities import MessageId
 
 # An absolute path of at least two segments; a Message another Context sent

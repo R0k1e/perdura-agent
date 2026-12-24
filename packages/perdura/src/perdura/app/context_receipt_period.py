@@ -35,7 +35,7 @@ from perdura.kernel.execution.usage import (
 )
 from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy import steps as legacy_steps
-from perdura.kernel.run.models import RunNameRecord
+from perdura.kernel.run.name_record import RunNameRecord
 from perdura.primitive.identities import InferenceAddress, OccurredAt, WorkItemId
 
 

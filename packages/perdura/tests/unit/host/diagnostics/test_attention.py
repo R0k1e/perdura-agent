@@ -45,7 +45,8 @@ from perdura.kernel.execution.models import (
 )
 from perdura.kernel.execution.step_interruption import StepFailureOrigin
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
-from perdura.kernel.run.models import RunNameEntry, RunNameRecord, RunRecord
+from perdura.kernel.run.models import RunNameEntry, RunRecord
+from perdura.kernel.run.name_record import RunNameRecord
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
     ContextId,
