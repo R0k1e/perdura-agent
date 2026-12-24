@@ -403,11 +403,8 @@ def _scope_of(run: CodeRunTask) -> SubmissionScope | None:
 def last_code_to_run() -> SubmissionScope | None:
     """The scope of the running CodeRun whose code ran most recently, if any."""
 
-    return max(
-        (scope for scope in tuple(_SCOPES.values()) if scope.in_agent_exec),
-        key=lambda scope: scope.last_turn,
-        default=None,
-    )
+    running = [scope for scope in tuple(_SCOPES.values()) if scope.in_agent_exec]
+    return max(running, key=lambda scope: scope.last_turn) if running else None
 
 
 def _code_run_host(ctx: SandboxProcessContext) -> CodeRunHost:
