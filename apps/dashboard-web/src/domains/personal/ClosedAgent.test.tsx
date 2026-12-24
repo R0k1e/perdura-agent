@@ -13,10 +13,16 @@ import { WorkConversationRoute } from "./WorkConversationRoute";
 
 vi.mock("@/app/useConnectionApi", async () => {
   const { createApiClient } = await import("@/infra/platform/apiClient");
-  return { useConnectionApi: () => ({ connectionId: "remote", api: createApiClient("https://remote.example") }) };
+  const api = createApiClient("https://remote.example");
+  return { useConnectionApi: () => ({ connectionId: "remote", api }) };
 });
 vi.mock("@/app/useWorkspaceNavigation", () => ({ useWorkspaceNavigation: () => ({ openPersonalPage: vi.fn(), openContext: vi.fn() }) }));
 vi.mock("@/infra/query/backendSectionQuery", () => ({ useConnectionBackendSectionQuery: () => ({ data: undefined }) }));
+
+vi.mock("@/infra/eventSourceLifecycle", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/infra/eventSourceLifecycle")>(),
+  openManagedEventSource: (await import("../../../tests/support/mockEventStream")).mockEventStream,
+}));
 
 beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;

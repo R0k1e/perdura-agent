@@ -61,7 +61,7 @@ async function openPermissions(answer: () => Response, afterChange: object) {
   const container = document.createElement("div"); document.body.append(container);
   const root = createRoot(container);
   await act(async () => root.render(<QueryClientProvider client={client}><Head api={api} /><SettingsDocumentSurface api={api} connectionId="remote" target={{ scope: "context", contextId: "owner", inferenceId: null }} /></QueryClientProvider>));
-  const network = () => container.querySelector<HTMLElement>('[role="switch"]')!;
+  const network = () => container.querySelector<HTMLInputElement>('input[role="switch"]')!;
   await act(async () => { await vi.waitFor(() => { expect(network()).not.toBeNull(); expect(client.getQueryData(queryKeys.contextDetail("remote", "owner"))).toBeDefined(); }, untilObserved); });
   return { container, writes, network, close: async () => { await act(async () => root.unmount()); client.clear(); } };
 }
@@ -76,8 +76,9 @@ it.each(CONTROLS)("states a refused $control change and shows the stored value",
   const page = await openPermissions(() => refusal("closed"), { lifecycle: "closed", reopens_on_message: true });
   try {
     const before = page.container.querySelector(".permission-allow-list")?.textContent;
-    const checked = () => [...page.container.querySelectorAll('[role="radio"], [role="switch"]')].map(item => item.getAttribute("aria-checked"));
+    const checked = () => [page.network().checked, ...[...page.container.querySelectorAll('[role="radio"]')].map(item => item.getAttribute("aria-checked"))];
     const stored = checked();
+    expect(stored).toContain("true");
     await act(async () => find(page.container).click());
     await act(async () => { await vi.waitFor(() => expect(page.container.querySelector(".failure-note")?.textContent).toContain(t("failure.closedAgentRecovery")), untilObserved); });
     expect(page.container.querySelector(".failure-note__statement")?.textContent).toBe(t("failure.agentClosed"));
@@ -105,9 +106,9 @@ it("sends the next change after a failed one", async () => {
   try {
     await act(async () => page.network().click());
     await act(async () => { await vi.waitFor(() => expect(page.container.querySelector(".failure-note")).not.toBeNull(), untilObserved); });
-    expect(page.network().getAttribute("aria-checked")).toBe("true");
+    expect(page.network().checked).toBe(true);
     await act(async () => page.network().click());
-    await act(async () => { await vi.waitFor(() => expect(page.network().getAttribute("aria-checked")).toBe("false"), untilObserved); });
+    await act(async () => { await vi.waitFor(() => expect(page.network().checked).toBe(false), untilObserved); });
     expect(page.container.querySelector(".failure-note")).toBeNull();
     expect(page.writes).toHaveLength(2);
   } finally { await page.close(); }
