@@ -59,8 +59,10 @@ The `code` tool behaves like a shell tool: it waits for the CodeRun to settle
 and returns the settlement as the tool result, and the model continues in the
 same inference. Its parameters are `title` (one sentence naming what the code
 does), `notify` (`"always"`, `"on_failure"` or `"never"`), `wait` (the wait
-window, 30 seconds by default), `background` (return at submission) and
-`progress_reminder`. Past the wait window, or earlier once a message from
+window, 30 seconds by default; 0 returns at submission), `cancel` (CodeRun
+ids to cancel first; `code` may then be omitted) and `progress_reminder`. A
+cancel that names a CodeRun no longer running is reported in the tool result
+and the code still runs. Past the wait window, or earlier once a message from
 someone else arrives, the tool returns "still running" (naming that message)
 and the code continues in the background; it is never interrupted or
 re-run. A

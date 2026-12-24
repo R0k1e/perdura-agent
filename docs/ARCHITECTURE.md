@@ -278,7 +278,7 @@ The model-side `code` tool submits one CodeRun and behaves like a shell tool:
 it waits for settlement and returns it as the tool result, and past the wait
 window (30 seconds by default, `wait=` adjusts it), or once a message from
 someone else arrives, it returns "still running" while the code
-continues; `background=True` returns at once. It also takes
+continues; `wait=0` returns at once. It also takes `cancel`, and
 `title`, `notify` and `progress_reminder`. A settlement returned as a tool
 result is claimed and wakes nothing; code that moved to the background wakes
 the model by its `notify` when it settles. Code compiles as a module with
@@ -377,9 +377,10 @@ Maintenance is a maintenance-mode inference on the inference lane. It receives
 a frozen revision, the first page and the list of entries whose sources
 changed; its code runs at once beside other code, reads further pages and
 edits standing, history and tail, which are staged and published atomically
-when the inference ends, or discarded if it fails. It runs when the Agent is idle,
-under context budget pressure (it must run over budget), at WorkItem
-milestones, when sources change, and on `await me.maintain(reason)`. If the
+when the inference ends, or discarded if it fails. It runs when the Agent is idle
+with a tail of at least `maintenance_idle_min_tail_chars` characters, under
+context budget pressure (it must run over budget), when sources change, and on
+`await me.maintain(reason)`. If the
 context still exceeds the budget afterwards, rendering omits the oldest tail
 entries, names their ids and requests Maintenance again. Memory means only the
 LLM Wiki documents, outside these sections.

@@ -36,7 +36,11 @@ from perdura.app.code_run_submission import (
     require_finished_answer,
     submit_model_code,
 )
-from perdura.app.code_tool_contract import CODE_TOOL_NAME, code_tool_request_kwargs
+from perdura.app.code_tool_contract import (
+    CODE_TOOL_NAME,
+    code_tool_request_kwargs,
+    code_tools,
+)
 from perdura.app.code_tool_loop import (
     CodeRunStateAccess,
     answer_messages,
@@ -235,7 +239,7 @@ class RegistryCodeInference:
                         maintenance=maintenance,
                         model_id=model_id,
                         messages=messages,
-                        tools=code_options["tools"] if offered else (),
+                        tools=code_tools() if offered else (),
                         secret_values=self.secret_values(),
                         requested_at=requested_at,
                         deadline=admission_deadline(),

@@ -56,7 +56,13 @@ from perdura.primitive.identities import (
     RunId,
     WorkItemId,
 )
-from perdura.primitive.text import omission_comment, whole_at
+from perdura.primitive.text import (
+    Keep,
+    fold_text,
+    next_call,
+    omission_comment,
+    whole_at,
+)
 from pydantic import BaseModel, ConfigDict
 
 INBOX_KIND = "inbox"
@@ -78,6 +84,19 @@ _ROUTED_LATEST = 5
 # How many recent settlements are checked for an unanswered NeedsDecision.
 _DECISION_LOOKBACK = 32
 _PAYLOAD_EXCERPT_CHARS = 1500
+
+
+def _excerpt_of(text: str, record_id: object) -> str:
+    """At most the excerpt budget of one record, with its mark when cut."""
+
+    return fold_text(
+        text,
+        limit=_PAYLOAD_EXCERPT_CHARS,
+        keep=Keep.START,
+        where=next_call(f"await me.history(refs=[{str(record_id)!r}])"),
+    ).text
+
+
 # What all variables may hold together, as in render_variables_section.
 _VARIABLES_CHAR_LIMIT = 8_000
 # The settlement command, named here as code_run_definitions names it.
@@ -91,9 +110,9 @@ class WorkspaceStatus(StrEnum):
     """What one Workspace is doing, as its directory row says it."""
 
     IDLE = "idle"
-    INFERRING = "inferring"
+    INFERRING = "working"
     RUNNING_CODE = "running code"
-    WAITING_FOR_USER = "waiting for the user"
+    WAITING_FOR_USER = "waiting for the person"
     PAUSED = "paused"
     # Its owner cannot serve now; the reading says why.
     UNAVAILABLE = "unavailable"
@@ -236,7 +255,7 @@ def inbox_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
         said = said_input(state, input_id)
         if said is not None:
             body = json.dumps(said.body, ensure_ascii=False, default=str)
-            text = f"{said.name} {input_id}: {body[:_PAYLOAD_EXCERPT_CHARS]}"
+            text = f"{said.name} {input_id}: {_excerpt_of(body, input_id)}"
         else:
             text = f"message {input_id}, waiting for the next inference"
         entries.append(_entry(f"inbox:{input_id}", INBOX_KIND, text, (str(input_id),)))
@@ -247,7 +266,7 @@ def inbox_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
         if said is None:
             continue
         body = json.dumps(said.body, ensure_ascii=False, default=str)
-        text = f"{said.name} {item.message_id}: {body[:_PAYLOAD_EXCERPT_CHARS]}"
+        text = f"{said.name} {item.message_id}: {_excerpt_of(body, item.message_id)}"
         entries.append(
             _entry(
                 f"inbox:{item.message_id}", INBOX_KIND, text, (str(item.message_id),)
@@ -299,12 +318,14 @@ def work_item_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
         if item.delegation is not None:
             delegator = item.delegation.delegator_context_id
             text += (
-                f"\n  delegated by {'the operator' if delegator is None else delegator}"
+                f"\n  delegated by {'the person' if delegator is None else delegator}"
             )
             if item.delegation.returns is not None:
                 text += f"\n  returns: {_json(item.delegation.returns)}"
             if item.delegation.inputs is not None:
                 text += f"\n  inputs: {_json(item.delegation.inputs)}"
+        if item.progress is not None:
+            text += f"\n  progress: {item.progress}"
         if item.waiting_for is not None:
             text += f"\n  waiting for: {item.waiting_for.model_dump_json()}"
         entries.append(
@@ -357,9 +378,10 @@ def card_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
         content = message.content
         if not isinstance(content, InteractionRequestContent):
             continue
-        request = json.dumps(
-            content.request.model_dump(mode="json"), ensure_ascii=False
-        )[:_PAYLOAD_EXCERPT_CHARS]
+        request = _excerpt_of(
+            json.dumps(content.request.model_dump(mode="json"), ensure_ascii=False),
+            message.message_id,
+        )
         entries.append(
             _entry(
                 f"card:{message.message_id}",
@@ -555,7 +577,7 @@ def routed_since_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
         _entry(
             "routed",
             ROUTED_KIND,
-            "Routed since your last turn:\n" + "\n".join(rows),
+            "Routed since your last inference:\n" + "\n".join(rows),
             tuple(str(posted.message_id) for _, posted in latest),
         ),
     )

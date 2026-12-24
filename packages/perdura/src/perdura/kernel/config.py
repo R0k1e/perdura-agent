@@ -68,6 +68,9 @@ class ExecutionConfig(BaseModel, frozen=True, extra="forbid"):
     """Kernel-owned execution, idle Maintenance and recovery policy."""
 
     maintenance_idle_seconds: float = Field(default=30 * 60, gt=0, allow_inf_nan=False)
+    # Idle Maintenance costs a whole inference; a tail shorter than this is
+    # cheaper to keep than to fold. Requests and budget pressure ignore it.
+    maintenance_idle_min_tail_chars: int = Field(default=16_000, ge=0)
 
     runtime_operation_timeout_seconds: float = Field(gt=0)
     # The decision phase (the model-completion call `_resolve_step_input`
