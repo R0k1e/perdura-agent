@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from helpers.queued_inference import execute_python_turn, return_expression
+from helpers.recorded_run import run_and_record
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     scripted_agent_host,
@@ -39,3 +40,17 @@ async def test_a_run_says_how_its_last_program_ended(
         with pytest.raises(AssertionError) as raised:
             await execute_agent_program(client, "write a report", inference=inference)
     assert all(part in str(raised.value) for part in told)
+
+
+async def test_a_finished_program_is_not_read_as_a_failure_on_purpose(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded = await run_and_record(
+        tmp_path / "instance",
+        monkeypatch,
+        (execute_python_turn("Calculate.", "3"), "Finished."),
+        task="calculate three",
+    )
+    assert recorded.result.error is None
+    with pytest.raises(AssertionError, match="did not fail"):
+        recorded.result.after_failed_program()
