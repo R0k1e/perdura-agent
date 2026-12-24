@@ -37,11 +37,11 @@ from perdura.infra.diagnostics.store_usage import StoreUsageReader
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticFileReader
 from perdura.infra.telemetry.span_file import SpanFileReader
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.usage import ModelPrices
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.message_log import MessageLogError
 from perdura.primitive.identities import ContextId, InferenceAddress, RunId
@@ -50,7 +50,7 @@ from perdura.primitive.identities import ContextId, InferenceAddress, RunId
 @dataclass(frozen=True)
 class RecordedObservabilityReads:
     instance_root: Path
-    instance: InstanceState
+    instance: InstanceRows
     span_reader: SpanFileReader | None
     diagnostic_store: RuntimeDiagnosticFileReader
     store_usage: StoreUsageReader

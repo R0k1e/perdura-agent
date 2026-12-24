@@ -5,6 +5,12 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from helpers.context_directory import (
+    acknowledge_context_ready,
+    admit_context_intent,
+    mark_contexts_deleted,
+    mark_contexts_deleting,
+)
 from helpers.context_execution import bind_responsible, responsible_descriptor
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context_operations import ContextCaller, ContextHostOperation
@@ -24,11 +30,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDeletedError,
     ContextDirectory,
     ContextProvisioningIntent,
-    acknowledge_context_ready,
-    admit_context_intent,
     deletion_subtree,
-    mark_contexts_deleted,
-    mark_contexts_deleting,
 )
 from perdura.primitive.identities import (
     ContextId,

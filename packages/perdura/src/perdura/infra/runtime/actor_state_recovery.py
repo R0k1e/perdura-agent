@@ -1,8 +1,8 @@
-"""Current-state-only recovery boundary for scoped Actors."""
+"""Read the rows an Instance store has committed."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from time import perf_counter
 
@@ -13,56 +13,43 @@ from perdura.app.config.host_environment_defaults import (
 )
 from perdura.infra.persistence.instance.store_layout import instance_message_log_path
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.kernel.actor.instance_current_state import assemble_instance_state
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.instance.definitions import build_instance_message_definitions
-from perdura.kernel.instance.settings_models import HostEnvironmentDefaults
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
-from perdura.kernel.messaging.actor_state_contracts import ActorStateUpgradeFailed
 from perdura.kernel.messaging.definition_installation import (
     compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.message_log import ActorCurrentStateInvalid
-from perdura.primitive.identities import LogPosition
-from pydantic import BaseModel, ValidationError
 
 
-@dataclass(frozen=True)
-class ActorStateRecovery[StateT: BaseModel]:
-    """One state assembled from the exact materialized high-water."""
+async def read_instance_rows(message_log: SQLiteMessageLog) -> InstanceRows:
+    """Every row of one committed position.
 
-    state: StateT
-    high_water: LogPosition
+    The Host supplies the zone an Instance runs in while none was set. It is
+    the only thing the Host is the authority for, and it is never stored, so
+    an Instance that set none follows the Host it is moved to.
+    """
 
-
-async def recover_instance_state(
-    message_log: SQLiteMessageLog,
-    *,
-    host_defaults: HostEnvironmentDefaults,
-) -> ActorStateRecovery[InstanceState]:
     started_at = perf_counter()
-    materialization = await message_log.read_current_state()
+    host_timezone = discover_host_environment_defaults().timezone_name
     try:
-        state = assemble_instance_state(
-            materialization,
-            host_defaults=host_defaults,
+        rows = await message_log.read_rows(
+            partial(InstanceRows.read, host_timezone=host_timezone)
         )
-    except (ActorStateUpgradeFailed, ValidationError, ValueError) as error:
+    except ValueError as error:
         raise ActorCurrentStateInvalid(
             path=message_log.path,
             scope=message_log.scope,
             reason=f"{type(error).__name__}: {error}",
         ) from error
-    _log_recovery(
-        message_log=message_log,
-        position=state.log_position,
-        started_at=started_at,
+    logger.debug(
+        "[instance-rows] read path={} position={} duration_ms={:.3f}",
+        message_log.path,
+        rows.log_position,
+        (perf_counter() - started_at) * 1000,
     )
-    return ActorStateRecovery(
-        state=state,
-        high_water=state.log_position,
-    )
+    return rows
 
 
 async def read_committed_context_directory(instance_root: Path) -> ContextDirectory:
@@ -83,34 +70,9 @@ async def read_committed_context_directory(instance_root: Path) -> ContextDirect
         owner_id=ActorStateOwnerId(str(LOCAL_INSTANCE_ID)),
     )
     try:
-        recovered = await recover_instance_state(
-            message_log,
-            host_defaults=discover_host_environment_defaults(),
-        )
+        return (await read_instance_rows(message_log)).contexts
     finally:
         await message_log.close()
-    return recovered.state.contexts
 
 
-def _log_recovery(
-    *,
-    message_log: SQLiteMessageLog,
-    position: LogPosition,
-    started_at: float,
-) -> None:
-    duration_ms = (perf_counter() - started_at) * 1000
-    logger.debug(
-        "[actor-state-recovery] assembled path={} scope={} high_water={} "
-        "history_rows_read=0 duration_ms={:.3f}",
-        message_log.path,
-        message_log.scope.value,
-        position,
-        duration_ms,
-    )
-
-
-__all__ = [
-    "ActorStateRecovery",
-    "read_committed_context_directory",
-    "recover_instance_state",
-]
+__all__ = ["read_committed_context_directory", "read_instance_rows"]

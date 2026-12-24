@@ -88,9 +88,9 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import (
     FilesystemViewLookup,
     HostFilesystemResources,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import (
     ContextId,
     InstanceId,

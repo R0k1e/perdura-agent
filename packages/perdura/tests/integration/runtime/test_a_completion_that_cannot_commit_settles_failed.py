@@ -59,7 +59,7 @@ from perdura.abi.plugin.runtime_settings import (
 from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId, OperationId
 from perdura.sdk import (
     Client,

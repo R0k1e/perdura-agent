@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pytest
+from helpers.instance_rows import instance_rows, with_views
 from helpers.published_model import published_model
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.process_boundary import SandboxMode
@@ -22,7 +23,6 @@ from perdura.infra.runtime.context_initialization import (
     default_file_refusals,
     personal_context_intent,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage
@@ -31,6 +31,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectoryEntry,
 )
 from perdura.kernel.instance.plugins import InstancePluginState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.instance.setup import InstanceSetupState
 from perdura.primitive.identities import (
     ContextId,
@@ -43,9 +44,9 @@ from perdura.primitive.identities import (
 from perdura.primitive.setup_phase import SetupPhase
 
 
-def configured_state() -> InstanceState:
+def configured_state() -> InstanceRows:
     model = published_model(model_id="chosen", model_name="model", provider="openai")
-    return InstanceState(
+    return instance_rows(
         settings=model.settings.model_copy(update={"default_model_id": "chosen"}),
         setup=InstanceSetupState(phase=SetupPhase.COMPLETE),
     )
@@ -64,18 +65,17 @@ def test_seed_keeps_instance_defaults_out_of_context_and_reuses_existing_intent(
     )
     assert intent.initial_responsible.driver.model_id is None
     assert intent.initial_declarations.settings.model_dump(exclude_none=True) == {}
-    changed = state.model_copy(
-        update={
-            "contexts": ContextDirectory(
-                personal_context_id=intent.context_id,
-                entries=(
-                    ContextDirectoryEntry(
-                        intent=intent, provisioning_message_id=MessageId("provision")
-                    ),
+    changed = with_views(
+        state,
+        contexts=ContextDirectory(
+            personal_context_id=intent.context_id,
+            entries=(
+                ContextDirectoryEntry(
+                    intent=intent, provisioning_message_id=MessageId("provision")
                 ),
             ),
-            "setup": InstanceSetupState(),
-        }
+        ),
+        setup=InstanceSetupState(),
     )
     recovered = personal_context_intent(
         state=changed,
@@ -90,7 +90,7 @@ def test_seed_keeps_instance_defaults_out_of_context_and_reuses_existing_intent(
 def test_unfinished_setup_provisions_without_declaring_a_model_or_completing_setup() -> (
     None
 ):
-    state = configured_state().model_copy(update={"setup": InstanceSetupState()})
+    state = with_views(configured_state(), setup=InstanceSetupState())
     intent = personal_context_intent(
         state=state,
         context_id=ContextId("root"),
@@ -137,8 +137,8 @@ def test_seed_uses_exact_builtin_binding_without_external_catalog_admission(
         else digest,
         binding_message_id=MessageId("bound-builtin"),
     )
-    state = configured_state().model_copy(
-        update={"plugins": InstancePluginState(bindings=(binding,))}
+    state = with_views(
+        configured_state(), plugins=InstancePluginState(bindings=(binding,))
     )
     assert state.plugins.packages == ()
     arguments = dict(

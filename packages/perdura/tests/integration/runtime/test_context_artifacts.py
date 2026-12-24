@@ -10,7 +10,9 @@ from threading import Event
 
 import pytest
 from helpers.context_definitions import fixture_delivery_policy
+from helpers.context_directory import acknowledge_context_ready, admit_context_intent
 from helpers.context_execution import read_responsible, responsible_descriptor
+from helpers.instance_rows import with_views
 from helpers.instance_state import build_empty_instance_state
 from helpers.plugin_message_package import (
     stored_message_declarations,
@@ -33,7 +35,6 @@ from perdura.infra.runtime.context_artifacts import NativeContextArtifactsFactor
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.definitions import ADMIT_RUN
@@ -43,11 +44,10 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningIntent,
-    acknowledge_context_ready,
-    admit_context_intent,
 )
 from perdura.kernel.instance.plugin_catalog import PluginCatalogPackage
 from perdura.kernel.instance.plugins import InstancePluginState
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.resource.commands import (
@@ -150,7 +150,7 @@ def test_concurrent_resource_writers_cannot_acknowledge_an_unsynchronized_link(
 def _resources(state: BaseModel, scope: ResourceScope) -> ResourceState:
     if isinstance(state, ContextState) and scope is ResourceScope.CONTEXT:
         return state.resources
-    if isinstance(state, InstanceState) and scope is ResourceScope.INSTANCE:
+    if isinstance(state, InstanceRows) and scope is ResourceScope.INSTANCE:
         return state.resources
     raise ValueError("Resource scope does not match the selected owner")
 
@@ -169,11 +169,7 @@ async def test_real_resource_admission_and_restart_use_native_context_artifacts(
         delivery_policies=fixture_delivery_policy,
         execution_config=ExecutionConfig(runtime_operation_timeout_seconds=5),
         instance_state=lambda: instance,
-        instance_package_reader=ResourcePluginPackageReader(
-            state_selector=_resources,
-            store=catalog_content,
-            scope=ResourceScope.INSTANCE,
-        ),
+        instance_package_reader=ResourcePluginPackageReader(catalog_content),
         builtin_package_identities=frozenset(),
         builtin_definitions=(),
         builtin_presentations=(),
@@ -259,36 +255,33 @@ async def test_first_child_run_installs_inherited_definitions_before_restart(
     name, version = PluginName("weather"), PluginVersion("1.0.0")
     digest = PluginContentDigest(sha256(package).hexdigest())
     package_id = ResourceId("weather-package")
-    instance = build_empty_instance_state().model_copy(
-        update={
-            "plugins": InstancePluginState(
-                packages=(
-                    PluginCatalogPackage(
-                        name=name,
-                        version=version,
-                        content_digest=digest,
-                        package_id=package_id,
-                        manifest=PluginManifest.model_validate(
-                            json.loads(manifest_bytes)
-                        ),
-                        admission_message_id=MessageId("catalog-admission"),
-                        admitted_for=None,
-                    ),
-                )
-            ),
-            "resources": ResourceState(
-                scope=ResourceScope.INSTANCE,
-                records=(
-                    ResourceRecord(
-                        resource_id=package_id,
-                        digest=stored.digest,
-                        size=stored.size,
-                        media_type=MediaType("application/zip"),
-                        locator=stored.locator,
-                    ),
+    instance = with_views(
+        build_empty_instance_state(),
+        plugins=InstancePluginState(
+            packages=(
+                PluginCatalogPackage(
+                    name=name,
+                    version=version,
+                    content_digest=digest,
+                    package_id=package_id,
+                    manifest=PluginManifest.model_validate(json.loads(manifest_bytes)),
+                    admission_message_id=MessageId("catalog-admission"),
+                    admitted_for=None,
+                ),
+            )
+        ),
+        resources=ResourceState(
+            scope=ResourceScope.INSTANCE,
+            records=(
+                ResourceRecord(
+                    resource_id=package_id,
+                    digest=stored.digest,
+                    size=stored.size,
+                    media_type=MediaType("application/zip"),
+                    locator=stored.locator,
                 ),
             ),
-        }
+        ),
     )
     parent_id, child_id = ContextId("parent"), ContextId("child")
     parent_endpoint, child_endpoint = (
@@ -322,9 +315,7 @@ async def test_first_child_run_installs_inherited_definitions_before_restart(
     artifacts = NativeContextArtifactsFactory(
         message_declarations=stored_message_declarations,
         instance_state=lambda: instance,
-        instance_package_reader=ResourcePluginPackageReader(
-            state_selector=_resources, store=catalog_store, scope=ResourceScope.INSTANCE
-        ),
+        instance_package_reader=ResourcePluginPackageReader(catalog_store),
         builtin_package_identities=frozenset(),
         builtin_definitions=(),
         builtin_presentations=(),

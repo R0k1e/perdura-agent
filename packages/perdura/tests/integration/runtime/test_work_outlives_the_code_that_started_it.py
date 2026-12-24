@@ -32,10 +32,10 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.infra.persistence.context.layout import context_shared_root
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextId as SdkContextId

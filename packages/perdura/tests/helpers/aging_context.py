@@ -63,7 +63,6 @@ from perdura.kernel.context.definitions import (
     ADMIT_INFERENCE,
     context_command_definitions,
     context_message_definitions,
-    select_context_resources,
 )
 from perdura.kernel.context.inference_admission import (
     TERMINATE_INFERENCE,
@@ -97,7 +96,6 @@ from perdura.kernel.messaging.definition_installation import (
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.resource.models import ResourceScope
 from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import (
     CommandId,
@@ -113,6 +111,7 @@ from returns.result import Result, Success
 
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
 from helpers.context_execution import bind_responsible, read_responsible
+from helpers.instance_state import build_empty_instance_state
 
 CONTEXT_ID = ContextId("aging-personal")
 # Every admitted Inference names a model, which its model requests must match.
@@ -427,11 +426,10 @@ async def open_aging_context(
         message_definitions=definitions,
         publication_loader=PinnedPluginMessageDefinitionPublicationLoader(
             ResourcePluginPackageReader(
-                state_selector=select_context_resources,
-                store=ContentAddressedResourceStore(root / "resources"),
-                scope=ResourceScope.CONTEXT,
+                ContentAddressedResourceStore(root / "resources")
             ),
             frozenset(),
+            instance_catalog=build_empty_instance_state,
         ),
         publication_installer=installer,
         observer=_Observer(),

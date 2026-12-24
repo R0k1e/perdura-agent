@@ -12,52 +12,22 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 )
 from perdura.infra.setup.gateway_sessions import GatewaySetupSessionRegistry
 from perdura.infra.setup.service import SetupService
-from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.instance.plugin_commands import (
-    ConfigureInstancePlugin,
-    decide_configure_instance_plugin,
-)
-from perdura.kernel.instance.plugin_messages import reduce_instance_plugin_message
-from perdura.kernel.instance.settings import (
-    decide_instance_secret_binding_removal,
-    reduce_instance_secret_binding_removed,
-    reduce_instance_secret_binding_set,
-    reduce_instance_settings_changed,
-)
-from perdura.kernel.instance.settings_models import (
-    ChangeInstanceSettings,
-    InstanceSecretBindingSet,
-    InstanceSettingsChanged,
-    RemoveInstanceSecretBinding,
-    SetInstanceSecretBinding,
-)
-from perdura.kernel.instance.setup import (
-    CHANGE_SETUP_PHASE_NAME,
-    ChangeSetupPhase,
-    SetupConfigurationChanged,
-    build_setup_phase_changed_message,
-    decide_setup_phase_change,
-    reduce_setup_phase_changed,
-)
+from perdura.kernel.instance.plugin_commands import ConfigureInstancePlugin
+from perdura.kernel.instance.rows import InstanceRows
+from perdura.kernel.instance.setup import CHANGE_SETUP_PHASE_NAME, ChangeSetupPhase
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import LocalDeadline
 from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import (
-    CommandId,
-    LogPosition,
-    MessageId,
-    OccurredAt,
-    SchemaVersion,
-)
+from perdura.primitive.identities import CommandId, LogPosition, MessageId, OccurredAt
 from perdura.primitive.setup_phase import SetupPhase
 
+from helpers.instance_rows import instance_receipt, run_command, with_views
 from helpers.instance_state import build_empty_instance_state
-from packages.perdura.tests.helpers.actor_deadline import actor_test_deadline
 
 
 class FakeInstanceActorRef:
-    """Deterministic ActorRef test double backed by the real setup reducer."""
+    """Deterministic ActorRef test double backed by the real Commands."""
 
     def __init__(
         self,
@@ -65,115 +35,38 @@ class FakeInstanceActorRef:
         phase: SetupPhase,
         plugin_bindings: tuple[PluginBinding, ...] = (),
     ) -> None:
-        self._state = build_empty_instance_state().model_copy(
-            update={
-                "setup": build_empty_instance_state().setup.model_copy(
-                    update={"phase": phase}
-                ),
-                "plugins": build_empty_instance_state().plugins.model_copy(
-                    update={"bindings": plugin_bindings}
-                ),
-            }
+        self._state = with_views(
+            build_empty_instance_state(),
+            setup=build_empty_instance_state().setup.model_copy(
+                update={"phase": phase}
+            ),
+            plugins=build_empty_instance_state().plugins.model_copy(
+                update={"bindings": plugin_bindings}
+            ),
         )
         self.commands: list[Command] = []
 
-    def read_state(self) -> InstanceState:
+    def read_state(self) -> InstanceRows:
         return self._state
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self._state
 
     def command_time(self) -> OccurredAt:
         return OccurredAt(100.0)
 
     async def submit_instance(self, command: Command) -> AppendReceipt:
-        data = command.data
-        if isinstance(data, ChangeInstanceSettings):
-            settings = reduce_instance_settings_changed(
-                self._state.settings,
-                InstanceSettingsChanged(patch=data.patch),
-                message_id=data.message_id,
-            )
-        elif isinstance(data, SetInstanceSecretBinding):
-            settings = reduce_instance_secret_binding_set(
-                self._state.settings,
-                InstanceSecretBindingSet(
-                    binding_identity=data.binding_identity,
-                    name=data.name,
-                    revision=data.secret_revision,
-                ),
-            )
-        elif isinstance(data, RemoveInstanceSecretBinding):
-            settings = reduce_instance_secret_binding_removed(
-                self._state.settings,
-                decide_instance_secret_binding_removal(data, self._state.settings),
-            )
-        elif isinstance(data, ConfigureInstancePlugin):
-            plugins = self._state.plugins
-            for message in decide_configure_instance_plugin(data, plugins):
-                plugins = reduce_instance_plugin_message(plugins, message)
-            position = LogPosition(self._state.log_position + 1)
-            self._state = self._state.model_copy(
-                update={"plugins": plugins, "log_position": position}
-            )
+        self._state, facts = run_command(self._state, command.data)
+        if isinstance(command.data, ChangeSetupPhase | ConfigureInstancePlugin):
             self.commands.append(command)
-            return AppendReceipt(
-                first_position=position,
-                last_position=position,
-                message_ids=(data.message_id,),
-            )
-        else:
-            return await self.ask(command, deadline=actor_test_deadline())
-        self._state = self._state.model_copy(update={"settings": settings})
-        position = LogPosition(self._state.log_position + 1)
-        return AppendReceipt(
-            first_position=position,
-            last_position=position,
-            message_ids=(data.message_id,),
-        )
+        return instance_receipt(self._state, facts)
 
     async def ask(
-        self,
-        input_value: Command,
-        *,
-        deadline: LocalDeadline,
+        self, input_value: Command, *, deadline: LocalDeadline
     ) -> AppendReceipt:
         del deadline
-        if input_value.name != CHANGE_SETUP_PHASE_NAME:
-            raise ValueError(
-                "FakeInstanceActorRef.ask: expected setup phase Command; "
-                f"name={input_value.name!r}"
-            )
-        if input_value.schema_version != SchemaVersion(1):
-            raise ValueError(
-                "FakeInstanceActorRef.ask: expected schema version 1; "
-                f"version={input_value.schema_version}"
-            )
-        change = input_value.data
-        if not isinstance(change, ChangeSetupPhase):
-            raise TypeError(
-                "FakeInstanceActorRef.ask: expected ChangeSetupPhase; "
-                f"data_type={type(change).__qualname__}"
-            )
-        if (
-            change.expected_instance_position is not None
-            and change.expected_instance_position != self._state.log_position
-        ):
-            raise SetupConfigurationChanged("stale setup configuration")
-        payload = decide_setup_phase_change(change, self._state.setup)
-        message = build_setup_phase_changed_message(change, payload)
-        position = LogPosition(self._state.log_position + 1)
-        next_setup = reduce_setup_phase_changed(self._state.setup, payload)
-        self._state = self._state.model_copy(
-            update={"log_position": position, "setup": next_setup}
-        )
-        self.commands.append(input_value)
-        return AppendReceipt(
-            first_position=position,
-            last_position=position,
-            message_ids=(message.meta.id,),
-        )
+        return await self.submit_instance(input_value)
 
 
 class DeterministicSetupCommandFactory:

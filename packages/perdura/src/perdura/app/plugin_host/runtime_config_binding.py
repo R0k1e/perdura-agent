@@ -40,9 +40,9 @@ from perdura.app.secret_operations import (
     effective_secret_bindings,
     resolve_context_secrets,
 )
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.models import ContextPluginConfiguration
 from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.plugin_configuration import (
     PluginConfigurationLayer,
     PluginConfigurationValueSource,
@@ -68,7 +68,7 @@ class RuntimeConfigPayloadSource(Protocol):
 
 class InstanceRuntimeConfigState(Protocol):
     @property
-    def state(self) -> InstanceState: ...
+    def state(self) -> InstanceRows: ...
 
 
 def im_credential_fingerprint(

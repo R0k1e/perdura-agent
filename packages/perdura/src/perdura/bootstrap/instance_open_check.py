@@ -22,9 +22,9 @@ from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.infra.persistence.instance.damage_before_switch import (
     unreadable_before_switch,
 )
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.identities import ContextId
 from pydantic import BaseModel, ConfigDict
 
@@ -33,7 +33,7 @@ INSTANCE_OPEN_CHECK_SCHEMA_VERSION = 2
 
 class ContextOwners(Protocol):
     @property
-    def state(self) -> InstanceState: ...
+    def state(self) -> InstanceRows: ...
 
     async def context_snapshot(self, context_id: ContextId) -> ContextState: ...
 

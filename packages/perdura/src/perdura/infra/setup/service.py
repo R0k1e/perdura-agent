@@ -67,7 +67,7 @@ from perdura.infra.setup.gateway_sessions import (
 )
 from perdura.infra.setup.provider_testing import ProviderSmokeTester
 from perdura.kernel.actor.ref import ActorRef
-from perdura.kernel.actor.state import InstanceState
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.instance.setup import SetupConfigurationChanged
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
@@ -86,12 +86,12 @@ class _GatewayCommandAccess(BackendGatewayCommandAccess):
     without duplicating command submission.
     """
 
-    instance_state: Callable[[], InstanceState]
+    instance_state: Callable[[], InstanceRows]
     instance_commands: ActorRef[Command, AppendReceipt]
     runtime_operation_timeout_seconds: float
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self.instance_state()
 
     def command_time(self) -> OccurredAt:
@@ -152,7 +152,7 @@ class SetupService:
         config_service: ConfigService,
         inference_config_reader: Callable[[], ExperimentConfig],
         session_registry: GatewaySetupSessionRegistry,
-        instance_state: Callable[[], InstanceState],
+        instance_state: Callable[[], InstanceRows],
         instance_commands: ActorRef[Command, AppendReceipt],
         settings: SettingsUseCases,
         settings_runtime: InstanceSettingsRuntime,
@@ -436,7 +436,7 @@ class SetupService:
             )
         return await self._commit_completion(saved)
 
-    async def _commit_completion(self, verified: InstanceState) -> SetupCompletionView:
+    async def _commit_completion(self, verified: InstanceRows) -> SetupCompletionView:
         """Complete setup at the Instance position whose default was verified."""
 
         command = self._change_setup_phase_command(

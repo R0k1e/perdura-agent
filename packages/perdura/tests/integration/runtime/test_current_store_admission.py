@@ -46,6 +46,7 @@ from perdura.infra.persistence.message_log.generation_upgrade import (
     GenerationMigrator,
     build_generation_migrator_chain,
 )
+from perdura.infra.persistence.message_log.object_rows import SQLiteRows
 from perdura.infra.persistence.message_log.schema import (
     CURRENT_MESSAGE_LOG_GENERATION,
     PERSISTENCE_FORMAT_ID,
@@ -55,23 +56,20 @@ from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.instance_lock import InstanceLockHolder
 from perdura.infra.runtime.process_scratch import ProcessScratch
-from perdura.kernel.actor.instance_state_contracts import (
-    INSTANCE_PLUGIN_PACKAGE,
-    INSTANCE_RESOURCE,
-)
 from perdura.kernel.context.current_state import (
     assemble_context_state,
     plan_initial_context_state,
 )
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
     compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, LogPosition
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
@@ -221,13 +219,22 @@ async def test_frozen_current_context_is_admitted_and_survives_restart(
         with sqlite3.connect(
             f"file:{path}?mode=ro&immutable=1", uri=True
         ) as connection:
-            materialization = read_current_state_on(connection, path=path, scope=scope)
+            if scope is MessageScope.INSTANCE:
+                stored = InstanceRows.read(
+                    SQLiteRows(connection, LogPosition(0)),
+                    LogPosition(0),
+                    host_timezone=None,
+                )
+            else:
+                materialization = read_current_state_on(
+                    connection, path=path, scope=scope
+                )
         if scope is MessageScope.INSTANCE:
-            resources = INSTANCE_RESOURCE.payloads(materialization)
+            resources = stored.resources.records
             registered_ids = {record.resource_id for record in resources}
             assert all(
                 package.package_id in registered_ids
-                for package in INSTANCE_PLUGIN_PACKAGE.payloads(materialization)
+                for package in stored.plugins.packages
             )
             content = ContentAddressedResourceStore(instance_resources_root(root))
         else:

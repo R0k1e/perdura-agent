@@ -202,10 +202,10 @@ from .run_configuration import read_run_configuration
 from .schema import (
     CURRENT_MESSAGE_LOG_GENERATION,
     NAMED_TIME_INDEX,
-    initial_store_plan,
     initialize_auxiliary_storage,
     initialize_store,
     readonly_uri,
+    stored_scope_on,
     validate_existing_store,
 )
 from .step_observations import RetainedStepCapture, hydrate_step_exit
@@ -606,19 +606,7 @@ class SQLiteMessageLog:
         try:
             if validate_history:
                 await message_log._validate_typed_history()
-            # Opening checks every current record; history records are not read.
-            materialization = await message_log.read_current_state()
-            root = materialization.root
-            if root is None or root.owner_id != owner_id:
-                raise ActorCurrentStateInvalid(
-                    path=resolved_path,
-                    scope=scope,
-                    reason=(
-                        "opened root owner does not match requested Actor; "
-                        f"requested_owner={owner_id!r} "
-                        f"stored_owner={None if root is None else root.owner_id!r}"
-                    ),
-                )
+            materialization = await message_log._admit_owner()
             if not retain_state:
                 materialization = None
             with translate_sqlite_errors(
@@ -651,11 +639,15 @@ class SQLiteMessageLog:
                 "effective MessageDefinition resolver before filesystem access; "
                 f"path={str(path)!r} scope={scope.value!r}"
             )
-        provisioned_plan = initial_store_plan(
-            scope=scope,
-            owner_id=owner_id,
-            supplied=initial_plan,
-        )
+        if (initial_plan is None) is not (scope is MessageScope.INSTANCE):
+            raise ValueError(
+                "A Context store starts with its provisioned state, "
+                "an Instance store empty"
+            )
+        if initial_plan is not None and (
+            initial_plan.scope is not scope or initial_plan.owner_id != owner_id
+        ):
+            raise ValueError("Initial store plan must name its exact scope and owner")
         resolved_path = path.parent.resolve() / path.name
         reservation_path, reservation_identity = await anyio.to_thread.run_sync(
             reserve_store_exclusively,
@@ -674,7 +666,7 @@ class SQLiteMessageLog:
                 await connection.execute("PRAGMA synchronous=NORMAL")
                 await initialize_store(
                     connection,
-                    plan=provisioned_plan,
+                    plan=initial_plan,
                     path=resolved_path,
                 )
                 await connection.close()
@@ -751,7 +743,7 @@ class SQLiteMessageLog:
         installed the exact definitions pinned by that state.
         """
 
-        log, _ = await cls.open_read_only_with_state(
+        log, _ = await cls._open_read_only(
             path,
             definitions=definitions,
             scope=scope,
@@ -774,6 +766,60 @@ class SQLiteMessageLog:
     ) -> tuple[SQLiteMessageLog, ActorCurrentStateMaterialization]:
         """Return the same validated materialization used to admit the snapshot."""
 
+        log, materialization = await cls._open_read_only(
+            path,
+            definitions=definitions,
+            scope=scope,
+            owner_id=owner_id,
+            validate_history=validate_history,
+            owner_database=owner_database,
+        )
+        if materialization is None:
+            await log.close()
+            raise ValueError(f"An Instance store has no root to read; path={path}")
+        return log, materialization
+
+    async def _admit_owner(self) -> ActorCurrentStateMaterialization | None:
+        """Refuse a store of another owner.
+
+        Of a Context store this checks every current record; history records
+        are not read. An Instance store's rows are checked by what holds them.
+        """
+
+        stored_scope = await run_on_connection_thread(self._connection, stored_scope_on)
+        if stored_scope is not self._scope:
+            raise ActorCurrentStateInvalid(
+                path=self._path,
+                scope=self._scope,
+                reason=f"the store belongs to another scope; stored={stored_scope!r}",
+            )
+        if self._scope is MessageScope.INSTANCE:
+            return None
+        materialization = await self.read_current_state()
+        root = materialization.root
+        if root is None or root.owner_id != self._owner_id:
+            raise ActorCurrentStateInvalid(
+                path=self._path,
+                scope=self._scope,
+                reason=(
+                    "opened root owner does not match requested Actor; "
+                    f"requested_owner={self._owner_id!r} "
+                    f"stored_owner={None if root is None else root.owner_id!r}"
+                ),
+            )
+        return materialization
+
+    @classmethod
+    async def _open_read_only(
+        cls,
+        path: Path,
+        *,
+        definitions: EffectiveMessageDefinitionRegistry,
+        scope: MessageScope,
+        owner_id: ActorStateOwnerId,
+        validate_history: bool,
+        owner_database: Path | None,
+    ) -> tuple[SQLiteMessageLog, ActorCurrentStateMaterialization | None]:
         if not isinstance(definitions, EffectiveMessageDefinitionRegistry):
             raise DefinitionRegistryNotClosedError(
                 "SQLiteMessageLog.open_read_only: expected the closed stable "
@@ -804,20 +850,7 @@ class SQLiteMessageLog:
             )
             if validate_history:
                 await message_log._validate_typed_history()
-            # Opening checks every current record; history records are not read.
-            materialization = await message_log.read_current_state()
-            root = materialization.root
-            if root is None or root.owner_id != owner_id:
-                raise ActorCurrentStateInvalid(
-                    path=resolved_path,
-                    scope=scope,
-                    reason=(
-                        "opened root owner does not match requested Actor; "
-                        f"requested_owner={owner_id!r} "
-                        f"stored_owner={None if root is None else root.owner_id!r}"
-                    ),
-                )
-            return message_log, materialization
+            return message_log, await message_log._admit_owner()
         except BaseException as failure:
             if connection is not None:
                 await shielded_close_after_failure(connection, failure)
@@ -2347,12 +2380,8 @@ class SQLiteMessageLog:
             path=self._path,
             scope=self._scope,
             owner_database=self._owner_database,
-            omitted_partitions=CONTEXT_HISTORY_PARTITIONS
-            if self._scope is MessageScope.CONTEXT
-            else (),
-            unread_kinds=CONTEXT_HISTORY_KINDS
-            if self._scope is MessageScope.CONTEXT
-            else None,
+            omitted_partitions=CONTEXT_HISTORY_PARTITIONS,
+            unread_kinds=CONTEXT_HISTORY_KINDS,
             held_messages=True,
         )
 

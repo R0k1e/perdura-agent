@@ -44,9 +44,6 @@ from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.instance_lifecycle import (
     InstanceLifecycle,
 )
-from perdura.kernel.instance.definition_state import (
-    instance_state as narrow_instance_state,
-)
 from perdura.kernel.instance.plugin_commands import (
     ACTIVATE_INSTANCE_PLUGIN,
     FAIL_INSTANCE_PLUGIN_ACTIVATION,
@@ -63,19 +60,11 @@ from perdura.kernel.plugin_activation import (
     PluginActivationRecord,
     PluginActivationTarget,
 )
-from perdura.kernel.resource.models import ResourceScope, ResourceState
 from perdura.primitive.identities import (
     CommandId,
     MessageId,
     PluginName,
 )
-from pydantic import BaseModel
-
-
-def instance_resource_state(state: BaseModel, scope: ResourceScope) -> ResourceState:
-    if scope is not ResourceScope.INSTANCE:
-        raise ValueError("Instance package reader requires Instance resource scope")
-    return narrow_instance_state(state, location="instance_plugin_resource").resources
 
 
 @dataclass(frozen=True)
@@ -321,9 +310,7 @@ class PinnedPluginRuntimeLifecycle:
                 f"Instance Catalog package does not match its binding: {name}"
             )
         verified = ResourcePluginPackageReader(
-            state_selector=instance_resource_state,
-            store=ContentAddressedResourceStore(self.instance_resources_root),
-            scope=ResourceScope.INSTANCE,
+            ContentAddressedResourceStore(self.instance_resources_root)
         ).read_verified(package.package_id, state)
         return ResolvedPluginPackage(
             name=name,
@@ -398,4 +385,4 @@ def _activation_command_id(
     )
 
 
-__all__ = ["PinnedPluginRuntimeLifecycle", "instance_resource_state"]
+__all__ = ["PinnedPluginRuntimeLifecycle"]

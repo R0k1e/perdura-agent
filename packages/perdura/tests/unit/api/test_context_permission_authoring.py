@@ -46,7 +46,6 @@ from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     normalize_vfs_error,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.interaction_commands import (
     RESOLVE_INTERACTION,
@@ -54,6 +53,7 @@ from perdura.kernel.communication.interaction_commands import (
 )
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.primitive.identities import CommandId, ContextId, MessageId, OperationId

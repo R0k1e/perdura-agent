@@ -59,7 +59,6 @@ from perdura.infra.plugin.context_package_materialization import (
 from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.resolution import (
@@ -74,6 +73,7 @@ from perdura.kernel.execution.models import (
     StepTerminal,
     StepTerminalKind,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command

@@ -36,25 +36,25 @@ from perdura.infra.persistence.message_log.record_payload import (
     unpack_record_payload,
 )
 from perdura.infra.persistence.message_log.schema import readonly_uri
-from perdura.kernel.actor.instance_state_contracts import INSTANCE_CONTEXT_PROVISIONING
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectoryEntry,
     ContextProvisioningPhase,
 )
+from perdura.kernel.instance.rows import CONTEXT
 from perdura.kernel.messaging.actor_current_state import (
     ActorStateRecordKey,
     ActorStateStoredRecord,
     StoredPayloadDamaged,
-    actor_state_record_key,
 )
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
+from perdura.kernel.messaging.rows import row_key
 from perdura.primitive.identities import ContextId
 from pydantic import ValidationError
 
 _PRIMARY_RESULT_CODE = 0xFF
-# Where revision 5 kept the Context directory, keyed by the bare Context id.
-_RETIRED_DIRECTORY_PARTITION = "instance.context_directory_entry"
+# Where a released version kept the Context directory.
+_RELEASED_DIRECTORY_PARTITION = "instance.context_directory_entry"
 
 
 def unreadable_before_switch(
@@ -116,31 +116,36 @@ def _damaged_anywhere(store: Path) -> bool:
 def _was_ready(instance_root: Path, context_id: ContextId) -> bool:
     """Whether the Instance before the switch had this Context, with a store.
 
-    The version before the switch may have kept the directory in its own
-    revision 5 partition, under the bare Context id, or in the directory
-    partition of the current revision.
+    A released version kept the directory in a partition; the current one keeps
+    it as rows.
     """
 
     store = upgrade_snapshot_store(
         instance_root,
         instance_message_log_path(instance_root).relative_to(instance_root),
     )
+    key = row_key(str(context_id))
     try:
-        payload = _payload(
-            store,
-            INSTANCE_CONTEXT_PROVISIONING.partition.value,
-            actor_state_record_key(INSTANCE_CONTEXT_PROVISIONING.kind, str(context_id)),
-        )
-        if payload is None:
-            payload = _payload(
-                store,
-                _RETIRED_DIRECTORY_PARTITION,
-                actor_state_record_key(str(context_id)),
-            )
+        with closing(sqlite3.connect(readonly_uri(store), uri=True)) as connection:
+            released = connection.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name = 'actor_state_record'"
+            ).fetchone()
+            body = (
+                connection.execute(
+                    "SELECT body FROM object WHERE kind = ? AND key = ?",
+                    (CONTEXT.name, key),
+                )
+                if released is None
+                else connection.execute(
+                    "SELECT payload_json FROM actor_state_record "
+                    "WHERE partition = ? AND record_key = ?",
+                    (_RELEASED_DIRECTORY_PARTITION, key),
+                )
+            ).fetchone()
         entry = (
             None
-            if payload is None
-            else INSTANCE_CONTEXT_PROVISIONING.payload_adapter.validate_json(payload)
+            if body is None
+            else CONTEXT.decode(key, unpack_record_payload(body[0]))
         )
     except (ValueError, sqlite3.DatabaseError):
         return False
@@ -148,23 +153,6 @@ def _was_ready(instance_root: Path, context_id: ContextId) -> bool:
         isinstance(entry, ContextDirectoryEntry)
         and entry.phase is ContextProvisioningPhase.READY
     )
-
-
-def _payload(store: Path, partition: str, key: ActorStateRecordKey) -> str | None:
-    """The intact payload text of one record, by its stored partition name."""
-
-    with closing(sqlite3.connect(readonly_uri(store), uri=True)) as connection:
-        row = connection.execute(
-            "SELECT payload_json, payload_sha256 FROM actor_state_record "
-            "WHERE partition = ? AND record_key = ?",
-            (partition, str(key)),
-        ).fetchone()
-    if row is None:
-        return None
-    text = unpack_record_payload(row[0])
-    if sha256(text.encode("utf-8")).hexdigest() != row[1]:
-        raise ValueError(f"A stored payload is damaged; partition={partition!r}")
-    return text
 
 
 def _record(

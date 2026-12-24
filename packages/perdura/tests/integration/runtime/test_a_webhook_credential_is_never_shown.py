@@ -43,7 +43,7 @@ from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKi
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
 from perdura.sdk import Client, ContextCreated
 from perdura.sdk._generated.models import (

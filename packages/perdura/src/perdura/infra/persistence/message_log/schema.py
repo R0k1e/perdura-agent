@@ -9,10 +9,8 @@ from pathlib import Path
 import aiosqlite
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.app.receipt_work_history import ReceiptWorkHistory
-from perdura.kernel.actor.instance_current_state import plan_initial_instance_state
 from perdura.kernel.messaging.actor_current_state import (
     ActorStateInitialPlan,
-    ActorStateOwnerId,
     ActorStatePartitionDescriptor,
     digest_partition_descriptors,
 )
@@ -164,6 +162,9 @@ _RELEASED_TABLES = (
     "message_log",
 )
 CURRENT_EXPECTED_TABLES = (*_RELEASED_TABLES, *OBJECT_TABLES)
+# An Instance store holds nothing but its objects and its log. That it has no
+# current-state root is what tells it from a Context store.
+_INSTANCE_TABLES = ("message_log", *OBJECT_TABLES)
 # The current revision is this table set. A raw file that carries the current
 # user_version and an older table layout is not this revision. The upgrade
 # creates the object tables, and validates the copy once it has.
@@ -176,18 +177,20 @@ _EXPECTED_TABLES_BY_GENERATION: dict[int, tuple[str, ...]] = {
 async def initialize_store(
     connection: aiosqlite.Connection,
     *,
-    plan: ActorStateInitialPlan,
+    plan: ActorStateInitialPlan | None,
     path: Path,
 ) -> None:
+    """Write an empty Instance store, or a Context store with its first state."""
+
     await connection.execute("BEGIN IMMEDIATE")
     try:
         await connection.execute(TABLE_SQL)
-        await connection.execute(ACTOR_STATE_ROOT_TABLE_SQL)
-        await connection.execute(ACTOR_STATE_PARTITION_TABLE_SQL)
-        await connection.execute(ACTOR_STATE_RECORD_TABLE_SQL)
         for statement in OBJECT_SCHEMA_SQL.values():
             await connection.execute(statement)
-        if plan.scope is MessageScope.CONTEXT:
+        if plan is not None:
+            await connection.execute(ACTOR_STATE_ROOT_TABLE_SQL)
+            await connection.execute(ACTOR_STATE_PARTITION_TABLE_SQL)
+            await connection.execute(ACTOR_STATE_RECORD_TABLE_SQL)
             await connection.execute(RECEIPT_WORK_TABLE_SQL)
             await connection.execute(RECEIPT_BUCKET_TABLE_SQL)
             await connection.execute(PROMPT_SECTION_TABLE_SQL)
@@ -208,8 +211,8 @@ async def initialize_store(
                 generation=CURRENT_MESSAGE_LOG_GENERATION,
             ),
         )
-        await _initialize_actor_state(connection, plan)
-        if plan.scope is MessageScope.CONTEXT:
+        if plan is not None:
+            await _initialize_actor_state(connection, plan)
             await run_on_connection_thread(
                 connection,
                 partial(
@@ -252,39 +255,30 @@ async def initialize_auxiliary_storage(
             await cursor.close()
             if existing is None:
                 await connection.execute(statement)
-        scope_cursor = await connection.execute(
-            "SELECT scope FROM actor_state_root WHERE singleton = 1"
-        )
-        scope_row = await scope_cursor.fetchone()
-        await scope_cursor.close()
-        if scope_row is not None:
-            await connection.execute(
-                HISTORY_CHECK_TABLE_SQL.replace(
-                    "CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1
-                )
+        await connection.execute(
+            HISTORY_CHECK_TABLE_SQL.replace(
+                "CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1
             )
-            if scope_row[0] == MessageScope.INSTANCE.value:
-                await connection.execute("DROP TABLE IF EXISTS run_projection")
-            else:
-                async with connection.execute(
-                    "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?",
-                    (RECEIPT_BUCKET_TABLE,),
-                ) as cursor:
-                    had_buckets = await cursor.fetchone() is not None
-                for statement in (
-                    RECEIPT_WORK_TABLE_SQL,
-                    RECEIPT_BUCKET_TABLE_SQL,
-                    PROMPT_SECTION_TABLE_SQL,
-                ):
-                    await connection.execute(
-                        statement.replace(
-                            "CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1
-                        )
-                    )
-                if not had_buckets:
-                    # A missing bucket table also loses evidence that may
-                    # have no settled Step, such as a scheduled shell span.
-                    await connection.execute("DELETE FROM receipt_work")
+        )
+        scope = await run_on_connection_thread(connection, stored_scope_on)
+        if scope is MessageScope.CONTEXT:
+            async with connection.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?",
+                (RECEIPT_BUCKET_TABLE,),
+            ) as cursor:
+                had_buckets = await cursor.fetchone() is not None
+            for statement in (
+                RECEIPT_WORK_TABLE_SQL,
+                RECEIPT_BUCKET_TABLE_SQL,
+                PROMPT_SECTION_TABLE_SQL,
+            ):
+                await connection.execute(
+                    statement.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1)
+                )
+            if not had_buckets:
+                # A missing bucket table also loses evidence that may
+                # have no settled Step, such as a scheduled shell span.
+                await connection.execute("DELETE FROM receipt_work")
         await run_on_connection_thread(
             connection,
             partial(
@@ -309,21 +303,15 @@ def _record_rows_checked(connection: sqlite3.Connection) -> None:
         record_rows_checked_on(connection, LogPosition(high_water))
 
 
-def initial_store_plan(
-    *,
-    scope: MessageScope,
-    owner_id: ActorStateOwnerId,
-    supplied: ActorStateInitialPlan | None,
-) -> ActorStateInitialPlan:
-    if supplied is not None:
-        if supplied.scope is not scope or supplied.owner_id != owner_id:
-            raise ValueError("Initial store plan must name its exact scope and owner")
-        return supplied
-    if scope is MessageScope.INSTANCE:
-        return plan_initial_instance_state(owner_id)
-    raise ValueError(
-        "Context creation requires an explicit provisioned initial state plan"
-    )
+def stored_scope_on(connection: sqlite3.Connection) -> MessageScope | None:
+    """Whose store this is; None for a Context store without its root."""
+
+    if "actor_state_root" not in _read_tables(connection):
+        return MessageScope.INSTANCE
+    row = connection.execute(
+        "SELECT scope FROM actor_state_root WHERE singleton = 1"
+    ).fetchone()
+    return None if row is None else MessageScope(row[0])
 
 
 async def _initialize_actor_state(
@@ -479,8 +467,13 @@ def _validate_store_on_connection(
                 f"actual={actual_generation} expected={generation}"
             ),
         )
+    if generation == CURRENT_MESSAGE_LOG_GENERATION and (
+        "actor_state_root" not in tables
+    ):
+        expected_tables = _INSTANCE_TABLES
+    scope = stored_scope_on(connection)
     auxiliary_tables = {
-        # Derived rows an earlier release kept; opening the store drops them.
+        # Derived rows a released Instance kept; the upgrade drops them.
         "run_projection": (
             """
             CREATE TABLE run_projection (
@@ -535,16 +528,10 @@ def _validate_store_on_connection(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
             (table,),
         ).fetchone()
-        scope = connection.execute(
-            "SELECT scope FROM actor_state_root WHERE singleton = 1"
-        ).fetchone()
         if (
             row is None
             or _normalize_sql(row[0]) != _normalize_sql(expected_sql)
-            or (
-                expected_scope is not None
-                and (scope is None or scope[0] != expected_scope.value)
-            )
+            or (expected_scope is not None and scope is not expected_scope)
         ):
             _raise_legacy(
                 path=path,
@@ -553,10 +540,7 @@ def _validate_store_on_connection(
                 reason="derived_projection_schema_mismatch",
             )
     if generation >= 6:
-        owner = connection.execute(
-            "SELECT scope FROM actor_state_root WHERE singleton = 1"
-        ).fetchone()
-        if owner is not None and owner[0] == MessageScope.CONTEXT.value:
+        if scope is MessageScope.CONTEXT:
             indexes = connection.execute(
                 "SELECT name, sql FROM sqlite_master WHERE type = 'index' "
                 "AND tbl_name = ? AND sql IS NOT NULL",
@@ -600,11 +584,12 @@ def _validate_store_on_connection(
         path=path,
         generation=actual_generation,
     )
-    _validate_actor_current_state_schema(
-        connection,
-        path=path,
-        generation=actual_generation,
-    )
+    if "actor_state_root" in tables:
+        _validate_actor_current_state_schema(
+            connection,
+            path=path,
+            generation=actual_generation,
+        )
 
 
 def validate_existing_store(path: Path) -> int:
@@ -951,6 +936,7 @@ __all__ = [
     "initialize_store",
     "read_store_generation",
     "readonly_uri",
+    "stored_scope_on",
     "validate_existing_store",
     "validate_store_at_generation",
 ]

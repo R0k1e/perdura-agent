@@ -11,6 +11,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import pytest
 from anyio import CancelScope
 from helpers.context_execution import bind_responsible
+from helpers.instance_rows import instance_rows, with_views
 from helpers.instance_state import build_empty_instance_state
 from helpers.plugin_message_package import (
     WEATHER_ENTRYPOINT,
@@ -37,12 +38,12 @@ from perdura.infra.plugin.message_definition_package import (
     PinnedPluginMessageDefinitionPublicationLoader,
     PluginDefinitionPackageError,
     ResourcePluginPackageReader,
+    ScopedPluginPackageReader,
     StoredPluginMessageDeclarationReader,
     VerifiedPluginPackage,
 )
 from perdura.infra.plugin.package_archive import CanonicalPluginPackage
 from perdura.infra.resource.store import ContentAddressedResourceStore
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.code_run_state import InferenceLifecycle, InferencePhase
 from perdura.kernel.context.conversation import InferenceInvocation
 from perdura.kernel.context.inference_admission import (
@@ -56,23 +57,22 @@ from perdura.kernel.context.models import (
     ContextDefinitionPin,
     ContextRecord,
 )
+from perdura.kernel.context.plugin_commands import (
+    CONTEXT_PLUGIN_BOUND,
+    ContextPluginBound,
+)
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.plugin_catalog import PluginCatalogPackage
-from perdura.kernel.instance.plugin_messages import (
-    InstancePluginBound,
-)
 from perdura.kernel.instance.plugins import InstancePluginState
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.definition_installation import (
     compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_publication import (
     prepare_definition_publications,
 )
-from perdura.kernel.messaging.definition_publication_names import (
-    INSTANCE_PLUGIN_BOUND,
-    RUN_ADMITTED,
-)
+from perdura.kernel.messaging.definition_publication_names import RUN_ADMITTED
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.resource.errors import ResourceNotRegistered
 from perdura.kernel.resource.models import (
@@ -95,7 +95,7 @@ from perdura.primitive.identities import (
     RuntimeComponentId,
     SchemaVersion,
 )
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 
 _PLUGIN_NAME = PluginName("weather")
 _PACKAGE_ID = ResourceId("plugin-package")
@@ -106,21 +106,26 @@ class _Reader:
     def __init__(self, package: VerifiedPluginPackage) -> None:
         self.package = package
         self.read_ids: list[ResourceId] = []
-        self.states: list[BaseModel] = []
+        self.catalogs: list[InstanceRows] = []
 
     def read_verified(
         self,
         resource_id: ResourceId,
-        state: BaseModel,
+        catalog: InstanceRows,
     ) -> VerifiedPluginPackage:
         self.read_ids.append(resource_id)
-        self.states.append(state)
+        self.catalogs.append(catalog)
         return self.package
 
 
-def _loader(reader: _Reader) -> PinnedPluginMessageDefinitionPublicationLoader:
+def _loader(
+    reader: ScopedPluginPackageReader, catalog: InstanceRows
+) -> PinnedPluginMessageDefinitionPublicationLoader:
     return PinnedPluginMessageDefinitionPublicationLoader(
-        reader, frozenset(), declarations=stored_message_declarations
+        reader,
+        frozenset(),
+        declarations=stored_message_declarations,
+        instance_catalog=lambda: catalog,
     )
 
 
@@ -160,24 +165,45 @@ def _package_without_entrypoint(manifest: bytes) -> bytes:
     return buffer.getvalue()
 
 
-def _message(manifest: bytes, package: bytes) -> Message:
-    del manifest
+def _binding(package: bytes) -> PluginBinding:
+    return PluginBinding(
+        name=_PLUGIN_NAME,
+        version=PluginVersion("1.0.0"),
+        content_digest=PluginContentDigest(sha256(package).hexdigest()),
+        binding_message_id=MessageId("publication-1"),
+    )
+
+
+def _message(package: bytes) -> Message:
     return Message(
         meta=MessageMeta(
             id=MessageId("publication-1"),
-            name=INSTANCE_PLUGIN_BOUND,
+            name=CONTEXT_PLUGIN_BOUND,
             source=RuntimeMessageSource(
                 kind=MessageSourceKind.RUNTIME,
                 content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("instance:plugins"),
+                component_id=RuntimeComponentId("context.plugins"),
             ),
             at=OccurredAt(1.0),
         ),
-        data=InstancePluginBound(
-            name=_PLUGIN_NAME,
-            version=PluginVersion("1.0.0"),
-            content_digest=sha256(package).hexdigest(),
+        data=ContextPluginBound(
+            context_id=ContextId("research"),
+            expected_revision=0,
+            binding=_binding(package),
         ),
+    )
+
+
+def _context(*bindings: PluginBinding) -> ContextState:
+    return ContextState(
+        record=ContextRecord(
+            context_id=ContextId("research"),
+            parent_context_id=None,
+            layer=AgentRole.PERSONAL,
+            title="Research",
+            instructions="Read",
+            declarations=ContextDeclarations(plugin_bindings=bindings),
+        )
     )
 
 
@@ -189,12 +215,12 @@ def _verified(package_bytes: bytes) -> VerifiedPluginPackage:
     )
 
 
-def _state(
+def _catalog(
     manifest: bytes,
     package: bytes,
     *,
     resources: ResourceState | None = None,
-) -> InstanceState:
+) -> InstanceRows:
     parsed_manifest = PluginManifest.model_validate(json.loads(manifest))
     catalog_package = PluginCatalogPackage(
         name=_PLUGIN_NAME,
@@ -205,20 +231,11 @@ def _state(
         admission_message_id=MessageId("admission-1"),
         admitted_for=None,
     )
-    return InstanceState(
+    return instance_rows(
         settings=build_empty_instance_state().settings,
         plugins=InstancePluginState(packages=(catalog_package,)),
         resources=resources or ResourceState(scope=ResourceScope.INSTANCE),
     )
-
-
-def _instance_resources(state: BaseModel, scope: ResourceScope) -> ResourceState:
-    if not isinstance(state, InstanceState) or scope is not ResourceScope.INSTANCE:
-        raise ValueError(
-            "test_message_definition_package._instance_resources requires "
-            "InstanceState and INSTANCE scope"
-        )
-    return state.resources
 
 
 @pytest.mark.asyncio
@@ -232,23 +249,7 @@ async def test_pinned_message_metadata_keeps_the_loop_available_during_cold_decl
     package = _package(manifest)
     verified = _verified(package)
     admitted = stored_message_declarations(verified)
-    state = _state(manifest, package)
-    state = state.model_copy(
-        update={
-            "plugins": state.plugins.model_copy(
-                update={
-                    "bindings": (
-                        PluginBinding(
-                            name=_PLUGIN_NAME,
-                            version=PluginVersion("1.0.0"),
-                            content_digest=PluginContentDigest(verified.content_digest),
-                            binding_message_id=MessageId("binding-1"),
-                        ),
-                    )
-                }
-            )
-        }
-    )
+    state = _context(_binding(package))
     loop = asyncio.get_running_loop()
     loop_thread = threading.get_ident()
     entered = asyncio.Event()
@@ -274,13 +275,14 @@ async def test_pinned_message_metadata_keeps_the_loop_available_during_cold_decl
         _Reader(verified),
         frozenset(),
         declarations=StoredPluginMessageDeclarationReader(DeclarationStore()),
+        instance_catalog=lambda: _catalog(manifest, package),
     )
     cancellation = CancelScope()
 
     async def publish():
         with cancellation:
             return await (
-                loader.load(_message(manifest, package), state)
+                loader.load(_message(package), state)
                 if publication == "committed"
                 else loader.load_current(state)
             )
@@ -327,7 +329,7 @@ async def test_retained_context_definition_pin_reads_exact_instance_cas_package(
         media_type=MediaType("application/zip"),
         locator=stored.locator,
     )
-    catalog = _state(
+    catalog = _catalog(
         manifest,
         package,
         resources=ResourceState(scope=ResourceScope.INSTANCE, records=(record,)),
@@ -349,11 +351,7 @@ async def test_retained_context_definition_pin_reads_exact_instance_cas_package(
             ),
         ),
     )
-    reader = ResourcePluginPackageReader(
-        state_selector=_instance_resources,
-        store=store,
-        scope=ResourceScope.INSTANCE,
-    )
+    reader = ResourcePluginPackageReader(store)
     loader = PinnedPluginMessageDefinitionPublicationLoader(
         reader,
         frozenset(),
@@ -384,12 +382,12 @@ async def test_retained_context_definition_pin_reads_exact_instance_cas_package(
     assert artifacts.definitions[0].scope is MessageScope.CONTEXT
     # A name nothing in the Host answers any more installs no definitions
     # (CONTEXT-BUILTIN-UPGRADE-001 v3); the start re-pin releases its binding.
-    catalog = catalog.model_copy(update={"plugins": InstancePluginState()})
+    catalog = with_views(catalog, plugins=InstancePluginState())
     assert (await loader.load_current(state)).definitions == ()
 
 
 @pytest.mark.asyncio
-async def test_resource_reader_resolves_record_only_from_supplied_state(
+async def test_resource_reader_resolves_record_only_from_the_supplied_catalog(
     tmp_path: Path,
 ) -> None:
     manifest = _manifest()
@@ -403,27 +401,21 @@ async def test_resource_reader_resolves_record_only_from_supplied_state(
         media_type=MediaType("application/zip"),
         locator=stored.locator,
     )
-    state = _state(
+    held = _catalog(
         manifest,
         package,
-        resources=ResourceState(
-            scope=ResourceScope.INSTANCE,
-            records=(record,),
-        ),
+        resources=ResourceState(scope=ResourceScope.INSTANCE, records=(record,)),
     )
-    reader = ResourcePluginPackageReader(
-        state_selector=_instance_resources,
-        store=store,
-        scope=ResourceScope.INSTANCE,
-    )
-    loader = _loader(reader)
+    reader = ResourcePluginPackageReader(store)
 
-    publication = await loader.load(_message(manifest, package), state)
+    publication = await _loader(reader, held).load(_message(package), _context())
 
     assert publication.definitions[0].name == _MESSAGE_NAME
 
     with pytest.raises(ResourceNotRegistered, match="plugin-package"):
-        await loader.load(_message(manifest, package), _state(manifest, package))
+        await _loader(reader, _catalog(manifest, package)).load(
+            _message(package), _context()
+        )
 
 
 @pytest.mark.asyncio
@@ -431,19 +423,17 @@ async def test_runtime_register_and_complete_definition_entrypoints_coexist() ->
     manifest = _manifest()
     package = _package(manifest)
     reader = _Reader(_verified(package))
-    loader = _loader(reader)
-
-    state = _state(manifest, package)
-    publication = await loader.load(_message(manifest, package), state)
+    catalog = _catalog(manifest, package)
+    publication = await _loader(reader, catalog).load(_message(package), _context())
 
     assert reader.read_ids == [_PACKAGE_ID]
-    assert reader.states == [state]
+    assert reader.catalogs == [catalog]
     assert publication.message.meta.id == MessageId("publication-1")
     assert len(publication.definitions) == 1
     definition = publication.definitions[0]
     assert definition.name == _MESSAGE_NAME
     assert definition.schema_version == SchemaVersion(1)
-    assert definition.scope is MessageScope.INSTANCE
+    assert definition.scope is MessageScope.CONTEXT
     assert definition.payload_model().__name__ == "ForecastReady"
     assert callable(definition.reducer)
     assert len(publication.presentations) == 1
@@ -451,25 +441,21 @@ async def test_runtime_register_and_complete_definition_entrypoints_coexist() ->
 
 
 @pytest.mark.asyncio
-async def test_current_instance_binding_without_catalog_package_is_isolated() -> None:
+async def test_a_binding_the_catalog_holds_no_package_for_is_isolated() -> None:
     package = _package(_manifest())
     reader = _Reader(_verified(package))
-    loader = _loader(reader)
-    state = InstanceState(
-        settings=build_empty_instance_state().settings,
-        plugins=InstancePluginState(
-            bindings=(
-                PluginBinding(
-                    name=PluginName("retired-provider"),
-                    version=PluginVersion("1.0.0"),
-                    content_digest=PluginContentDigest("a" * 64),
-                    binding_message_id=MessageId("retired-binding"),
-                ),
-            )
-        ),
-    )
+    loader = _loader(reader, build_empty_instance_state())
 
-    loaded = await loader.load_current(state)
+    loaded = await loader.load_current(
+        _context(
+            PluginBinding(
+                name=PluginName("retired-provider"),
+                version=PluginVersion("1.0.0"),
+                content_digest=PluginContentDigest("a" * 64),
+                binding_message_id=MessageId("retired-binding"),
+            )
+        )
+    )
 
     assert loaded.definitions == ()
     assert loaded.presentations == ()
@@ -479,14 +465,14 @@ async def test_current_instance_binding_without_catalog_package_is_isolated() ->
 @pytest.mark.asyncio
 async def test_loader_rejects_manifest_definition_version_without_fallback() -> None:
     manifest = _manifest(version=2)
-    loader = _loader(_Reader(_verified(_package(manifest))))
+    package = _package(manifest)
+    loader = _loader(_Reader(_verified(package)), _catalog(manifest, package))
 
     with pytest.raises(
         PluginDefinitionPackageError,
         match="entrypoint refs mismatch",
     ):
-        package = _package(manifest)
-        await loader.load(_message(manifest, package), _state(manifest, package))
+        await loader.load(_message(package), _context())
 
 
 @pytest.mark.asyncio
@@ -494,17 +480,19 @@ async def test_loader_refuses_invalid_publication_payload() -> None:
     manifest = _manifest()
     package = _package(manifest)
     reader = _Reader(_verified(package))
-    message = _message(manifest, package)
+    message = _message(package)
     invalid = Message(
         meta=message.meta,
-        data=message.data.model_copy(update={"version": 1}),
+        data=message.data.model_copy(
+            update={"binding": _binding(package).model_copy(update={"version": 1})}
+        ),
     )
 
     with pytest.raises(ValidationError) as failure:
-        await _loader(reader).load(invalid, _state(manifest, package))
+        await _loader(reader, _catalog(manifest, package)).load(invalid, _context())
 
     assert [(error["loc"], error["type"]) for error in failure.value.errors()] == [
-        (("version",), "value_error")
+        (("binding", "version"), "value_error")
     ]
     assert reader.read_ids == []
 
@@ -521,8 +509,8 @@ async def test_loader_rejects_unverified_package_content_digest() -> None:
     reader = _Reader(corrupted)
 
     with pytest.raises(PluginDefinitionPackageError):
-        await _loader(reader).load(
-            _message(manifest, package), _state(manifest, package)
+        await _loader(reader, _catalog(manifest, package)).load(
+            _message(package), _context()
         )
 
     assert reader.read_ids == [_PACKAGE_ID]
@@ -536,10 +524,10 @@ async def test_loader_requires_fixed_entrypoint_file() -> None:
         archive.writestr("plugin.json", manifest)
         archive.writestr("other.py", WEATHER_ENTRYPOINT)
     package = buffer.getvalue()
-    loader = _loader(_Reader(_verified(package)))
+    loader = _loader(_Reader(_verified(package)), _catalog(manifest, package))
 
     with pytest.raises(PluginDefinitionPackageError, match="requires its module file"):
-        await loader.load(_message(manifest, package), _state(manifest, package))
+        await loader.load(_message(package), _context())
 
 
 @pytest.mark.asyncio
@@ -549,11 +537,9 @@ async def test_loader_accepts_skill_package_without_message_entrypoint() -> None
     manifest_data["extensions"]["dev.perdura"].pop("entrypoint")
     manifest = json.dumps(manifest_data, sort_keys=True).encode("utf-8")
     package = _package_without_entrypoint(manifest)
-    loader = _loader(_Reader(_verified(package)))
+    loader = _loader(_Reader(_verified(package)), _catalog(manifest, package))
 
-    publication = await loader.load(
-        _message(manifest, package), _state(manifest, package)
-    )
+    publication = await loader.load(_message(package), _context())
 
     assert publication.definitions == ()
     assert publication.presentations == ()
@@ -575,7 +561,7 @@ async def test_first_inherited_run_installs_exact_catalog_definitions_without_a_
         media_type=MediaType("application/zip"),
         locator=stored.locator,
     )
-    catalog = _state(
+    catalog = _catalog(
         manifest,
         package,
         resources=ResourceState(scope=ResourceScope.INSTANCE, records=(resource,)),
@@ -656,11 +642,7 @@ async def test_first_inherited_run_installs_exact_catalog_definitions_without_a_
             source=message.meta.source,
         )
     loader = PinnedPluginMessageDefinitionPublicationLoader(
-        ResourcePluginPackageReader(
-            state_selector=_instance_resources,
-            store=store,
-            scope=ResourceScope.INSTANCE,
-        ),
+        ResourcePluginPackageReader(store),
         frozenset(),
         declarations=stored_message_declarations,
         instance_catalog=lambda: catalog,

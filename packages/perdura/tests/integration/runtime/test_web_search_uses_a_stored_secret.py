@@ -28,11 +28,11 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.plugin.secret_binding_permission import secret_binding_object
 from perdura.app.configured_search_service import select_configured_search_service
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import inference_public_id
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.scheduling.status import context_execution_status
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings import instance_execution_settings_with_origin
 from perdura.plugins.builtin.web.config_provider import WebSearchPluginConfigProvider
 from perdura.primitive.identities import ContextId, MessageId

@@ -41,6 +41,7 @@ from perdura.infra.persistence.message_log.generation_upgrade import (
     GenerationRejectionReason,
     GenerationUpgradeRejection,
 )
+from perdura.infra.persistence.message_log.object_rows import SQLiteRows
 from perdura.infra.persistence.message_log.schema import (
     readonly_uri,
     validate_store_at_generation,
@@ -49,13 +50,14 @@ from perdura.infra.telemetry.runtime_diagnostics import (
     LEGACY_RUNTIME_DIAGNOSTIC_DATABASE_NAME,
     LEGACY_TRACE_DATABASE_NAME,
 )
-from perdura.kernel.actor.instance_state_contracts import INSTANCE_PARTITION_CONTRACTS
 from perdura.kernel.context.current_state import (
     admit_context_metadata,
     metadata_only_partitions,
 )
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.actor_state_contracts import ActorStateUpgradeFailed
 from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
+from perdura.primitive.identities import LogPosition
 from pydantic import BaseModel, ConfigDict
 
 _INSTANCE_LOG_RELATIVE_PATH = instance_message_log_path(Path())
@@ -672,30 +674,23 @@ def _validate_domain_database(
             sqlite3.connect(readonly_uri(database_path), uri=True)
         ) as connection:
             connection.execute("BEGIN")
-            scope = (
-                MessageScope.INSTANCE
-                if relative_path == _INSTANCE_LOG_RELATIVE_PATH
-                else MessageScope.CONTEXT
-            )
+            if relative_path == _INSTANCE_LOG_RELATIVE_PATH:
+                _ = InstanceRows.read(
+                    SQLiteRows(connection, LogPosition(0)),
+                    LogPosition(0),
+                    host_timezone=None,
+                )
+                return
             # A Context store is admitted by its sealed root and its metadata;
             # its other partitions are decoded when its owner opens.
-            materialization = read_current_state_on(
-                connection,
-                path=database_path,
-                scope=scope,
-                omitted_partitions=metadata_only_partitions()
-                if scope is MessageScope.CONTEXT
-                else (),
+            admit_context_metadata(
+                read_current_state_on(
+                    connection,
+                    path=database_path,
+                    scope=MessageScope.CONTEXT,
+                    omitted_partitions=metadata_only_partitions(),
+                )
             )
-            if scope is MessageScope.INSTANCE:
-                declarations = {
-                    contract.partition: contract
-                    for contract in INSTANCE_PARTITION_CONTRACTS
-                }
-                for record in materialization.records:
-                    declarations[record.partition].decode_record(record)
-            else:
-                admit_context_metadata(materialization)
     except MessageLogGenerationMaterializationRejected as error:
         store = superseded_store(
             instance_root=instance_root,

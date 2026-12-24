@@ -56,8 +56,8 @@ from perdura.abi.plugin.upstream_error import CREDENTIAL_MASK
 from perdura.api.http.deps import HostServerState
 from perdura.infra.persistence.instance.store_layout import instance_message_log_path
 from perdura.infra.runtime.inference.registry import selected_provider_model_metadata
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.execution.models import StepTerminalKind
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.plugins.builtin.openai_codex_provider.credentials import CodexCredentials

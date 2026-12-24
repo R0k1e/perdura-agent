@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -21,7 +20,10 @@ from perdura.infra.persistence.message_log.payload_bytes import (
     decode_payload_bytes,
     encode_payload_bytes,
 )
-from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
+from perdura.infra.persistence.message_log.record_payload import (
+    pack_record_payload,
+    unpack_record_payload,
+)
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.state import ContextState
@@ -78,21 +80,14 @@ def _store_as_an_earlier_build_did(instance: Path) -> None:
     """
 
     with sqlite_transaction(instance_message_log_path(instance)) as connection:
-        ((key, payload_json),) = (
-            (key, payload)
-            for key, payload in connection.execute(
-                "SELECT record_key, payload_json FROM actor_state_record "
-                "WHERE partition = 'instance.plugin'"
-            )
-            if key.startswith("package\0")
-        )
-        record = json.loads(unpack_record_payload(payload_json))
+        ((number, body),) = connection.execute(
+            "SELECT number, body FROM object WHERE kind = 'package'"
+        ).fetchall()
+        record = json.loads(unpack_record_payload(body))
         record["manifest"] = _with_removed_field(record["manifest"])
-        rewritten = canonical_json(record)
         connection.execute(
-            "UPDATE actor_state_record SET payload_json = ?, payload_sha256 = ? "
-            "WHERE partition = 'instance.plugin' AND record_key = ?",
-            (rewritten, sha256(rewritten.encode("utf-8")).hexdigest(), key),
+            "UPDATE object SET body = ? WHERE number = ?",
+            (pack_record_payload(canonical_json(record)), number),
         )
         ((seq, data_json),) = connection.execute(
             "SELECT seq, data_json FROM message_log "

@@ -95,7 +95,6 @@ from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimeResolve
 from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import (
     ContextFilesystemRoots,
@@ -108,6 +107,7 @@ from perdura.kernel.context.resolution import (
     resolve_context,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.message_log import PositionedMessage
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
 from perdura.kernel.vfs.dispatcher import VFSDispatcher

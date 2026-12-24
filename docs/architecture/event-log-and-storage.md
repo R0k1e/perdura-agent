@@ -59,7 +59,16 @@ with the store, and nothing rebuilds it. A typed read restores the sections and
 checks each digest; raw history returns the digests. The request's `revision`
 is the digest of its whole content.
 
-Each accepted Command computes its frozen resulting state before persistence.
+An Instance Command is one function. It runs on the store's connection inside one
+`BEGIN IMMEDIATE` transaction that first answers a stored receipt and compares the
+log position with the one the owner holds. The function reads the rows it needs by
+key or by a declared lookup, puts and deletes rows, and appends its facts; the
+receipt, the facts and the rows commit together or not at all. A refusal leaves
+the store as it was. A lookup is indexed, so a Command's cost does not depend on
+how many rows the store holds. After the commit the owner replaces the changed
+rows in the copy its readers see; no Command reads that copy.
+
+Each accepted Context Command computes its frozen resulting state before persistence.
 One SQLite transaction:
 
 1. checks that each Message of one non-empty batch carries its current
@@ -94,8 +103,8 @@ only when they exceed SQLite's per-statement variable limit. A partition's
 record count and the root digest are derived from that read and the plan, not
 re-read after the writes.
 
-The Actor installs the already computed state only after commit. The durable
-invariant is:
+The Context Actor installs the already computed state only after commit. The
+durable invariant of a Context store is:
 
 ```text
 actor_state_root.position == message_log.high_water
@@ -105,8 +114,8 @@ Message rows and current-state rows have different roles. Message rows are
 immutable queryable evidence. Current-state rows are the sole Actor readiness
 authority. Neither is a duplicate display DTO.
 
-There is one exception to immutable Message rows. A Command definition may
-declare `tombstones`; only `instance.mark_contexts_deleted` does. In the
+There is one exception to immutable Message rows. A Command may
+hand over tombstones; only `instance.mark_contexts_deleted` does. In the
 transaction that commits it, each deleted Context's
 `instance.context_provisioning` row is rewritten in place to
 `instance.context_tombstone`, keeping its position, identity, command metadata,
@@ -151,7 +160,21 @@ scoped anchor IDs and validate the requested kind and ordinal. The views use
 the anchor's position, with idle at the command tail. Raw history exposes the
 compound payload and physical position. Command receipts remain physical.
 
-## Bounded current-state records
+## Instance rows
+
+An Instance store holds one row of the `object` table for each object: its kind,
+its key, its canonical JSON body, the position that last changed it, and the
+number it was first put in under, which orders a listing. `object_lookup` holds
+the values a kind declares for finding rows without their key. A kind names its
+model and derives the key from it, in
+`perdura.kernel.instance.rows.INSTANCE_KINDS`. A row of an unknown kind, a body
+its model refuses, a key its body does not derive, and rows that contradict one
+another refuse the store. Nothing is rebuilt from history. No digest covers the
+rows, so a changed byte that still reads as a valid object is not detected.
+
+## Bounded current-state records of a Context
+
+A Context store holds its state in three tables.
 
 `actor_state_root` owns scope, Actor identity, schema version, exact log
 position, the closed ordered partition manifest, and its digest.
@@ -165,8 +188,8 @@ before delegating compact sorted Unicode JSON to
 `perdura.primitive.json.canonical_json`. Command receipt fingerprints retain
 the RFC8785 encoding contract described below.
 
-Scope-specific codec registries are the single mapping between frozen
-`InstanceState` or `ContextState` and physical records. Collections persist
+One codec registry is the single mapping between the frozen `ContextState` and
+physical records. Collections persist
 one entity per record; no record may hide an unbounded peer collection.
 Ordinals preserve observable tuple order without creating a second domain
 identity. They only order a partition's records and need not be dense: each
@@ -201,12 +224,12 @@ history partitions on demand, by key.
 Host start admits a Context store from its sealed root and its metadata
 record alone, together with the schema, revision and root-digest checks; the
 other partitions are decoded when the Context's owner opens, and an owner whose
-records fail that check is unavailable by itself. Instance state is decoded
-whole at start.
+records fail that check is unavailable by itself. Instance rows are all read at
+start.
 
-Missing partitions, duplicate identities or ordinals, digest mismatches,
-and root/high-water divergence in the Instance store are readiness failures; in
-a Context store they make only that Context unavailable. An unknown version in
+Missing partitions, duplicate identities or ordinals, digest mismatches and
+root/high-water divergence make only that Context unavailable. An Instance store
+that does not read is a readiness failure. An unknown version in
 any store is a readiness failure. There is no whole-Actor snapshot fallback.
 
 The Instance directory records Context provisioning and opening acknowledgments.
@@ -519,9 +542,13 @@ uses the shared JSON migration chain. Partition payload changes belong to the ro
   defines typed history, raw-page, receipt, and atomic commit protocols.
 - [`perdura.kernel.messaging.actor_current_state`](../../packages/perdura/src/perdura/kernel/messaging/actor_current_state.py)
   defines the root, partition, record, and delta contracts.
-- [`perdura.kernel.actor.instance_current_state`](../../packages/perdura/src/perdura/kernel/actor/instance_current_state.py)
-  and [`perdura.kernel.context.current_state`](../../packages/perdura/src/perdura/kernel/context/current_state.py)
-  own scope codec registries.
+- [`perdura.kernel.messaging.rows`](../../packages/perdura/src/perdura/kernel/messaging/rows.py)
+  and [`perdura.kernel.messaging.row_commands`](../../packages/perdura/src/perdura/kernel/messaging/row_commands.py)
+  define kinds, the transaction and Commands that write rows;
+  [`perdura.kernel.instance.rows`](../../packages/perdura/src/perdura/kernel/instance/rows.py)
+  declares the Instance's kinds.
+- [`perdura.kernel.context.current_state`](../../packages/perdura/src/perdura/kernel/context/current_state.py)
+  owns the Context codec registry.
 - [`perdura.infra.persistence.message_log.sqlite`](../../packages/perdura/src/perdura/infra/persistence/message_log/sqlite.py)
   is the sole SQLite implementation.
 - [`perdura.infra.persistence.instance.generation_gate`](../../packages/perdura/src/perdura/infra/persistence/instance/generation_gate.py)

@@ -88,7 +88,6 @@ from perdura.infra.plugin.message_definition_package import (
     StoredPluginMessageDeclarationReader,
 )
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
-from perdura.infra.plugin.runtime_artifacts import instance_resource_state
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.config.model_price import read_configured_model_prices
 from perdura.infra.runtime.context_activity_reads import LocalContextActivityReads
@@ -117,11 +116,11 @@ from perdura.infra.runtime.registration import (
 )
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.messages import ProviderTarget
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.core_plugins import CORE_PLUGINS
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings import instance_execution_settings_with_origin
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.resource.definitions import ResourceCommandDependencies
@@ -241,11 +240,7 @@ async def compose_context_owners(
         message_declarations=StoredPluginMessageDeclarationReader(package_roots),
         instance_state=lambda: runtime.state,
         instance_package_reader=ResourcePluginPackageReader(
-            state_selector=instance_resource_state,
-            store=ContentAddressedResourceStore(
-                instance_resources_root(config.instance_dir)
-            ),
-            scope=ResourceScope.INSTANCE,
+            ContentAddressedResourceStore(instance_resources_root(config.instance_dir))
         ),
         builtin_package_identities=builtin_package_identities,
         builtin_definitions=builtin_context_artifacts.definitions,

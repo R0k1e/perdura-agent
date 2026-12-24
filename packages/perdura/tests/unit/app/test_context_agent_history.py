@@ -29,11 +29,11 @@ from perdura.app.context_execution_port import (
 )
 from perdura.app.context_host_operations import ContextHostOperations
 from perdura.app.context_live_permissions import ContextLivePermissions
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import StepTextOutput
 from perdura.kernel.instance.context_provisioning import ContextDirectory
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import OperationId
 
 

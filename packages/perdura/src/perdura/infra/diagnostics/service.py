@@ -78,7 +78,7 @@ from perdura.infra.setup.runtime_checks import (
     sandbox_check,
 )
 from perdura.infra.setup.service import SetupService
-from perdura.kernel.actor.state import InstanceState
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.health import HealthProfile, HealthStatus
 from perdura.primitive.identities import PluginName
 from returns.result import Result
@@ -160,7 +160,7 @@ class HealthService:
         setup_service: SetupService,
         dashboard_assets_dir: Path,
         plugin_registry: HealthPluginRegistryPort | None = None,
-        runtime_state: Callable[[], InstanceState] | None = None,
+        runtime_state: Callable[[], InstanceRows] | None = None,
         runtime_fault: Callable[[], BaseException | None] | None = None,
         process_boundary: ResolvedProcessBoundary | None = None,
     ) -> None:

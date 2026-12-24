@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from perdura.abi.notice.message import (
-    Message,
-    MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
-from perdura.abi.notice.message_name import MessageName, parse_message_name
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from perdura.kernel.instance.rows import InstanceTransaction
+
+from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.plugin.email import EmailBinding, EmailBindingId, EmailConnection
 from perdura.abi.plugin.gateway import (
     GatewayProfile,
@@ -20,6 +18,7 @@ from perdura.abi.plugin.gateway import (
 from perdura.abi.plugin.gateway_profile_generation import (
     GatewayProfileRuntimeFailure,
     GatewayProfileRuntimeReady,
+    GatewayProfileRuntimeStopped,
 )
 from perdura.kernel.instance.gateway_profile_generations import (
     GATEWAY_PROFILE_RUNTIME_FAILED,
@@ -36,13 +35,11 @@ from perdura.kernel.instance.im_discovery_models import (
     IMDiscoveryRecord,
     validate_im_discovery_records,
 )
-from perdura.kernel.instance.state_collection import remove, upsert
 from perdura.primitive.identities import (
     CommandName,
     EmailConnectionId,
     MessageId,
     OccurredAt,
-    RuntimeComponentId,
 )
 from pydantic import BaseModel, ConfigDict, model_validator
 
@@ -227,352 +224,226 @@ class EmailBindingRemoved(BaseModel):
     binding_id: EmailBindingId
 
 
-def decide_register_gateway_profile(
-    c: RegisterGatewayProfile, s: InstanceGatewayState
-) -> Message:
-    previous = s.profile(c.profile.profile_id)
+def register_gateway_profile(
+    tx: InstanceTransaction, data: RegisterGatewayProfile
+) -> None:
+    previous = tx.rows.gateways.profile(data.profile.profile_id)
     if previous is not None and (
         not previous.retired
-        or previous.owner != c.profile.owner
-        or previous.platform != c.profile.platform
-        or previous.connection_name != c.profile.connection_name
+        or previous.owner != data.profile.owner
+        or previous.platform != data.profile.platform
+        or previous.connection_name != data.profile.connection_name
     ):
         raise ValueError(
-            f"gateway profile identity must be unique; profile_id={c.profile.profile_id!r}"
+            f"gateway profile identity must be unique; profile_id={data.profile.profile_id!r}"
         )
-    return _message(
-        GATEWAY_PROFILE_REGISTERED,
-        c.message_id,
-        c.occurred_at,
-        GatewayProfileRegistered(profile=c.profile),
-    )
+    tx.put(data.profile)
+    tx.fact(GATEWAY_PROFILE_REGISTERED, GatewayProfileRegistered(profile=data.profile))
 
 
-def decide_remove_gateway_profile(
-    c: RemoveGatewayProfile, s: InstanceGatewayState
-) -> Message:
-    if s.profile(c.profile_id) is None:
-        raise ValueError(f"gateway profile must exist; profile_id={c.profile_id!r}")
-    if any(x.profile_id == c.profile_id for x in s.sessions):
+def remove_gateway_profile(tx: InstanceTransaction, data: RemoveGatewayProfile) -> None:
+    gateways = tx.rows.gateways
+    profile = gateways.profile(data.profile_id)
+    if profile is None:
+        raise ValueError(f"gateway profile must exist; profile_id={data.profile_id!r}")
+    if any(item.profile_id == data.profile_id for item in gateways.sessions):
         raise ValueError(
-            f"gateway profile has live sessions; profile_id={c.profile_id!r}"
+            f"gateway profile has live sessions; profile_id={data.profile_id!r}"
         )
-    return _message(
-        GATEWAY_PROFILE_REMOVED,
-        c.message_id,
-        c.occurred_at,
-        GatewayProfileRemoved(profile_id=c.profile_id),
+    tx.put(profile.model_copy(update={"retired": True}))
+    # A runtime fact and a discovery describe one Profile, so neither outlives it.
+    tx.delete(
+        gateways.runtime_failure(data.profile_id),
+        gateways.ready_runtime(data.profile_id),
+        *(
+            record
+            for record in gateways.im_discoveries
+            if record.header.profile_id == data.profile_id
+        ),
     )
+    tx.fact(GATEWAY_PROFILE_REMOVED, GatewayProfileRemoved(profile_id=data.profile_id))
 
 
-def decide_register_gateway_session(
-    c: RegisterGatewaySession, s: InstanceGatewayState
-) -> Message:
-    if s.profile(c.session.profile_id) is None:
+def register_gateway_session(
+    tx: InstanceTransaction, data: RegisterGatewaySession
+) -> None:
+    session = data.session
+    if tx.rows.gateways.profile(session.profile_id) is None:
         raise ValueError(
-            f"gateway session requires profile; profile_id={c.session.profile_id!r}"
+            f"gateway session requires profile; profile_id={session.profile_id!r}"
         )
-    if s.session(c.session.session_id):
+    if tx.rows.gateways.session(session.session_id) is not None:
         raise ValueError(
-            f"gateway session requires unique identity; session_id={c.session.session_id!r}"
+            f"gateway session requires unique identity; session_id={session.session_id!r}"
         )
-    return _message(
-        GATEWAY_SESSION_REGISTERED,
-        c.message_id,
-        c.occurred_at,
-        GatewaySessionRegistered(session=c.session),
-    )
+    tx.put(session)
+    tx.fact(GATEWAY_SESSION_REGISTERED, GatewaySessionRegistered(session=session))
 
 
-def decide_remove_gateway_session(
-    c: RemoveGatewaySession, s: InstanceGatewayState
-) -> Message:
-    if s.session(c.session_id) is None:
-        raise ValueError(f"gateway session must exist; session_id={c.session_id!r}")
-    return _message(
-        GATEWAY_SESSION_REMOVED,
-        c.message_id,
-        c.occurred_at,
-        GatewaySessionRemoved(session_id=c.session_id),
-    )
-
-
-def decide_update_gateway_session(
-    c: UpdateGatewaySession, s: InstanceGatewayState
-) -> Message:
-    existing = s.session(c.session.session_id)
+def update_gateway_session(tx: InstanceTransaction, data: UpdateGatewaySession) -> None:
+    session = data.session
+    existing = tx.rows.gateways.session(session.session_id)
     if existing is None:
         raise ValueError(
             "gateway session update requires existing session; "
-            f"session_id={c.session.session_id!r}"
+            f"session_id={session.session_id!r}"
         )
-    if (
-        existing.profile_id != c.session.profile_id
-        or existing.platform != c.session.platform
-        or existing.connection_name != c.session.connection_name
+    if (existing.profile_id, existing.platform, existing.connection_name) != (
+        session.profile_id,
+        session.platform,
+        session.connection_name,
     ):
         raise ValueError(
             "gateway session update cannot change route identity; "
-            f"session_id={c.session.session_id!r}"
+            f"session_id={session.session_id!r}"
         )
-    return _message(
-        GATEWAY_SESSION_UPDATED,
-        c.message_id,
-        c.occurred_at,
-        GatewaySessionUpdated(session=c.session),
-    )
+    tx.put(session)
+    tx.fact(GATEWAY_SESSION_UPDATED, GatewaySessionUpdated(session=session))
 
 
-def decide_register_email_connection(
-    c: RegisterEmailConnection, s: InstanceGatewayState
-) -> Message:
-    if s.email_connection(c.connection.connection_id):
+def remove_gateway_session(tx: InstanceTransaction, data: RemoveGatewaySession) -> None:
+    session = tx.rows.gateways.session(data.session_id)
+    if session is None:
+        raise ValueError(f"gateway session must exist; session_id={data.session_id!r}")
+    tx.delete(session)
+    tx.fact(GATEWAY_SESSION_REMOVED, GatewaySessionRemoved(session_id=data.session_id))
+
+
+def register_email_connection(
+    tx: InstanceTransaction, data: RegisterEmailConnection
+) -> None:
+    connection = data.connection
+    if tx.rows.gateways.email_connection(connection.connection_id) is not None:
         raise ValueError(
-            f"email connection identity must be unique; connection_id={c.connection.connection_id!r}"
+            "email connection identity must be unique; "
+            f"connection_id={connection.connection_id!r}"
         )
-    return _message(
-        EMAIL_CONNECTION_REGISTERED,
-        c.message_id,
-        c.occurred_at,
-        EmailConnectionRegistered(connection=c.connection),
+    tx.put(connection)
+    tx.fact(
+        EMAIL_CONNECTION_REGISTERED, EmailConnectionRegistered(connection=connection)
     )
 
 
-def decide_remove_email_connection(
-    c: RemoveEmailConnection, s: InstanceGatewayState
-) -> Message:
-    if s.email_connection(c.connection_id) is None:
-        raise ValueError(
-            f"email connection must exist; connection_id={c.connection_id!r}"
-        )
-    return _message(
-        EMAIL_CONNECTION_REMOVED,
-        c.message_id,
-        c.occurred_at,
-        EmailConnectionRemoved(connection_id=c.connection_id),
-    )
-
-
-def decide_set_email_binding(c: SetEmailBinding, s: InstanceGatewayState) -> Message:
-    connection = s.email_connection(c.binding.connection_id)
+def remove_email_connection(
+    tx: InstanceTransaction, data: RemoveEmailConnection
+) -> None:
+    gateways = tx.rows.gateways
+    connection = gateways.email_connection(data.connection_id)
     if connection is None:
         raise ValueError(
-            f"email binding requires connection; connection_id={c.binding.connection_id!r}"
+            f"email connection must exist; connection_id={data.connection_id!r}"
         )
-    if c.binding.owner_context_id != connection.execution.context_id:
+    if any(
+        item.connection_id == data.connection_id for item in gateways.email_bindings
+    ):
+        raise ValueError(
+            f"email connection has live bindings; connection_id={data.connection_id!r}"
+        )
+    tx.delete(connection)
+    tx.fact(
+        EMAIL_CONNECTION_REMOVED,
+        EmailConnectionRemoved(connection_id=data.connection_id),
+    )
+
+
+def set_email_binding(tx: InstanceTransaction, data: SetEmailBinding) -> None:
+    binding = data.binding
+    connection = tx.rows.gateways.email_connection(binding.connection_id)
+    if connection is None:
+        raise ValueError(
+            f"email binding requires connection; connection_id={binding.connection_id!r}"
+        )
+    if binding.owner_context_id != connection.execution.context_id:
         raise ValueError("Email binding must belong to the connection's Context")
-    return _message(
-        EMAIL_BINDING_SET,
-        c.message_id,
-        c.occurred_at,
-        EmailBindingSet(binding=c.binding),
-    )
+    tx.put(binding)
+    tx.fact(EMAIL_BINDING_SET, EmailBindingSet(binding=binding))
 
 
-def decide_remove_email_binding(
-    c: RemoveEmailBinding, s: InstanceGatewayState
-) -> Message:
-    if s.email_binding(c.binding_id) is None:
-        raise ValueError(f"email binding must exist; binding_id={c.binding_id!r}")
-    return _message(
-        EMAIL_BINDING_REMOVED,
-        c.message_id,
-        c.occurred_at,
-        EmailBindingRemoved(binding_id=c.binding_id),
-    )
+def remove_email_binding(tx: InstanceTransaction, data: RemoveEmailBinding) -> None:
+    binding = tx.rows.gateways.email_binding(data.binding_id)
+    if binding is None:
+        raise ValueError(f"email binding must exist; binding_id={data.binding_id!r}")
+    tx.delete(binding)
+    tx.fact(EMAIL_BINDING_REMOVED, EmailBindingRemoved(binding_id=data.binding_id))
 
 
-def decide_mark_gateway_profile_runtime_failed(
-    c: MarkGatewayProfileRuntimeFailed, s: InstanceGatewayState
-) -> Message:
-    profile = s.profile(c.failure.profile_id)
-    if profile is None:
-        raise ValueError(
-            "gateway runtime failure requires committed profile; "
-            f"profile_id={c.failure.profile_id!r}"
-        )
-    if (
-        profile.platform != c.failure.platform
-        or profile.connection_name != c.failure.connection_name
+def _require_runtime_profile(
+    tx: InstanceTransaction,
+    reported: GatewayProfileRuntimeFailure
+    | GatewayProfileRuntimeReady
+    | GatewayProfileRuntimeStopped,
+) -> None:
+    profile = tx.rows.gateways.profile(reported.profile_id)
+    if profile is None or (profile.platform, profile.connection_name) != (
+        reported.platform,
+        reported.connection_name,
     ):
         raise ValueError(
-            "gateway runtime failure profile metadata must match committed profile; "
-            f"profile_id={c.failure.profile_id!r}"
+            "a gateway runtime report requires its committed profile; "
+            f"profile_id={reported.profile_id!r}"
         )
-    return _message(
-        GATEWAY_PROFILE_RUNTIME_FAILED,
-        c.message_id,
-        c.occurred_at,
-        GatewayProfileRuntimeFailed(failure=c.failure),
+
+
+def mark_gateway_profile_runtime_failed(
+    tx: InstanceTransaction, data: MarkGatewayProfileRuntimeFailed
+) -> None:
+    failure = data.failure
+    _require_runtime_profile(tx, failure)
+    gateways = tx.rows.gateways
+    known = gateways.runtime_failure(failure.profile_id)
+    if known is not None and known.generation_id == failure.generation_id:
+        raise ValueError(
+            "gateway runtime failure of this generation is already recorded; "
+            f"profile_id={failure.profile_id!r}"
+        )
+    tx.put(failure)
+    tx.delete(gateways.ready_runtime(failure.profile_id))
+    tx.fact(
+        GATEWAY_PROFILE_RUNTIME_FAILED, GatewayProfileRuntimeFailed(failure=failure)
     )
 
 
-def decide_mark_gateway_profile_runtime_ready(
-    c: MarkGatewayProfileRuntimeReady, s: InstanceGatewayState
-) -> Message:
-    profile = s.profile(c.runtime.profile_id)
-    if profile is None:
+def mark_gateway_profile_runtime_ready(
+    tx: InstanceTransaction, data: MarkGatewayProfileRuntimeReady
+) -> None:
+    ready = data.runtime
+    _require_runtime_profile(tx, ready)
+    gateways = tx.rows.gateways
+    known = gateways.ready_runtime(ready.profile_id)
+    if known is not None and known.generation_id == ready.generation_id:
         raise ValueError(
-            "gateway runtime readiness requires committed profile; "
-            f"profile_id={c.runtime.profile_id!r}"
+            "gateway runtime readiness of this generation is already recorded; "
+            f"profile_id={ready.profile_id!r}"
         )
-    if (
-        profile.platform != c.runtime.platform
-        or profile.connection_name != c.runtime.connection_name
-    ):
-        raise ValueError(
-            "gateway runtime readiness metadata must match committed profile; "
-            f"profile_id={c.runtime.profile_id!r}"
-        )
-    return _message(
+    tx.put(ready)
+    tx.delete(gateways.runtime_failure(ready.profile_id))
+    tx.fact(
         GATEWAY_PROFILE_RUNTIME_READY,
-        c.message_id,
-        c.occurred_at,
-        GatewayProfileRuntimeReadyRecorded(runtime=c.runtime),
+        GatewayProfileRuntimeReadyRecorded(runtime=ready),
     )
 
 
-def decide_mark_gateway_profile_runtime_stopped(
-    c: MarkGatewayProfileRuntimeStopped, s: InstanceGatewayState
-) -> Message:
-    profile = s.profile(c.stopped.profile_id)
-    if profile is None:
+def mark_gateway_profile_runtime_stopped(
+    tx: InstanceTransaction, data: MarkGatewayProfileRuntimeStopped
+) -> None:
+    """Only the generation that currently holds readiness may end it.
+
+    A late stop from a superseded generation must not retract the readiness a
+    newer generation established.
+    """
+
+    stopped = data.stopped
+    _require_runtime_profile(tx, stopped)
+    held = tx.rows.gateways.ready_runtime(stopped.profile_id)
+    if held is None or held.generation_id != stopped.generation_id:
         raise ValueError(
-            "gateway runtime stop requires committed profile; "
-            f"profile_id={c.stopped.profile_id!r}"
+            "gateway runtime stop names a generation that holds no readiness; "
+            f"profile_id={stopped.profile_id!r}"
         )
-    if (
-        profile.platform != c.stopped.platform
-        or profile.connection_name != c.stopped.connection_name
-    ):
-        raise ValueError(
-            "gateway runtime stop profile metadata must match committed profile; "
-            f"profile_id={c.stopped.profile_id!r}"
-        )
-    return _message(
+    tx.delete(held)
+    tx.fact(
         GATEWAY_PROFILE_RUNTIME_STOPPED,
-        c.message_id,
-        c.occurred_at,
-        GatewayProfileRuntimeStoppedRecorded(stopped=c.stopped),
-    )
-
-
-def reduce_gateway_message(s: InstanceGatewayState, m: Message) -> InstanceGatewayState:
-    profiles, sessions = s.profiles, s.sessions
-    connections, bindings = s.email_connections, s.email_bindings
-    runtime_failures = s.runtime_failures
-    runtime_ready = s.runtime_ready
-    im_discoveries = s.im_discoveries
-    if m.meta.name == GATEWAY_PROFILE_REGISTERED:
-        profiles = upsert(
-            profiles,
-            GatewayProfileRegistered.model_validate(m.data).profile,
-            "profile_id",
-        )
-    elif m.meta.name == GATEWAY_PROFILE_REMOVED:
-        # A runtime fact describes one Profile, so it cannot outlive it.
-        removed_profile_id = GatewayProfileRemoved.model_validate(m.data).profile_id
-        profiles = tuple(
-            profile.model_copy(update={"retired": True})
-            if profile.profile_id == removed_profile_id
-            else profile
-            for profile in profiles
-        )
-        runtime_failures = remove(runtime_failures, "profile_id", removed_profile_id)
-        runtime_ready = remove(runtime_ready, "profile_id", removed_profile_id)
-        im_discoveries = tuple(
-            record
-            for record in im_discoveries
-            if record.header.profile_id != removed_profile_id
-        )
-    elif m.meta.name == GATEWAY_SESSION_REGISTERED:
-        sessions = upsert(
-            sessions,
-            GatewaySessionRegistered.model_validate(m.data).session,
-            "session_id",
-        )
-    elif m.meta.name == GATEWAY_SESSION_UPDATED:
-        sessions = upsert(
-            sessions,
-            GatewaySessionUpdated.model_validate(m.data).session,
-            "session_id",
-        )
-    elif m.meta.name == GATEWAY_SESSION_REMOVED:
-        sessions = remove(
-            sessions,
-            "session_id",
-            GatewaySessionRemoved.model_validate(m.data).session_id,
-        )
-    elif m.meta.name == EMAIL_CONNECTION_REGISTERED:
-        connections = upsert(
-            connections,
-            EmailConnectionRegistered.model_validate(m.data).connection,
-            "connection_id",
-        )
-    elif m.meta.name == EMAIL_CONNECTION_REMOVED:
-        connections = remove(
-            connections,
-            "connection_id",
-            EmailConnectionRemoved.model_validate(m.data).connection_id,
-        )
-        removed_id = EmailConnectionRemoved.model_validate(m.data).connection_id
-        bindings = tuple(item for item in bindings if item.connection_id != removed_id)
-    elif m.meta.name == EMAIL_BINDING_SET:
-        bindings = upsert(
-            bindings, EmailBindingSet.model_validate(m.data).binding, "binding_id"
-        )
-    elif m.meta.name == EMAIL_BINDING_REMOVED:
-        bindings = remove(
-            bindings,
-            "binding_id",
-            EmailBindingRemoved.model_validate(m.data).binding_id,
-        )
-    elif m.meta.name == GATEWAY_PROFILE_RUNTIME_FAILED:
-        failure = GatewayProfileRuntimeFailed.model_validate(m.data).failure
-        runtime_failures = upsert(
-            runtime_failures,
-            failure,
-            "profile_id",
-        )
-        runtime_ready = remove(runtime_ready, "profile_id", failure.profile_id)
-    elif m.meta.name == GATEWAY_PROFILE_RUNTIME_READY:
-        ready = GatewayProfileRuntimeReadyRecorded.model_validate(m.data).runtime
-        runtime_ready = upsert(runtime_ready, ready, "profile_id")
-        runtime_failures = remove(runtime_failures, "profile_id", ready.profile_id)
-    elif m.meta.name == GATEWAY_PROFILE_RUNTIME_STOPPED:
-        stopped = GatewayProfileRuntimeStoppedRecorded.model_validate(m.data).stopped
-        runtime_ready = remove(runtime_ready, "profile_id", stopped.profile_id)
-    else:
-        raise ValueError(
-            f"reduce_gateway_message: unexpected Message; message_id={m.meta.id!r} name={m.meta.name!r}"
-        )
-    return InstanceGatewayState(
-        profiles=profiles,
-        sessions=sessions,
-        email_connections=connections,
-        email_bindings=bindings,
-        runtime_failures=runtime_failures,
-        runtime_ready=runtime_ready,
-        im_discoveries=im_discoveries,
-    )
-
-
-def _message(
-    name: MessageName, message_id: MessageId, at: OccurredAt, payload: BaseModel
-) -> Message:
-    return Message(
-        meta=MessageMeta(
-            id=message_id,
-            name=name,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("actor:backend"),
-            ),
-            at=at,
-            caused_by=None,
-        ),
-        data=payload,
+        GatewayProfileRuntimeStoppedRecorded(stopped=stopped),
     )
 
 
@@ -614,17 +485,16 @@ __all__ = [
     "RemoveGatewaySession",
     "SetEmailBinding",
     "UpdateGatewaySession",
-    "decide_mark_gateway_profile_runtime_failed",
-    "decide_mark_gateway_profile_runtime_ready",
-    "decide_mark_gateway_profile_runtime_stopped",
-    "decide_register_email_connection",
-    "decide_register_gateway_profile",
-    "decide_register_gateway_session",
-    "decide_remove_email_binding",
-    "decide_remove_email_connection",
-    "decide_remove_gateway_profile",
-    "decide_remove_gateway_session",
-    "decide_set_email_binding",
-    "decide_update_gateway_session",
-    "reduce_gateway_message",
+    "mark_gateway_profile_runtime_failed",
+    "mark_gateway_profile_runtime_ready",
+    "mark_gateway_profile_runtime_stopped",
+    "register_email_connection",
+    "register_gateway_profile",
+    "register_gateway_session",
+    "remove_email_binding",
+    "remove_email_connection",
+    "remove_gateway_profile",
+    "remove_gateway_session",
+    "set_email_binding",
+    "update_gateway_session",
 ]

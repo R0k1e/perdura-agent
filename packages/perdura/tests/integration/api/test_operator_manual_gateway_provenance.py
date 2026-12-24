@@ -36,8 +36,8 @@ from perdura.contracts.dashboard.context_permissions import (
     DashboardContextPermissionsView,
 )
 from perdura.contracts.dashboard.contexts import DashboardPersonalContextView
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.weixin.adapter import DEFAULT_WEIXIN_CDN_BASE_URL
 from perdura.plugins.builtin.weixin.permission_identity import (
     weixin_permission_identity,

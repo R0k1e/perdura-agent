@@ -2,23 +2,26 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from helpers.instance_state import build_empty_instance_state
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import subprocess_environment
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.manifest import PluginManifest
 from perdura.abi.plugin.ownership import PluginBinding
+from perdura.abi.tool.availability import AgentRole
 from perdura.app.plugin_host.validation.model import RuleId
 from perdura.infra.plugin.package_archive import build_canonical_source_package
+from perdura.kernel.context.models import ContextDeclarations, ContextRecord
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.plugin_catalog import PluginCatalogPackage
 from perdura.kernel.instance.plugins import InstancePluginState
-from perdura.primitive.identities import MessageId, ResourceId
+from perdura.primitive.identities import ContextId, MessageId, ResourceId
 from pydantic import TypeAdapter
 
 pytestmark = pytest.mark.contract_family("runtime.plugins")
@@ -53,7 +56,10 @@ from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.plugin import validation_rules
 from perdura.infra.runtime.instance_cache import InstanceCache
 from perdura.infra.runtime.process_scratch import open_process_scratch
-from perdura.kernel.actor.state import InstanceState
+from perdura.kernel.context.models import ContextDeclarations
+from perdura.kernel.context.state import ContextState
+from types import SimpleNamespace
+from perdura.kernel.instance.plugins import InstancePluginState
 from perdura.primitive.identities import PluginName, PluginVersion, SchemaVersion
 class Reader:
     def __init__(self, package):
@@ -63,14 +69,16 @@ class Reader:
 def main():
     mode, source, state_file, cache_path = sys.argv[1:]
     package = build_canonical_source_package(Path(source))
-    state = InstanceState.model_validate_json(Path(state_file).read_bytes())
+    stored = json.loads(Path(state_file).read_bytes())
+    catalog = SimpleNamespace(plugins=InstancePluginState.model_validate(stored["plugins"]))
+    context = ContextState.model_validate(stored["context"])
     with InstanceCache.open(Path(cache_path), keep={PLUGIN_DECLARATIONS_AREA: (declaration_key(package.content_digest),)}) as cache:
         roots = PluginPackageRootStore(cache)
         if mode in {"recover", "history"}:
-            loader = PinnedPluginMessageDefinitionPublicationLoader(Reader(package), frozenset(), declarations=StoredPluginMessageDeclarationReader(roots))
-            artifacts = asyncio.run(loader.load_current(state))
+            loader = PinnedPluginMessageDefinitionPublicationLoader(Reader(package), frozenset(), declarations=StoredPluginMessageDeclarationReader(roots), instance_catalog=lambda: catalog)
+            artifacts = asyncio.run(loader.load_current(context))
             if mode == "history":
-                unbound = state.model_copy(update={"plugins": state.plugins.model_copy(update={"bindings": ()})})
+                unbound = context.model_copy(update={"record": context.record.model_copy(update={"declarations": ContextDeclarations()})})
                 assert asyncio.run(loader.load_current(unbound)).definitions == ()
                 roots.reclaim()
                 decoded = artifacts.definitions[0].decode_payload({"city": "Oslo"}, from_version=SchemaVersion(1))
@@ -161,13 +169,27 @@ def admitted_package(tmp_path: Path) -> _Scenario:
         admission_message_id=MessageId("admission"),
         admitted_for=None,
     )
-    state = build_empty_instance_state().model_copy(
-        update={
-            "plugins": InstancePluginState(packages=(catalog,), bindings=(binding,))
-        }
+    context = ContextState(
+        record=ContextRecord(
+            context_id=ContextId("bound"),
+            parent_context_id=None,
+            layer=AgentRole.PERSONAL,
+            title="Bound",
+            instructions="",
+            declarations=ContextDeclarations(plugin_bindings=(binding,)),
+        )
     )
-    state_path = tmp_path / "instance.json"
-    state_path.write_text(state.model_dump_json(by_alias=True))
+    state_path = tmp_path / "state.json"
+    state_path.write_text(
+        json.dumps(
+            {
+                "plugins": InstancePluginState(packages=(catalog,)).model_dump(
+                    mode="json", by_alias=True
+                ),
+                "context": context.model_dump(mode="json", by_alias=True),
+            }
+        )
+    )
     script = tmp_path / "declaration_boundary.py"
     script.write_text(_DRIVER)
     scenario = _Scenario(script, root, state_path, tmp_path / "admitted-cache")

@@ -19,6 +19,7 @@ from helpers.historical_step_commands import (
 from helpers.historical_step_commands import (
     historical_context_command_definitions as context_command_definitions,
 )
+from helpers.instance_state import build_empty_instance_state
 from helpers.runtime_context import runtime_context
 from perdura.abi.execution.python_value import PythonValueId, PythonValueRef
 from perdura.abi.execution.run_phase import RunPhase
@@ -58,7 +59,6 @@ from perdura.kernel.context.current_state import (
 from perdura.kernel.context.definitions import (
     ADMIT_RUN,
     context_message_definitions,
-    select_context_resources,
 )
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
@@ -87,7 +87,6 @@ from perdura.kernel.messaging.definition_installation import (
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.resource.models import ResourceScope
 from perdura.kernel.run.commands import RecordStepExit, RunContinue, RunReturn, RunWait
 from perdura.kernel.run.messages import STEP_STARTED, StepStarted
 from perdura.kernel.run.models import RunInvocation
@@ -174,11 +173,10 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
         message_definitions=definitions,
         publication_loader=PinnedPluginMessageDefinitionPublicationLoader(
             ResourcePluginPackageReader(
-                state_selector=select_context_resources,
-                store=ContentAddressedResourceStore(tmp_path / "resources"),
-                scope=ResourceScope.CONTEXT,
+                ContentAddressedResourceStore(tmp_path / "resources")
             ),
             frozenset(),
+            instance_catalog=build_empty_instance_state,
         ),
         publication_installer=installer,
         observer=_Observer(),

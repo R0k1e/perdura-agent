@@ -83,4 +83,6 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
     _joined()
 )
 
-__all__ = ["PERSISTED_STRUCTURES", "PersistedStructure"]
+INSTANCE_ROW_STRUCTURES = instance.ROWS
+
+__all__ = ["INSTANCE_ROW_STRUCTURES", "PERSISTED_STRUCTURES", "PersistedStructure"]
