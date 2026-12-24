@@ -187,6 +187,7 @@ def test_a_title_rename_preserves_the_goal_and_emits_its_metadata_fact() -> None
         .resolve_current(canonical.meta.name)
         .reducer(state, canonical)
     )
+    assert isinstance(changed, ContextState)
     assert changed.record.instructions == state.record.instructions
 
 
