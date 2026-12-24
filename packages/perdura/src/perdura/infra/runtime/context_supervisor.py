@@ -83,7 +83,7 @@ from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.communication.stored_messages import StoredMessageReads
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.code_run_state import InferenceExecution, InferencePhase
-from perdura.kernel.context.commands import OpenContext
+from perdura.kernel.context.commands import OPEN_CONTEXT, OpenContext
 from perdura.kernel.context.current_state import (
     assemble_context_state,
     assemble_current_context_state,
@@ -91,7 +91,6 @@ from perdura.kernel.context.current_state import (
     plan_initial_context_state,
     read_context_metadata,
 )
-from perdura.kernel.context.definitions import OPEN_CONTEXT
 from perdura.kernel.context.models import (
     ContextMetadata,
     ContextRecord,

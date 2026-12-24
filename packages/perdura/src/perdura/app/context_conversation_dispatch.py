@@ -80,6 +80,8 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
 )
 from perdura.kernel.context.commands import (
+    ADMIT_CONVERSATION_INFERENCE,
+    ADMIT_INFERENCE,
     AdmitConversationInference,
     AdmitInference,
     ContextCommandRefused,
@@ -92,10 +94,6 @@ from perdura.kernel.context.conversation_projection import (
     conversation_candidate_runs,
     conversation_origin_can_be_admitted,
     is_completed_blocking_approval_reply,
-)
-from perdura.kernel.context.definitions import (
-    ADMIT_CONVERSATION_INFERENCE,
-    ADMIT_INFERENCE,
 )
 from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.execution_input import (

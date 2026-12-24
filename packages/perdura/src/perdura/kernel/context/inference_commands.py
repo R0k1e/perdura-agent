@@ -76,6 +76,7 @@ from perdura.kernel.context.rows import (
     TURN,
     WORK_ITEM,
     ContextTransaction,
+    latest,
 )
 from perdura.kernel.context.section_rows import (
     append_to_tail,
@@ -531,8 +532,8 @@ def next_number[RowT: BaseModel](
 ) -> int:
     """One more than the last row of a kind that numbers its rows."""
 
-    last = tx.page(kind, RowPage(limit=1, newest_first=True))
-    return number(last[0][1]) + 1 if last else 0
+    last = latest(tx, kind)
+    return 0 if last is None else number(last) + 1
 
 
 def _require_open_context(

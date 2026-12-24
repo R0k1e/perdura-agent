@@ -57,13 +57,15 @@ from perdura.kernel.context.rows import (
     MESSAGE,
     OPERATION,
     ContextTransaction,
+    context_of,
 )
 from perdura.kernel.inbox.frame import inbox_frame
 from perdura.kernel.inbox.models import InboxEntry
-from perdura.kernel.messaging.rows import RowPage
+from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import (
     ChannelId,
+    ContextId,
     LogPosition,
     MessageId,
     OccurredAt,
@@ -75,6 +77,34 @@ _OPEN_PHASES = frozenset({OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECU
 _TOLD_AFTER = frozenset({InputClaimKind.SUBSCRIPTION, InputClaimKind.ROUTED})
 
 
+def find_input(rows: RowReader, message_id: MessageId) -> InboxEntry | None:
+    """The input an Inference answers, by its own id or the id it was sent under.
+
+    A Message from another Agent's store keeps the id it has there as the
+    input; its row has the id it was received under.
+    """
+
+    held = rows.get(INPUT, str(message_id))
+    if held is not None:
+        return held
+    sent = rows.where(INPUT, "source", str(message_id))
+    return sent[-1] if sent else None
+
+
+def is_opening_input(rows: RowReader, message_id: MessageId) -> bool:
+    """Whether this Message opened the Context: its first Inference's input.
+
+    The opening has no Inbox row; the Context's instructions are what the first
+    Inference answers.
+    """
+
+    context = context_of(rows)
+    return (
+        message_id in {context.creation_message_id, context.opened_message_id}
+        and rows.get(INPUT, str(message_id)) is None
+    )
+
+
 def receive_input(
     tx: ContextTransaction,
     message: Message,
@@ -82,16 +112,24 @@ def receive_input(
     position: LogPosition,
     schema_version: SchemaVersion,
     channel_id: ChannelId | None = None,
+    sent_from: tuple[ContextId, MessageId] | None = None,
 ) -> None:
-    """Record a fact of this Context as an input; code that awaits it takes it."""
+    """Record a fact of this Context as an input; code that awaits it takes it.
+
+    A copy of another Context's Message names that Context and its id there.
+    """
 
     message_id = message.meta.id
     if tx.get(INPUT, str(message_id)) is not None:
         raise ValueError(f"Inbox input already exists: {message_id}")
+    source_context_id, source_message_id = sent_from or (
+        tx.context.context_id,
+        message_id,
+    )
     entry = InboxEntry(
         message_id=message_id,
-        source_context_id=tx.context.context_id,
-        source_message_id=message_id,
+        source_context_id=source_context_id,
+        source_message_id=source_message_id,
         channel_id=channel_id,
         position=position,
         frame=inbox_frame(message, schema_version),

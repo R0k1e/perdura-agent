@@ -17,9 +17,13 @@ from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.syscall import CodeRunOperationOrigin
 from perdura.abi.notice.message import Message, MessageMeta, MessageSource
 from perdura.abi.notice.message_name import MessageName
+from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.ownership import PluginBinding
-from perdura.abi.plugin.permission import ObjectPermissionRule
-from perdura.kernel.communication.models import PostedCommunicationMessage
+from perdura.abi.plugin.permission import ObjectPermissionRule, PermissionConfiguration
+from perdura.kernel.communication.models import (
+    InteractionRequestContent,
+    PostedCommunicationMessage,
+)
 from perdura.kernel.communication.reducer import (
     ChannelMembership,
     ChannelProjection,
@@ -57,16 +61,23 @@ from perdura.kernel.context.events.models import (
 from perdura.kernel.context.events.pending_firings import PendingEventFiring
 from perdura.kernel.context.interrupted_request import OpenModelRequest
 from perdura.kernel.context.models import (
+    ContextDeclarations,
     ContextMetadata,
     ContextPluginConfiguration,
+    ContextRecord,
 )
 from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.context.scheduling.models import SchedulePhase, ScheduleRecord
+from perdura.kernel.context.scheduling.models import (
+    EventTimerTarget,
+    SchedulePhase,
+    ScheduleRecord,
+)
 from perdura.kernel.context.unread_configuration import configuration_digest
 from perdura.kernel.context.value_index import (
     ContextValue,
     ResultBodyValue,
     StoredValue,
+    message_values,
     value_record_key,
 )
 from perdura.kernel.context.work.publications import (
@@ -80,7 +91,14 @@ from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.actor_current_state import parse_actor_state_record_key
 from perdura.kernel.messaging.json_codec import canonical_json, canonical_model_json
-from perdura.kernel.messaging.rows import KindTable, RowKind, RowStore, Transaction
+from perdura.kernel.messaging.rows import (
+    KindTable,
+    RowKind,
+    RowPage,
+    RowReader,
+    RowStore,
+    Transaction,
+)
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.resource.models import ResourceExportHead, ResourceRecord
 from perdura.kernel.run.configuration_parts import (
@@ -110,6 +128,24 @@ def _text(value: object) -> str | None:
 
 def _when(holds: bool) -> str | None:
     return "1" if holds else None
+
+
+def _approval_goal(row: PostedCommunicationMessage) -> str | None:
+    """The goal an approval card belongs to; an older goal's card is over."""
+
+    content = row.content
+    return (
+        str(content.request.goal_epoch)
+        if isinstance(content, InteractionRequestContent)
+        and isinstance(content.request, ApprovalRequest)
+        else None
+    )
+
+
+def _sent_message(row: NativeOperationRecord) -> str | None:
+    value = None if row.result is None else row.result.value
+    named = value.get("message_id") if isinstance(value, dict) else None
+    return named if isinstance(named, str) else None
 
 
 CONTEXT = RowKind("context", (ContextMetadata,), _only)
@@ -175,6 +211,12 @@ MESSAGE = RowKind(
     lookups={
         "channel": lambda row: str(row.channel_id),
         "reply_to": lambda row: _text(row.reply_to),
+        "approval_goal": _approval_goal,
+        "waiting_call": lambda row: (
+            _text(row.content.in_flight_operation_id)
+            if isinstance(row.content, InteractionRequestContent)
+            else None
+        ),
     },
 )
 
@@ -229,6 +271,9 @@ INFERENCE = RowKind(
         ),
         "continues": lambda row: _text(row.continued_from),
         "legacy_run": lambda row: _text(row.origin.run_id),
+        "ended_by": lambda row: (
+            None if row.lifecycle is None else _text(row.lifecycle.terminal_message_id)
+        ),
     },
 )
 NOTE = RowKind("note", (InferenceNote,), lambda row: (str(row.inference_id),))
@@ -295,6 +340,8 @@ OPERATION = RowKind(
             if isinstance(row.origin, CodeRunOperationOrigin)
             else None
         ),
+        # The Message a call posted, which another Agent's store may keep alone.
+        "sent": _sent_message,
     },
 )
 
@@ -316,6 +363,7 @@ DELEGATION = RowKind(
     lookups={
         "live": lambda row: _when(row.outcome is None),
         "work_item": lambda row: str(row.work_item_id),
+        "request": lambda row: str(row.request_message_id),
     },
 )
 RESULT_VERSION = RowKind(
@@ -347,7 +395,14 @@ SCHEDULE = RowKind(
     "schedule",
     (ScheduleRecord,),
     lambda row: (str(row.schedule_id),),
-    lookups={"live": lambda row: _when(row.phase is SchedulePhase.PENDING)},
+    lookups={
+        "live": lambda row: _when(row.phase is SchedulePhase.PENDING),
+        "subscription": lambda row: (
+            str(row.target.subscription_id)
+            if isinstance(row.target, EventTimerTarget)
+            else None
+        ),
+    },
 )
 
 RESOURCE = RowKind("resource", (ResourceRecord,), lambda row: (str(row.resource_id),))
@@ -418,6 +473,40 @@ CONTEXT_KINDS = KindTable(
 )
 
 
+def context_of(rows: RowReader) -> ContextMetadata:
+    """The Context itself, which every Command but its creation needs."""
+
+    context = rows.get(CONTEXT, "singleton")
+    if context is None:
+        raise LookupError("The Context does not exist")
+    return context
+
+
+def context_record(rows: RowReader) -> ContextRecord:
+    """The Context with everything it declares, as a lineage names it."""
+
+    return ContextRecord(
+        **context_of(rows).model_dump(mode="python"),
+        declarations=ContextDeclarations(
+            settings=rows.get(SETTINGS, "singleton") or ExecutionSettings(),
+            plugin_bindings=rows.all(PLUGIN_BINDING),
+            plugin_configurations=rows.all(PLUGIN_CONFIGURATION),
+            disabled_plugins=tuple(row.name for row in rows.all(PLUGIN_DISABLED)),
+            secret_bindings=rows.all(SECRET_BINDING),
+            disabled_secrets=tuple(row.name for row in rows.all(SECRET_DISABLED)),
+            permissions=PermissionConfiguration(rules=rows.all(PERMISSION_RULE)),
+            resource_grants=rows.all(RESOURCE_GRANT),
+        ),
+    )
+
+
+def latest[RowT: BaseModel](rows: RowReader, kind: RowKind[RowT]) -> RowT | None:
+    """The row of a kind that was put last."""
+
+    page = rows.page(kind, RowPage(limit=1, newest_first=True))
+    return page[0][1] if page else None
+
+
 class ContextTransaction(Transaction):
     """One Command on one Context: its rows, and the facts that say why."""
 
@@ -437,12 +526,13 @@ class ContextTransaction(Transaction):
 
     @property
     def context(self) -> ContextMetadata:
-        """The Context itself, which every Command but its creation needs."""
+        return context_of(self)
 
-        context = self.get(CONTEXT, "singleton")
-        if context is None:
-            raise LookupError("The Context does not exist")
-        return context
+    def append(self, message: Message) -> LogPosition:
+        """Append one fact, and index the bodies it is the first to name."""
+
+        self.put(*message_values(message.data))
+        return super().append(message)
 
     def fact(
         self,
@@ -520,4 +610,7 @@ __all__ = [
     "WORKSPACE_GRANTS",
     "WORK_ITEM",
     "ContextTransaction",
+    "context_of",
+    "context_record",
+    "latest",
 ]
