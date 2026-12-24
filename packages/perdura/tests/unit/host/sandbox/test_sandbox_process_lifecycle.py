@@ -107,7 +107,7 @@ def _bootstrap_peer(body: str) -> list[str]:
         "-I",
         "-S",
         "-c",
-        "import runpy, sys; runpy.run_path(sys.argv[1])['export_initial_view'](); "
+        "import runpy, sys; runpy.run_path(sys.argv[1])['export_initial_view'](int(sys.argv.pop())); "
         + body,
         isolated_bootstrap.__file__,
     ]

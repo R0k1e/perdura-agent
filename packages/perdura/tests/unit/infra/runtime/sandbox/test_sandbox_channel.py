@@ -178,12 +178,13 @@ async def test_a_message_cut_short_by_a_death_is_never_delivered() -> None:
 
 
 def test_a_program_the_sandbox_starts_never_holds_its_channel() -> None:
-    """The channel leaves standard output, and no started program inherits it."""
+    """The channel is no standard stream, and no started program inherits it."""
 
     sandbox_source = """
 import json, os, stat, subprocess, sys
 from perdura.infra.runtime.sandbox.isolated_bootstrap import export_initial_view
-channel = export_initial_view()
+channel = int(sys.argv.pop())
+export_initial_view(channel)
 probe = (
     "import json, os, stat\\n"
     "held = []\\n"
@@ -206,8 +207,8 @@ os.write(channel, json.dumps({
     with host:
         with inherited:
             process = subprocess.Popen(  # noqa: S603 - fixed interpreter and source
-                [sys.executable, "-c", sandbox_source],
-                stdout=inherited,
+                [sys.executable, "-c", sandbox_source, str(inherited.fileno())],
+                pass_fds=(inherited.fileno(),),
                 env=subprocess_environment(),
             )
         try:

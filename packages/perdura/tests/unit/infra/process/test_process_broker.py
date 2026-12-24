@@ -428,7 +428,8 @@ async def test_bootstrap_private_export_transfers_a_descriptor_without_inheritin
     source.write_bytes(b"held-source-bytes")
     program = """
 import array, os, socket, stat, sys
-channel = socket.socket(fileno=1)
+endpoint = int(sys.argv.pop())
+channel = socket.socket(fileno=endpoint)
 open_sockets = [fd for fd in range(64)
                 if os.path.exists(f'/dev/fd/{fd}')
                 and stat.S_ISSOCK(os.fstat(fd).st_mode)]
@@ -438,14 +439,10 @@ os.close(source)
 if channel.recv(1) != b'x':
     raise RuntimeError('export was not acknowledged')
 channel.close()
-null = os.open(os.devnull, os.O_WRONLY)
-os.dup2(null, 1)
-if null != 1:
-    os.close(null)
 remaining_sockets = [fd for fd in range(64)
                      if os.path.exists(f'/dev/fd/{fd}')
                      and stat.S_ISSOCK(os.fstat(fd).st_mode)]
-print(repr((open_sockets, remaining_sockets)), file=sys.stderr)
+print(repr((open_sockets == [endpoint], endpoint > 2, remaining_sockets)), file=sys.stderr)
 """
     receiver, sender = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     receiver.settimeout(RUNTIME_OBSERVATION_BUDGET_SECONDS)
@@ -477,11 +474,71 @@ print(repr((open_sockets, remaining_sockets)), file=sys.stderr)
             )
             assert output.returncode == 0
             assert output.stdout == b""
-            assert output.stderr == b"([1], [])\n"
+            assert output.stderr == b"(True, True, [])\n"
             assert registry.live_count == 0
     finally:
         for descriptor in received:
             os.close(descriptor)
+        receiver.close()
+        sender.close()
+
+
+# bubblewrap's monitor and its pid 1 close every descriptor but the standard
+# streams and then wait for the program (close_extra_fds, bubblewrap 0.6 to 0.11).
+_LAUNCHER_THAT_WAITS = """
+import os, sys
+program = os.fork()
+if program:
+    os.closerange(3, 1024)
+    _, status = os.waitpid(program, 0)
+    raise SystemExit(os.waitstatus_to_exitcode(status))
+os.execv(sys.argv[1], sys.argv[1:])
+"""
+
+_SANDBOX_THAT_CLOSES_ITS_CHANNEL = """
+import os, runpy, sys, threading
+endpoint = int(sys.argv.pop())
+runpy.run_path(sys.argv[1])['export_initial_view'](endpoint)
+os.close(endpoint)
+threading.Event().wait()
+"""
+
+
+@pytest.mark.anyio
+async def test_only_the_sandbox_process_holds_its_channel_open() -> None:
+    """The Host sees a channel the sandbox closed, whatever its launcher keeps."""
+
+    receiver, sender = bootstrap_view_channel()
+    receiver.settimeout(RUNTIME_OBSERVATION_BUDGET_SECONDS)
+    try:
+        async with ProcessBroker.running() as broker:
+            process = await ManagedProcess.spawn_bootstrap(
+                (
+                    sys.executable,
+                    "-I",
+                    "-S",
+                    "-c",
+                    _LAUNCHER_THAT_WAITS,
+                    sys.executable,
+                    "-I",
+                    "-S",
+                    "-c",
+                    _SANDBOX_THAT_CLOSES_ITS_CHANNEL,
+                    isolated_bootstrap.__file__,
+                ),
+                view_export=sender,
+                registry=ProcessRegistry(broker),
+            )
+            sender.close()
+            try:
+                view = await asyncio.to_thread(receiver.recv, 128)
+                assert view
+                receiver.send(isolated_bootstrap.VIEW_EXPORT_ACK)
+                assert await asyncio.to_thread(receiver.recv, 1) == b""
+                assert process.is_alive
+            finally:
+                await process.hard_kill(wait_timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS)
+    finally:
         receiver.close()
         sender.close()
 
@@ -531,7 +588,7 @@ if sys.argv[2] == 'new-session':
         raise SystemExit(os.waitstatus_to_exitcode(status))
     os.setsid()
 entry = runpy.run_path(sys.argv[1])
-entry['export_initial_view']()
+entry['export_initial_view'](int(sys.argv.pop()))
 print('startup released', file=sys.stderr)
 """
     try:

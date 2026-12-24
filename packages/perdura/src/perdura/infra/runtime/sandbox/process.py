@@ -1913,10 +1913,9 @@ class SandboxProcess:
     ) -> None:
         """Wait for the child's exported view, or for the child to exit first.
 
-        The export end is the child's standard output, so the channel's end of
-        stream follows every process holding that descriptor, not the child.
-        A close that kills the child while this wait is pending ends it through
-        the child's own exit.
+        Until the child runs, its launchers hold the channel too, so its end of
+        stream may come later than the child's exit. A close that kills the
+        child while this wait is pending ends it through the child's own exit.
         """
 
         async with anyio.create_task_group() as group:

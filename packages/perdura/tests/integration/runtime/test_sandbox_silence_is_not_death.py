@@ -140,6 +140,22 @@ class StopsWhileSerializing:
 accumulated = StopsWhileSerializing()""",
 )
 
+# The process stays alive and unstopped, but nothing it does can reach the Host.
+_CLOSE_THE_CHANNEL_AND_STAY = execute_python_turn(
+    "Closing the sandbox's channel and staying alive.",
+    """import os
+import stat
+import threading
+
+for descriptor in range(3, 256):
+    try:
+        if stat.S_ISSOCK(os.fstat(descriptor).st_mode):
+            os.close(descriptor)
+    except OSError:
+        pass
+threading.Event().wait()""",
+)
+
 _FINISH_THE_RUN = execute_python_turn(
     "Finishing once the accumulated value has been recorded.",
     return_expression('{"finished": True}'),
@@ -510,6 +526,52 @@ async def test_a_sandbox_that_stops_answering_is_named_unreachable(
         f"silence_bound={_SILENCE_BOUND_SECONDS}s "
         f"committed={_names(committed)!r}"
     )
+
+
+@pytest.mark.anyio
+async def test_a_sandbox_that_closes_its_channel_ends_its_waiting_request(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A live process without a channel ends its request; no clock decides it.
+
+    The process is neither exited nor stopped, so silence alone would read as
+    work. This holds only while no launcher keeps a copy of the channel open.
+    """
+
+    store_root = tmp_path / "instance"
+    async with scripted_inference(
+        store_root,
+        monkeypatch,
+        (_CLOSE_THE_CHANNEL_AND_STAY, _FINISH_THE_RUN),
+    ):
+        _write_runtime_overlay(store_root)
+        app = create_test_http_app(store_root)
+        async with app.router.lifespan_context(app):
+            runtime = _runtime_of(app)
+            async with Client.connect(
+                "http://perdura.test",
+                transport=httpx.ASGITransport(app=app),
+                token=http_app_token(app),
+            ) as client:
+                started = await _start_run(
+                    client,
+                    "close the sandbox channel and stay alive",
+                    "run:sandbox-closed-channel",
+                )
+                context_id = ContextId(str(started.context_id))
+                await _await_committed_where(
+                    runtime,
+                    context_id,
+                    expectation="the CodeRun without a channel to settle",
+                    reached=lambda _: bool(
+                        runtime.resident_state(context_id).code_runs.settled
+                    ),
+                )
+                interrupted = runtime.resident_state(context_id).code_runs.settled[0]
+
+    assert interrupted.outcome is CodeRunOutcome.INTERRUPTED, interrupted
+    assert interrupted.namespace_commit is None
 
 
 pytestmark = pytest.mark.contract_family("runtime.sandbox")

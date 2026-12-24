@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from anyio import CancelScope, CapacityLimiter, to_thread
 from loguru import logger
+from perdura.infra.process.descriptor_tokens import descriptor_token
 from perdura.infra.process.launch_backstop import LAUNCH_BACKSTOP_SECONDS
 from perdura.infra.process.process_group import signal_group_or_leader
 from perdura.infra.process.process_liveness import (
@@ -453,7 +454,6 @@ class ProcessBroker:
             stderr=stderr,
             new_session=new_session,
             inherited_descriptors=inherited_descriptors,
-            bootstrap_view_export_descriptor=None,
             cwd_descriptor=cwd_descriptor,
         )
 
@@ -466,7 +466,13 @@ class ProcessBroker:
         inherited_descriptors: tuple[int, ...],
         view_export: socket.socket,
     ) -> BrokerSpawnedProcess:
-        """Give only the immutable bootstrap its private channel to the Host."""
+        """Give only the immutable bootstrap its private channel to the Host.
+
+        The bootstrap reads the channel's number from its last argument. It is
+        never a standard stream: bubblewrap's own processes close every other
+        descriptor but keep the standard three, so a channel there would stay
+        open after the sandbox closed it.
+        """
         if (
             view_export.family != socket.AF_UNIX
             or view_export.type != socket.SOCK_STREAM
@@ -478,7 +484,7 @@ class ProcessBroker:
         if descriptor < 0 or descriptor in inherited_descriptors:
             raise ValueError("Bootstrap view export must be a distinct live descriptor")
         return await self._spawn(
-            argv,
+            (*argv, descriptor_token(descriptor)),
             process_kind=ManagedProcessKind.AGENT_BOOTSTRAP,
             cwd=cwd,
             env=env,
@@ -487,7 +493,6 @@ class ProcessBroker:
             stderr=ProcessStreamMode.PIPE,
             new_session=True,
             inherited_descriptors=(*inherited_descriptors, descriptor),
-            bootstrap_view_export_descriptor=descriptor,
             cwd_descriptor=None,
         )
 
@@ -503,7 +508,6 @@ class ProcessBroker:
         stderr: ProcessStreamMode,
         new_session: bool,
         inherited_descriptors: tuple[int, ...],
-        bootstrap_view_export_descriptor: int | None,
         cwd_descriptor: int | None,
     ) -> BrokerSpawnedProcess:
         self._raise_if_failed("ProcessBroker.spawn")
@@ -577,7 +581,6 @@ class ProcessBroker:
             stderr=stderr,
             new_session=new_session,
             inherited_descriptors=inherited_descriptors,
-            bootstrap_view_export_descriptor=bootstrap_view_export_descriptor,
             cwd_descriptor=cwd_descriptor,
         )
         accepted = False

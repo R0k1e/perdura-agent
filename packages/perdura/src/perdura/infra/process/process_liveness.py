@@ -86,7 +86,7 @@ def process_identity_is_stopped(identity: ProcessIdentity) -> bool:
     try:
         process = psutil.Process(identity.pid)
         return (
-            _process_birth_time(process) == identity.create_time
+            capture_process_identity(identity.pid) == identity
             and process.status() == psutil.STATUS_STOPPED
         )
     except (psutil.NoSuchProcess, psutil.AccessDenied):
