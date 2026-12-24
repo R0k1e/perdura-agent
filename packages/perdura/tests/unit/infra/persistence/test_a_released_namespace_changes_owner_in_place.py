@@ -3,9 +3,8 @@
 The generation a released Run published is published once more, owned by the
 CodeRun its Step became: a new manifest beside links to the released files.
 The released generation stays readable to the released build, a repeated
-upgrade accepts what an earlier one published, and a return to the released
-build restores the released generation byte for byte once the upgraded Host
-has dropped it.
+upgrade accepts what an earlier one published, and the upgraded Host keeps
+the released generation as long as the backup of the upgrade names it.
 """
 
 from __future__ import annotations
@@ -17,11 +16,14 @@ import sqlite3
 from hashlib import sha256
 from pathlib import Path
 
+from perdura.infra.persistence.instance.store_layout import (
+    instance_upgrade_snapshot_root,
+    upgrade_snapshot_store,
+)
 from perdura.infra.persistence.message_log.record_payload import (
     unpack_record_payload,
 )
 from perdura.infra.persistence.message_log.released_upgrade.namespace_owner import (
-    give_generation_back_to_run,
     give_generation_to_code_run,
 )
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
@@ -31,6 +33,7 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
 from perdura.kernel.execution.namespace_generation import (
     NamespaceCodeRunOwner,
     NamespaceGenerationRef,
+    NamespaceLineageEntry,
 )
 from perdura.primitive.identities import ContextId, MessageId, RunId
 
@@ -99,7 +102,7 @@ def test_the_code_run_reads_the_released_files_through_links(tmp_path: Path) -> 
     assert not staged
 
 
-def test_a_return_to_the_release_restores_a_dropped_generation(
+def test_the_released_generation_stays_while_the_backup_names_it(
     tmp_path: Path,
 ) -> None:
     root, context_id, store = _copy(tmp_path)
@@ -108,18 +111,27 @@ def test_a_return_to_the_release_restores_a_dropped_generation(
         root, context_id, released.step_terminal_message_id
     )
     manifest = (source / "manifest.json").read_bytes()
-    assert give_generation_to_code_run(store, context_id, released, _CLAIM)
-    # The upgraded Host keeps only the generation its lineage names.
-    shutil.rmtree(source)
-
-    give_generation_back_to_run(store)
-
-    assert (source / "manifest.json").read_bytes() == manifest
+    backed_up = upgrade_snapshot_store(root, store.relative_to(root) / "domain.db")
+    backed_up.parent.mkdir(parents=True)
+    shutil.copyfile(store / "domain.db", backed_up)
+    given = give_generation_to_code_run(store, context_id, released, _CLAIM)
+    assert given is not None
+    head = NamespaceLineageEntry(code_run_claim_id=_CLAIM, generation=given)
     generations = FilesystemNamespaceGenerationStore(root)
-    assert generations.read(context_id, run_id, (released,)) is not None
-    # Restoring again changes nothing.
-    give_generation_back_to_run(store)
+    staged = source.parent / f".{source.name}.staging-left-by-a-kill"
+    staged.mkdir()
+
+    # The upgraded Host keeps only its lineage, and what the backup names.
+    generations.retain_lineage(context_id, (head,))
+
     assert (source / "manifest.json").read_bytes() == manifest
+    assert generations.read(context_id, run_id, (released,)) is not None
+    assert not staged.exists()
+    # Once the backup goes, so does the released generation.
+    shutil.rmtree(instance_upgrade_snapshot_root(root))
+    generations.retain_lineage(context_id, (head,))
+    assert not source.exists()
+    assert generations.read(context_id, head.owner, (given,)) is not None
 
 
 def test_a_store_away_from_its_instance_keeps_the_released_name(

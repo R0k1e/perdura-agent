@@ -10,11 +10,10 @@ manifest and one link per file, whatever the size of the namespace.
 
 The released directory is left as it is, so the store before the upgrade still
 reads it. The new directory is complete before the upgraded store that names
-it is published; a repeated upgrade finds it and accepts it unchanged. Once
-the upgraded Host keeps only the generations its lineage names, the released
-directory goes; a return to the released build restores it the same way, from
-the links and the manifest the released build wrote, which the upgrade's own
-manifest gives back byte for byte.
+it is published; a repeated upgrade finds it and accepts it unchanged. The
+upgraded Host keeps the released directory as long as the backup of the
+upgrade names it, so a return to the released build finds it; it goes with
+the backup.
 """
 
 from __future__ import annotations
@@ -27,11 +26,12 @@ from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 
-from perdura.infra.persistence.context.layout import context_store_root
-from perdura.infra.persistence.instance.store_layout import DOMAIN_DB_NAME
-from perdura.infra.runtime.sandbox.namespace_generation_store import (
-    namespace_generation_dir,
+from perdura.infra.persistence.context.layout import (
+    context_namespace_root,
+    context_store_path,
+    context_store_root,
 )
+from perdura.infra.persistence.instance.store_layout import upgrade_snapshot_store
 from perdura.kernel.context.partitions.namespace import CONTEXT_NAMESPACE_HEAD
 from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationDiskManifest,
@@ -55,7 +55,6 @@ from ..schema import readonly_uri
 from .retired import stored_under
 
 _MANIFEST_FILENAME = "manifest.json"
-_NAMESPACE = "namespace"
 
 
 def store_directory(connection: sqlite3.Connection) -> Path | None:
@@ -88,8 +87,8 @@ def give_generation_to_code_run(
     instance_root = _instance_root(directory, context_id)
     if instance_root is None:
         return None
-    source = namespace_generation_dir(
-        instance_root, context_id, released.step_terminal_message_id
+    source = context_namespace_root(instance_root, context_id) / _segment(
+        released.step_terminal_message_id
     )
     try:
         released_bytes = (source / _MANIFEST_FILENAME).read_bytes()
@@ -119,56 +118,37 @@ def give_generation_to_code_run(
     )
     _publish_linked(
         source,
-        namespace_generation_dir(instance_root, context_id, identity),
+        context_namespace_root(instance_root, context_id) / _segment(identity),
         owned,
     )
     return reference
 
 
-def give_generation_back_to_run(directory: Path) -> None:
-    """Restore the released head generation of a store returned to the release.
+def generations_named_by_backup(
+    instance_root: Path, context_id: ContextId
+) -> frozenset[MessageId]:
+    """The released head generation the backup of an upgrade names, if any.
 
-    `directory` holds a Context store as the released build wrote it. When the
-    upgraded Host has since dropped the generation that store names, the
-    generation is published again from the one its CodeRun owned.
+    The backup a version switch takes before an upgrade is the way back to the
+    released build, which reads the namespace head the backed-up store names.
+    That generation stays on disk as long as the backup does.
     """
 
-    with closing(
-        sqlite3.connect(readonly_uri(directory / DOMAIN_DB_NAME), uri=True)
-    ) as connection:
+    relative = context_store_path(instance_root, context_id).relative_to(instance_root)
+    backed_up = upgrade_snapshot_store(instance_root, relative)
+    if not backed_up.is_file():
+        return frozenset()
+    with closing(sqlite3.connect(readonly_uri(backed_up), uri=True)) as connection:
         rows = connection.execute(
             "SELECT payload_json FROM actor_state_record WHERE partition = ?",
             (stored_under(CONTEXT_NAMESPACE_HEAD),),
         ).fetchall()
-    for (stored,) in rows:
-        head = CONTEXT_NAMESPACE_HEAD.decode_payload(unpack_record_payload(stored))
-        if head.run_id is None:
-            continue
-        released = head.generation.step_terminal_message_id
-        root = directory / _NAMESPACE
-        target = root / _segment(released)
-        source = root / _segment(code_run_generation_identity(released))
-        if target.exists() or not source.is_dir():
-            continue
-        manifest = NamespaceGenerationDiskManifest.model_validate(
-            parse_json_object((source / _MANIFEST_FILENAME).read_text("utf-8"))
-        )
-        given_back = canonical_json(
-            manifest.model_copy(
-                update={
-                    "run_id": head.run_id,
-                    "code_run_claim_id": None,
-                    "step_terminal_message_id": released,
-                }
-            ).model_dump(mode="json"),
-            allow_nan=True,
-        ).encode("utf-8")
-        if sha256(given_back).hexdigest() != head.generation.manifest_sha256:
-            raise ValueError(
-                "A released namespace generation cannot be restored from the "
-                f"generation its CodeRun owned; path={str(source)!r}"
-            )
-        _publish_linked(source, target, given_back)
+    return frozenset(
+        CONTEXT_NAMESPACE_HEAD.decode_payload(
+            unpack_record_payload(stored)
+        ).generation.step_terminal_message_id
+        for (stored,) in rows
+    )
 
 
 def _segment(identity: str) -> str:
@@ -257,7 +237,7 @@ def _require_same(
 
 __all__ = [
     "code_run_generation_identity",
-    "give_generation_back_to_run",
+    "generations_named_by_backup",
     "give_generation_to_code_run",
     "store_directory",
 ]

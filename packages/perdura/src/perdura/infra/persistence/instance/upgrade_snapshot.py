@@ -24,11 +24,9 @@ from perdura.infra.persistence.instance.generation_gate import (
 from perdura.infra.persistence.instance.store_layout import (
     DOMAIN_DB_NAME,
     SQLITE_JOURNAL_SIDECAR_SUFFIXES,
-    instance_contexts_root,
+    UPGRADE_SNAPSHOT_STORES,
     instance_upgrade_snapshot_root,
-)
-from perdura.infra.persistence.message_log.released_upgrade.namespace_owner import (
-    give_generation_back_to_run,
+    upgrade_snapshot_store,
 )
 from perdura.infra.persistence.message_log.schema import readonly_uri
 from perdura.infra.persistence.message_log.store_publication import (
@@ -52,7 +50,6 @@ from pydantic import BaseModel, ConfigDict, field_validator
 
 UPGRADE_SNAPSHOT_FORMAT_REVISION = 1
 _MANIFEST_NAME = "manifest.json"
-_STORES_DIRECTORY = "stores"
 _STAGING_SUFFIX = ".partial"
 _FILE_PERMISSIONS = 0o600
 
@@ -119,12 +116,6 @@ def read_upgrade_snapshot(instance_root: Path) -> UpgradeSnapshotManifest | None
     return UpgradeSnapshotManifest.model_validate_json(payload)
 
 
-def upgrade_snapshot_store(instance_root: Path, store: Path) -> Path:
-    """Where the snapshot keeps its copy of one Instance-relative store."""
-
-    return instance_upgrade_snapshot_root(instance_root) / _STORES_DIRECTORY / store
-
-
 def _copy_database(source: Path, target: Path) -> None:
     ensure_directory(target.parent)
     with (
@@ -165,10 +156,10 @@ async def take_upgrade_snapshot(
             )
             stores.extend(path.relative_to(instance_root) for path in candidates)
         shutil.rmtree(staging_root, ignore_errors=True)
-        ensure_directory(staging_root / _STORES_DIRECTORY)
+        ensure_directory(staging_root / UPGRADE_SNAPSHOT_STORES)
         for store in stores:
             _copy_database(
-                instance_root / store, staging_root / _STORES_DIRECTORY / store
+                instance_root / store, staging_root / UPGRADE_SNAPSHOT_STORES / store
             )
         manifest = UpgradeSnapshotManifest(
             format_revision=UPGRADE_SNAPSHOT_FORMAT_REVISION,
@@ -192,9 +183,7 @@ def restore_upgrade_snapshot(instance_root: Path) -> UpgradeSnapshotManifest:
 
     Each store's journal sidecars are removed before its copy replaces it, so
     an interrupted restore never pairs a restored store with a newer WAL, and
-    repeating the restore completes it. A Context store the released build
-    wrote gets back the namespace generation it names, if the upgraded Host
-    dropped it once the store's CodeRun owned it.
+    repeating the restore completes it.
     """
 
     manifest = read_upgrade_snapshot(instance_root)
@@ -218,8 +207,6 @@ def restore_upgrade_snapshot(instance_root: Path) -> UpgradeSnapshotManifest:
                 ) as stream,
             ):
                 shutil.copyfileobj(source, stream)
-            if target.parent.parent == instance_contexts_root(instance_root):
-                give_generation_back_to_run(target.parent)
     return manifest
 
 
@@ -239,5 +226,4 @@ __all__ = [
     "read_upgrade_snapshot",
     "restore_upgrade_snapshot",
     "take_upgrade_snapshot",
-    "upgrade_snapshot_store",
 ]
