@@ -1,4 +1,4 @@
-"""Compose Run-owned operations from native Context authorities."""
+"""Compose the operations of code from native Context authorities."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -6,12 +6,9 @@ from pathlib import Path
 from typing import Protocol
 
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.run_owned_operations import RunOwnedOperationPort
 from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationOrigin
-from perdura.abi.plugin.channel import OperationCommunicationOrigin
-from perdura.abi.plugin.network_permission import NetworkPermissionAdmission
 from perdura.abi.plugin.permission import LivePermissionResolver
 from perdura.app.context_actor_access import ContextActorAccess
 from perdura.app.context_admission import ContextAdmissionCoordinator
@@ -26,10 +23,6 @@ from perdura.app.prepared_communication_targets import RequesterApprovalTargets
 from perdura.app.secret_operations import SecretOperationPort
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.infra.runtime.context_live_permissions import RunLivePermissionFactory
-from perdura.infra.runtime.execution.context_network_admission import (
-    ContextNetworkAdmission,
-)
-from perdura.infra.runtime.execution.live_step_context import RunOwnedOperationBuilder
 from perdura.infra.runtime.execution.operation_executor import (
     ResourceRegistrarPort,
     RunOperationAdmission,
@@ -42,12 +35,10 @@ from perdura.infra.runtime.execution.run_communication_operations import RunIMAd
 from perdura.infra.runtime.execution.run_interaction_operations import (
     InteractionSupportPort,
 )
-from perdura.infra.runtime.execution.run_network_admission import RunNetworkAdmission
 from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.namespace_state import StepRuntimeMailboxHandleBinding
 from perdura.primitive.identities import (
     ContextId,
@@ -62,10 +53,6 @@ class RunOperationFactoryContexts(
     ContextActorAccess, ContextRuntimeSnapshotPort, ContextExecutionReceipts, Protocol
 ):
     pass
-
-
-def _never_open() -> bool:
-    return False
 
 
 @dataclass(frozen=True)
@@ -105,8 +92,6 @@ class NativeRunOwnedOperationBuilderFactory:
     approval_grants: HostApprovalGrants
     requester_targets: RequesterApprovalTargets
     context_messages: ContextChannelSender
-    # None for the operations of code, which no Run activates.
-    activation: RunActivation | None
     contexts: RunOperationFactoryContexts
     access: RunOperationAdmission
     commands: RunOperationCommands
@@ -127,92 +112,6 @@ class NativeRunOwnedOperationBuilderFactory:
     public_base_url: str
     endpoint_limit: int
     deliveries_per_minute: int
-
-    def network_admission(
-        self,
-        *,
-        activation: RunActivation,
-        filesystem: ContextFilesystemProjection,
-        operation_origin: OperationCommunicationOrigin | None = None,
-    ) -> NetworkPermissionAdmission:
-        if activation != self.activation:
-            raise ValueError("Network admission belongs to another Run activation")
-        invocation = activation.run.invocation
-        if (filesystem.context_id, filesystem.run_id) != (
-            invocation.context_id,
-            invocation.run_id,
-        ):
-            raise ValueError("Network admission requires its exact filesystem view")
-        return RunNetworkAdmission(
-            approval_grants=self.approval_grants,
-            activation=activation,
-            contexts=self.contexts,
-            commands=self.commands,
-            coordinator=self.coordinator,
-            clock=self.clock,
-            deadline_factory=self.deadline_factory,
-            filesystem=filesystem,
-            interaction_support=self.interaction_support,
-            im_admission=self.im_admission,
-            requester_targets=self.requester_targets,
-            live_permissions=self.live_permissions_factory.for_run(activation),
-            operation_origin=operation_origin,
-            background=ContextNetworkAdmission(
-                context_id=invocation.context_id,
-                approval_grants=self.approval_grants,
-                contexts=self.contexts,
-                live_permissions=self.live_permissions_factory.for_context(
-                    invocation.context_id
-                ),
-                resource_is_open=_never_open,
-            ),
-        )
-
-    def __call__(
-        self,
-        *,
-        instance_root: Path,
-        activation: RunActivation,
-        filesystem_projection: ContextFilesystemProjection,
-        sandbox_profile: SandboxProfile,
-    ) -> RunOwnedOperationBuilder:
-        if activation != self.activation:
-            raise ValueError(
-                "Run operation services belong to another admitted activation"
-            )
-        invocation = activation.run.invocation
-        if (filesystem_projection.context_id, filesystem_projection.run_id) != (
-            invocation.context_id,
-            invocation.run_id,
-        ):
-            raise ValueError(
-                "Run operation builder requires its exact filesystem capability"
-            )
-        live_permissions = self.live_permissions_factory.for_run(activation)
-
-        def build(
-            *,
-            operation_id: OperationId,
-            operation_origin: OperationOrigin,
-            step_id: StepId,
-            deadline: LocalDeadline,
-            mailbox_handle_bindings: tuple[StepRuntimeMailboxHandleBinding, ...] = (),
-        ) -> RunOwnedOperationPort:
-            return self.executor(
-                context_id=invocation.context_id,
-                run_id=invocation.run_id,
-                step_id=step_id,
-                operation_id=operation_id,
-                operation_origin=operation_origin,
-                instance_root=instance_root,
-                filesystem=filesystem_projection,
-                sandbox_profile=sandbox_profile,
-                user_timezone=activation.settings.user_timezone,
-                live_permissions=live_permissions,
-                mailbox_handle_bindings=mailbox_handle_bindings,
-            )
-
-        return build
 
     def executor(
         self,

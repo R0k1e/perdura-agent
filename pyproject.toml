@@ -735,7 +735,6 @@ source_modules = [
     "perdura.kernel.execution.agent_prompt_dashboard_assembly",
     "perdura.kernel.execution.agent_prompt_data_plane_rendering",
     "perdura.kernel.execution.agent_prompt_instruction_entries",
-    "perdura.kernel.execution.agent_prompt_mailbox_fold",
     "perdura.kernel.execution.agent_prompt_mailbox_protection",
     "perdura.kernel.execution.agent_prompt_media",
     "perdura.kernel.execution.agent_prompt_namespace_rendering",

@@ -71,18 +71,6 @@ def store_resources_root(root: Path) -> Path:
     return root / _RESOURCES
 
 
-def store_shared_dir(root: Path) -> Path:
-    """Return the ``shared`` directory under one Job root."""
-
-    return root / SHARED_ROOT_RELATIVE
-
-
-def shared_memory_dir(shared_dir: Path) -> Path:
-    """Return the sole Job Memory directory under one Job ``shared`` directory."""
-
-    return shared_dir / MEMORY_ROOT_RELATIVE
-
-
 def instance_private_root(instance_root: Path) -> Path:
     """Return the ``_instance`` private subtree of one instance root."""
 
@@ -258,10 +246,8 @@ __all__ = [
     "instance_superseded_root",
     "instance_task_environments_root",
     "instance_upgrade_snapshot_root",
-    "shared_memory_dir",
     "store_db_dir",
     "store_message_log_path",
     "store_provisioning_path",
     "store_resources_root",
-    "store_shared_dir",
 ]

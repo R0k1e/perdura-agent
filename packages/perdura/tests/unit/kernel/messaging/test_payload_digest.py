@@ -6,13 +6,10 @@ from typing import Annotated, Literal, NewType, Protocol
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
-from perdura.abi.notice.json_migration import SequenceWalk
 from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.communication.reducer import EndpointProjection
 from perdura.kernel.context.work.models import WorkItemRecord
 from perdura.kernel.messaging.payload_digest import (
-    field_paths,
-    field_paths_digest,
     render_structure,
     structure_digest,
 )
@@ -79,42 +76,6 @@ class Container(BaseModel):
     entries: tuple[Entry, ...] = ()
     nested: Nested | None = None
     opaque: dict[str, object] = {}
-
-
-def test_field_paths_name_every_declared_field_including_list_elements() -> None:
-    """A path is what a migration removes, so a field inside a list is one too."""
-
-    assert field_paths(Container) == frozenset(
-        {
-            ("entries",),
-            ("entries", SequenceWalk.EACH_ELEMENT, "name"),
-            ("entries", SequenceWalk.EACH_ELEMENT, "count"),
-            ("nested",),
-            ("nested", "inner"),
-            ("opaque",),
-        }
-    )
-
-
-def test_field_paths_stop_where_the_declared_shape_stops() -> None:
-    """An opaque JSON object declares no fields, so nothing below it is a path."""
-
-    assert not any(
-        len(path) > 1 and path[0] == "opaque" for path in field_paths(Container)
-    )
-
-
-def test_field_paths_terminate_on_a_recursive_model() -> None:
-    assert field_paths(Recursive) == frozenset({("child",)})
-
-
-def test_field_paths_digest_is_order_independent() -> None:
-    paths = field_paths(Container)
-
-    assert field_paths_digest(paths) == field_paths_digest(
-        frozenset(reversed(list(paths)))
-    )
-    assert field_paths_digest(paths) != field_paths_digest(paths - {("nested",)})
 
 
 def test_digest_is_deterministic_across_repeated_computation() -> None:

@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 
-from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.plugin.permission import (
     FilesystemRefusalAliases,
@@ -17,11 +16,6 @@ from perdura.app.context_runtime_queries import (
 )
 from perdura.infra.runtime.context_workspace import CurrentRunFilesystem
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
-from perdura.kernel.execution.directives import RunActivation
-from perdura.kernel.run.models import RunRecord
-from perdura.kernel.run.runtime_projection import (
-    explicit_run_security,
-)
 from perdura.primitive.identities import ContextId
 
 
@@ -38,49 +32,6 @@ class HeldPermissionLineage:
 
     def resolve_lineage(self, lineage: ContextLineage) -> ResolvedContext:
         return self.configurations.resolve_lineage(lineage)
-
-
-@dataclass(frozen=True)
-class RunLivePermissions:
-    run: RunRecord
-    live_permissions: ContextLivePermissions
-    filesystems: CurrentRunFilesystem
-    coordinator: ContextAdmissionCoordinator
-
-    async def resolve(
-        self,
-        requirements: tuple[PermissionRequirement, ...],
-        *,
-        ownership: tuple[PermissionRequirement, ...] = (),
-        refusal_aliases: FilesystemRefusalAliases = (),
-    ) -> ObjectPermissionDecision:
-        if self.coordinator.held_by_current_task():
-            return await self._resolve_held(
-                requirements, ownership=ownership, refusal_aliases=refusal_aliases
-            )
-        async with self.coordinator.hold():
-            return await self._resolve_held(
-                requirements, ownership=ownership, refusal_aliases=refusal_aliases
-            )
-
-    async def _resolve_held(
-        self,
-        requirements: tuple[PermissionRequirement, ...],
-        *,
-        ownership: tuple[PermissionRequirement, ...],
-        refusal_aliases: FilesystemRefusalAliases,
-    ) -> ObjectPermissionDecision:
-        self.coordinator.require_held()
-        projection = await self.filesystems.projection_held(self.run)
-        return await self.live_permissions.resolve(
-            requirements,
-            ownership=ownership,
-            refusal_aliases=refusal_aliases,
-            agent_root=projection.shared_root,
-            workspace_root=projection.workdir,
-            personal_root=projection.user_root,
-            flags=explicit_run_security(self.run.configuration),
-        )
 
 
 @dataclass(frozen=True)
@@ -133,11 +84,6 @@ class RunLivePermissionFactory:
     coordinator: ContextAdmissionCoordinator
     filesystems: CurrentRunFilesystem
 
-    def __call__(
-        self, activation: RunActivation, profile: SandboxProfile
-    ) -> RunLivePermissions:
-        return self.for_run(activation)
-
     def for_context(self, context_id: ContextId) -> "ContextOwnedPermissions":
         source = HeldPermissionLineage(
             self.contexts, self.configurations, self.coordinator
@@ -158,20 +104,6 @@ class RunLivePermissionFactory:
             self.contexts,
             self.configurations,
             ContextLivePermissions(context_id, source),
-            self.filesystems,
-            self.coordinator,
-        )
-
-    def for_run(self, activation: RunActivation) -> RunLivePermissions:
-        source = HeldPermissionLineage(
-            self.contexts, self.configurations, self.coordinator
-        )
-        live_permissions = ContextLivePermissions(
-            activation.run.invocation.context_id, source
-        )
-        return RunLivePermissions(
-            activation.run,
-            live_permissions,
             self.filesystems,
             self.coordinator,
         )

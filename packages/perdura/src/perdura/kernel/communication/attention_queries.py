@@ -507,49 +507,6 @@ def attention_summary(
     )
 
 
-def attention_by_reader(
-    state: CommunicationState,
-    reader_endpoint_ids: tuple[EndpointId, ...],
-    *,
-    unanswerable_runs: frozenset[tuple[ContextId, RunId]],
-) -> Mapping[EndpointId, CommunicationAttentionSummary]:
-    """`attention_summary` for each reader, from one walk over the Messages.
-
-    Each reader is one Endpoint, exactly as `attention_summary` takes it, and
-    each Message is classified once per reader that can see it, by the same
-    classification. A caller that needs every Task's own badge asks once
-    instead of walking the whole history once per Task.
-    """
-
-    current = _state(state)
-    index = communication_index(current)
-    readers = frozenset(reader_endpoint_ids)
-    unread: dict[EndpointId, list[MessageId]] = {}
-    pending: dict[EndpointId, list[MessageId]] = {}
-    for message_index, message in enumerate(current.all_messages()):
-        for reader in index.members(message.channel_id) & readers:
-            kind = _classify(
-                index,
-                message_index,
-                message,
-                frozenset({reader}),
-                unanswerable_runs=unanswerable_runs,
-            )
-            if kind is AttentionKind.PENDING_INTERACTION:
-                pending.setdefault(reader, []).append(message.message_id)
-            elif kind is AttentionKind.UNREAD:
-                unread.setdefault(reader, []).append(message.message_id)
-    return {
-        reader: CommunicationAttentionSummary(
-            unread_info_message_count=len(unread.get(reader, ())),
-            first_unread_info_message_id=next(iter(unread.get(reader, ())), None),
-            pending_request_count=len(pending.get(reader, ())),
-            first_pending_request_message_id=next(iter(pending.get(reader, ())), None),
-        )
-        for reader in reader_endpoint_ids
-    }
-
-
 class ChannelAttentionFacts(NamedTuple):
     """What the store answers of one Channel a reader sees, for a current view.
 
@@ -681,7 +638,6 @@ __all__ = [
     "DeliveredMessage",
     "DeliveredMessages",
     "attention_by_channel",
-    "attention_by_reader",
     "attention_for",
     "attention_summary",
     "delivered_messages_for_reader",

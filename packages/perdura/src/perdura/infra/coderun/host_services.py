@@ -153,7 +153,6 @@ class CodeHostServices:
                 secret_backend=self.secret_backend,
             ),
             context_messages=self.authorities.operations,
-            activation=None,
             contexts=self.contexts,
             access=self.authorities.access,
             commands=self.authorities.commands,

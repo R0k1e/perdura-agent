@@ -74,7 +74,6 @@ from perdura.abi.execution.tool_outcome import (
     TOOL_OUTCOME_SYSCALL,
     ToolOutcomeReport,
 )
-from perdura.abi.json import JsonValue
 from perdura.abi.tool.based_on import current_references
 from perdura.abi.tool.documentation_snapshot import (
     ToolDocsSnapshot,
@@ -85,10 +84,6 @@ from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.results import strip_implementation_traceback
 from perdura.infra.runtime.sandbox.blob_store import (
     read_shm,
-)
-from perdura.infra.runtime.sandbox.step_verdict import (
-    RecordedStepVerdict,
-    StepVerdictKind,
 )
 from perdura.kernel.execution.handle_registry import (
     decode_declared_handle,
@@ -385,11 +380,6 @@ async def _do_syscall(
         logger.debug(f"[syscall_bus] result operation_id={operation_id} ok")
         ctx.record_syscall_settled(operation_id)
         if _stopped_waiting_for_approval(result):
-            # The verdict is recorded before the raise, like a suspend: code
-            # that catches the signal cannot keep the Step running past it.
-            ctx.step_verdict = RecordedStepVerdict(
-                kind=StepVerdictKind.SUSPEND, awaiting_approval=True
-            )
             raise SuspendSignal()
         return result
     finally:
@@ -543,20 +533,3 @@ class SandboxCtxBus:
 
     async def report_tool_outcome(self, report: ToolOutcomeReport) -> None:
         await self._inner.report_tool_outcome(report)
-
-    def append_tool_call(
-        self,
-        *,
-        invocation: _ToolInvocation,
-        args: object,
-        result: JsonValue,
-        duration_ms: float,
-        error: str | None,
-    ) -> None:
-        self._inner.append_tool_call(
-            invocation=invocation,
-            args=args,
-            result=result,
-            duration_ms=duration_ms,
-            error=error,
-        )

@@ -26,7 +26,6 @@ from perdura.abi.execution.file_write_capture import (
     WriteContentCaptureStatus,
 )
 from perdura.abi.execution.namespace import ITaskExecutionNamespace
-from perdura.abi.execution.show_operations import SHOW_OPERATIONS
 from perdura.abi.execution.source_version import (
     SourceRead,
     SourceVersion,
@@ -34,21 +33,13 @@ from perdura.abi.execution.source_version import (
     bounded_reads,
 )
 from perdura.abi.execution.tool_outcome import ToolOutcomeReport
-from perdura.abi.execution.workdir_snapshot import WorkdirSnapshotDelta
-from perdura.abi.json import JsonValue
 from perdura.abi.tool.effect import ToolEffect
 from perdura.infra.runtime.sandbox.read_capture import capture_file_read
 from perdura.infra.runtime.sandbox.sandbox_channel import SandboxChannelWriter
-from perdura.infra.runtime.sandbox.step_verdict import RecordedStepVerdict
 from perdura.infra.runtime.sandbox.syscall_bus import (
     send_tool_outcome_report as _dispatch_tool_outcome_report,
 )
 from perdura.infra.runtime.sandbox.syscall_bus import write_msg as _dispatch_write_msg
-from perdura.infra.runtime.sandbox.workdir_traversal import (
-    WorkdirSnapshot,
-    walk_workdir,
-    workdir_snapshot_delta,
-)
 from perdura.kernel.execution.termination import (
     CORE_DUMP_SYSCALL_HISTORY,
     RecordedSyscall,
@@ -65,13 +56,6 @@ from perdura.primitive.operation_identity import (
     FIRST_SANDBOX_OPERATION_ORDINAL,
     derive_operation_id,
 )
-
-
-def _require_tool_name(tool_name: str) -> str:
-    """Return the stable tool name recorded for this invocation."""
-    if not tool_name:
-        raise ValueError("tool call must have a non-empty tool name")
-    return tool_name
 
 
 def _tracked_source_line(current_line: int) -> int | None:
@@ -147,16 +131,6 @@ class SubmissionScope:
         default_factory=lambda: deque(maxlen=CORE_DUMP_SYSCALL_HISTORY)
     )
     """The most recent syscalls this Step issued, retained for a core dump."""
-    step_verdict: RecordedStepVerdict | None = None
-    """How this Step said it ends, recorded outside the Agent namespace.
-
-    Both `return` and suspend() unwind through a BaseException the Agent may
-    legally catch, so neither verdict can travel by the raise alone.
-    A body that ends normally with this set ends the way it says here.
-    """
-    step_assert_executed: bool = False
-    step_show_operations: int = 0
-    """How many show operations this Step has issued to the Host so far."""
     current_deadline_at: float | None = None
     deadline_stop_armed: bool = False
     """Whether the block's own code is running under its compute deadline."""
@@ -165,13 +139,6 @@ class SubmissionScope:
     _step_operation_ordinal: int = 0
     _step_invocation_ordinal: int = 0
     current_output_buf: Any = None
-    _step_tool_calls: list[dict[str, Any]] = field(default_factory=list)
-    _step_variable_set_count: int = 0
-    _step_variable_delete_count: int = 0
-    _step_variable_touched_names: set[str] = field(default_factory=set)
-    # (user_cpu_s, system_cpu_s, max_rss_kb) sampled when the Step began, so the
-    # emitted CPU figures are this Step's cost rather than the process total.
-    _step_rusage_baseline: tuple[float, float, int] | None = None
     current_line: int = 0
     last_turn: int = 0
     """Orders this scope's latest statement among those of every other scope."""
@@ -243,14 +210,6 @@ class SubmissionScope:
     """
     _unreported_reads: list[tuple[str, str]] = field(default_factory=list)
     """The (path, digest) versions the Host has not been told of yet."""
-    _step_workdir_delta: WorkdirSnapshotDelta | None = None
-    """This Step's delta, computed at most once however many times it is read.
-
-    `resolved_step_workdir_delta()` is called from whichever `exec_result`
-    emitter this Step reaches, and the traversal it performs also advances
-    `_previous_workdir_snapshot`. Computing it twice would return an empty
-    second delta, so the first call's answer is the Step's answer.
-    """
     _current_source_code: str | None = None
 
 
@@ -307,7 +266,6 @@ class SandboxSubprocessResources:
     # One sequence for every message this process sends, across concurrent
     # submissions, so the Host orders a result after the calls before it.
     _execution_message_sequence: int = 0
-    step_timeout: float | None = None
     _tool_invocation: ContextVar[_ToolInvocation | None] = field(
         default_factory=lambda: ContextVar(
             "perdura_tool_invocation",
@@ -320,17 +278,6 @@ class SandboxSubprocessResources:
     namespace_ref: ITaskExecutionNamespace | None = None
     _grounded_write_grants: dict[str, set[str]] = field(default_factory=dict)
     _grounded_write_authority_configured: bool = False
-    _previous_workdir_snapshot: WorkdirSnapshot | None = None
-    """The workdir as the previous Step's own closing traversal left it.
-
-    The second half of the write receipt's data source, beside
-    `_step_file_writes`: the ledger sees content but only for a write that
-    crossed a patched Python name, and this sees a shell-written file as a
-    path and a size. It lives here, in the residency, and nowhere durable --
-    the receipt adds no persistent authority, so a replaced residency simply
-    has no previous snapshot and the first Step after it says its snapshot
-    side is unavailable rather than reporting the whole workdir as new.
-    """
     _real_open_for_write_capture: Callable[..., IO[bytes]] | None = None
     _real_stat_for_write_capture: Callable[[str], os.stat_result] | None = None
     _write_capture_threshold_bytes: int = DEFAULT_WRITE_CAPTURE_THRESHOLD_BYTES
@@ -379,20 +326,12 @@ class SandboxProcessContext(SandboxSubprocessResources):
     code_run_id = _Scoped[str | None]()
     current_step_index = _Scoped[StepSeq | None]()
     recent_syscalls = _Scoped[deque[RecordedSyscall]]()
-    step_verdict = _Scoped[RecordedStepVerdict | None]()
-    step_assert_executed = _Scoped[bool]()
-    step_show_operations = _Scoped[int]()
     current_deadline_at = _Scoped[float | None]()
     deadline_stop_armed = _Scoped[bool]()
     deadline_stop_pending = _Scoped[bool]()
     _step_operation_ordinal = _Scoped[int]()
     _step_invocation_ordinal = _Scoped[int]()
     current_output_buf = _Scoped[Any]()
-    _step_tool_calls = _Scoped[list[dict[str, Any]]]()
-    _step_variable_set_count = _Scoped[int]()
-    _step_variable_delete_count = _Scoped[int]()
-    _step_variable_touched_names = _Scoped[set[str]]()
-    _step_rusage_baseline = _Scoped[tuple[float, float, int] | None]()
     current_line = _Scoped[int]()
     in_agent_exec = _Scoped[bool]()
     trace_context = _Scoped[str | None]()
@@ -403,7 +342,6 @@ class SandboxProcessContext(SandboxSubprocessResources):
     _step_file_reads = _Scoped[list[CapturedFileRead]]()
     _source_digests = _Scoped[dict[str, str]]()
     _unreported_reads = _Scoped[list[tuple[str, str]]]()
-    _step_workdir_delta = _Scoped[WorkdirSnapshotDelta | None]()
     _current_source_code = _Scoped[str | None]()
 
     def submission_scope(self) -> SubmissionScope:
@@ -455,19 +393,11 @@ class SandboxProcessContext(SandboxSubprocessResources):
         self.current_step_index = step_index
         self._step_operation_ordinal = first_operation_ordinal - 1
         self._step_invocation_ordinal = 0
-        self.step_verdict = None
-        self.step_show_operations = 0
         self.recent_syscalls.clear()
         self._tool_invocation.set(None)
 
     def record_syscall_issued(self, *, name: str, operation_id: OperationId) -> None:
-        """Retain one issued syscall, oldest dropped, for the core dump.
-
-        A show operation is also counted for the Step, uncapped: the retained
-        window forgets, and whether this Step showed anything must not.
-        """
-        if name in SHOW_OPERATIONS:
-            self.step_show_operations += 1
+        """Retain one issued syscall, oldest dropped, for the core dump."""
         self.recent_syscalls.append(
             RecordedSyscall(
                 name=name,
@@ -999,71 +929,6 @@ class SandboxProcessContext(SandboxSubprocessResources):
         is ledgered.
         """
         return [entry.model_dump(mode="json") for entry in self._step_file_reads]
-
-    def resolved_step_workdir_delta(self) -> dict[str, Any]:
-        """Traverse the workdir once and say what changed since the last Step.
-
-        One pass, inline with this Step's exit -- not a watch. There is no
-        inotify instance, no watch descriptor, no polling loop and no
-        background thread here, and nothing of this survives between Steps
-        except the snapshot value the pass leaves behind for the next one.
-
-        Idempotent within a Step: the traversal advances the stored snapshot,
-        so a second call would compare the workdir against itself and report
-        nothing.
-
-        The root is resolved because every path the interception layer records
-        has been through `os.path.realpath`, and on a host whose temporary
-        root is a symlink (macOS `/tmp` -> `/private/tmp`) an unresolved
-        workdir would match none of them, so the receipt's consumer would
-        find the whole capture side outside the workspace and report nothing
-        at all.
-        """
-
-        if self._step_workdir_delta is None:
-            root = os.path.realpath(self.workdir) if self.workdir else ""
-            current = walk_workdir(root)
-            delta = workdir_snapshot_delta(
-                root=root,
-                previous=self._previous_workdir_snapshot,
-                current=current,
-            )
-            self._step_workdir_delta = delta
-            self._previous_workdir_snapshot = current
-        else:
-            delta = self._step_workdir_delta
-        return delta.model_dump(mode="json")
-
-    def append_tool_call(
-        self,
-        *,
-        invocation: _ToolInvocation,
-        args: object,
-        result: JsonValue,
-        duration_ms: float,
-        error: str | None,
-    ) -> None:
-        """Record one visible Tool call's own facts for this Step's audit.
-
-        ``result`` arrives already projected and redacted by the invocation
-        boundary, which is the single place a Tool outcome becomes Agent-visible
-        JSON; recording it a second way here would let the audit and the
-        control plane describe one call differently.
-        """
-
-        full_tool_name = _require_tool_name(invocation.tool_name)
-        self._step_tool_calls.append(
-            {
-                "tool_name": full_tool_name,
-                "invocation_key": invocation.invocation_key,
-                "parent_invocation_key": invocation.parent_invocation_key,
-                "source_line": invocation.source_line,
-                "args": args,
-                "result": result,
-                "duration_ms": duration_ms,
-                "error": error,
-            }
-        )
 
 
 __all__ = [

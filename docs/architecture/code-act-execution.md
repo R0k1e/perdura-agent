@@ -977,8 +977,7 @@ domain and preserves its markers until that producer ends, so an earlier
 worker cannot create a segment after recovery removed its ownership.
 
 There is no `verify` primitive: an Agent checks its own values with ordinary
-Python. A Step-era `step.check_receipt` still decodes through
-`perdura.abi.execution.verification.VerifyPassReceipt`.
+Python. A recorded Step-era `step.check_receipt` still decodes.
 
 Long work is a long-running CodeRun on the resident event loop; it does not
 block inference. An isolated program that must run outside the Agent's

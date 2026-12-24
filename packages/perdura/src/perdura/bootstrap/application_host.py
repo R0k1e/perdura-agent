@@ -160,7 +160,6 @@ from perdura.bootstrap.host_runtime_services import (
 from perdura.bootstrap.instance_plugin_services import compose_instance_plugin_services
 from perdura.bootstrap.settings_command import (
     open_settings_command,
-    provider_app_config_registry,
 )
 from perdura.infra.coderun.code_residency import ContextCodeRuntimeFactory
 from perdura.infra.coderun.execution_authorities import ContextExecutionAuthorities
@@ -702,7 +701,6 @@ async def _open_composed_application(
             bootstrap = resolve_final_bootstrap_config(
                 config,
                 paths=paths,
-                providers=provider_app_config_registry(),
             )
             otel, security = project_runtime_host_config(bootstrap)
             task_egress_proxy = resolve_task_egress_proxy(

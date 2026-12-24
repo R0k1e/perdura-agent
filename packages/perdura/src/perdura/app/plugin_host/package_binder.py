@@ -7,14 +7,9 @@ from typing import TYPE_CHECKING
 from perdura.abi.notice.message_transform import (
     MessageGuideContribution,
 )
-from perdura.abi.plugin.memory_provider import MemoryRuntime
 from perdura.abi.plugin.ownership import (
     OwnerScopeKind,
     PluginInstanceKey,
-)
-from perdura.app.plugin_host.product_assembly import ProductAssemblyKind
-from perdura.app.plugin_host.product_assembly_registry import (
-    product_assembly_registry_entries,
 )
 from perdura.app.plugin_host.registry_contracts import (
     PluginPackageRegistration,
@@ -146,58 +141,6 @@ def mark_owner_loaded(self: PluginRegistry, owner: str) -> None:
 
 def has_owner(self: PluginRegistry, owner: str) -> bool:
     return owner in self._loaded_owners
-
-
-def _active_product_plugin_name(
-    self: PluginRegistry,
-    *,
-    kind: ProductAssemblyKind,
-    selected_name: str,
-) -> str:
-    registry_entries = _product_assembly_entries(self, kind)
-    normalized_name = selected_name.strip()
-    if normalized_name:
-        if normalized_name in registry_entries:
-            return normalized_name
-        return ""
-    if len(registry_entries) != 1:
-        return ""
-    return next(iter(registry_entries))
-
-
-def resolve_product_runtime(
-    self: PluginRegistry,
-    *,
-    kind: ProductAssemblyKind,
-    selected_name: str,
-) -> MemoryRuntime | None:
-    registry_entries = _product_assembly_entries(self, kind)
-    active_name = _active_product_plugin_name(
-        self,
-        kind=kind,
-        selected_name=selected_name,
-    )
-    if not active_name:
-        return None
-    provider = registry_entries.get(active_name)
-    if provider is None:
-        raise ValueError(
-            "PluginRegistry.resolve_product_runtime: configured product plugin "
-            f"kind={kind.value!r} name={active_name!r} is not registered"
-        )
-    return provider
-
-
-def _product_assembly_entries(
-    self: PluginRegistry,
-    kind: ProductAssemblyKind,
-) -> dict[str, MemoryRuntime]:
-    return dict(
-        product_assembly_registry_entries(
-            kind=kind,
-            memory_providers=self.memory_providers,
-        )
-    )
 
 
 def loaded_owners_in_scope(self: PluginRegistry, scope_key: str) -> tuple[str, ...]:
