@@ -11,7 +11,6 @@ from perdura.kernel.execution.profile_config import (
     ModelConfig,
     OTelConfig,
     RetryConfig,
-    StrategyKind,
 )
 from perdura.kernel.execution.profile_config import (
     OTelExporterType as OTelExporterType,
@@ -28,14 +27,12 @@ class ExperimentConfig(BaseModel):
     seed: int = 42
     temperature: float = 0.0
     models: dict[str, ModelConfig] = Field(default_factory=dict)
-    strategy_kind: StrategyKind = StrategyKind.REACT
     context_budget_measured_factor: float = 0.95
     context_budget_estimated_factor: float = 0.92
     code_context_keep_steps: int = 10
     observation_window: int = 10
     observation_window_ceiling: int
     user_timezone: str | None = None
-    provider_app_config: dict[str, dict[str, object]] = Field(default_factory=dict)
     public_base_url: str = ""
     retry: RetryConfig = Field(default_factory=RetryConfig)
     otel: OTelConfig = Field(default_factory=OTelConfig)

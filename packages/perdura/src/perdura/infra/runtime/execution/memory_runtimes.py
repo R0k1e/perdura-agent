@@ -34,7 +34,6 @@ from perdura.app.context_memory_access import (
     MemoryCaller,
     NativeMemoryCaller,
 )
-from perdura.app.plugin_host.product_assembly import ProductAssemblyKind
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.runtime_config_binding import (
     project_context_runtime_config,
@@ -521,9 +520,7 @@ class MemoryRuntimes:
         registry = self._materializer.runtime_for(configuration).registry
         if len(registry.memory_providers) > 1:
             raise ValueError("Context memory requires one effective memory provider")
-        runtime = registry.resolve_product_runtime(
-            kind=ProductAssemblyKind.MEMORY, selected_name=""
-        )
+        runtime = next(iter(registry.memory_providers.values()), None)
         if runtime is None:
             return None
         values = project_context_runtime_config(

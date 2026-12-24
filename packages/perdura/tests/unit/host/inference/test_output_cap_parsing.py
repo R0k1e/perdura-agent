@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from perdura.infra.runtime.inference.output_processor import (
+from perdura.infra.runtime.inference.reliability import (
     parse_available_output_tokens_from_error,
 )
 

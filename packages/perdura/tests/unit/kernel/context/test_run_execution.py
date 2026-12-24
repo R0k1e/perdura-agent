@@ -70,13 +70,6 @@ from perdura.kernel.execution.models import (
     StepTerminalKind,
     StepTextOutput,
 )
-from perdura.kernel.execution.sandbox_errors import (
-    SandboxComputeCeilingExceeded,
-    SandboxCrashError,
-    SandboxExecDeadlineExceeded,
-    TaskEnvironmentUnavailable,
-    runtime_failure_origin,
-)
 from perdura.kernel.execution.skill import ExecutionSkillPin
 from perdura.kernel.execution.step_interruption import (
     InterruptedInboxDisposition,
@@ -1104,34 +1097,6 @@ def test_recorded_failure_without_an_origin_does_not_invent_one() -> None:
     assert decoded.error == failed.error
     assert decoded.failure_claim_origin is None
     assert fact.run.failure_claim_origin is None
-
-
-@pytest.mark.parametrize(
-    "error,origin",
-    [
-        (
-            SandboxComputeCeilingExceeded("compute ceiling reached", returncode=-24),
-            RunFailureClaimOrigin.SYSTEM_LIMIT,
-        ),
-        (
-            SandboxCrashError("sandbox exited", returncode=-9),
-            RunFailureClaimOrigin.SYSTEM_TERMINAL,
-        ),
-        (
-            SandboxExecDeadlineExceeded("deadline expired"),
-            RunFailureClaimOrigin.SYSTEM_LIMIT,
-        ),
-        (
-            TaskEnvironmentUnavailable("environment build failed"),
-            RunFailureClaimOrigin.SYSTEM_TERMINAL,
-        ),
-        (RuntimeError("an internal exception"), RunFailureClaimOrigin.SYSTEM_TERMINAL),
-    ],
-)
-def test_runtime_failure_origin_uses_declared_bounds_not_exception_wording(
-    error: BaseException, origin: RunFailureClaimOrigin
-) -> None:
-    assert runtime_failure_origin(error) is origin
 
 
 @pytest.mark.parametrize("cancelling", [False, True])

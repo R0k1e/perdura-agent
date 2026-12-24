@@ -248,17 +248,6 @@ class _MemorySandbox:
         del tool_name
         yield None
 
-    def append_tool_call(
-        self,
-        *,
-        invocation: object,
-        args: object,
-        result: object,
-        duration_ms: float,
-        error: str | None,
-    ) -> None:
-        del invocation, args, result, duration_ms, error
-
     def register_grounded_write_grant(self, *, path: str, sha256: str) -> None:
         del path, sha256
 

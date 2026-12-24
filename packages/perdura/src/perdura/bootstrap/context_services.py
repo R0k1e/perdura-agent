@@ -114,7 +114,6 @@ from perdura.infra.runtime.local_file_opener import SystemLocalFileOpener
 from perdura.infra.runtime.plugin_ui import DashboardPluginUi
 from perdura.infra.runtime.registration import (
     RuntimeDriverRegistry,
-    build_vfs_dispatcher,
 )
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
@@ -127,6 +126,7 @@ from perdura.kernel.instance.settings import instance_execution_settings_with_or
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.resource.definitions import ResourceCommandDependencies
 from perdura.kernel.resource.models import ResourceRecord, ResourceScope, ResourceState
+from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import (
     ContextId,
     OccurredAt,
@@ -188,7 +188,7 @@ async def open_context_packages(
         ContextPluginRuntime(
             registry=registry,
             context_factory=plugin_context_factory,
-            dispatcher_factory=partial(build_vfs_dispatcher, bootstrap),
+            dispatcher_factory=VFSDispatcher,
             cleanup_timeout_seconds=shutdown_deadline,
             stop_clock=shutdown_clock,
             resolve_package=partial(plugins.exact_pinned_package, runtime),

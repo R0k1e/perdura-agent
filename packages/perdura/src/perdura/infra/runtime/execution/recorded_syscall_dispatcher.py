@@ -179,7 +179,6 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.state import WorkTransitionError
 from perdura.kernel.execution.captured_file_operations import source_reads_request
 from perdura.kernel.execution.captured_write_messages import captured_write_arguments
-from perdura.kernel.execution.namespace_state import StepRuntimeMailboxHandleBinding
 from perdura.kernel.execution.python_value import PythonValueRepository
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
 from perdura.kernel.instance.context_provisioning import ContextDeletedError
@@ -257,13 +256,6 @@ def failing_tool(
     if found is None:
         return FailingTool(name=tool_name, signature=None)
     return FailingTool(name=found.doc_name, signature=found.signature)
-
-
-@runtime_checkable
-class MailboxHandleBindingReceiver(Protocol):
-    def bind_mailbox_handles(
-        self, step_id: StepId, bindings: tuple[StepRuntimeMailboxHandleBinding, ...]
-    ) -> None: ...
 
 
 class SandboxSyscallExecutor(Protocol):
@@ -356,13 +348,6 @@ class BoundVfsSyscallExecutor:
                 "bind_recorded_dispatcher: a recorded dispatcher is already bound"
             )
         object.__setattr__(self, "_recorded_dispatcher", recorder)
-
-    def bind_mailbox_handles(
-        self, step_id: StepId, bindings: tuple[StepRuntimeMailboxHandleBinding, ...]
-    ) -> None:
-        if not isinstance(self.context_factory, MailboxHandleBindingReceiver):
-            raise TypeError("Live Context factory cannot retain Host mailbox bindings")
-        self.context_factory.bind_mailbox_handles(step_id, bindings)
 
     async def execute(
         self,
@@ -2723,7 +2708,7 @@ def _redaction_replacements(
     The tool-outcome boundary is the one syscall whose arguments are not a
     call's arguments but the value a call produced. The sandbox has already
     redacted that report against the real call's arguments
-    (``_record_visible_tool_call``), so a second derivation here would have no
+    (``_published_outcome``), so a second derivation here would have no
     argument to protect and would read the reported value as its own secret:
     a returned field merely *named* like a credential would be replaced in the
     Agent's own record of what it just called.
@@ -2791,7 +2776,6 @@ def _redact_syscall_error(
 __all__ = [
     "BoundVfsSyscallExecutor",
     "CallableResultAuthorityResolver",
-    "MailboxHandleBindingReceiver",
     "OperationOriginResolver",
     "RecordedSandboxSyscallDispatcher",
     "SandboxSyscallExecutor",

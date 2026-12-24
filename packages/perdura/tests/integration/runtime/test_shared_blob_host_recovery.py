@@ -35,17 +35,17 @@ _HOST_WITH_ALLOCATION = """
 import sys
 from pathlib import Path
 import anyio
-from perdura.app.config.final_bootstrap import FinalBootstrapConfig, FinalRuntimeBootstrapConfig
+from perdura.app.config.final_bootstrap import FinalBootstrapConfig
 from perdura.bootstrap.application_host import DefaultApplicationServicesFactory
 from perdura.infra.persistence.instance.store_layout import instance_shared_blob_owners_root
 from perdura.infra.runtime.sandbox.blob_store import SharedBlobStore, create_shared_blob_journal, decode_uid
 from perdura.infra.transport.remote_access.backend_state import build_local_only_backend_server_state
-from perdura.kernel.config import ExecutionConfig
+from perdura.kernel.config import ExecutionConfig, RuntimeConfig
 
 async def main():
     root = Path(sys.argv[1])
     async with DefaultApplicationServicesFactory().open(
-        config=FinalBootstrapConfig(runtime=FinalRuntimeBootstrapConfig(
+        config=FinalBootstrapConfig(runtime=RuntimeConfig(
             execution=ExecutionConfig(runtime_operation_timeout_seconds=float(sys.argv[2]))
         )),
         store_root=root,

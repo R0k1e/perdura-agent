@@ -17,10 +17,6 @@ class OTelExporterType(StrEnum):
     NONE = "none"
 
 
-class StrategyKind(StrEnum):
-    REACT = "react"
-
-
 class RetryConfig(BaseModel):
     """Inference retry and back-off configuration."""
 
@@ -101,9 +97,6 @@ class SystemRuntimeConfig(Protocol):
     def models(self) -> dict[str, ModelConfig]: ...
 
     @property
-    def strategy_kind(self) -> StrategyKind: ...
-
-    @property
     def context_budget_measured_factor(self) -> float: ...
 
     @property
@@ -120,9 +113,6 @@ class SystemRuntimeConfig(Protocol):
 
     @property
     def user_timezone(self) -> str | None: ...
-
-    @property
-    def provider_app_config(self) -> dict[str, dict[str, object]]: ...
 
     @property
     def public_base_url(self) -> str: ...

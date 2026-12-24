@@ -745,9 +745,7 @@ async def test_terminal_task_status_agrees_with_the_committed_lifecycle_history(
 ) -> None:
     async with historical_external_runs(
         tmp_path,
-        execution_config=ExecutionConfig(
-            runtime_operation_timeout_seconds=5, max_system_recovery_restarts=0
-        ),
+        execution_config=ExecutionConfig(runtime_operation_timeout_seconds=5),
     ) as opened:
         succeeded = await _new_owner(opened, "success")
         step_id = await start_native_run(opened, succeeded.context_id, succeeded.run_id)

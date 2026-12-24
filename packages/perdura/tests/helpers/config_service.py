@@ -4,10 +4,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from perdura.abi.plugin.provider import ProviderCatalog
-from perdura.app.config.final_bootstrap import (
-    FinalBootstrapConfig,
-    FinalRuntimeBootstrapConfig,
-)
+from perdura.app.config.final_bootstrap import FinalBootstrapConfig
 from perdura.app.config.service import ConfigService
 from perdura.app.secret_operations import SecretOperationPort
 from perdura.infra.config.paths import build_instance_paths, resolve_perdura_paths
@@ -26,7 +23,7 @@ TEST_RUNTIME_OPERATION_TIMEOUT_SECONDS = 30.0
 
 def build_test_bootstrap_config() -> FinalBootstrapConfig:
     return FinalBootstrapConfig(
-        runtime=FinalRuntimeBootstrapConfig(
+        runtime=RuntimeConfig(
             execution=ExecutionConfig(
                 runtime_operation_timeout_seconds=(
                     TEST_RUNTIME_OPERATION_TIMEOUT_SECONDS
