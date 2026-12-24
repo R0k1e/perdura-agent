@@ -1,187 +1,247 @@
 """Settle the upgraded inputs whose consumer has ended.
 
-`build_inbox` writes every input live. Once the Context's partitions are
-merged the store reads as one state. An input a released Run was given is
-claimed by the Inference that Run became, as a native Inference claims its
-own. The rule a running Context applies after each Message
-(`settle_ended_inputs`) then moves the inputs whose consumer has ended to
-their settled form, which the Context opens without.
+`build_inbox` writes every input live, and `convert_retired_work` turns each
+released Run into an Inference admission. An input a released Run was given
+is claimed by the Inference that Run became, as a native Inference claims its
+own. An input whose consumer has ended moves to its settled form, which the
+Context opens without:
+
+- a Run that became no Inference has ended;
+- an Inference has ended when it succeeded or was cancelled. One that failed
+  or paused keeps its inputs for the retry or resume that goes on with them
+  until an Inference that goes on with it has ended, and one that goes on
+  after the start keeps them while it works.
+
+The released build recorded no other kind of claim, and no native CodeRun
+exists before the upgrade. This step reads and writes the stored JSON of the
+kinds' own partitions, before they merge, through its own shapes.
 """
 
 from __future__ import annotations
 
 import sqlite3
 from collections.abc import Mapping
-from pathlib import Path
 
-from perdura.abi.execution.run_inbox_delivery import (
-    InputClaim,
-    InputClaimKind,
-    RunInboxDeliveryPhase,
+from perdura.primitive.identities import LogPosition
+from pydantic import BaseModel, ConfigDict, JsonValue
+
+from .stored_records import (
+    ReleasedRecord,
+    add_partition,
+    drop_partition,
+    record_key,
+    released_owner,
+    released_partitions,
+    released_records,
 )
-from perdura.abi.notice.message_definition import MessageScope
-from perdura.kernel.context.current_state import (
-    CONTEXT_HISTORY_PARTITIONS,
-    assemble_current_context_state,
-)
-from perdura.kernel.context.partitions.inbox import (
-    CONTEXT_INBOX_ENTRY,
-    CONTEXT_INBOX_SETTLED,
-)
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.inbox.models import InboxEntry, InboxState
-from perdura.kernel.inbox.settling import settle_ended_inputs
-from perdura.kernel.messaging.actor_current_state import record_ordinals
-from perdura.primitive.identities import OperationId, RunId
 
-from ..current_state_record import read_current_state_on
-from ..partition_rewrite import reseal_partition_root
-from ..record_payload import pack_record_payload
-from .retired import captured_payload
+_ENTRY = "context.inbox_entry"
+_SETTLED = "context.inbox_settled"
+_ADMISSION = "context.inference_admission"
+_WAITING_CODE = "context.code_run_pending"
+_RUN = "run"
+_INFERENCE = "inference"
+_PENDING = "pending"
+# A failed or paused Inference keeps its inputs; these phases end them.
+_ENDING_PHASES = frozenset({"succeeded", "cancelled"})
+
+type _Body = dict[str, JsonValue]
 
 
-def _claimed_by_inferences(state: ContextState) -> ContextState:
-    """Claim each input a released Run was given for the Inference it became.
+class _Origin(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="ignore")
+    operation_id: str
+    run_id: str | None = None
+
+
+class _Lifecycle(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="ignore")
+    phase: str = "queued"
+
+
+class _Admission(BaseModel):
+    """What settling reads of an Inference the upgrade admitted."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+    origin: _Origin
+    lifecycle: _Lifecycle | None = None
+    continued_from: str | None = None
+
+
+class _Claim(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    kind: str
+    consumer_id: str
+
+
+class _Delivery(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    run_id: str
+    phase: str
+
+
+def settle_inbox(connection: sqlite3.Connection) -> None:
+    owner = released_owner(connection)
+    if owner is None or owner.scope != "context":
+        return
+    partitions = released_partitions(connection)
+    if _WAITING_CODE in partitions and any(released_records(connection, _WAITING_CODE)):
+        raise ValueError("A released store holds no CodeRun waiting to run")
+    admissions = {
+        item.origin.operation_id: item
+        for item in (
+            _Admission.model_validate_json(record.body)
+            for record in _records(connection, partitions, _ADMISSION)
+        )
+    }
+    inference_of = {
+        item.origin.run_id: item.origin.operation_id
+        for item in admissions.values()
+        if item.origin.run_id is not None
+    }
+    settled: list[tuple[str, _Body, int]] = []
+    live: list[tuple[str, _Body, int]] = []
+    changed = False
+    for partition in (_SETTLED, _ENTRY):
+        for record in _records(connection, partitions, partition):
+            entry = record.fields
+            claimed = _claimed(entry, inference_of)
+            changed = changed or claimed != entry
+            if partition == _SETTLED:
+                settled.append((record.key, claimed, int(record.changed)))
+            elif _ended(claimed, admissions, inference_of):
+                settled.append((_settled_key(claimed), claimed, int(record.changed)))
+                changed = True
+            else:
+                live.append((record.key, claimed, int(record.changed)))
+    if changed:
+        _write(connection, _SETTLED, settled)
+        _write(connection, _ENTRY, live)
+
+
+def _records(
+    connection: sqlite3.Connection, partitions: frozenset[str], partition: str
+) -> tuple[ReleasedRecord, ...]:
+    if partition not in partitions:
+        return ()
+    return tuple(released_records(connection, partition))
+
+
+def _claimed(entry: _Body, inference_of: Mapping[str, str]) -> _Body:
+    """The entry claimed by the Inference its released Run became.
 
     A Run that read an input, or held it for its next prompt, claimed it; one
     it was only owed stays unclaimed, for the next Inference to read.
     """
 
-    inference_of = {
-        admission.origin.run_id: admission.origin.operation_id
-        for admission in state.code_runs.admissions
-        if admission.origin.run_id is not None
-    }
-    if not inference_of:
-        return state
-    inbox = state.inbox
-    entries = tuple(_claimed(entry, inference_of) for entry in inbox.entries)
-    settled = tuple(_claimed(entry, inference_of) for entry in inbox.settled)
-    if entries == inbox.entries and settled == inbox.settled:
-        return state
-    return state.model_copy(
-        update={
-            "inbox": InboxState.model_construct(
-                entries=entries,
-                settled=settled,
-                history_loaded=inbox.history_loaded,
-                held_settled=inbox.held_settled,
-            )
-        }
+    stored = entry.get("run_deliveries", [])
+    if not isinstance(stored, list):
+        raise ValueError("An upgraded input lists the Runs it was given to")
+    deliveries = [_Delivery.model_validate(item) for item in stored]
+    claim = (
+        None
+        if entry.get("claimed_by") is None
+        else _Claim.model_validate(entry["claimed_by"])
     )
-
-
-def _claimed(
-    entry: InboxEntry, inference_of: Mapping[RunId, OperationId]
-) -> InboxEntry:
-    kept = tuple(
-        delivery
-        for delivery in entry.run_deliveries
-        if delivery.run_id not in inference_of
-    )
-    claim = entry.claimed_by
-    if (
-        claim is not None
-        and claim.kind is InputClaimKind.RUN
-        and RunId(claim.consumer_id) in inference_of
-    ):
-        claim = _inference_claim(inference_of[RunId(claim.consumer_id)])
+    if claim is not None and claim.kind == _RUN:
+        if claim.consumer_id in inference_of:
+            claim = _Claim(kind=_INFERENCE, consumer_id=inference_of[claim.consumer_id])
     elif claim is None:
         given = next(
             (
-                delivery
-                for delivery in entry.run_deliveries
-                if delivery.run_id in inference_of
-                and delivery.phase is not RunInboxDeliveryPhase.PENDING
+                item
+                for item in deliveries
+                if item.run_id in inference_of and item.phase != _PENDING
             ),
             None,
         )
         if given is not None:
-            claim = _inference_claim(inference_of[given.run_id])
-    if claim == entry.claimed_by and kept == entry.run_deliveries:
-        return entry
-    return entry.model_copy(update={"claimed_by": claim, "run_deliveries": kept})
-
-
-def _inference_claim(operation_id: OperationId) -> InputClaim:
-    return InputClaim(kind=InputClaimKind.INFERENCE, consumer_id=str(operation_id))
-
-
-def settle_inbox(connection: sqlite3.Connection) -> None:
-    root = connection.execute(
-        "SELECT scope FROM actor_state_root WHERE singleton = 1"
-    ).fetchone()
-    if root is None or root[0] != "context":
-        return
-    reseal_partition_root(connection)
-    state = assemble_current_context_state(
-        # What a Context opens with, without result bodies: they live beside
-        # the canonical store, which an upgraded copy need not sit next to,
-        # and settling an input reads none.
-        read_current_state_on(
-            connection,
-            path=Path(),
-            scope=MessageScope.CONTEXT,
-            omitted_partitions=CONTEXT_HISTORY_PARTITIONS,
-            result_bodies=False,
-        )
-    )
-    claimed = _claimed_by_inferences(state)
-    settled = settle_ended_inputs(claimed).inbox
-    if not settled.settled and claimed is state:
-        return
-    partition = CONTEXT_INBOX_ENTRY.partition.value
-    changed = {
-        str(key): int(position)
-        for key, position in connection.execute(
-            "SELECT record_key, last_changed_position FROM actor_state_record "
-            "WHERE partition = ?",
-            (partition,),
-        )
+            claim = _Claim(kind=_INFERENCE, consumer_id=inference_of[given.run_id])
+    kept = [item.model_dump() for item in deliveries if item.run_id not in inference_of]
+    result: _Body = {
+        key: value
+        for key, value in entry.items()
+        if key not in {"claimed_by", "run_deliveries"}
     }
-    rows = []
-    for contract, entries in (
-        (CONTEXT_INBOX_SETTLED, settled.settled),
-        (CONTEXT_INBOX_ENTRY, settled.entries),
-    ):
-        for entry in entries:
-            text, digest = captured_payload(entry)
-            key = str(contract.segment((entry,)).key_at(0))
-            rows.append(
-                (
-                    partition,
-                    key,
-                    len(rows),
-                    pack_record_payload(text),
-                    digest,
-                    # A record keeps when it last changed, live or settled.
-                    changed.get(
-                        key,
-                        changed.get(
-                            str(CONTEXT_INBOX_ENTRY.key(str(entry.message_id)))
-                        ),
-                    ),
-                )
-            )
-    ordinals = record_ordinals(CONTEXT_INBOX_ENTRY.partition, (row[1] for row in rows))
-    rows = [
-        (row[0], row[1], ordinal, *row[3:])
-        for row, ordinal in zip(rows, ordinals, strict=True)
+    if claim is not None:
+        result["claimed_by"] = claim.model_dump()
+    if kept:
+        result["run_deliveries"] = kept
+    return result
+
+
+def _ended(
+    entry: _Body,
+    admissions: Mapping[str, _Admission],
+    inference_of: Mapping[str, str],
+) -> bool:
+    if entry.get("claimed_by") is None:
+        return False
+    claim = _Claim.model_validate(entry["claimed_by"])
+    if claim.kind == _RUN:
+        # Its Run became no Inference: it has ended.
+        return claim.consumer_id not in inference_of
+    if claim.kind == _INFERENCE:
+        return _inference_ended(claim.consumer_id, admissions)
+    raise ValueError(f"A released build recorded no input claim of kind {claim.kind!r}")
+
+
+def _inference_ended(inference_id: str, admissions: Mapping[str, _Admission]) -> bool:
+    admission = admissions.get(inference_id)
+    if admission is None or admission.lifecycle is None:
+        return False
+    phase = admission.lifecycle.phase
+    if phase in _ENDING_PHASES:
+        return True
+    if phase == "queued":
+        return False
+    # Failed or paused: it ends once the Inferences that go on with it have.
+    continued = [
+        item.origin.operation_id
+        for item in admissions.values()
+        if item.continued_from == inference_id
     ]
-    connection.execute(
-        "DELETE FROM actor_state_record WHERE partition = ?", (partition,)
+    return bool(continued) and all(
+        _inference_ended(item, admissions) for item in continued
+    )
+
+
+def _settled_key(entry: _Body) -> str:
+    """A settled input's key also names its source and its fact."""
+
+    frame = entry["frame"]
+    meta = frame.get("meta") if isinstance(frame, dict) else None
+    if not isinstance(meta, dict):
+        raise ValueError("An upgraded input holds its frame and the frame's meta")
+    return record_key(
+        str(entry["message_id"]),
+        str(entry["source_context_id"]),
+        str(entry["source_message_id"]),
+        str(meta["name"]),
+    )
+
+
+def _write(
+    connection: sqlite3.Connection,
+    partition: str,
+    records: list[tuple[str, _Body, int]],
+) -> None:
+    """Replace a kind's records, each keeping when it last changed."""
+
+    drop_partition(connection, partition)
+    if not records:
+        return
+    add_partition(
+        connection,
+        partition,
+        [(key, body) for key, body, _ in records],
+        changed=LogPosition(max(changed for _, _, changed in records)),
     )
     connection.executemany(
-        "INSERT INTO actor_state_record (partition, record_key, ordinal, "
-        "payload_json, payload_sha256, last_changed_position) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        rows,
+        "UPDATE actor_state_record SET last_changed_position = ? "
+        "WHERE partition = ? AND record_key = ?",
+        [(changed, partition, key) for key, _, changed in records],
     )
-    connection.execute(
-        "UPDATE actor_state_partition SET record_count = ? WHERE partition = ?",
-        (len(rows), partition),
-    )
-    reseal_partition_root(connection)
 
 
 __all__ = ["settle_inbox"]
