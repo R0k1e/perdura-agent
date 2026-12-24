@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
+import time
 from hashlib import sha256
 from pathlib import Path
 
@@ -23,7 +24,11 @@ from helpers.conversation_runs import post_directed_message
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
 from perdura.api.http.deps import HostServerState
@@ -34,19 +39,28 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
 from perdura.kernel.communication.models import TextMessageContent
+from perdura.kernel.context.code_run_state import InferenceAdmission
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
 _RELEASED = Path(__file__).parents[2] / "fixtures/persisted/released_step_work_1"
+# The scripted model ends the Inference once this code returns, so every
+# request of any Agent is served the same listing.
 _LISTS_NAMES = execute_python_turn(
     "List what the namespace holds.",
     "import json as _json\n"
     "await me.dashboard.send('names: ' + _json.dumps("
-    "sorted(name for name in globals() if not name.startswith('_'))))",
+    "sorted(name for name in globals() if not name.startswith('_'))))\n"
+    + return_expression(),
 )
-_LISTED = "Listed."
+# What may make an Agent of a released store ask its model after the upgrade:
+# the person's message or resume in this test, or work 0.1.4 left open that a
+# plain restart of 0.1.4 would have gone on with. `child_published` holds the
+# one such case: its workspace completed a WorkItem and was killed before the
+# build told Personal, which reads the told result.
+_RELEASED_WAKES = frozenset({"context.result_delivered"})
 # Every released store whose Agents kept a namespace, and one whose Agent never
 # wrote one.
 _SCENARIOS = (
@@ -82,8 +96,14 @@ def _store(scenario: str, context_id: ContextId) -> Path:
     return _RELEASED / scenario / "instance" / "contexts" / segment
 
 
-def _released_names(scenario: str, context_id: ContextId) -> frozenset[str] | None:
-    """The names the released namespace head held, or None without a head."""
+def _released_names(
+    scenario: str, context_id: ContextId
+) -> tuple[frozenset[str], frozenset[str]] | None:
+    """The names the released head kept and those it could not keep.
+
+    None without a head. A value the released build could not keep, such as
+    a closed file, was never in the generation; its name is not restored.
+    """
 
     store = _store(scenario, context_id)
     with sqlite3.connect(f"file:{store / 'domain.db'}?immutable=1", uri=True) as db:
@@ -100,6 +120,11 @@ def _released_names(scenario: str, context_id: ContextId) -> frozenset[str] | No
     observation = json.loads((directory / "observation.json").read_text())[
         "observation"
     ]
+    unkept = frozenset(
+        item["public_path"]
+        for item in observation["variables"]
+        if item.get("checkpoint_omission") is not None
+    )
     return frozenset(
         {
             *(item["public_path"] for item in observation["variables"]),
@@ -110,12 +135,24 @@ def _released_names(scenario: str, context_id: ContextId) -> frozenset[str] | No
                 if "." not in item["public_path"]
             ),
         }
-    )
+    ) - unkept, unkept
 
 
 async def _state(server: HostServerState, context_id: ContextId) -> ContextState:
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
         return await server.services.runtime.snapshot(context_id)
+
+
+def _input_name(state: ContextState, admission: InferenceAdmission) -> str:
+    """What an Inference answers: the person, or the name of a notice."""
+
+    input_id = admission.origin.input_message_id
+    if any(item.message_id == input_id for item in state.communication.messages):
+        return "the person"
+    for entry in (*state.inbox.entries, *state.inbox.settled):
+        if entry.message_id == input_id:
+            return str(entry.frame.meta.name)
+    return str(input_id)
 
 
 def _listed(state: ContextState) -> frozenset[str] | None:
@@ -138,8 +175,9 @@ async def test_new_code_finds_every_name_a_released_namespace_held(
     shutil.copytree(_RELEASED / scenario / "instance", root)
     contexts = _context_ids(scenario)
     assert contexts
-    turns = (_LISTS_NAMES, _LISTED) * len(contexts)
-    async with scripted_inference(root, monkeypatch, turns):
+    turns = (_LISTS_NAMES,) * (2 * len(contexts))
+    opened_at = time.time()
+    async with scripted_inference(root, monkeypatch, turns) as inference:
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
             for context_id in contexts:
@@ -181,4 +219,22 @@ async def test_new_code_finds_every_name_a_released_namespace_held(
                 )
                 names = _listed(listed)
                 assert names is not None
-                assert (held or frozenset()) <= names, (context_id, held, names)
+                kept, unkept = held or (frozenset(), frozenset())
+                assert kept <= names, (context_id, kept, names)
+                assert not unkept & names, (context_id, unkept, names)
+                if unkept:
+                    # Its code is told which names were not restored, and why.
+                    asked = json.dumps(inference.received_payloads)
+                    assert "Names not restored, because their values" in asked
+                    assert all(name in asked for name in unkept)
+            for context_id in contexts:
+                state = await _state(server, context_id)
+                woken = {
+                    _input_name(state, item)
+                    for item in state.code_runs.admissions
+                    if item.lifecycle is not None
+                    and item.lifecycle.settled_at is not None
+                    and item.lifecycle.settled_at >= opened_at
+                    and item.continued_from is None
+                } - {"the person"}
+                assert woken <= _RELEASED_WAKES, (context_id, woken)
