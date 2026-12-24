@@ -915,7 +915,13 @@ class ContextLanes:
                 if (
                     isinstance(operation, NativeOperationRecord)
                     and isinstance(operation.origin, CodeRunOperationOrigin)
-                    and operation.host_handle_source_operation_id is not None
+                    and (
+                        operation.outlives_its_code
+                        or (
+                            operation.phase is OperationPhase.EXECUTING
+                            and outlived_its_code(state, operation)
+                        )
+                    )
                     # A setup outlives this Host while its Context stays open;
                     # the next start of the Context ends it.
                     and not (context_open and is_code_setup_call(operation))

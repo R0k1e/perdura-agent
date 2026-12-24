@@ -14,7 +14,7 @@ from perdura.abi.plugin.browser import BrowserSessionEnded
 from perdura.abi.plugin.resource_driver import HeldResource
 from perdura.abi.tool.handle_status import SessionState
 from perdura.abi.tool.resource_closed import ResourceClosed
-from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
+from perdura.infra.runtime.effects.outcomes import (
     normalize_vfs_error,
 )
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress

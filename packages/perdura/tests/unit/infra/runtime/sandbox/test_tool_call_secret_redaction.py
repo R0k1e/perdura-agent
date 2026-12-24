@@ -23,7 +23,7 @@ from perdura.abi.plugin.security import (
     secret_parameter_names,
 )
 from perdura.abi.tool.effect import ToolEffect
-from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
+from perdura.infra.runtime.effects.outcomes import (
     redact_syscall_request,
 )
 from perdura.infra.runtime.sandbox.bootstrap_builtins import (

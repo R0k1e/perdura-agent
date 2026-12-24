@@ -76,7 +76,7 @@ async def web_transfer_fixture(tmp_path: Path, *, request=False):
     boundary = NativeRunOperationBoundary(tmp_path)
     security = _Security(HostSecurity())
     executor = boundary.executor(
-        "web.request_start" if request else "web.download",
+        "web.request" if request else "web.download",
         {"url": "https://download.test/file", **({"method": "GET"} if request else {})},
         operation_id=OperationId("download-source"),
     )

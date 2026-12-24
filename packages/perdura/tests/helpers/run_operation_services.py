@@ -209,10 +209,9 @@ def isolated_run_services(
     *,
     coordinator: ContextAdmissionCoordinator | None = None,
 ) -> RunOperationServices:
-    run = state.runs[-1]
     projection = ContextFilesystemProjection(
         context_id=state.record.context_id,
-        run_id=run.invocation.run_id,
+        run_id=None,
         workdir=root,
         workspace_access=FileAccess.READ_WRITE,
         shared_root=root / "shared",

@@ -37,7 +37,7 @@ from perdura.abi.plugin.shell_denial import (
     shell_boundary_denial,
 )
 from perdura.app.interaction_use_cases import interaction_request_lifecycle
-from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
+from perdura.infra.runtime.effects.outcomes import (
     normalize_vfs_error,
 )
 from perdura.kernel.communication.attention_queries import (

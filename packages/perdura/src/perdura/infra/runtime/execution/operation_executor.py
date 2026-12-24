@@ -181,7 +181,6 @@ from perdura.abi.tool.handle_ready import (
     HandlePublicIdentity,
     IMActivationDelivery,
     WebDownloadIdentity,
-    WebRequestIdentity,
     WebSearchIdentity,
 )
 from perdura.abi.tool.specification import HandleSpec
@@ -285,7 +284,7 @@ from perdura.kernel.context.permissions import (
     resolve_context_permissions,
 )
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
-from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.context.state import ContextState, held_operations
 from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
 from perdura.kernel.context.work.publications import PublicationFile
 from perdura.kernel.execution.file_shown_messages import (
@@ -311,7 +310,6 @@ from perdura.kernel.operation.handle_terminal_command import (
 )
 from perdura.kernel.operation.records import (
     NativeOperationRecord,
-    NativeOperationState,
     project_operation_result,
 )
 from perdura.kernel.syscall.commands import (
@@ -372,18 +370,6 @@ class WebSearchNotConfigured(Exception):
             "problem, not a permission: the user can configure "
             "a search service or a model with search."
         )
-
-
-def _live_calls(state: ContextState) -> NativeOperationState:
-    """The Operations that hold a live call: a current view holds each unsettled one.
-
-    The resident state is a current view once its history goes unused, while
-    a call of code may still run.
-    """
-
-    if isinstance(state, CurrentContextState):
-        return state.current_operations
-    return state.operations
 
 
 @runtime_checkable
@@ -469,6 +455,7 @@ class RunOperationServices:
     deliveries_per_minute: int
     sandbox_profile: SandboxProfile
     configurations: ContextRuntimeQueries | None = None
+    cancel_handle_work: Callable[[OperationId], Awaitable[bool]] | None = None
     cancel_delegated: (
         Callable[[WorkCancelRequest, OperationId], Awaitable[JsonObject]] | None
     ) = None
@@ -763,7 +750,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         return state
 
     def _source(self, state: ContextState) -> OperationRecord:
-        operations = _live_calls(state)
+        operations = held_operations(state)
         operation = operations.require(self.operation_id)
         if (
             operation.context_id != self.context_id
@@ -1048,7 +1035,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         self, files: tuple[ResourceId, ...] = ()
     ) -> RunCommunicationOperations:
         state = self.snapshot()
-        operation = _live_calls(state).require(self.operation_id)
+        operation = held_operations(state).require(self.operation_id)
         return RunCommunicationOperations(
             self,
             self.services.filesystem_projection,
@@ -2961,11 +2948,15 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         if not isinstance(record, NativeOperationRecord):
             raise ContextAccessDenied("Handle result has no native producer facts")
         source_id = record.host_handle_source_operation_id
-        if source_id is not None:
-            source = owner_state.operations.get(source_id)
+        if record.returned_handle or source_id is not None:
+            source = (
+                record if source_id is None else owner_state.operations.get(source_id)
+            )
             if (
                 source is None
-                or source.operation_id == record.operation_id
+                or (
+                    source_id is not None and source.operation_id == record.operation_id
+                )
                 or (source.context_id, source.run_id, source.origin)
                 != (record.context_id, record.run_id, record.origin)
             ):
@@ -2973,7 +2964,11 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             try:
                 spec = registry.resolve_produced_handle_spec(str(source.request.name))
                 arguments = record.request.arguments
-                if isinstance(arguments, dict) and "identity" in arguments:
+                if (
+                    source_id is not None
+                    and isinstance(arguments, dict)
+                    and "identity" in arguments
+                ):
                     identity = _HANDLE_PUBLIC_IDENTITY.validate_python(
                         arguments["identity"]
                     )
@@ -3130,7 +3125,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             source = self._source(state)
             if source.request.name not in {
                 SyscallName("web.download"),
-                SyscallName("web.request_start"),
+                SyscallName("web.request"),
             }:
                 raise ContextAccessDenied(
                     "Web transfer admission requires its actual download source"
@@ -3247,7 +3242,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             != SyscallName(
                 "web.download"
                 if admission.transfer_kind is WebTransferKind.DOWNLOAD
-                else "web.request_start"
+                else "web.request"
             )
         ):
             raise ContextAccessDenied(
@@ -3263,8 +3258,13 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         record = state.operations.get(operation_id)
         if (
             not isinstance(record, NativeOperationRecord)
-            or record.host_admission != admission
-            or record.host_source_operation_id != self.operation_id
+            or (
+                record.operation_id != self.operation_id
+                and (
+                    record.host_admission != admission
+                    or record.host_source_operation_id != self.operation_id
+                )
+            )
             or record.context_id != self.context_id
             or record.run_id != self.origin_run_id
             or record.origin != self.operation_origin
@@ -3340,22 +3340,11 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         if admission is not None:
             state = await self._validate_source()
             self._require_web_transfer_source(state, admission)
-            expected = (
-                "web.download"
-                if admission.transfer_kind is WebTransferKind.DOWNLOAD
-                else "web.request"
-            )
-            if submission.operation != expected or not isinstance(
-                submission.identity, (WebDownloadIdentity, WebRequestIdentity)
-            ):
-                raise ContextAccessDenied(
-                    "Web transfer admission requires its actual Handle identity"
-                )
-            if (admission.transfer_kind is WebTransferKind.DOWNLOAD) != isinstance(
+            if submission.operation != "web.download" or not isinstance(
                 submission.identity, WebDownloadIdentity
             ):
                 raise ContextAccessDenied(
-                    "Web transfer Handle differs from its admitted kind"
+                    "Web transfer admission requires its actual Handle identity"
                 )
             source = self._source(state)
             if source.phase is not OperationPhase.EXECUTING:
@@ -3370,15 +3359,6 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 raise ContextAccessDenied(
                     "Web transfer Handle differs from its source URL"
                 )
-            if isinstance(submission.identity, WebRequestIdentity):
-                method = self._web_transfer_source_arguments(state).get("method", "GET")
-                if (
-                    not isinstance(method, str)
-                    or method.upper() != submission.identity.method.upper()
-                ):
-                    raise ContextAccessDenied(
-                        "Web request method differs from its actual source"
-                    )
             await self._require_permissions_held(
                 web_transfer_requirements(admission),
                 ownership=self._web_transfer_ownership(admission, state),
@@ -3845,6 +3825,12 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 ),
                 deadline=self.deadline_factory(),
             )
+
+    async def cancel_handle_work(self, operation_id: OperationId) -> bool:
+        """End running Handle work of this Context; its driver checked the call."""
+
+        cancel = self.services.cancel_handle_work
+        return cancel is not None and await cancel(operation_id)
 
     def handle_operation_record(
         self, operation_id: OperationId

@@ -156,7 +156,7 @@ _CASES = {
 # search is the Host's own provider call, as for a Step: it asks nothing.
 _ASKS: dict[str, list[str]] = {
     "web": ["shell.external"],
-    "web asks": ["web.request_start"],
+    "web asks": ["web.request"],
     # The opening asks; what code then does through that file does not.
     "outside files": ["file.python_io"],
     "configure a plugin": ["workspace.plugins.configure"],

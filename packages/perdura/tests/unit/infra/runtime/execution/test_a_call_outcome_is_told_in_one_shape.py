@@ -15,11 +15,10 @@ from perdura.abi.execution.agent_failure import (
 )
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.syscall_budget import SyscallBudget, SyscallCeiling
-from perdura.abi.plugin.permission import (
-    PermissionCancelledError,
-    PermissionWaitDeferredError,
+from perdura.infra.runtime.effects.outcomes import (
+    cancelled_authorization_error,
+    syscall_guard_error,
 )
-from perdura.infra.runtime.execution import recorded_syscall_dispatcher as dispatcher
 from perdura.kernel.vfs.policy.syscall_guard import KernelOperationTimeoutError
 from perdura.primitive.identities import OperationId
 
@@ -58,9 +57,7 @@ def test_a_guard_expiry_names_its_call(
         "web.request", tool="web.request", budget=budget, entered=entered
     )
 
-    error = dispatcher.syscall_guard_error(
-        expiry, operation_id=OperationId("op-1"), call=_LABEL
-    )
+    error = syscall_guard_error(expiry, operation_id=OperationId("op-1"), call=_LABEL)
 
     assert error.agent_sentence.startswith(_LABEL)
     # Only a call its Step has no time left for is refused; one that waited
@@ -68,22 +65,12 @@ def test_a_guard_expiry_names_its_call(
     assert error.code == code
 
 
-def test_a_deferred_approval_and_an_operator_cancel_name_their_call() -> None:
-    deferred = dispatcher.cancelled_authorization_error(
-        PermissionWaitDeferredError(()),
-        operation_id=OperationId("op-1"),
-        call=_LABEL,
-    )
-    cancelled = dispatcher.cancelled_authorization_error(
-        PermissionCancelledError(()),
-        operation_id=OperationId("op-1"),
-        call=_LABEL,
+def test_an_operator_cancel_names_its_call() -> None:
+    cancelled = cancelled_authorization_error(
+        operation_id=OperationId("op-1"), call=_LABEL
     )
 
-    assert deferred.code != cancelled.code
-    for error in (deferred, cancelled):
-        assert error.agent_sentence.startswith(_LABEL)
-    assert deferred.agent_sentence != cancelled.agent_sentence
+    assert cancelled.agent_sentence.startswith(_LABEL)
 
 
 @pytest.mark.parametrize(
