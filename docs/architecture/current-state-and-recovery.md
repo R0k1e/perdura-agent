@@ -40,9 +40,8 @@ Instance recovery assembles `InstanceState` from bounded current-state records.
    partitions, without reading the records of its history partitions;
 3. checks Context identity, parent identity, provisioning identity and, for a
    ready directory entry, the exact opening acknowledgment;
-4. loads definitions for current live bindings and nonterminal CodeRuns,
-   validates rows with those definitions, and validates unavailable settled
-   Plugin rows through the definition-independent history contract;
+4. requires the Catalog packages that current live bindings and nonterminal
+   CodeRuns name, and validates rows with the definitions this Host ships;
 5. starts `ContextActor` on that validated current state.
 
 A Context opens with current state only, so opening costs the same however long
@@ -234,10 +233,9 @@ shipped Builtins (`settled_run_configuration`).
 A pin nothing in the running Host answers resolves to no package: no shipped
 Builtin and no stored Catalog package answers its name, which means a Builtin
 the Host no longer ships, because Catalog removal is refused while a binding
-holds a package; or its exact package is held refused. Step 4 installs no
-definitions for such a pin, whether a binding or a nonterminal CodeRun's
-configuration holds it, and its Plugin's history rows stay readable through the
-raw-history contract. The same start Command releases such local bindings with
+holds a package; or its exact package is held refused. Step 4 requires nothing for
+such a pin, whether a binding or a nonterminal CodeRun's configuration holds it.
+The same start Command releases such local bindings with
 their configuration and names each in the fact's `releases`, so a removed
 Builtin or a refused package never locks a Context. A Catalog pin whose name the
 Catalog holds only at another version stays a loud
@@ -253,7 +251,6 @@ diagnostic and every 503 refusal carry its typed cause instead of exception
 text: `definition_pin_unavailable` with the Plugin names when a Catalog pin is
 gone, otherwise `owner_failed` with the kind of its first failure:
 `records_invalid` when a record failed validation while the owner opened,
-`plugin_failed` when loading a bound Plugin's definitions failed,
 `store_failed` when the store could not be opened, read or written, and
 `other`. The refusal detail names the Context whose owner
 cannot open, which for a lineage read is the ancestor. The Dashboard directory

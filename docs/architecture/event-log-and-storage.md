@@ -251,8 +251,7 @@ identity/name/source/causality, stored schema version, and parsed JSON data.
 Reading raw history never imports a payload class, reducer, Plugin runtime,
 presentation model, or historical Tool implementation. After an external
 Plugin package is removed, its settled Messages remain available in this raw
-form; a typed payload projection requires reinstalling and rebinding the exact
-package. A retained Context definition pin preserves identity and provenance,
+form. A retained Context definition pin preserves identity and provenance,
 not package bytes or executable code.
 
 The Dashboard endpoint is:
