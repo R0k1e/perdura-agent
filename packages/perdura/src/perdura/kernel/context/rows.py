@@ -115,7 +115,7 @@ from perdura.kernel.messaging.rows import (
     Transaction,
     row_key,
 )
-from perdura.kernel.operation.handle_terminal_command import handle_public_identity
+from perdura.kernel.operation.handle_identity import handle_public_identity
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.operation.send_lookups import SEND_LOOKUPS
 from perdura.kernel.resource.models import ResourceExportHead, ResourceRecord

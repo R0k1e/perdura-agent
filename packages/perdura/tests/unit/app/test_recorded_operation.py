@@ -1,117 +1,178 @@
-"""Startup retains the original ordered generic reconciliation contract."""
+"""What the start of a Context does with the calls its last Host left open."""
 
-from dataclasses import dataclass
+from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
-from helpers.long_context_history import long_context
-from perdura.abi.execution.deadline import LocalDeadline
+from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationOutcome,
     OperationPhase,
-    StepOperationOrigin,
     SyscallName,
     SyscallRequest,
 )
 from perdura.abi.notice.message import MessageAuthority
 from perdura.app.recorded_operation import RecordedOperationRecovery
-from perdura.app.syscall_reconciliation import (
-    SyscallReconciliationEvidence,
-    SyscallReconciliationUseCases,
+from perdura.kernel.context.code_run_state import CodeRunClaim
+from perdura.kernel.syscall.commands import (
+    RECORD_OPERATION,
+    RecordOperation,
+    RecordSyscallRequest,
 )
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
-from perdura.primitive.identities import ContextId, MessageId, OccurredAt, OperationId
+from perdura.primitive.identities import MessageId, OccurredAt, OperationId
+
+_REQUESTED = OperationPhase.REQUEST_COMMITTED
 
 
-@dataclass(frozen=True)
-class _Runtime:
-    state: ContextState
-
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        assert context_id == self.state.record.context_id
-        return self.state
-
-    def command_time(self) -> OccurredAt:
-        raise AssertionError("reconciliation was replaced by the behavior probe")
-
-    def new_deadline(self) -> LocalDeadline:
-        raise AssertionError("reconciliation was replaced by the behavior probe")
-
-    async def submit(
-        self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
-    ) -> AppendReceipt:
-        raise AssertionError(
-            f"unexpected submit: context_id={context_id!r} command={command!r} "
-            f"deadline={deadline!r}"
-        )
+@pytest.fixture
+async def context(tmp_path: Path) -> AsyncIterator[LivedContext]:
+    held = await open_lived_context(tmp_path / "domain.db")
+    try:
+        yield held
+    finally:
+        await held.close()
 
 
-def _operation(
-    state: ContextState, operation_id: str, phase: OperationPhase
-) -> NativeOperationRecord:
-    step = state.steps[-1]
-    return NativeOperationRecord(
-        host_handle_source_operation_id=None,
-        operation_id=OperationId(operation_id),
-        context_id=state.record.context_id,
-        run_id=step.run_id,
-        origin=StepOperationOrigin(step_id=step.step_id),
-        request=SyscallRequest(
-            name=SyscallName("tool.effect"),
-            result_authority=MessageAuthority.RUNTIME,
-            arguments={},
-        ),
-        request_message_id=MessageId(f"{operation_id}:request"),
-        deadline_at=OccurredAt(30),
-        requested_at=OccurredAt(1),
-        phase=phase,
-    )
-
-
-@pytest.mark.anyio
-async def test_startup_recovery_reconciles_every_nonterminal_operation(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_a_call_that_had_started_ends_with_an_unknown_outcome(
+    context: LivedContext,
 ) -> None:
-    reconciled: list[OperationId] = []
-    state = long_context(runs=1, steps_per_run=1, messages_per_run=0).state
-    existing_nonterminal = [
-        op.operation_id
-        for op in state.operations.operations
-        if op.phase in {OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING}
-    ]
+    call = await context.calls(await context.runs("code"), "web.request", {})
 
-    async def capture(
-        _use_cases: SyscallReconciliationUseCases,
-        _runtime: object,
-        *,
-        context_id: ContextId,
-        operation_id: OperationId,
-        evidence: SyscallReconciliationEvidence,
-    ) -> None:
-        assert context_id == state.record.context_id
-        del evidence
-        reconciled.append(operation_id)
+    await _starts_again(context)
 
-    monkeypatch.setattr(SyscallReconciliationUseCases, "reconcile", capture)
-    state = state.model_copy(
-        update={
-            "operations": NativeOperationState(
-                operations=(
-                    *state.operations.operations,
-                    _operation(state, "requested", OperationPhase.REQUEST_COMMITTED),
-                    _operation(state, "executing", OperationPhase.EXECUTING),
-                )
-            )
-        }
+    ended = await context.call(call.operation_id)
+    assert ended.outcome is OperationOutcome.OUTCOME_UNKNOWN
+    assert ended.error is not None
+    assert ended.error.code == "terminal_outcome_unavailable"
+
+
+async def test_the_second_start_finds_nothing_left_to_end(
+    context: LivedContext,
+) -> None:
+    await context.calls(await context.runs("code"), "web.request", {})
+    await _starts_again(context)
+    sent = len(context.submitted)
+
+    await _starts_again(context)
+
+    assert len(context.submitted) == sent
+
+
+async def test_a_call_its_live_owner_holds_is_left_alone(
+    context: LivedContext,
+) -> None:
+    call = await context.calls(await context.runs("code"), "web.request", {})
+
+    await RecordedOperationRecovery(
+        context, owns_live_operation=lambda held: held == call.operation_id
+    ).catch_up(context.store.context_id)
+
+    assert await context.call(call.operation_id) == call
+
+
+async def test_a_call_that_waits_for_an_approval_goes_on_after_its_code_ended(
+    context: LivedContext,
+) -> None:
+    claim = await context.runs("code")
+    call = await context.calls(claim, "web.request", {}, phase=_REQUESTED)
+    await context.asks(call, MessageId("card"))
+    await context.ends(claim)
+
+    await _starts_again(context)
+
+    held = await context.call(call.operation_id)
+    assert held.phase is OperationPhase.REQUEST_COMMITTED
+    assert held.authorization is not None
+
+
+async def test_a_wait_of_a_paused_context_ends_without_running(
+    context: LivedContext,
+) -> None:
+    call = await context.calls(
+        await context.runs("code"), "web.request", {}, phase=_REQUESTED
     )
-    state = ContextState.model_validate(state.model_dump())
-    await RecordedOperationRecovery(_Runtime(state)).catch_up(state.record.context_id)
-    assert reconciled == [
-        *existing_nonterminal,
-        OperationId("requested"),
-        OperationId("executing"),
-    ]
+    await context.asks(call, MessageId("card"))
+    await context.pauses()
+
+    await _starts_again(context)
+
+    ended = await context.call(call.operation_id)
+    assert ended.outcome is OperationOutcome.CANCELLED
+
+
+@pytest.mark.parametrize(
+    ("deadline", "outcome"),
+    [
+        (None, None),
+        (OccurredAt(1_000.0), None),
+        (OccurredAt(4.0), OperationOutcome.TIMED_OUT),
+    ],
+)
+async def test_a_call_that_never_started_ends_only_at_its_deadline(
+    context: LivedContext, deadline: OccurredAt | None, outcome: OperationOutcome | None
+) -> None:
+    identity = await _requested(context, await context.runs("code"), deadline)
+    context.time = 50.0
+
+    await _starts_again(context)
+
+    assert (await context.call(identity)).outcome is outcome
+
+
+@pytest.mark.parametrize(
+    ("account_exists", "outcome"),
+    [(True, OperationOutcome.SUCCEEDED), (False, OperationOutcome.FAILED)],
+)
+async def test_a_lost_setup_ends_by_whether_its_account_exists(
+    context: LivedContext, account_exists: bool, outcome: OperationOutcome
+) -> None:
+    call = await context.calls(
+        await context.runs("code"),
+        "im.setup.lifecycle",
+        {
+            "kind": "im_setup_lifecycle",
+            "session_id": "session",
+            "platform": "slack",
+            "name": "main",
+        },
+    )
+
+    await RecordedOperationRecovery(
+        context, setup_account_exists=lambda *_account: account_exists
+    ).catch_up(context.store.context_id)
+
+    assert (await context.call(call.operation_id)).outcome is outcome
+
+
+async def _starts_again(context: LivedContext) -> None:
+    await RecordedOperationRecovery(context).catch_up(context.store.context_id)
+
+
+async def _requested(
+    context: LivedContext, claim: CodeRunClaim, deadline: OccurredAt | None
+) -> OperationId:
+    identity, at = OperationId("late"), OccurredAt(context.time + 1.0)
+    await context.happens(
+        RECORD_OPERATION,
+        RecordOperation(
+            operation_id=identity,
+            occurred_at=at,
+            request=RecordSyscallRequest(
+                operation_id=identity,
+                context_id=context.store.context_id,
+                run_id=None,
+                origin=CodeRunOperationOrigin(claim_message_id=claim.claim_id),
+                request=SyscallRequest(
+                    name=SyscallName("web.request"),
+                    result_authority=MessageAuthority.RUNTIME,
+                    arguments={},
+                ),
+                message_id=MessageId("late:requested"),
+                occurred_at=at,
+                deadline_at=deadline,
+                host_handle_source_operation_id=None,
+            ),
+        ),
+    )
+    return identity

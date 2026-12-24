@@ -16,7 +16,7 @@ from perdura.abi.tool.handle_ready import CodeHandleIdentity
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.value_index import StoredValue, ValueKind
 from perdura.kernel.legacy import steps as legacy_steps
-from perdura.kernel.operation.handle_terminal_command import handle_public_identity
+from perdura.kernel.operation.handle_identity import handle_public_identity
 
 _REF_SHAPES = frozenset(
     (frozenset({"python_value_id"}), frozenset({"python_value_id", "digest"}))

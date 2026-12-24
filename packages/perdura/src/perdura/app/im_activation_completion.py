@@ -39,9 +39,9 @@ from perdura.kernel.communication.messages import (
 from perdura.kernel.communication.models import ImEndpointDescriptor
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
+from perdura.kernel.operation.handle_identity import handle_public_identity
 from perdura.kernel.operation.handle_terminal_command import (
     handle_completion_command,
-    handle_public_identity,
 )
 from perdura.primitive.identities import CommandId, OccurredAt
 

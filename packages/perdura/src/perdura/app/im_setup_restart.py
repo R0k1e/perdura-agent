@@ -15,6 +15,7 @@ from perdura.abi.execution.agent_failure import FailureClause, stated_text_sente
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
+    OperationOutcome,
     OperationRecord,
     SyscallError,
     SyscallErrorCategory,
@@ -30,11 +31,8 @@ from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.plugin_host.runtime_config_binding import (
     effective_context_plugin_configuration,
 )
-from perdura.app.syscall_reconciliation import (
-    SyscallReconciliationEvidence,
-    SyscallReconciliationEvidenceKind,
-)
 from perdura.kernel.plugin_configuration import validate_plugin_config_payload
+from perdura.kernel.syscall.commands import OperationEnd
 from perdura.primitive.identities import ContextId, PluginName
 
 _SETUP_ROUNDS = frozenset(
@@ -101,18 +99,15 @@ def is_code_setup_call(operation: OperationRecord) -> bool:
     return _code_setup_session(operation) is not None
 
 
-def lost_setup_evidence(
-    context_id: ContextId,
-    operation: OperationRecord,
-    *,
-    account_exists: SetupAccountExists,
-) -> SyscallReconciliationEvidence | None:
+def lost_setup_end(
+    operation: OperationRecord, *, account_exists: SetupAccountExists
+) -> OperationEnd | None:
     """How one lost setup call ends, or None when it is not a setup's call."""
 
     session = _code_setup_session(operation)
     if session is None:
         return None
-    if account_exists(context_id, session.platform, session.name):
+    if account_exists(operation.context_id, session.platform, session.name):
         value = (
             {}
             if str(operation.request.name) == "im.setup.lifecycle"
@@ -125,12 +120,12 @@ def lost_setup_evidence(
                 )
             )
         )
-        return SyscallReconciliationEvidence(
-            kind=SyscallReconciliationEvidenceKind.PROVEN_SUCCESS,
+        return OperationEnd(
+            outcome=OperationOutcome.SUCCEEDED,
             result=SyscallResult(value=value),
         )
-    return SyscallReconciliationEvidence(
-        kind=SyscallReconciliationEvidenceKind.PROVEN_FAILURE,
+    return OperationEnd(
+        outcome=OperationOutcome.FAILED,
         error=SyscallError(
             category=SyscallErrorCategory.EXTERNAL,
             code=SyscallErrorCode("im_setup_host_restarted"),
@@ -182,5 +177,5 @@ __all__ = [
     "ConfiguredSetupAccounts",
     "SetupAccountExists",
     "is_code_setup_call",
-    "lost_setup_evidence",
+    "lost_setup_end",
 ]

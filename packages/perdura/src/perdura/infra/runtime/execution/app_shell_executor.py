@@ -29,7 +29,7 @@ from perdura.app.app_command_ports import (
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_applications import effective_context_applications
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.app.syscall_reconciliation import settle_lost_outcome_as_unknown
+from perdura.app.recorded_operation import lost_outcome_error
 from perdura.infra.persistence.context.layout import context_app_data_dir
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.execution.context_shell_executor import (
@@ -170,14 +170,17 @@ class AppShellExecutor:
                 )
             except anyio.get_cancelled_exc_class():
                 with anyio.CancelScope(shield=True):
-                    verdict = settle_lost_outcome_as_unknown(operation_id)
                     await self._shell.settle(
-                        context_id, origin, operation_id, verdict.status, verdict.error
+                        context_id,
+                        origin,
+                        operation_id,
+                        OperationOutcome.OUTCOME_UNKNOWN,
+                        lost_outcome_error(operation_id),
                     )
                 raise
             except ShellReceiverReleaseUncertain:
-                verdict = settle_lost_outcome_as_unknown(operation_id)
-                status, payload = verdict.status, verdict.error
+                status = OperationOutcome.OUTCOME_UNKNOWN
+                payload = lost_outcome_error(operation_id)
             except Exception as error:
                 if not isinstance(error, (AppConfinementUnavailable, OperationRefused)):
                     logger.opt(exception=error).debug(

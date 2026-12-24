@@ -304,8 +304,8 @@ from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.operation.handle_identity import handle_public_identity
 from perdura.kernel.operation.handle_state import operation_handle_state
-from perdura.kernel.operation.handle_terminal_command import handle_public_identity
 from perdura.kernel.operation.records import (
     NativeOperationRecord,
     project_operation_result,

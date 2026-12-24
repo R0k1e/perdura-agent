@@ -1,75 +1,199 @@
-"""Startup convergence for durable operations abandoned by a prior owner."""
+"""How the start of a Context ends the calls its last Host left open.
+
+Nothing is sent again. A call that had started may have taken effect, so its
+outcome is unknown unless something else proves it. One that had not started
+goes on, when it waits for an approval its Context still allows, or ends.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from typing import Protocol
 
-from perdura.abi.execution.syscall import OperationPhase
-from perdura.app.im_activation_completion import has_im_activation_delivery
-from perdura.app.im_setup_restart import SetupAccountExists, lost_setup_evidence
-from perdura.app.syscall_reconciliation import (
-    LostOutcomeSettlement,
-    SyscallReconciliationEvidence,
-    SyscallReconciliationEvidenceKind,
-    SyscallReconciliationRuntime,
-    SyscallReconciliationUseCases,
-    settle_lost_outcome_as_unknown,
+from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
+from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
+from perdura.abi.execution.syscall import (
+    AppPortOperationOrigin,
+    OperationOutcome,
+    OperationPhase,
+    SyscallError,
+    SyscallErrorCategory,
+    SyscallErrorCode,
 )
-from perdura.primitive.identities import ContextId, OperationId
+from perdura.abi.tool.handle_ready import IMActivationIdentity
+from perdura.app.im_setup_restart import SetupAccountExists, lost_setup_end
+from perdura.kernel.context.app_shell import SHELL_INVOCATION
+from perdura.kernel.context.reads import ContextReads, ContextRows
+from perdura.kernel.context.rows import MESSAGE, OPERATION
+from perdura.kernel.inbox.claims import calling_code
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.idempotency import derive_message_id
+from perdura.kernel.messaging.message_log import AppendReceipt
+from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.operation.handle_identity import handle_public_identity
+from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.syscall.commands import (
+    RECORD_OPERATION,
+    OperationEnd,
+    RecordOperation,
+)
+from perdura.kernel.syscall.identity import derive_syscall_command_id
+from perdura.primitive.identities import ContextId, OccurredAt, OperationId
+
+
+class OperationRecoveryRuntime(ContextReads, Protocol):
+    def command_time(self) -> OccurredAt: ...
+
+    def new_deadline(self) -> LocalDeadline: ...
+
+    async def submit(
+        self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
+    ) -> AppendReceipt: ...
 
 
 @dataclass(frozen=True)
 class RecordedOperationRecovery:
-    runtime: SyscallReconciliationRuntime
-    lost_outcome: LostOutcomeSettlement = field(default=settle_lost_outcome_as_unknown)
+    runtime: OperationRecoveryRuntime
     owns_live_operation: Callable[[OperationId], bool] = lambda _: False
     setup_account_exists: SetupAccountExists = lambda _context, _platform, _name: (
         False
     )
 
     async def catch_up(self, context_id: ContextId) -> None:
-        # Every unsettled Operation is current state, and so are the records
-        # that prove one still owned, so catching up loads no history; only
-        # settling a lost Operation does, through its Command.
-        state = await self.runtime.current(context_id)
-        operations = state.current_operations
-        operation_ids = tuple(
-            operation.operation_id
-            for operation in operations.operations
-            if operation.phase
-            in {
-                OperationPhase.REQUEST_COMMITTED,
-                OperationPhase.EXECUTING,
-            }
-        )
-        use_cases = SyscallReconciliationUseCases(lost_outcome=self.lost_outcome)
-        for operation_id in operation_ids:
-            # HTTP can admit an App command before this Context's observers
-            # start. Its live owner holds the ID from admission to settlement.
-            if self.owns_live_operation(operation_id):
-                continue
-            operation = operations.require(operation_id)
-            if operation.phase is OperationPhase.EXECUTING and (
-                has_im_activation_delivery(state, operation)
-            ):
-                continue
-            evidence = (
-                lost_setup_evidence(
-                    context_id, operation, account_exists=self.setup_account_exists
-                )
-                if operation.phase is OperationPhase.EXECUTING
-                else None
+        now = self.runtime.command_time()
+
+        def left_open(
+            rows: ContextRows,
+        ) -> tuple[tuple[NativeOperationRecord, OperationEnd], ...]:
+            return tuple(
+                (operation, end)
+                for operation in rows.where(OPERATION, "open", "1")
+                if (end := self._end(rows, operation, now)) is not None
             )
-            await use_cases.reconcile(
-                self.runtime,
-                context_id=context_id,
-                operation_id=operation_id,
-                evidence=evidence
-                or SyscallReconciliationEvidence(
-                    kind=SyscallReconciliationEvidenceKind.INSUFFICIENT,
+
+        for operation, end in await self.runtime.read(context_id, left_open):
+            # HTTP can admit an App's call before this Context's observers
+            # start. Its live owner holds the id until it ends the call.
+            if self.owns_live_operation(operation.operation_id):
+                continue
+            command_id = derive_syscall_command_id(
+                operation.operation_id, f"recovered-{end.outcome.value}"
+            )
+            await self.runtime.submit(
+                context_id,
+                Command(
+                    command_id=command_id,
+                    name=RECORD_OPERATION,
+                    data=RecordOperation(
+                        operation_id=operation.operation_id,
+                        occurred_at=now,
+                        end=end,
+                        end_message_id=derive_message_id(command_id, 0),
+                    ),
                 ),
+                deadline=self.runtime.new_deadline(),
             )
 
+    def _end(
+        self, rows: RowReader, operation: NativeOperationRecord, now: OccurredAt
+    ) -> OperationEnd | None:
+        """How this open call ends, or None while it goes on."""
 
-__all__ = ["RecordedOperationRecovery"]
+        identity = operation.operation_id
+        if operation.phase is OperationPhase.EXECUTING:
+            if _greeting_was_posted(rows, operation):
+                return None
+            return lost_setup_end(
+                operation, account_exists=self.setup_account_exists
+            ) or OperationEnd(
+                outcome=OperationOutcome.OUTCOME_UNKNOWN,
+                error=lost_outcome_error(identity),
+            )
+        if (
+            isinstance(operation.origin, AppPortOperationOrigin)
+            and operation.request.name == SHELL_INVOCATION
+        ):
+            return _ended_without_result(
+                identity,
+                OperationOutcome.CANCELLED,
+                SyscallErrorCategory.EXTERNAL,
+                "shell_invocation_did_not_run",
+                "The shell invocation was interrupted before dispatch",
+            )
+        if operation.authorization is not None:
+            if calling_code(rows, operation) is not None:
+                return None
+            return _ended_without_result(
+                identity,
+                OperationOutcome.CANCELLED,
+                SyscallErrorCategory.POLICY,
+                "authorization_source_not_live",
+                "Authorization wait cannot continue because its source is no "
+                "longer live",
+            )
+        if operation.deadline_at is None or now < operation.deadline_at:
+            return None
+        return _ended_without_result(
+            identity,
+            OperationOutcome.TIMED_OUT,
+            SyscallErrorCategory.TIMEOUT,
+            "deadline_expired_before_effect",
+            "Operation deadline expired before effect dispatch",
+        )
+
+
+def lost_outcome_error(operation_id: OperationId) -> SyscallError:
+    """Why a call that started, and whose result was never recorded, is unknown."""
+
+    return _recovery_error(
+        operation_id,
+        SyscallErrorCategory.EXTERNAL,
+        "terminal_outcome_unavailable",
+        "Effect may have run without a durable terminal result",
+    )
+
+
+def _greeting_was_posted(rows: RowReader, operation: NativeOperationRecord) -> bool:
+    """Whether the send of a posted greeting ends this activation."""
+
+    identity = handle_public_identity(operation)
+    return (
+        isinstance(identity, IMActivationIdentity)
+        and identity.delivery is not None
+        and rows.get(MESSAGE, str(identity.delivery.message_id)) is not None
+    )
+
+
+def _ended_without_result(
+    operation_id: OperationId,
+    outcome: OperationOutcome,
+    category: SyscallErrorCategory,
+    code: str,
+    summary: str,
+) -> OperationEnd:
+    return OperationEnd(
+        outcome=outcome, error=_recovery_error(operation_id, category, code, summary)
+    )
+
+
+def _recovery_error(
+    operation_id: OperationId, category: SyscallErrorCategory, code: str, summary: str
+) -> SyscallError:
+    return SyscallError(
+        category=category,
+        code=SyscallErrorCode(code),
+        developer=DeveloperDiagnostic(summary=summary),
+        agent_sentence=stated_text_sentence(
+            None, summary, FailureClause.DID_NOT_COMPLETE, subject="This call"
+        ),
+        details={"operation_id": str(operation_id)},
+    )
+
+
+__all__ = [
+    "OperationRecoveryRuntime",
+    "RecordedOperationRecovery",
+    "lost_outcome_error",
+]

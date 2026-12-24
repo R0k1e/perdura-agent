@@ -133,7 +133,7 @@ from perdura.kernel.messaging.message_log import (
     CommandCommitReceipt,
     PositionedMessage,
 )
-from perdura.kernel.operation.handle_terminal_command import handle_public_identity
+from perdura.kernel.operation.handle_identity import handle_public_identity
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ChannelId,

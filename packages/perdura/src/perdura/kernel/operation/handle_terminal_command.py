@@ -24,13 +24,12 @@ from perdura.abi.notice.message_name import MessageName
 from perdura.abi.tool.handle_ready import (
     HandleCompletion,
     HandleCompletionWithError,
-    HandleIdentityKind,
-    HandlePublicIdentity,
     HandleReady,
 )
 from perdura.abi.tool.results import ShellExecutionInterval
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
+from perdura.kernel.operation.handle_identity import handle_public_identity
 from perdura.kernel.operation.handle_ready import (
     HANDLE_READY,
     HANDLE_READY_SCHEMA_VERSION,
@@ -57,10 +56,7 @@ from perdura.primitive.identities import (
     RunId,
     SchemaVersion,
 )
-from pydantic import JsonValue, TypeAdapter
-
-_HANDLE_IDENTITY = TypeAdapter(HandlePublicIdentity)
-_HANDLE_IDENTITY_KINDS = frozenset(kind.value for kind in HandleIdentityKind)
+from pydantic import JsonValue
 
 _FailureCommandModel = (
     type[RecordSyscallFailure]
@@ -90,25 +86,6 @@ if frozenset(_FAILURE_COMMAND_BY_OUTCOME) | {OperationOutcome.SUCCEEDED} != froz
         f"mapped={sorted(outcome.value for outcome in _FAILURE_COMMAND_BY_OUTCOME)!r} "
         f"declared={sorted(outcome.value for outcome in OperationOutcome)!r}"
     )
-
-
-def handle_public_identity(operation: OperationRecord) -> HandlePublicIdentity | None:
-    """Return the public Handle identity an operation was requested for, if any.
-
-    A Syscall carries a Handle identity exactly when an owning Run submitted it
-    through a Handle; every other Syscall carries plain tool arguments and has
-    no owner parked on ``handle.ready``.
-    """
-
-    arguments = operation.request.arguments
-    if not isinstance(arguments, dict):
-        return None
-    identity = arguments.get("identity")
-    if not isinstance(identity, dict):
-        return None
-    if identity.get("kind") not in _HANDLE_IDENTITY_KINDS:
-        return None
-    return _HANDLE_IDENTITY.validate_python(identity)
 
 
 def settled_handle_ready(
@@ -346,7 +323,6 @@ def _visible_emission(
 
 __all__ = [
     "handle_completion_command",
-    "handle_public_identity",
     "settled_handle_ready",
     "terminal_syscall_command",
     "terminal_syscall_command_name",
