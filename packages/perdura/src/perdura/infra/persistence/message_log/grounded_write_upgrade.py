@@ -18,7 +18,6 @@ from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.json import canonical_json
 from pydantic import TypeAdapter
 
-from .partition_rewrite import reseal_partition_root
 from .record_payload import pack_record_payload, unpack_record_payload
 from .retired_partitions import RetiredPartition
 
@@ -91,7 +90,6 @@ def _materialize_context_projection(connection: sqlite3.Connection) -> None:
                 position,
             ),
         )
-    reseal_partition_root(connection)
 
 
 __all__ = ["materialize_grounded_write_versions"]
