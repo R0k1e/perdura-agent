@@ -1034,6 +1034,9 @@ class RecordedSandboxSyscallDispatcher:
     async def _answer_locked(
         self, request: SandboxSyscallRequest, remaining: float
     ) -> SandboxSyscallReply:
+        # Code may call long after its Context dropped the history. A call that
+        # runs on past that finds its own unsettled Operation in current state.
+        await self._access.load_history(self._context_id)
         operation = self._access.resident_state(self._context_id).operations.get(
             request.operation_id
         )
