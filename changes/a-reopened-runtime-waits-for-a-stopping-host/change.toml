@@ -1,0 +1,33 @@
+[change]
+schema_version = 2
+id = "a-reopened-runtime-waits-for-a-stopping-host"
+
+[change.source]
+kind = "human_direction"
+summary = "Found while fixing the stop after a lost desktop app, within the architecture consolidation plan approved 2026-12-23/24: an app opened again while its last Host was still stopping attached to that Host."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized, as part of the approved architecture consolidation work, having a new start wait for a stopping Host instead of attaching to it, as its own member."
+
+[change.contract]
+version = 1
+approved_base = "4e5655f5ffedc0481bd3ce2a6760b63ab6cd03b0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A start made while the last Host is stopping waits for it and then serves."
+acceptance = [
+  "A desktop opened again while the last Host's stop is held up gets a ready Host of its own.",
+  "A Host that outlasts its stop limit is named in the refusal.",
+]
+
+[change.contract.autonomy]
+allowed = ["Change the Instance lock record and its wait, the attach decision, the stop clock's mark and their tests and architecture page"]
+requires_confirmation = ["A second state file or a longer stop limit"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Record a stopping Host in its lock record and wait for its locks within the stop limit."
