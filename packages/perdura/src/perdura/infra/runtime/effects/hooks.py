@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import anyio
 from loguru import logger
 from perdura.abi.execution.sandbox import SyscallHandlerStepAbort
 from perdura.abi.execution.syscall import (
+    RecordedSyscallOutcome,
     RecordedSyscallSuccess,
     SandboxSyscallReply,
     SandboxSyscallRequest,
@@ -33,7 +34,7 @@ class ToolPostUseHookContractViolation(SyscallHandlerStepAbort):
     """A tool.post_use hook refused a call whose outcome is already committed."""
 
 
-@dataclass(frozen=True)
+@dataclass
 class ToolCallHooks:
     """The hooks one tool call selected, and the facts they receive."""
 
@@ -45,6 +46,7 @@ class ToolCallHooks:
     tool_name: str
     args: JsonObject
     timeout_seconds: float = HOOK_TIMEOUT_SECONDS
+    _refused: bool = field(default=False, init=False)
 
     async def _run(self, entry: SelectedHook, hook_input: HookInput) -> HookResult:
         try:
@@ -76,13 +78,15 @@ class ToolCallHooks:
                 ),
             )
             if result.refusal is not None:
+                self._refused = True
                 return result.refusal
         return None
 
-    async def after(self, reply: SandboxSyscallReply) -> None:
-        """Run the post-use hooks on what the calling code is answered with."""
+    async def after(self, outcome: RecordedSyscallOutcome) -> None:
+        """Run the post-use hooks on the answer to a call that was let through."""
 
-        outcome = reply.outcome
+        if self._refused:
+            return
         succeeded = isinstance(outcome, RecordedSyscallSuccess)
         for entry in self.post_use:
             result = await self._run(
@@ -113,7 +117,9 @@ class ToolCallHooks:
                     f"recorded_ok={succeeded!r} "
                     f"refusal_code={str(refusal.code)!r} "
                     f"refusal_summary={refusal.summary!r}",
-                    reply=reply,
+                    reply=SandboxSyscallReply(
+                        operation_id=self.operation_id, outcome=outcome
+                    ),
                 )
 
     def _note_error(

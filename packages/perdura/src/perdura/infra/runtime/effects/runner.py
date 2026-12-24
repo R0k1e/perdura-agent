@@ -203,10 +203,7 @@ class ContextEffects:
             if request.name == TOOL_OUTCOME_SYSCALL
             else await self._run(row, canonical, origin, hooks=hooks)
         )
-        reply = SandboxSyscallReply(operation_id=request.operation_id, outcome=outcome)
-        if hooks is not None:
-            await hooks.after(reply)
-        return reply
+        return SandboxSyscallReply(operation_id=request.operation_id, outcome=outcome)
 
     async def _report(
         self, row: EffectRow, request: SyscallRequest
@@ -235,9 +232,14 @@ class ContextEffects:
             answer = await self.running.run(EffectCall(row, body))
         except EffectNotAdmitted:
             return self._not_admitted(row.operation_id, request)
-        if isinstance(answer, HandedOver):
-            return RecordedSyscallSuccess(result=SyscallResult(value=answer.handle))
-        return self._answer(answer)
+        outcome = (
+            RecordedSyscallSuccess(result=SyscallResult(value=answer.handle))
+            if isinstance(answer, HandedOver)
+            else self._answer(answer)
+        )
+        if hooks is not None:
+            await hooks.after(outcome)
+        return outcome
 
     async def _outcome(
         self,
