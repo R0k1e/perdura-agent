@@ -122,8 +122,9 @@ async def test_an_ordinary_host_read_needs_no_grant_and_a_stale_rule_does_not_st
     """An ordinary file outside the workspace is readable without a grant.
 
     Each Agent reads through its own CodeRun. The child stays idle while the
-    filesystem none is stored. Its standing instructions route its turns; the
-    owner's turns stay on the FIFO script.
+    filesystem none is stored; the timer it subscribed to keeps it open, because
+    Perdura closes an idle child Agent nothing uses. Its standing instructions
+    route its turns; the owner's turns stay on the FIFO script.
     A stored filesystem none does not stop the second read. Allow once and
     Always for a real leaving stay in test_approvals_carry_and_cover_the_task.
     """
@@ -136,6 +137,10 @@ async def test_an_ordinary_host_read_needs_no_grant_and_a_stale_rule_does_not_st
         "from pathlib import Path\n"
         f"value = Path({str(report)!r}).read_text()\n"
         "assert value == 'approved'\n"
+    )
+    subscribe = (
+        "await events.subscribe("
+        "source=events.source.timer.every(3600.0, max_fires=3))\n"
     )
     child_instructions = "Read the ordinary host report."
     child_turns = f"instructions]\\n{child_instructions}"
@@ -157,7 +162,10 @@ async def test_an_ordinary_host_read_needs_no_grant_and_a_stale_rule_does_not_st
             inference.enqueue_for(child_turns, "Ready to read the report.")
             inference.enqueue_for(
                 child_turns,
-                execute_python_turn("Read the same ordinary host file.", read),
+                execute_python_turn(
+                    "Read the same ordinary host file and keep a timer.",
+                    read + subscribe,
+                ),
             )
             inference.enqueue_for(child_turns, "The ordinary file was read.")
             if owner_position == "personal":
