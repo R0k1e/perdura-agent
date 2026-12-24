@@ -45,7 +45,9 @@ five minutes or more starts again at once; quicker ends wait 1, 2, 4, 8 and
 the record and stated on standard error. The child's standard input is its
 lifeline: a supervisor given `--stop-on-stdin-eof` hands its own on,
 otherwise it holds a pipe's write end, so the Host stops however its
-supervisor ends. Only the child writes the Host log; it holds the Instance
+supervisor ends. The end of a lifeline handed on is also a stop asked of the
+supervisor: it starts no other Host, whatever the child reported, also during
+a wait before a restart. Only the child writes the Host log; it holds the Instance
 lock, so the lock holder's pid is the Host's. Only the first start opens a
 browser.
 
@@ -53,6 +55,12 @@ A command that asks who holds the Instance takes the lock as a reader for an
 instant. Readers never take each other for a holder. A Host that meets one
 waits for it, for at most five seconds, and is refused at once when another
 process owns the Instance.
+
+From the first moment of a stop that no new Host follows, the Host's lock
+record says that it is stopping. A later start does not attach to that Host:
+it waits for the supervisor lock and the Instance lock, within the Host's stop
+limit, and then starts. A Host still holding them after the limit is named,
+with its pid, in the refusal.
 
 `perdura --instance <path> stop` requests a graceful stop from the selected
 Instance's live CLI supervisor. The supervisor holds a separate sidecar lock

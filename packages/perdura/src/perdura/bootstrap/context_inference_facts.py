@@ -238,6 +238,9 @@ class ContextInferenceFacts:
                 memory, _input_text(state, input_message_id, messages), now=now
             ),
             media=tuple(self._images(state, authority, messages)),
+            inactive_skills=runtime.capabilities.inactive_skill_lines(
+                inference.configuration, inference.admission.effective_skills
+            ),
             mcp_connected_ahead=mcp_connected_ahead_lines(
                 state,
                 mcp_servers_connected_ahead(

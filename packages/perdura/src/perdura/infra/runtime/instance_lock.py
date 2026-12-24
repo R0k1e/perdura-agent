@@ -9,7 +9,9 @@ from typing import Self, TextIO
 from urllib.parse import urlparse
 
 import portalocker
+from loguru import logger
 from perdura.infra.process.process_liveness import ProcessIdentity
+from perdura.infra.runtime.stop_budget import HOST_STOP_DEADLINE_SECONDS
 from perdura.primitive.durable_io import sync_directory, sync_file
 from pydantic import BaseModel, ConfigDict, field_validator
 
@@ -17,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 # there delays a new owner for at most this long.
 _OBSERVATION_WAIT_SECONDS = 5.0
 _OBSERVATION_POLL_SECONDS = 0.01
+_STOPPING_POLL_SECONDS = 0.05
 
 
 class InstanceLockHolder(BaseModel):
@@ -27,6 +30,7 @@ class InstanceLockHolder(BaseModel):
     runtime_id: str
     listen_origin: str | None = None
     product_version: str | None = None
+    stopping: bool | None = None
     # Set by a holder that another process may have to signal.
     process: ProcessIdentity | None = None
 
@@ -141,10 +145,32 @@ def _open_lock_stream(path: Path) -> TextIO:
     return path.open(mode="a+", encoding="utf-8")
 
 
-def _lock_as_owner(stream: TextIO) -> None:
-    """Take exclusive ownership, waiting only for observations to end."""
+def declare_instance_stopping(path: Path, holder: InstanceLockHolder) -> None:
+    """Say in ``holder``'s lock record that its Host is stopping.
+
+    A later start then waits for the lock instead of attaching to this Host.
+    Only the owner's own record is rewritten.
+    """
+
+    try:
+        with path.open(mode="r+", encoding="utf-8") as stream:
+            recorded = InstanceLockHolder.model_validate_json(stream.read())
+            if recorded.runtime_id == holder.runtime_id:
+                _write_holder(stream, recorded.model_copy(update={"stopping": True}))
+    except (OSError, ValueError):
+        logger.exception("[instance] the stop could not be recorded; path={}", path)
+
+
+def _lock_as_owner(stream: TextIO, stop_record: Path) -> InstanceLockHolder | None:
+    """Take exclusive ownership, waiting only for what is about to end.
+
+    Observations end at once. An owner whose ``stop_record`` says its Host is
+    stopping is waited for within that stop's own limit. Return that Host when
+    it outlasted the limit; any other refusal is raised.
+    """
 
     deadline = time.monotonic() + _OBSERVATION_WAIT_SECONDS
+    stop_seen_at: float | None = None
     while True:
         try:
             portalocker.lock(
@@ -152,11 +178,27 @@ def _lock_as_owner(stream: TextIO) -> None:
                 portalocker.LockFlags.EXCLUSIVE | portalocker.LockFlags.NON_BLOCKING,
             )
         except portalocker.LockException:
-            if time.monotonic() >= deadline or _is_owned(stream):
+            pause = _OBSERVATION_POLL_SECONDS
+            if _is_owned(stream):
+                stopping = read_instance_lock_holder(stop_record)
+                if stopping is None or not stopping.stopping:
+                    raise
+                now = time.monotonic()
+                if stop_seen_at is None:
+                    stop_seen_at = now
+                    logger.info(
+                        "[instance] waiting for the Host that is stopping; pid={}",
+                        stopping.pid,
+                    )
+                elif now - stop_seen_at >= HOST_STOP_DEADLINE_SECONDS:
+                    return stopping
+                deadline = now + _OBSERVATION_WAIT_SECONDS
+                pause = _STOPPING_POLL_SECONDS
+            elif time.monotonic() >= deadline:
                 raise
         else:
-            return
-        time.sleep(_OBSERVATION_POLL_SECONDS)
+            return None
+        time.sleep(pause)
 
 
 def _is_owned(stream: TextIO) -> bool:
@@ -197,6 +239,12 @@ def instance_lock_path(instance_root: Path) -> Path:
 
 
 class InstanceLock:
+    """Exclusive ownership of one Instance, or of its supervision.
+
+    ``stop_record`` is the lock file whose holder says whether the owner is
+    stopping; it is this lock's own file unless named.
+    """
+
     @staticmethod
     def observe(path: Path) -> InstanceLockObservation:
         """Read ownership without creating a lock or replacing its metadata."""
@@ -221,7 +269,13 @@ class InstanceLock:
         """Return the current holder only when its ownership was observed."""
         return InstanceLock.observe(path).holder
 
-    def __init__(self, *, path: Path, holder: InstanceLockHolder) -> None:
+    def __init__(
+        self,
+        *,
+        path: Path,
+        holder: InstanceLockHolder,
+        stop_record: Path | None = None,
+    ) -> None:
         if not path.name:
             raise ValueError(
                 "InstanceLock.__init__: expected a file path with a name; "
@@ -229,6 +283,7 @@ class InstanceLock:
             )
         self._path = path
         self._holder = holder
+        self._stop_record = path if stop_record is None else stop_record
         self._stream: TextIO | None = None
 
     @property
@@ -254,7 +309,7 @@ class InstanceLock:
                 reason="open_lock_file_failed",
             ) from error
         try:
-            _lock_as_owner(candidate_stream)
+            outlasted = _lock_as_owner(candidate_stream, self._stop_record)
         except portalocker.LockException as error:
             candidate_stream.close()
             diagnostic = InstanceLockDiagnostic(
@@ -271,6 +326,18 @@ class InstanceLock:
                 location="InstanceLock.acquire",
                 reason="acquire_operating_system_lock_failed",
             ) from error
+
+        if outlasted is not None:
+            candidate_stream.close()
+            raise InstanceLockUnavailable(
+                InstanceLockDiagnostic(
+                    location="InstanceLock.acquire",
+                    reason="stopping_host_outlasted_the_stop_limit",
+                    path=self._path,
+                    requested_holder=self._holder,
+                    current_holder=outlasted,
+                )
+            )
 
         try:
             _write_holder(candidate_stream, self._holder)
@@ -354,6 +421,7 @@ __all__ = [
     "InstanceLockFailure",
     "InstanceLockHolder",
     "InstanceLockUnavailable",
+    "declare_instance_stopping",
     "instance_lock_path",
     "read_instance_lock_holder",
 ]

@@ -481,7 +481,7 @@ async def _binding(root: Path, *, enabled: bool):
             media_inputs_root=context_media_inputs_root(root, OWNER),
             shared_dir=filesystem.shared_root,
             effective_sandbox_profile=profile,
-            process_boundary=ResolvedProcessBoundary(
+            process_boundary_resolver=lambda: ResolvedProcessBoundary(
                 kind=ProcessBoundaryKind.MANAGED_PROCESS,
                 guarantees=(ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,),
             ),
@@ -583,23 +583,23 @@ async def test_memory_operations_and_data_plane_reach_the_same_held_context_runt
     for owner in (OWNER, SHARED):
         context_memory_root(tmp_path, owner).mkdir(parents=True, exist_ok=True)
     original_filesystem = HostMemoryResource.filesystem
-    original_listdir = os.listdir
+    original_scandir = os.scandir
 
     def observed_filesystem(resource, authority):
         status = resource.root.stat()
         identities[(status.st_dev, status.st_ino)] = resource.root
         return original_filesystem(resource, authority)
 
-    def listdir(path="."):
+    def scandir(path="."):
         if isinstance(path, int):
             status = os.fstat(path)
             root = identities.get((status.st_dev, status.st_ino))
             if root is not None:
                 walks.append(root)
-        return original_listdir(path)
+        return original_scandir(path)
 
     monkeypatch.setattr(HostMemoryResource, "filesystem", observed_filesystem)
-    monkeypatch.setattr(os, "listdir", listdir)
+    monkeypatch.setattr(os, "scandir", scandir)
     async with _binding(tmp_path, enabled=True) as (memory, run, dispatcher, executor):
         admission_walks = len(walks)
         assert admission_walks == 0
@@ -645,7 +645,8 @@ async def test_memory_operations_and_data_plane_reach_the_same_held_context_runt
         }
         assert loaded_walks == len(bound.runtimes)
         assert await provider(request) is None
-        assert len(walks) == loaded_walks
+        # Each read lists every store once and keeps nothing for the next.
+        assert len(walks) == 2 * loaded_walks
         written = await _call(executor, "memory.write_entry", _arguments(), 1)
         assert isinstance(written, RecordedSyscallSuccess), written
         searched = await _call(
@@ -676,7 +677,7 @@ async def test_memory_operations_and_data_plane_reach_the_same_held_context_runt
         mutation_walks = len(walks)
         index = await provider(request)
         assert index is not None and "* [projects](projects/)" in index
-        assert len(walks) == mutation_walks
+        assert len(walks) == mutation_walks + loaded_walks
 
 
 @pytest.mark.anyio
