@@ -15,7 +15,6 @@ from pathlib import Path
 
 import pytest
 from perdura.abi.execution.syscall import OperationRecord
-from perdura.abi.json import JsonObject
 from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
 )
@@ -52,10 +51,7 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from helpers.recorded_step import RecordedStepPrompt, step_decision_prompt
-from helpers.tool_sandbox_lane_support import (
-    patch_context_permission_rules,
-    read_written_json_object,
-)
+from helpers.tool_sandbox_lane_support import patch_context_permission_rules
 
 
 @dataclass(frozen=True)
@@ -65,7 +61,6 @@ class RecordedRun:
     state: ContextState
     execution: tuple[ContextState, ...]
     inference: QueuedInferenceServer
-    written_report: JsonObject | None = None
     # The prompt of every live CodeRun, by id.
     code_run_prompts: Mapping[StepId, RecordedStepPrompt] = field(default_factory=dict)
 
@@ -122,7 +117,6 @@ async def run_and_record(
     task: str,
     settings: tuple[str, ...] = (),
     permissions: PermissionRulesDraft | None = None,
-    capture_report: bool = False,
 ) -> RecordedRun:
     """Execute one Run against these scripted turns and record its native family.
 
@@ -147,7 +141,6 @@ async def run_and_record(
             script.load(responses),
             task=task,
             permissions=permissions,
-            capture_report=capture_report,
         )
     if not isinstance(script, pytest.MonkeyPatch):
         raise TypeError(
@@ -163,7 +156,6 @@ async def run_and_record(
                 inference,
                 task=task,
                 permissions=permissions,
-                capture_report=capture_report,
             )
 
 
@@ -173,7 +165,6 @@ async def _record(
     *,
     task: str,
     permissions: PermissionRulesDraft | None,
-    capture_report: bool,
 ) -> RecordedRun:
     """Run on a live Host and read its committed facts before it is released."""
 
@@ -211,15 +202,6 @@ async def _record(
     )
     execution = context_family(states, context_id)
     state = execution[0]
-    written_report = (
-        await host.read(
-            read_written_json_object,
-            ContextId(result.context_id),
-            context="recorded Run report",
-        )
-        if capture_report
-        else None
-    )
     code_run_prompts: dict[StepId, RecordedStepPrompt] = {}
     for code_run in state.code_runs.records:
         if code_run.origin is not CodeRunOrigin.INFERENCE:
@@ -234,7 +216,6 @@ async def _record(
         state=state,
         execution=execution,
         inference=inference,
-        written_report=written_report,
         code_run_prompts=code_run_prompts,
     )
 
