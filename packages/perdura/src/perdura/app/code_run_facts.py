@@ -29,7 +29,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
     code_run_public_execution_id,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.legacy.steps import StepProjection
@@ -44,10 +44,31 @@ _SOURCES: DerivedIndex[ContextState, tuple[CodeRunSource, ...]] = DerivedIndex()
 def code_run_sources(state: ContextState) -> Sequence[CodeRunSource]:
     """Every execution by number, without projecting one.
 
-    The upgrade made each Step a released build ran a CodeRun record.
+    The upgrade made each Step a released build ran a CodeRun record, so a
+    Context opens with CodeRuns only; a complete state built with Steps, which
+    no store holds any more, still lists them in their place.
     """
 
-    return state.code_runs.records
+    records = state.code_runs.records
+    if isinstance(state, CurrentContextState):
+        return records
+    steps = legacy_steps.retained_steps(state)
+    if not steps:
+        return records
+    if not records:
+        return steps
+
+    def build() -> tuple[CodeRunSource, ...]:
+        if len(steps) <= records[0].seq:
+            return (*steps, *records)
+        numbered = [(step_number(state, step.seq), step) for step in steps]
+        merged: list[tuple[int, CodeRunSource]] = [
+            *numbered,
+            *((record.seq, record) for record in records),
+        ]
+        return tuple(source for _, source in sorted(merged, key=lambda item: item[0]))
+
+    return _SOURCES.of(state, build)
 
 
 def source_number(state: ContextState, source: CodeRunSource) -> int:

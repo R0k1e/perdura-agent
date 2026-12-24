@@ -101,7 +101,8 @@ async def test_a_released_instance_upgrades_and_every_record_decodes(
             )
         )
         delivered = delivered or bool(state.inbox.entries or state.inbox.settled)
-    assert delivered
+    # Instance settings were recorded without a person speaking to a Context.
+    assert delivered is (scenario != "instance_settings")
 
 
 def _work_phases(store: Path) -> dict[str, str]:

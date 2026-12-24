@@ -806,13 +806,25 @@ async def _load_context_current_state(
 
 
 def _context_budget_crossings(state: ContextState) -> list[dict[str, object]]:
-    """Each prompt of a released build's Step that crossed its context budget."""
+    """Each prompt of a released build's Step that crossed its context budget.
+
+    An upgraded store keeps them in its archive; a complete state built with
+    Steps, which no store holds any more, keeps them in its lineage.
+    """
 
     seqs = {str(record.code_run_id): record.seq for record in state.code_runs.records}
     return [
-        {"step_index": seqs[item.code_run_id], **item.context_budget.model_dump()}
-        for item in state.archived_code_runs
-        if item.context_budget is not None
+        *(
+            crossing.model_dump(mode="json")
+            for crossing in legacy_steps.conversation_lineage(
+                state
+            ).context_budget_crossings
+        ),
+        *(
+            {"step_index": seqs[item.code_run_id], **item.context_budget.model_dump()}
+            for item in state.archived_code_runs
+            if item.context_budget is not None
+        ),
     ]
 
 
