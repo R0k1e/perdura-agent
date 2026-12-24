@@ -548,8 +548,10 @@ that directory; managed Agent file writes still refuse diagnostic paths, and
 boot records and other residencies remain protected. The dump contains the
 exit signal, the Context and the CodeRun whose code was on the stack, the signal
 site, the agent's own locals, and the twenty most recent syscalls by name
-and `OperationId`. An exception agent code raises is never such an exit: any
-`BaseException` that is not runtime-owned control flow is an ordinary CodeRun
+and `OperationId`. A signal that lands while the event loop runs its own work
+finds no such code on the stack; the dump then names the running CodeRun whose
+code ran last and also shows the stack where that code waits. An exception agent
+code raises is never such an exit: any `BaseException` that is not runtime-owned control flow is an ordinary CodeRun
 failure and leaves no dump. The dying process is the only writer — an uncatchable death
 leaves no dump and the Host does not substitute one — and the artifact is
 diagnostics-only: an archive selects it by the CodeRun it names, through that
