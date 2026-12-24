@@ -1,8 +1,8 @@
 """How anything outside a Command reads a Context: by asking its rows.
 
-A question is a plain function of the rows. The Context's owner runs it at one
-committed position, on the thread of the store. It returns values and keeps
-nothing: a caller that needs a later answer asks again.
+A question is a plain function of the rows. It is answered from the store at one
+committed position, on a thread, whether or not the Context has an owner. It
+returns values and keeps nothing: a caller that needs a later answer asks again.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ class ContextReads(Protocol):
     async def read[AnswerT](
         self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
     ) -> AnswerT:
-        """Answer one question at one position, opening the Context if needed."""
+        """Answer one question at one position. It opens no owner."""
         ...
 
 

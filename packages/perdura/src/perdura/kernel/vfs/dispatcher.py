@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Awaitable, Callable
 from functools import partial
 
 import anyio
@@ -10,6 +11,7 @@ from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.effect_admission import PreparedEffectAdmission
 from perdura.abi.execution.file_io import FileIORequest
 from perdura.abi.execution.handle_work import (
+    EffectDeparture,
     EffectEntry,
     HandleWork,
     HandleWorkResult,
@@ -277,15 +279,6 @@ class VFSDispatcher:
                 operation, tool=request.tool_name, budget=budget, entered=False
             )
 
-        async def claim() -> None:
-            if entry is None:
-                return
-            work = prepared if isinstance(prepared, PreparedHandleWork) else None
-            if work is not None and work.queue is not None:
-                await entry.queue(work)
-            else:
-                await entry.start(work)
-
         reason = "\n".join(
             dict.fromkeys(
                 (
@@ -294,18 +287,18 @@ class VFSDispatcher:
                 )
             )
         )
-        granted: GrantedObject | None = None
-        if isinstance(ctx, PreparedEffectAdmission):
-            granted = await ctx.admit_prepared_effect(
-                prepared.requirements,
-                reason=reason,
-                ownership=prepared.ownership,
-                disclosure=prepared.disclosure,
-                refusal_aliases=prepared.refusal_aliases,
-                display=prepared.display,
-                claim=claim,
-            )
-        else:
+
+        async def admit(claim: Callable[[], Awaitable[None]]) -> GrantedObject | None:
+            if isinstance(ctx, PreparedEffectAdmission):
+                return await ctx.admit_prepared_effect(
+                    prepared.requirements,
+                    reason=reason,
+                    ownership=prepared.ownership,
+                    disclosure=prepared.disclosure,
+                    refusal_aliases=prepared.refusal_aliases,
+                    display=prepared.display,
+                    claim=claim,
+                )
             await ctx.require_permissions(
                 prepared.requirements,
                 reason=reason,
@@ -315,8 +308,26 @@ class VFSDispatcher:
                 display=prepared.display,
             )
             await claim()
+            return None
+
+        async def claim() -> None:
+            if entry is None:
+                return
+            work = prepared if isinstance(prepared, PreparedHandleWork) else None
+            if work is not None and work.queue is not None:
+                await entry.queue(work)
+            else:
+                await entry.start(work)
+
+        async def depart() -> None:
+            # Queued work waited since its admission: it leaves only under the
+            # permissions in force now.
+            if entry is not None:
+                await admit(partial(entry.start, None))
+
+        granted = await admit(claim)
         if declaration.enforcement is SyscallEnforcement.PROVIDER:
-            return await _invoke(prepared, ctx, granted, entry)
+            return await _invoke(prepared, ctx, granted, depart)
         entered_at = anyio.current_time()
         budget = self._budget(ctx, declaration)
         # `move_on_after`, not `fail_after`: a provider TimeoutError stays its
@@ -325,7 +336,7 @@ class VFSDispatcher:
             anyio.move_on_after(budget.allowed_seconds) as scope,
             syscall_ceiling(scope, budget, entered_at=entered_at),
         ):
-            return await _invoke(prepared, ctx, granted, entry)
+            return await _invoke(prepared, ctx, granted, depart)
         raise KernelOperationTimeoutError(
             operation, tool=request.tool_name, budget=budget, entered=True
         )
@@ -346,14 +357,14 @@ async def _invoke(
     prepared: PreparedEffectPort,
     ctx: StepKernelCtx,
     granted: GrantedObject | None,
-    entry: EffectEntry | None,
+    depart: EffectDeparture,
 ) -> SyscallResult | HandleWork:
     with admitted_scope(granted):
-        if isinstance(prepared, PreparedHandleWork) and entry is not None:
+        if isinstance(prepared, PreparedHandleWork):
             if prepared.begin is not None:
                 return await prepared.begin(ctx)
             if prepared.queue is not None:
-                return await prepared.queue(ctx, partial(entry.start, None))
+                return await prepared.queue(ctx, depart)
         return _provider_result(await prepared.invoke(ctx))
 
 

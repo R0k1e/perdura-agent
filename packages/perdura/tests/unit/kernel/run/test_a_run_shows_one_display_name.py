@@ -7,15 +7,23 @@ import json
 
 from helpers.communication_state import with_messages
 from helpers.long_context_history import long_context, personal_run_naming_history
+from helpers.upgraded_history import upgraded_state
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
 from perdura.kernel.context.conversation import RunCommunicationOrigin
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_projection import message_preview_text
-from perdura.kernel.legacy.runs import recorded_name
-from perdura.kernel.run.display_name import (
-    run_display,
-    run_displays,
-)
+from perdura.kernel.run.display_name import RunDisplay, inference_displays
+from perdura.kernel.run.models import RunRecord
+
+
+def _shown(state: ContextState, run: RunRecord) -> RunDisplay:
+    """How the Context shows this Run once the upgrade converted it."""
+
+    ((_, display),) = inference_displays(
+        upgraded_state(state.model_copy(update={"runs": (run,)}))
+    )
+    return display
 
 
 def test_an_unnamed_workspace_execution_shows_the_immutable_workspace_goal() -> None:
@@ -27,8 +35,9 @@ def test_an_unnamed_workspace_execution_shows_the_immutable_workspace_goal() -> 
     )
     run = state.runs[0]
 
-    assert recorded_name(state, run.invocation.run_id) is None
-    assert run_display(state, run).name == state.record.instructions
+    shown = _shown(state, run)
+    assert shown.recorded is None
+    assert shown.name == state.record.instructions
 
 
 def test_a_conversation_run_shows_its_trigger_message() -> None:
@@ -49,7 +58,7 @@ def test_a_conversation_run_shows_its_trigger_message() -> None:
         }
     )
 
-    assert run_display(state, conversation).name == message_preview_text(
+    assert _shown(state, conversation).name == message_preview_text(
         trigger, communication=state.communication
     )
 
@@ -86,7 +95,7 @@ def test_a_trigger_message_citing_a_host_path_shows_no_path() -> None:
         }
     )
 
-    shown = run_display(state, conversation).name
+    shown = _shown(state, conversation).name
 
     assert "framework-comparison.md" in shown
     assert "/" not in shown
@@ -94,22 +103,19 @@ def test_a_trigger_message_citing_a_host_path_shows_no_path() -> None:
 
 def test_a_long_personal_history_keeps_its_recorded_names_and_excerpts() -> None:
     state = personal_run_naming_history(runs=2_000).state
-    displays = tuple(run_displays(state))
+    displays = tuple(inference_displays(upgraded_state(state)))
     rows = [
         (
-            run.invocation.run_id,
+            admission.origin.run_id,
             display.name,
             None if display.recorded is None else display.recorded.source,
             display.excerpt,
         )
-        for run, display in reversed(displays)
+        for admission, display in reversed(displays)
     ]
-    # Captured by the previous implementation from this same generated history.
+    # Captured from this same generated history before its Runs were converted.
     captured = "56fdcc92d4ff90516111d4214290805799f2b513d72c0b8a65218bb19d84bbba"  # pragma: allowlist secret
     assert (
         hashlib.sha256(json.dumps(rows, ensure_ascii=False).encode()).hexdigest()
         == captured
     )
-    for run, display in displays:
-        assert run_display(state, run).name == display.name
-        assert run_display(state, run).excerpt == display.excerpt

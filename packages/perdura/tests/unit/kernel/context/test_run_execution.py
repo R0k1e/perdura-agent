@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from helpers.compound_context_facts import observations
-from helpers.context_definitions import historical_context_commands as context_commands
+from helpers.context_definitions import context_commands
 from helpers.context_execution import bind_responsible, read_responsible
 from helpers.historical_step_commands import (
     RunOpeningFacts,
@@ -38,7 +38,6 @@ from perdura.abi.notice.message import (
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.results import ToolCallRecord
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.definitions import (
@@ -173,16 +172,7 @@ def _state(
 def _apply(state: ContextState, name: str, data) -> ContextState:
     # Steps applied here are identical filler; the no-progress limit is not
     # what these cases are about.
-    definition = next(
-        item
-        for item in context_commands(
-            ExecutionConfig(
-                runtime_operation_timeout_seconds=5,
-                max_code_runs_without_progress=1_000,
-            )
-        )
-        if str(item.name) == name
-    )
+    definition = next(item for item in context_commands() if str(item.name) == name)
     for message in definition.decision(data, state):
         reducer = next(
             item.reducer
@@ -601,9 +591,7 @@ def test_system_failure_command_refuses_an_agent_claim() -> None:
 
 def test_context_command_registry_refuses_an_unvalidated_agent_failure_claim() -> None:
     registry = CommandDefinitionRegistry()
-    for definition in context_commands(
-        ExecutionConfig(runtime_operation_timeout_seconds=5)
-    ):
+    for definition in context_commands():
         registry.register(definition)
     registry.close()
     unvalidated = _system_failure().model_copy(
@@ -621,13 +609,7 @@ def test_context_command_registry_refuses_an_unvalidated_agent_failure_claim() -
 
 
 def _execution_decision(name: str, data, state: ContextState):
-    definition = next(
-        item
-        for item in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-        if str(item.name) == name
-    )
+    definition = next(item for item in context_commands() if str(item.name) == name)
     return definition.decision(data, state)
 
 
@@ -719,9 +701,7 @@ def test_native_failure_fingerprint_distinguishes_only_an_explicit_step_requirem
     None
 ):
     registry = CommandDefinitionRegistry()
-    for definition in context_commands(
-        ExecutionConfig(runtime_operation_timeout_seconds=5)
-    ):
+    for definition in context_commands():
         registry.register(definition)
     registry.close()
     absent = _system_failure()
