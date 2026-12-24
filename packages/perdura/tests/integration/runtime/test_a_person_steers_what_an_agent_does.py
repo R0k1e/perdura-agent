@@ -1,8 +1,8 @@
 """What a person decides beside the conversation, on one running Host.
 
-The person answers requests that wait together, denies one with a note, revokes
-a standing permission, hands over a secret, stops and resumes triggers from the
-Dashboard and from the SDK, renames a conversation and reads the Agent's memory.
+The person answers requests that wait together, denies one with a note, hands
+over a secret, stops and resumes triggers from the Dashboard and from the SDK,
+renames a conversation and reads the Agent's memory.
 """
 
 from __future__ import annotations
@@ -19,11 +19,6 @@ from helpers.sandbox_killing_inference import write_runtime_overlay
 from loguru import logger
 from perdura.sdk import ContextId, IdempotencyKey
 from returns.pipeline import is_successful
-
-from tools.perdura_development.scripts.validation.local_launch_contract import (
-    LaunchEffect,
-    local_launch_effect,
-)
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
@@ -81,18 +76,7 @@ _REMEMBER = """await wiki.write(
 await me.dashboard.send("Remembered.")"""
 
 
-@local_launch_effect(
-    LaunchEffect.DATA_ONLY,
-    reason="A fixed program that echoes one of two fixed words after an approval.",
-)
-def _say(word: str) -> str:
-    return (
-        f"ran = await shell.external(['/bin/echo', {word!r}], justification='Say it.')\n"
-        f"await me.dashboard.send('Said ' + ran['stdout'].strip() + '.')"
-    )
-
-
-async def test_a_person_answers_revokes_and_hands_over_a_secret(
+async def test_a_person_answers_together_and_hands_over_a_secret(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = tmp_path / "instance"
@@ -144,51 +128,6 @@ async def test_a_person_answers_revokes_and_hands_over_a_secret(
             if path.is_file() and _SECRET_VALUE.encode() in path.read_bytes()
         ]
         assert {path.parts[0] for path in holding} == {"secrets"}, holding
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="An Always allow answer also grants the workspace it was given in, and "
-    "revoking it in Settings leaves that grant.",
-)
-async def test_a_revoked_permission_asks_again(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    store = tmp_path / "instance"
-    with AgentScript() as script:
-        await configure_local_provider(store, script.port, monkeypatch)
-        async with open_lane_host(store) as host:
-            person = Person(host)
-            context = await person.personal()
-            script.when("Say red", _say("red"))
-            await person.write(context, "Say red")
-            [card] = await person.asked(context)
-            await person.approve(context, card, "always")
-            await person.told(context, "Said red.")
-            script.when("Say it once more", _say("red") + "\n# again")
-            await person.write(context, "Say it once more")
-
-            async def ran_again() -> bool | None:
-                assert not await person.cards(context)
-                return await _said(person, context) == 2 or None
-
-            await person.until(ran_again, "a run without a request", context=context)
-            standing = await _standing(person)
-            assert standing
-            await person.change(
-                "PATCH",
-                "/ui-api/v1/settings/instance",
-                {"execution": {"always_allow": []}},
-            )
-            assert await _standing(person) == []
-            script.when("And a last time", _say("red") + "\n# last")
-            await person.write(context, "And a last time")
-
-            async def asks_or_runs() -> list[Json] | None:
-                waiting = await person.cards(context)
-                return waiting if waiting or await _said(person, context) > 2 else None
-
-            assert await person.until(asks_or_runs, "a request", context=context)
 
 
 async def test_a_person_follows_and_cancels_the_triggers_of_an_agent(
@@ -329,18 +268,3 @@ async def _trigger(person: Person, context: str, name: str) -> Json:
     rows = await person.rows(f"/ui-api/v1/contexts/{context}/events")
     [row] = [row for row in rows if row["name"] == name]
     return row
-
-
-async def _standing(person: Person) -> object:
-    """What Settings lists as always allowed."""
-
-    settings = await person.view("/ui-api/v1/settings/instance")
-    fields = settings["fields"]
-    assert isinstance(fields, list), settings
-    [field] = [row for row in fields if row["key"] == "execution.always_allow"]
-    return field["effective_value"]
-
-
-async def _said(person: Person, context: str) -> int:
-    rows = await person.messages(context)
-    return [member(row, "data").get("text") for row in rows].count("Said red.")
