@@ -14,9 +14,10 @@ from perdura.kernel.context.rows import (
     CODE_RUN,
     CODE_RUN_CLAIM,
     INFERENCE,
-    ContextTransaction,
+    context_of,
 )
 from perdura.kernel.inbox.claims import calling_code, goal_revision
+from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.records import NativeOperationRecord
 
 _UNAVAILABLE = (
@@ -25,7 +26,7 @@ _UNAVAILABLE = (
 
 
 def require_live_call(
-    tx: ContextTransaction,
+    rows: RowReader,
     operation: NativeOperationRecord | None,
     *,
     goal_epoch: int,
@@ -37,7 +38,7 @@ def require_live_call(
     goes on, but nobody waits for it to ask, so it asks for no new decision.
     """
 
-    context = tx.context
+    context = context_of(rows)
     if (
         context.lifecycle is not ContextLifecycle.OPEN
         or context.opened_message_id is None
@@ -53,8 +54,8 @@ def require_live_call(
         )
     if context.permission_goal_epoch != goal_epoch or context.paused:
         raise ContextCommandRefused(_UNAVAILABLE)
-    claim = tx.get(CODE_RUN_CLAIM, str(origin.claim_message_id))
-    submission = None if claim is None else tx.get(CODE_RUN, str(claim.code_run_id))
+    claim = rows.get(CODE_RUN_CLAIM, str(origin.claim_message_id))
+    submission = None if claim is None else rows.get(CODE_RUN, str(claim.code_run_id))
     if claim is None or submission is None:
         # The work of a Handle goes on after the code that started it ended.
         if (
@@ -62,7 +63,7 @@ def require_live_call(
             and operation.phase is OperationPhase.EXECUTING
         ):
             return
-        if calling_code(tx, operation) is None:
+        if calling_code(rows, operation) is None:
             raise ContextCommandRefused("The code that made this call has ended")
         if require_interactive:
             raise DetachedCallCannotAsk("The code that made this call has ended")
@@ -71,14 +72,14 @@ def require_live_call(
         raise CodeRunCancelled("The code that made this call was cancelled")
     request = submission.inference_origin
     if require_interactive and request is not None:
-        admission = tx.get(INFERENCE, str(request.operation_id))
+        admission = rows.get(INFERENCE, str(request.operation_id))
         if admission is None or admission.interaction_mode in {
             None,
             RunInteractionMode.NON_INTERACTIVE,
         }:
             raise ContextCommandRefused(_UNAVAILABLE)
     if claim.context_id != context.context_id or claim.goal_revision != goal_revision(
-        tx
+        rows
     ):
         raise ContextCommandRefused(_UNAVAILABLE)
 

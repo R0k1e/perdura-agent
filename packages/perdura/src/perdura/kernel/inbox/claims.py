@@ -261,7 +261,7 @@ def end_inputs(tx: ContextTransaction) -> None:
 
 
 def calling_code(
-    tx: ContextTransaction, operation: NativeOperationRecord
+    rows: RowReader, operation: NativeOperationRecord
 ) -> CodeRunClaim | None:
     """The claim a call of code still acts for: its running one, or its ended one.
 
@@ -272,12 +272,12 @@ def calling_code(
     leaves none of its calls open.
     """
 
-    origin, context = operation.origin, tx.context
+    origin, context = operation.origin, context_of(rows)
     if not isinstance(origin, CodeRunOperationOrigin) or operation.run_id is not None:
         return None
-    claim = tx.get(CODE_RUN_CLAIM, str(origin.claim_message_id))
+    claim = rows.get(CODE_RUN_CLAIM, str(origin.claim_message_id))
     if claim is None:
-        claim = _claim_of_ended_code(tx, operation, str(origin.claim_message_id))
+        claim = _claim_of_ended_code(rows, operation, str(origin.claim_message_id))
     if (
         claim is None
         or operation.phase not in _OPEN_PHASES
@@ -285,19 +285,17 @@ def calling_code(
         or context.opened_message_id is None
         or context.paused
         or claim.context_id != context.context_id
-        or claim.goal_revision != goal_revision(tx)
-        or stopped_since_request(tx, operation)
+        or claim.goal_revision != goal_revision(rows)
+        or stopped_since_request(rows, operation)
     ):
         return None
     return claim
 
 
-def stopped_since_request(
-    tx: ContextTransaction, operation: NativeOperationRecord
-) -> bool:
+def stopped_since_request(rows: RowReader, operation: NativeOperationRecord) -> bool:
     """Whether a person cancelled the Context's work after this call began."""
 
-    context = tx.context
+    context = context_of(rows)
     return (
         context.control_action is ContextControlAction.CANCEL
         and context.control_occurred_at is not None
@@ -305,10 +303,10 @@ def stopped_since_request(
     )
 
 
-def goal_revision(tx: ContextTransaction) -> int:
+def goal_revision(rows: RowReader) -> int:
     """How often the Context's instructions were replaced."""
 
-    revision = tx.get(GOAL_REVISION, "singleton")
+    revision = rows.get(GOAL_REVISION, "singleton")
     return 0 if revision is None else revision.value
 
 
@@ -330,16 +328,16 @@ def awaits_now(tx: ContextTransaction, operation: NativeOperationRecord) -> bool
 
 
 def _claim_of_ended_code(
-    tx: ContextTransaction, operation: NativeOperationRecord, claim_id: str
+    rows: RowReader, operation: NativeOperationRecord, claim_id: str
 ) -> CodeRunClaim | None:
     authorization = operation.authorization
     if (
         authorization is None
-        or authorization.goal_epoch != tx.context.permission_goal_epoch
+        or authorization.goal_epoch != context_of(rows).permission_goal_epoch
     ):
         return None
-    for record in tx.where(CODE_RUN_RECORD, "claim", claim_id):
-        ended = tx.get(CODE_RUN_SETTLEMENT, str(record.code_run_id))
+    for record in rows.where(CODE_RUN_RECORD, "claim", claim_id):
+        ended = rows.get(CODE_RUN_SETTLEMENT, str(record.code_run_id))
         if ended is None or (
             ended.outcome is CodeRunOutcome.INTERRUPTED
             and any(
