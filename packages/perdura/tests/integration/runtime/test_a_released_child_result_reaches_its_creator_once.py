@@ -12,13 +12,17 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 
+import anyio
 import pytest
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import scripted_inference
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.api.http.deps import HostServerState
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.instance.generation_upgrade_runner import (
     run_message_log_generation_upgrades,
@@ -47,6 +51,25 @@ def _released(tmp_path: Path, scenario: str) -> tuple[Path, ContextId, ContextId
     )
 
 
+async def _reached(
+    server: HostServerState,
+    *,
+    context_id: str,
+    predicate: Callable[[ContextState], bool],
+    what: str,
+) -> ContextState:
+    """The Context's state once `predicate` holds, opening it first.
+
+    An upgraded store opens its Contexts when something asks for one.
+    """
+
+    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+        await server.services.runtime.snapshot(ContextId(context_id))
+    return await wait_for_context_state(
+        server, context_id=context_id, predicate=predicate, what=what
+    )
+
+
 def _inferences(state: ContextState) -> tuple[InferenceAdmission, ...]:
     return tuple(
         item for item in state.code_runs.admissions if item.lifecycle is not None
@@ -65,7 +88,10 @@ async def _told_once(
     root: Path, personal: ContextId, workspace: ContextId, inference
 ) -> ContextState:
     async with open_lane_host(root) as host:
-        woken = await wait_for_context_state(
+        # The workspace tells Personal what it owes once it is open.
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await host_server_state(host.app).services.runtime.snapshot(workspace)
+        woken = await _reached(
             host_server_state(host.app),
             context_id=personal,
             predicate=lambda state: len(_inferences(state)) == 2 and parked(state),
@@ -88,13 +114,13 @@ async def test_a_result_the_host_stopped_before_telling_is_told_once(
         woken = await _told_once(root, personal, workspace, inference)
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
-            child = await wait_for_context_state(
+            child = await _reached(
                 server,
                 context_id=workspace,
                 predicate=parked,
                 what="the workspace to open again",
             )
-            again = await wait_for_context_state(
+            again = await _reached(
                 server,
                 context_id=personal,
                 predicate=parked,
@@ -129,13 +155,13 @@ async def test_a_workspace_stopped_before_it_published_tells_nothing(
     async with scripted_inference(root, monkeypatch, ["Seen."] * 4) as inference:
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
-            child = await wait_for_context_state(
+            child = await _reached(
                 server,
                 context_id=workspace,
                 predicate=parked,
                 what="the workspace to open",
             )
-            opener = await wait_for_context_state(
+            opener = await _reached(
                 server,
                 context_id=personal,
                 predicate=parked,

@@ -26,14 +26,10 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import OperationOutcome, OperationRecord
 from perdura.abi.json import is_string_object_dict
 from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.legacy.runs import original_invocation
-from perdura.kernel.run.final_failure import awaits_system_recovery
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -60,7 +56,6 @@ _CUTS = {
     "last": _LONG,
 }
 _RETAINED = Path(__file__).parents[2] / "fixtures/persisted/released_step_work_1"
-_OPEN = frozenset({RunPhase.RUNNING, RunPhase.PAUSING, RunPhase.CANCELLING})
 
 
 def _request_text(payload: object) -> str:
@@ -153,42 +148,43 @@ async def _reached(
 
 
 def _answered(state: ContextState) -> bool:
-    """The old work ended for good, or the latest native Inference has ended.
+    """No Inference is open, and no code waits to run.
 
-    A native Inference is no Run: the Step-era Run keeps the phase it ended in.
+    The upgrade ended each old Run as the Inference it became; the stop wakes
+    nothing, so only a later message admits another.
     """
 
-    if any(run.phase in _OPEN for run in state.runs):
-        return False
     code = state.code_runs
-    if code.admissions:
-        lifecycle = code.admissions[-1].lifecycle
-        return (
-            code.active_inference() is None
-            and not code.pending
-            and lifecycle is not None
-            and lifecycle.phase is not InferencePhase.QUEUED
+    return (
+        bool(code.admissions)
+        and code.active_inference() is None
+        and not code.pending
+        and all(
+            item.lifecycle is not None
+            and item.lifecycle.phase is not InferencePhase.QUEUED
+            for item in code.admissions
         )
-    latest = state.runs[-1]
-    return latest.phase in SETTLED_RUN_PHASES - {
-        RunPhase.PAUSED
-    } and not awaits_system_recovery(latest)
-
-
-def _answer_of_the_failed_run(state: ContextState) -> InferenceAdmission:
-    """The one native Inference that answered the Step-era Run that failed."""
-
-    (failed,) = state.runs
-    assert failed.phase is RunPhase.FAILED
-    (answer,) = state.code_runs.admissions
-    assert answer.lifecycle is not None
-    assert answer.lifecycle.phase is InferencePhase.SUCCEEDED
-    # It answers what the Run was started for.
-    assert (
-        answer.origin.input_message_id
-        == original_invocation(state, failed).input_message_id
     )
-    return answer
+
+
+def _stopped_run(state: ContextState) -> InferenceAdmission:
+    """The one Inference the old Run became, failed by the stop."""
+
+    run = state.code_runs.admissions[0]
+    assert run.origin.run_id is not None
+    assert run.lifecycle is not None
+    assert run.lifecycle.phase is InferencePhase.FAILED
+    return run
+
+
+def _code_of(state: ContextState, run: InferenceAdmission) -> list[str]:
+    """The CodeRuns the Steps of the old Run became."""
+
+    return [
+        str(record.code_run_id)
+        for record in state.code_runs.records
+        if record.inference_id == run.origin.operation_id
+    ]
 
 
 async def _settled(host: LaneHost, context_id: str) -> ContextState:
@@ -263,10 +259,13 @@ async def test_a_call_awaiting_approval_ends_without_starting(
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
             state = await _settled(host, context_id)
-        (request,) = map(_request_text, inference.received_payloads)
+            assert not inference.received_payloads
+            await converse(host, context_id, "Where are you?")
+        request = _last(inference)
+    _stopped_run(state)
     (external,) = _external_calls(state)
     assert external.outcome is OperationOutcome.CANCELLED
-    assert "shell.external: not started" in request
+    assert "Mark the ledger." in request
     assert _marks(store) == ""
 
 
@@ -279,7 +278,8 @@ async def test_a_run_past_its_last_recovery_fails_for_good(
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
             failed = await _settled(host, context_id)
-            assert [run.phase for run in failed.runs] == [RunPhase.FAILED]
+            assert len(failed.code_runs.admissions) == 1
+            _stopped_run(failed)
             assert not inference.received_payloads
             await converse(host, context_id, "Where are you?")
         request = _last(inference)
@@ -296,10 +296,13 @@ async def test_interrupted_code_is_answered_without_running_again(
     context_id = _context_of(store, f"killed_{cut}")
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
+            stopped = await _settled(host, context_id)
+            assert not inference.received_payloads
+            await converse(host, context_id, "Where are you?")
             state = await _settled(host, context_id)
         request = _last(inference)
-    _answer_of_the_failed_run(state)
-    assert len(state.runs[0].step_ids) == 1
+    run = _stopped_run(stopped)
+    assert len(_code_of(state, run)) == 1
     assert len(inference.received_payloads) == 1
     assert _marks(store) == "x"
     assert "Add up the ledger." in request
@@ -308,7 +311,6 @@ async def test_interrupted_code_is_answered_without_running_again(
         assert OperationOutcome.OUTCOME_UNKNOWN in {
             operation.outcome for operation in _external_calls(state)
         }
-        assert "shell.external: outcome_unknown" in request
 
 
 async def test_a_run_between_two_steps_is_answered_from_its_own_input(
@@ -320,15 +322,13 @@ async def test_a_run_between_two_steps_is_answered_from_its_own_input(
     context_id = _context_of(store, "stopped_between_steps")
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
-            state = await _settled(host, context_id)
+            stopped = await _settled(host, context_id)
+            assert not inference.received_payloads
+            await converse(host, context_id, "Where are you?")
         (request,) = map(_request_text, inference.received_payloads)
-    _answer_of_the_failed_run(state)
-    assert len(state.steps) == 1
+    assert len(_code_of(stopped, _stopped_run(stopped))) == 1
     assert "Add up the ledger." in request
-    assert request.count("the first part is done") == 2
-    # Its own input is what is answered, not the report of its last Step.
-    posted = state.communication.all_messages()[0].message_id
-    assert str(posted) in request.rpartition("[Input]")[2]
+    assert "the first part is done" in request
 
 
 async def test_a_step_whose_model_never_answered_is_answered_natively(
@@ -339,19 +339,20 @@ async def test_a_step_whose_model_never_answered_is_answered_natively(
     context_id = _context_of(store, "model_never_answered")
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
-            state = await _settled(host, context_id)
+            stopped = await _settled(host, context_id)
+            assert not inference.received_payloads
+            await converse(host, context_id, "Where are you?")
         assert "Add up the ledger." in _last(inference)
-    _answer_of_the_failed_run(state)
-    assert len(state.runs[0].step_ids) == 1
+    assert len(_code_of(stopped, _stopped_run(stopped))) == 1
 
 
 @pytest.mark.parametrize(
     ("control", "ended"),
-    [("pause", RunPhase.PAUSED), ("cancel", RunPhase.CANCELLED)],
+    [("pause", InferencePhase.PAUSED), ("cancel", InferencePhase.CANCELLED)],
 )
 async def test_a_controlled_run_ends_as_it_was_asked_to(
     control: str,
-    ended: RunPhase,
+    ended: InferencePhase,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -360,26 +361,23 @@ async def test_a_controlled_run_ends_as_it_was_asked_to(
     context_id = _context_of(store, f"killed_{control}")
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
-            stopped = await _reached(
-                host,
-                context_id,
-                lambda state: state.runs[0].phase not in _OPEN,
-                "the controlled Run to end",
-            )
-            assert stopped.runs[0].phase is ended
+            stopped = await _settled(host, context_id)
+            run = stopped.code_runs.admissions[0]
+            assert run.lifecycle is not None
+            assert run.lifecycle.phase is ended
             assert not inference.received_payloads
             if control == "pause":
                 await _control(host, context_id, "resume", revision=1)
             await converse(host, context_id, "Where are you?")
             state = await _settled(host, context_id)
         request = _last(inference)
-    # The Step-era Run keeps the end it was asked for; a native Inference
-    # answered the later message.
-    assert [run.phase for run in state.runs] == [ended]
+    # The old Run keeps the end it was asked for; a native Inference answered
+    # the later message.
+    assert state.code_runs.admissions[0] == run
     answer = state.code_runs.admissions[-1]
     assert answer.lifecycle is not None
     assert answer.lifecycle.phase is InferencePhase.SUCCEEDED
-    # No Step ran after the Host reopened.
-    assert state.runs[0].step_ids == stopped.runs[0].step_ids
+    # No code ran for the old Run after the Host reopened.
+    assert _code_of(state, run) == _code_of(stopped, run)
     assert "await asyncio.sleep(900)" in request
     assert _marks(store) == "x"

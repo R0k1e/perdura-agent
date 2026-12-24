@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 
+import anyio
 import pytest
 from helpers.conversation_runs import post_directed_message
 from helpers.host_context_observation import (
@@ -24,7 +26,9 @@ from helpers.host_context_observation import (
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.queued_inference import scripted_inference
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.api.http.deps import HostServerState
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
 from perdura.kernel.context.state import ContextState
@@ -41,6 +45,25 @@ def _released(tmp_path: Path, scenario: str) -> tuple[Path, ContextId]:
     shutil.copytree(_RELEASED / scenario / "instance", root)
     identities = json.loads((_RELEASED / scenario / "identities.json").read_text())
     return root, ContextId(identities["context_id"])
+
+
+async def _reached(
+    server: HostServerState,
+    *,
+    context_id: str,
+    predicate: Callable[[ContextState], bool],
+    what: str,
+) -> ContextState:
+    """The Context's state once `predicate` holds, opening it first.
+
+    An upgraded store opens its Contexts when something asks for one.
+    """
+
+    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+        await server.services.runtime.snapshot(ContextId(context_id))
+    return await wait_for_context_state(
+        server, context_id=context_id, predicate=predicate, what=what
+    )
 
 
 def _inferences(state: ContextState) -> tuple[InferenceAdmission, ...]:
@@ -64,7 +87,7 @@ async def test_a_card_a_released_task_left_waiting_is_closed(
     async with scripted_inference(root, monkeypatch, ["Here."] * 4) as inference:
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
-            opened = await wait_for_context_state(
+            opened = await _reached(
                 server,
                 context_id=context,
                 predicate=parked,
@@ -92,7 +115,7 @@ async def test_a_card_a_released_task_left_waiting_is_closed(
             assert answer.status_code == 409, answer.text
             assert inference.request_count == 0
             await post_directed_message(host, context, "What happened?")
-            answered = await wait_for_context_state(
+            answered = await _reached(
                 server,
                 context_id=context,
                 predicate=lambda state: len(_inferences(state)) == 2 and parked(state),
@@ -111,7 +134,7 @@ async def test_a_paused_task_resumes_with_the_message_it_held(
     async with scripted_inference(root, monkeypatch, ["Done."] * 4) as inference:
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
-            opened = await wait_for_context_state(
+            opened = await _reached(
                 server,
                 context_id=context,
                 predicate=parked,
@@ -130,7 +153,7 @@ async def test_a_paused_task_resumes_with_the_message_it_held(
                 headers=headers("resume-released", "resume-released"),
             )
             assert resumed.status_code == 200, resumed.text
-            continued = await wait_for_context_state(
+            continued = await _reached(
                 server,
                 context_id=context,
                 predicate=lambda state: len(_inferences(state)) == 2 and parked(state),

@@ -18,7 +18,6 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import configure_local_provider, execute_python_turn
 from perdura.abi.execution.run_inbox_delivery import InputClaimKind
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.persistence.context.layout import context_store_root
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.code_run_state import InferencePhase
@@ -46,9 +45,15 @@ await item.complete(result="built", files=[path])"""
 
 
 def _settled(state: ContextState) -> bool:
-    """The retained Step-era Run ended."""
+    """The released Run ended, and the upgrade made it an ended Inference."""
 
-    return bool(state.runs) and state.runs[-1].phase is RunPhase.SUCCEEDED
+    admissions = state.code_runs.admissions
+    return (
+        bool(admissions)
+        and all(item.origin.run_id is not None for item in admissions)
+        and admissions[-1].lifecycle is not None
+        and admissions[-1].lifecycle.phase is InferencePhase.SUCCEEDED
+    )
 
 
 def _answered(state: ContextState) -> bool:
@@ -103,8 +108,8 @@ async def test_a_delivered_file_ends_the_delegation_without_a_second_wake(
             )
             assert old_workspace.record.parent_context_id == ContextId(personal_id)
             assert _settled(before) and _settled(old_workspace)
-            assert before.steps and old_workspace.steps
-            assert not before.code_runs.records and not old_workspace.code_runs.records
+            # Each Step the released build ran is a settled CodeRun now.
+            assert before.code_runs.records and old_workspace.code_runs.records
             request = await post_directed_message(host, personal_id, "make-the-app")
 
             def answered(current: ContextState) -> bool:
@@ -131,8 +136,12 @@ async def test_a_delivered_file_ends_the_delegation_without_a_second_wake(
             workspace_history = await state.services.runtime.snapshot(
                 ContextId(workspace_id)
             )
-            assert personal_history.steps == before.steps
-            assert workspace_history.steps == old_workspace.steps
+            for history, earlier in (
+                (personal_history, before),
+                (workspace_history, old_workspace),
+            ):
+                kept = history.code_runs.records[: len(earlier.code_runs.records)]
+                assert kept == earlier.code_runs.records
             assert [version.ref.name for version in workspace.results.versions] == [
                 "tracker.html"
             ]
@@ -152,7 +161,6 @@ async def test_a_delivered_file_ends_the_delegation_without_a_second_wake(
             assert receipt.content.text == "built"
             assert [item.name for item in receipt.attachments] == ["tracker.html"]
             assert inbox_entries_named(personal, CONTEXT_RESULT_DELIVERED) == ()
-            assert personal.runs == before.runs
             assert (
                 len(personal.code_runs.admissions)
                 == len(before.code_runs.admissions) + 1

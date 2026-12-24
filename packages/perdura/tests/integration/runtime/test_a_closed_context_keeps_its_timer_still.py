@@ -31,13 +31,23 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
 _SUBSCRIBE = "await events.subscribe(source=events.source.timer.every(2.0))"
 
 
-def _timer(state: ContextState) -> tuple[int, str]:
-    (record,) = (
+def _timer(state: ContextState) -> tuple[int, str] | None:
+    """The fire count and status of the Agent's timer, once it subscribed."""
+
+    records = [
         record
         for record in state.events.subscriptions
         if record.subscription.origin.value == "agent"
-    )
+    ]
+    if not records:
+        return None
+    (record,) = records
     return record.fire_count, record.status.value
+
+
+def _fired(state: ContextState) -> bool:
+    timer = _timer(state)
+    return timer is not None and timer[0] >= 1
 
 
 def _pending(state: ContextState) -> tuple[float, ...]:
@@ -70,7 +80,7 @@ async def test_a_closed_context_fires_no_timer(
             await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: _timer(state)[0] >= 1 and parked(state),
+                predicate=lambda state: _fired(state) and parked(state),
                 what="the timer to fire once",
             )
             lifecycle = await host.http.get(f"/api/v1/workspaces/{context}/lifecycle")
@@ -97,6 +107,8 @@ async def test_a_closed_context_fires_no_timer(
             )
 
     assert after.record.lifecycle is ContextLifecycle.CLOSED
-    assert _timer(after) == (_timer(closed)[0], "active")
+    fired = _timer(closed)
+    assert fired is not None
+    assert _timer(after) == (fired[0], "active")
     assert _pending(after) == (due,)
     assert inference.request_count == asked
