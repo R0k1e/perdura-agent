@@ -312,12 +312,23 @@ def code_run_rows(
     """One line per CodeRun, in submission order, with its settlement."""
 
     rows: list[Row] = []
+    archive = {item.code_run_id: item for item in state.archived_code_runs}
     for record in state.code_runs.records:
-        submission = messages.by_id[record.submitted_message_id].data
-        if not isinstance(submission, CodeRunSubmitted):
-            raise ValueError(
-                "A CodeRun names no submission; "
-                f"message_id={record.submitted_message_id!r}"
+        # A CodeRun a released build ran as a Step has no submission: its
+        # code and what it did are archived.
+        archived = archive.get(str(record.code_run_id))
+        if archived is not None:
+            code, notify = archived.code, None
+        else:
+            submission = messages.by_id[record.submitted_message_id].data
+            if not isinstance(submission, CodeRunSubmitted):
+                raise ValueError(
+                    "A CodeRun names no submission; "
+                    f"message_id={record.submitted_message_id!r}"
+                )
+            code, notify = (
+                submission.canonical_code,
+                submission.effective_notify.value,
             )
         turn = (
             None
@@ -340,8 +351,8 @@ def code_run_rows(
                 "submitted_at": record.submitted_at,
                 "started_at": record.started_at,
                 "settled_at": record.settled_at,
-                "code": submission.canonical_code,
-                "notify": submission.effective_notify.value,
+                "code": code,
+                "notify": notify,
                 "outcome": None if settlement is None else settlement.outcome.value,
                 "settlement": None
                 if settlement is None
@@ -352,6 +363,9 @@ def code_run_rows(
                 ],
                 "work_item_ids": [str(item) for item in record.work_item_ids],
                 "workspace_changed": str(record.code_run_id) in workspace_changed,
+                "archived": None
+                if archived is None
+                else archived.model_dump(mode="json", exclude={"code"}),
             }
         )
     return rows

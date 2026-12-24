@@ -384,9 +384,8 @@ def _terminal(
         recorded_at=message.meta.at,
         status=fact.status,
         error=code_run_error(fact),
-        waiting_for_approval=True
-        if fact.step is not None and step_waited_for_approval(message)
-        else None,
+        # A Step's exit, archived CodeRun or not, says it waited for approval.
+        waiting_for_approval=True if step_waited_for_approval(message) else None,
     )
 
 
