@@ -1,0 +1,55 @@
+[change]
+schema_version = 2
+id = "refusals-and-warnings-name-the-next-step"
+
+[change.source]
+kind = "human_direction"
+summary = "Six hints that 0.1.4 gave the Agent stopped when the execution model was rewritten: after a Plugin is refused for missing configuration, when a person writes while work is open, for an empty list of messaging accounts, after a failed memory write, for a reply that is refused because it begins with a slash, and one step before the no-progress limit."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Covered by the scope of the core closure of 2026-12-25, which loses no user-visible feature. The scope and this task were relayed by the coordinating Agent; the implementing Agent did not see the approval itself."
+
+[change.contract]
+version = 1
+approved_base = "4a01271c5e657536670f10c9e5b6e10621aaee19" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A refusal for missing Plugin configuration says what sets the field."
+acceptance = ["A Context that installs a Plugin without its required configuration reads what to do, and the Plugin can be enabled after that was done."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The Agent is told to update or cancel open work that a person's message changes, and to report what it dropped."
+acceptance = ["The prompt of an inference that answers a person carries it."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "An empty list of configured messaging accounts reads as none set up yet, not as not supported."
+acceptance = ["The prompt says what an empty list means and which calls set an account up."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "After a memory write that did not happen, the Agent reads that the document is not saved and what else can keep it."
+acceptance = ["The result of the code whose write failed states both, and a permission refusal names no other way."]
+
+[[change.contract.requirements]]
+id = "REQ-005"
+outcome = "A reply to a message of this Context that is refused because it begins with a slash is told to the Context."
+acceptance = ["The next inference has the refusal as its input and names the message that was answered.", "A redelivered event tells it once.", "The live connection and the webhook tell it alike."]
+
+[[change.contract.requirements]]
+id = "REQ-006"
+outcome = "The Agent is warned one step before the no-progress limit switches code off."
+acceptance = ["The result before the last one that may run carries the warning, and an earlier one does not."]
+
+[change.contract.autonomy]
+allowed = ["Choose the wording and its place", "Use an existing message kind"]
+requires_confirmation = ["Any new stored state", "Any new message kind", "Any check of meaning in the runtime"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004", "REQ-005", "REQ-006"]
+action = "State each hint where its cause is read, with one test on what the Agent sees."
