@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from git_command import git_output
+from pass_records import record_pass
 from test_dependence import DependenceSelection
 from test_gate import (
     DEFAULT_CONFIG,
@@ -16,7 +17,6 @@ from test_gate import (
     select_member_integration,
 )
 from test_gate import TestGateManifest as GateManifest
-from test_impact import record_pass
 
 _INTEGRATION = "member-integration"
 _FRONTEND = "member-frontend"

@@ -173,6 +173,10 @@ class SubmissionScope:
     # emitted CPU figures are this Step's cost rather than the process total.
     _step_rusage_baseline: tuple[float, float, int] | None = None
     current_line: int = 0
+    last_turn: int = 0
+    """Orders this scope's latest statement among those of every other scope."""
+    code_coroutine: object | None = None
+    """The coroutine of the CodeRun's code, whose frames show where it waits."""
     in_agent_exec: bool = False
     """True only while evaluating agent-authored code for the current step.
 

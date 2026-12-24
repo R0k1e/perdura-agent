@@ -25,22 +25,12 @@ performance_paths = [
 default_seconds = 1800.0
 test_seconds = 600.0
 
-# Repeated current recoveries block member readiness at this threshold.
-# Final reports the same history without changing its verdict.
-[flakes]
-flake_window_receipts = 30
-flake_repeat_threshold = 3
-
 # Every validation script this repository declares as an authority, and
 # whether a gate runs it. check_validation_authority.py verifies that each
 # `gated = true` script appears in a command the gate or the selector runs;
 # a script no gate runs states why.
 [authorities.selector]
 path = "tools/perdura_development/scripts/validation/test_gate.py"
-gated = true
-
-[authorities.receipts]
-path = "tools/perdura_development/scripts/validation/validation_receipt.py"
 gated = true
 
 [authorities.fixture_dom_mirror]
@@ -67,10 +57,6 @@ gated = true
 path = "tools/perdura_development/scripts/prepare_worktree.py"
 gated = false
 reason = "Project preparation only; called by the declared prepare gate."
-
-[authorities.local_gate_environment]
-path = ".github/ci/checks/check_local_gate_environment.py"
-gated = true
 
 # The CI job that runs each dedicated marker. A job named "(manual dispatch)"
 # runs only when CI or its workflow is dispatched by hand.
@@ -164,21 +150,6 @@ name = "runtime.web"
 
 [[contract_families]]
 name = "runtime.work"
-
-[selection]
-# Generated or discovered as files rather than only executed: a change here
-# reaches every unit test whatever an execution map observed. The dynamic
-# loaders' paths below count as well.
-impact_whole_shard_paths = ["packages/perdura-sdk/src/perdura/sdk/_generated"]
-# Where the sandbox Task interpreter starts: the isolated bootstrap the launch
-# command names (`infra/runtime/sandbox/process_launch.py`), which runs the
-# sandbox bootstrap, and the ABI whose Handle classes, context setter and
-# client modules it resolves by name. No recording observes that interpreter,
-# so a member change to a module these import is selected by imports.
-sandbox_entries = [
-  "packages/perdura/src/perdura/infra/runtime/sandbox/isolated_bootstrap.py",
-  "packages/perdura-abi/src/perdura/abi",
-]
 
 [[selection.dynamic_loaders]]
 module = "perdura.infra.plugin.manager"

@@ -22,7 +22,6 @@ export function SourceUnavailable() {
 
 export const PresentedFailureScope = createContext<string | null>(null);
 const ReportedReadFailures = createContext<readonly FailedRead[]>([]);
-export const useReportedReadFailures = () => useContext(ReportedReadFailures);
 
 export function RetryableFailure({ failure, onRetry, retained = false, retrying = false, aggregate = false, connectionId }: { connectionId: string | null; failure: unknown; aggregate?: boolean; onRetry: () => void; retained?: boolean; retrying?: boolean }) {
   const presented = useContext(PresentedFailureScope);
