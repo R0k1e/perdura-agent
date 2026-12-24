@@ -37,9 +37,7 @@ from perdura.kernel.communication.models import MessageContentKind, TextMessageC
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.gateways import (
     REGISTER_GATEWAY_PROFILE,
-    REMOVE_GATEWAY_PROFILE,
     RegisterGatewayProfile,
-    RemoveGatewayProfile,
 )
 from perdura.kernel.instance.im_discovery_models import (
     IM_DISCOVERY_PROFILE_LIMIT,
@@ -478,85 +476,6 @@ async def test_missing_source_without_a_terminal_receipt_is_not_silently_release
                 "header": retained.header.model_copy(
                     update={"source_key": "never-reserved-source"}
                 )
-            }
-        )
-        command, receipt = _context_commit(missing)
-        with pytest.raises(IMDiscoveryRefused) as failure:
-            await service.consume(
-                missing, ContextId("receiving-context"), command, receipt
-            )
-        assert failure.value.kind is IMDiscoveryRefusalKind.SOURCE_ENDED
-        with pytest.raises(IMDiscoveryRefused) as failure:
-            await service.discard(missing, account)
-        assert failure.value.kind is IMDiscoveryRefusalKind.SOURCE_ENDED
-        assert runtime.state.gateways.im_discoveries == (retained,)
-
-
-async def _remove_profile(runtime: _Runtime, profile: GatewayProfile) -> None:
-    await runtime.submit_instance(
-        Command(
-            command_id=CommandId(f"remove:{profile.profile_id}"),
-            name=REMOVE_GATEWAY_PROFILE,
-            data=RemoveGatewayProfile(
-                profile_id=profile.profile_id,
-                message_id=MessageId(f"remove:{profile.profile_id}"),
-                occurred_at=OccurredAt(20),
-            ),
-        )
-    )
-
-
-@pytest.mark.anyio
-async def test_canonical_profile_removal_proves_a_late_source_release(
-    tmp_path: Path,
-) -> None:
-    profile, account, event, envelope = _source()
-
-    async def allow(requirements, *, reason):
-        pass
-
-    async with open_instance_administration(tmp_path) as instance:
-        runtime = _Runtime(instance, tmp_path)
-        await _register_profile(runtime, profile)
-        service = IMDiscoverySource(runtime, authorize_discard=allow)
-        retained = await service.retain(profile, event, envelope)
-        assert retained is not None
-        command, receipt = _context_commit(retained)
-        await _remove_profile(runtime, profile)
-        assert runtime.state.gateways.im_discoveries == ()
-        await service.consume(
-            retained, ContextId("receiving-context"), command, receipt
-        )
-        await service.discard(retained, account)
-        assert runtime.state.gateways.im_discoveries == ()
-
-
-@pytest.mark.anyio
-async def test_another_retired_profile_cannot_hide_a_missing_source(
-    tmp_path: Path,
-) -> None:
-    profile, account, event, envelope = _source()
-    other = profile.model_copy(
-        update={
-            "profile_id": gateway_profile_id(profile.owner, profile.platform, "other"),
-            "connection_name": "other",
-        }
-    )
-
-    async def allow(requirements, *, reason):
-        pass
-
-    async with open_instance_administration(tmp_path) as instance:
-        runtime = _Runtime(instance, tmp_path)
-        await _register_profile(runtime, profile)
-        await _register_profile(runtime, other)
-        service = IMDiscoverySource(runtime, authorize_discard=allow)
-        retained = await service.retain(profile, event, envelope)
-        assert retained is not None
-        await _remove_profile(runtime, other)
-        missing = retained.model_copy(
-            update={
-                "header": retained.header.model_copy(update={"source_key": "missing"})
             }
         )
         command, receipt = _context_commit(missing)

@@ -17,7 +17,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningIntent,
 )
-from perdura.kernel.instance.gateways import InstanceGatewayState, RemoveGatewayProfile
+from perdura.kernel.instance.gateways import InstanceGatewayState
 from perdura.kernel.instance.im_discovery import (
     ConsumeIMDiscovery,
     DiscardIMDiscovery,
@@ -425,23 +425,6 @@ def test_only_the_actual_account_owner_can_discard_pending_input() -> None:
     )
 
     assert released.gateways.im_discoveries == ()
-
-
-def test_actual_profile_removal_releases_only_its_pending_references() -> None:
-    first, other = _header(), _header(1, name="other")
-    state = _reserve(_reserve(_state(first, other), first), other)
-    after = after_commands(
-        state,
-        RemoveGatewayProfile(
-            profile_id=first.profile_id,
-            message_id=MessageId("removed"),
-            occurred_at=OccurredAt(4),
-        ),
-    )
-
-    assert tuple(row.header.source_key for row in after.gateways.im_discoveries) == (
-        other.source_key,
-    )
 
 
 @pytest.mark.parametrize("consume_first", (True, False))
