@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       linux_only:
-        description: "Run Linux jobs only"
+        description: "Run Linux jobs only, without the live mail job"
         required: false
         default: false
         type: boolean
@@ -404,6 +404,7 @@ jobs:
           --marker environment_install
 
   test-environment-install-macos:
+    if: ${{ !inputs.linux_only }}
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
@@ -463,6 +464,8 @@ jobs:
           DEAD_STYLE_RESULT: ${{ needs.dead-style.result }}
           INSTALL_LINUX_RESULT: ${{ needs.test-environment-install-linux.result }}
           INSTALL_MACOS_RESULT: ${{ needs.test-environment-install-macos.result }}
+          # Only a Linux-only dispatch skips the macOS job; a skip elsewhere fails.
+          INSTALL_MACOS_EXPECTED: ${{ inputs.linux_only && 'skipped' || 'success' }}
           AUDIT_RESULT: ${{ needs.dependency-audit.result }}
           PLATFORM_LINUX_RESULT: ${{ needs.test-platform-package-manager-linux.result }}
         run: |
@@ -472,7 +475,7 @@ jobs:
           test "$STATIC_RESULT" = success
           test "$DEAD_STYLE_RESULT" = success
           test "$INSTALL_LINUX_RESULT" = success
-          test "$INSTALL_MACOS_RESULT" = success
+          test "$INSTALL_MACOS_RESULT" = "$INSTALL_MACOS_EXPECTED"
           test "$AUDIT_RESULT" = success
           test "$PLATFORM_LINUX_RESULT" = success
 
@@ -528,7 +531,7 @@ jobs:
   # Run on manual dispatch only: the Homebrew contract is occasional evidence,
   # not a per-push obligation.
   test-platform-package-manager-macos:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !inputs.linux_only
     runs-on: macos-latest
     timeout-minutes: 40
     env:
@@ -745,7 +748,7 @@ jobs:
 
   # Run on manual dispatch only: live mail is occasional evidence.
   test-mail-live:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !inputs.linux_only
     runs-on: ubuntu-latest
     services:
       greenmail:
