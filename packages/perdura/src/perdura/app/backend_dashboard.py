@@ -151,69 +151,6 @@ class BackendServerState(Protocol):
     def remote_login(self) -> BackendRemoteLogin: ...
 
 
-class BackendApplicationService(Protocol):
-    async def dashboard_pending_pairing(
-        self, context: BoundaryCallContext, *, on_loopback: bool
-    ) -> Result[tuple[DashboardPendingDeviceView, ...], BoundaryError]: ...
-
-    async def dashboard_section(
-        self,
-        context: BoundaryCallContext,
-        *,
-        local_url: str,
-        surface_kind: ProductSurfaceKind,
-        on_loopback: bool = True,
-        dashboard_session: str | None = None,
-    ) -> Result[BackendSectionView, BoundaryError]: ...
-
-    async def dashboard_setup_remote_access(
-        self, context: MutationCallContext, *, local_url: str
-    ) -> Result[BackendAccessView, BoundaryError]: ...
-
-    async def dashboard_start_login(
-        self, context: MutationCallContext, *, local_url: str
-    ) -> Result[BackendAccessView, BoundaryError]: ...
-
-    async def dashboard_enable_remote_access(
-        self, context: MutationCallContext, *, local_url: str
-    ) -> Result[BackendAccessView, BoundaryError]: ...
-
-    async def dashboard_disable_remote_access(
-        self, context: MutationCallContext, *, local_url: str
-    ) -> Result[BackendAccessView, BoundaryError]: ...
-
-    async def dashboard_allow_pairing(
-        self,
-        context: MutationCallContext,
-        *,
-        pairing_id: str,
-    ) -> Result[None, BoundaryError]: ...
-
-    async def dashboard_deny_pairing(
-        self,
-        context: MutationCallContext,
-        *,
-        pairing_id: str,
-    ) -> Result[None, BoundaryError]: ...
-
-    async def dashboard_rename_device(
-        self,
-        context: MutationCallContext,
-        *,
-        local_url: str,
-        device_id: str,
-        label: str,
-    ) -> Result[BackendAccessView, BoundaryError]: ...
-
-    async def dashboard_revoke_device(
-        self,
-        context: MutationCallContext,
-        *,
-        local_url: str,
-        device_id: str,
-    ) -> Result[BackendAccessView, BoundaryError]: ...
-
-
 # Installing Tailscale is not something this host can do for the operator, so
 # an absent client projects no action; a stopped daemon is exactly what the
 # Setup action starts.

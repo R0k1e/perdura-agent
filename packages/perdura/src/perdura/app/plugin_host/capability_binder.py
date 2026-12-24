@@ -13,7 +13,6 @@ from perdura.abi.plugin.configuration import (
 from perdura.abi.plugin.delivery import DeliveryPolicy
 from perdura.abi.plugin.gateway import IMProviderSpec
 from perdura.abi.plugin.hooks import Hook, HookPhase
-from perdura.abi.plugin.implementation import PluginImplementationReference
 from perdura.abi.plugin.memory_provider import MemoryRuntime
 from perdura.abi.plugin.ownership import (
     INSTANCE_CONFIGURATION_CHAIN,
@@ -113,13 +112,6 @@ def resolve_provider_capability(
     return self.provider_registry.resolve_capability(
         provider_name, chain=INSTANCE_CONFIGURATION_CHAIN
     )
-
-
-def provider_implementations(
-    self: PluginRegistry, provider_name: str
-) -> tuple[PluginImplementationReference[object], ...]:
-    spec = self.provider_registry.get(provider_name, chain=INSTANCE_CONFIGURATION_CHAIN)
-    return () if spec is None else spec.implementations
 
 
 def list_plugin_providers_for_owner(
@@ -366,17 +358,6 @@ def register_im_config_provider(
     self._im_config_provider_owner = owner
 
 
-def im_config_provider_owner(self: PluginRegistry) -> str:
-    """Owner that declared itself the host-wide gateway config provider.
-
-    The single plugin owning gateway/IM runtime-boundary config (registers
-    via ``declare_runtime_config_surface``, duplicates rejected). The
-    installer uses this to grant host-wide config to that owner without
-    hardcoding a plugin name.
-    """
-    return self._im_config_provider_owner
-
-
 def _owned_gateway_providers(self: PluginRegistry, owner: str) -> tuple[str, ...]:
     return tuple(
         name
@@ -386,7 +367,7 @@ def _owned_gateway_providers(self: PluginRegistry, owner: str) -> tuple[str, ...
 
 
 def list_owned_gateway_providers(self: PluginRegistry, owner: str) -> tuple[str, ...]:
-    return self._owned_gateway_providers(owner)
+    return _owned_gateway_providers(self, owner)
 
 
 def _ports_for_owner(self: PluginRegistry, owner: str) -> tuple[PluginPort, ...]:
@@ -396,7 +377,7 @@ def _ports_for_owner(self: PluginRegistry, owner: str) -> tuple[PluginPort, ...]
 def list_plugin_ports_for_owner(
     self: PluginRegistry, owner: str
 ) -> tuple[PluginPort, ...]:
-    return self._ports_for_owner(owner)
+    return _ports_for_owner(self, owner)
 
 
 def list_plugin_hooks_for_owner(
@@ -427,14 +408,7 @@ def resolve_plugin_port(
     owner: str,
     port_name: str,
 ) -> PluginPort | None:
-    return self._get_port(owner, port_name)
-
-
-def _port_providers_for_owner(
-    self: PluginRegistry,
-    owner: str,
-) -> tuple[PluginPortProvider, ...]:
-    return tuple(self._port_providers_by_owner.get(owner, {}).values())
+    return _get_port(self, owner, port_name)
 
 
 def _get_port_provider(
@@ -450,4 +424,4 @@ def resolve_plugin_port_provider(
     owner: str,
     port_name: str,
 ) -> PluginPortProvider | None:
-    return self._get_port_provider(owner, port_name)
+    return _get_port_provider(self, owner, port_name)

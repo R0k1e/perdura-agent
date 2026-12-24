@@ -154,7 +154,7 @@ def _active_product_plugin_name(
     kind: ProductAssemblyKind,
     selected_name: str,
 ) -> str:
-    registry_entries = self._product_assembly_entries(kind)
+    registry_entries = _product_assembly_entries(self, kind)
     normalized_name = selected_name.strip()
     if normalized_name:
         if normalized_name in registry_entries:
@@ -171,8 +171,9 @@ def resolve_product_runtime(
     kind: ProductAssemblyKind,
     selected_name: str,
 ) -> MemoryRuntime | None:
-    registry_entries = self._product_assembly_entries(kind)
-    active_name = self._active_product_plugin_name(
+    registry_entries = _product_assembly_entries(self, kind)
+    active_name = _active_product_plugin_name(
+        self,
         kind=kind,
         selected_name=selected_name,
     )
