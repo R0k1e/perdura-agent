@@ -331,28 +331,6 @@ def handle_container_tallies(
     )
 
 
-def changed_handle_container_tallies(
-    previous: AgentDataPlaneNamespaceObservation,
-    current: AgentDataPlaneNamespaceObservation,
-) -> tuple[HandleContainerTally, ...]:
-    """The tallies of *current* that *previous* does not state.
-
-    A flat container is restated when the count of its elements per status
-    moved, not when a running element's elapsed time did.
-    """
-
-    stated = handle_container_tallies(
-        previous.handles, previous.flat_handle_container_public_paths
-    )
-    return tuple(
-        tally
-        for tally in handle_container_tallies(
-            current.handles, current.flat_handle_container_public_paths
-        )
-        if tally not in stated
-    )
-
-
 def render_handles_section(
     handles: tuple[AgentDataPlaneHandleObservation, ...],
     *,
@@ -413,7 +391,6 @@ def render_handles_section(
 __all__ = [
     "AgentDataPlaneNamespaceRenderedSections",
     "HandleContainerTally",
-    "changed_handle_container_tallies",
     "handle_container_tallies",
     "python_literal",
     "render_agent_data_plane_namespace_sections",

@@ -169,7 +169,6 @@ names = [
   "packages/perdura/src/perdura/infra/runtime/execution/provider_owned_tool_effects.py:provider_effect_is_owned",
   "packages/perdura/src/perdura/infra/runtime/execution/provider_session_ownership.py:provider_effect_is_owned",
   "packages/perdura/src/perdura/infra/runtime/instance_lifecycle.py:open_instance_lifecycle",
-  "packages/perdura/src/perdura/infra/setup/service.py:remove_gateway_profile",
   "packages/perdura/src/perdura/kernel/messaging/message_log.py:iter_after",
   "packages/perdura/src/perdura/plugins/builtin/shell/driver.py:alive",
   "packages/perdura/src/perdura/plugins/builtin/shell/driver.py:invocations",

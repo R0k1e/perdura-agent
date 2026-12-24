@@ -8,7 +8,6 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
 
 from perdura.abi.plugin.ownership import OwnerScopeKind
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.primitive.identities import (
     CommandId,
@@ -68,15 +67,6 @@ class SecretOperationReceipt(BaseModel):
     binding: SecretBindingKey
     revision: SecretRevision | None
     state: SecretOperationState
-
-
-class CommittedSecretBinding(BaseModel):
-    """Opaque evidence returned after a binding and its domain fact commit."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    name: str
-    revision: SecretRevision
 
 
 class SecretOperationResult(Protocol):
@@ -188,44 +178,7 @@ class RunSecretNameResolver:
         }
 
 
-def resolve_inference_secrets(
-    *,
-    backend: SecretOperationPort,
-    instance_state: InstanceState,
-) -> dict[str, str]:
-    """Resolve only model secrets referenced by committed instance settings."""
-
-    bindings = {
-        str(binding.name): binding.revision
-        for binding in instance_state.settings.secret_bindings
-    }
-    referenced = frozenset(
-        str(model.api_key_ref)
-        for model in instance_state.settings.models
-        if model.api_key_ref is not None
-    )
-    resolved: dict[str, str] = {}
-    for name in sorted(referenced):
-        revision = bindings.get(name)
-        if revision is None:
-            continue
-        binding = SecretBindingKey(
-            owner_kind=SecretBindingOwnerKind.INSTANCE,
-            owner_id=str(LOCAL_INSTANCE_ID),
-            name=name,
-        )
-        value = backend.resolve(binding, revision)
-        if value is None:
-            raise RuntimeError(
-                "resolve_inference_secrets: committed model secret binding does not "
-                f"resolve; name={name!r} revision={revision!r}"
-            )
-        resolved[name] = value
-    return resolved
-
-
 __all__ = [
-    "CommittedSecretBinding",
     "RunSecretNameResolver",
     "SecretBindingKey",
     "SecretBindingOwnerKind",
@@ -236,6 +189,5 @@ __all__ = [
     "SecretOperationState",
     "effective_secret_bindings",
     "resolve_context_secrets",
-    "resolve_inference_secrets",
     "resolve_required_context_secret",
 ]

@@ -86,7 +86,6 @@ from perdura.abi.tool.specification import HandleSpec, ToolSpec
 from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
-    MessageId,
     PluginContentDigest,
     PluginName,
     PluginVersion,
@@ -100,24 +99,6 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel
 # local copies, and every catalog read failed validation with "Input should be
 # a valid dictionary or instance of PluginBindingView" against a value whose
 # type was exactly PluginBindingView.
-
-
-class PluginActivatedView(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    name: PluginName
-    version: PluginVersion
-    scope: OwnerScopeKind
-    status: PluginMutationState
-    activation_message_id: MessageId
-
-
-class PluginDeactivatedView(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    name: PluginName
-    scope: OwnerScopeKind
-    status: PluginMutationState
 
 
 class PluginRemovalRefusalKind(StrEnum):
@@ -1038,7 +1019,6 @@ __all__ = [
     "DashboardWebSearchPluginConfigView",
     "IMSetupRequest",
     "IMTestResponse",
-    "PluginActivatedView",
     "PluginAdmissionReceipt",
     "PluginAdmissionStatus",
     "PluginArtifactLocation",
@@ -1049,7 +1029,6 @@ __all__ = [
     "PluginCatalogFamilyView",
     "PluginCatalogVersionView",
     "PluginCatalogView",
-    "PluginDeactivatedView",
     "PluginDependencyInstallStage",
     "PluginDependencyState",
     "PluginExternalCandidateId",

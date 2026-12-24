@@ -294,20 +294,6 @@ def _response_json_mapping(response: httpx.Response) -> Mapping[str, object]:
     return normalized
 
 
-def parse_insufficient_scope_challenge(challenge: str) -> tuple[str, ...]:
-    scheme, separator, parameters = challenge.strip().partition(" ")
-    if separator == "" or scheme.lower() != "bearer":
-        raise ValueError("MCP insufficient_scope challenge must be Bearer")
-    values: dict[str, str] = {}
-    for match in _AUTH_PARAM_PATTERN.finditer(parameters):
-        value = match.group("quoted") or match.group("plain")
-        if value is not None:
-            values[match.group("name")] = value
-    if values.get("error") != "insufficient_scope":
-        raise ValueError("MCP response is not an insufficient_scope challenge")
-    return union_scopes((tuple(values.get("scope", "").split()),))
-
-
 def parse_protected_resource_metadata_challenge(
     challenge: str,
 ) -> ProtectedResourceMetadata:
@@ -512,13 +498,6 @@ def union_scopes(*scope_sets: tuple[object, ...]) -> tuple[str, ...]:
     return tuple(sorted(normalized))
 
 
-def reject_dynamic_client_registration() -> None:
-    raise ValueError(
-        "MCP OAuth Dynamic Client Registration is unsupported; "
-        "configure a Client ID Metadata Document or a pre-registered client"
-    )
-
-
 def _require_nonempty(name: str, value: str) -> str:
     normalized = value.strip()
     if not normalized:
@@ -541,11 +520,9 @@ __all__ = [
     "build_refresh_request",
     "build_token_request",
     "metadata_discovery_candidates",
-    "parse_insufficient_scope_challenge",
     "parse_protected_resource_metadata",
     "parse_protected_resource_metadata_challenge",
     "parse_token_response",
-    "reject_dynamic_client_registration",
     "union_scopes",
     "validate_authorization_server_metadata",
     "validate_callback_issuer",

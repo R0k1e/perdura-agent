@@ -281,17 +281,14 @@ namespace. Agent-authored Plugin sources and packages use absolute paths under
 the three directories, resolved through `ContextFilesystemProjection`.
 
 Durable state cannot freeze that absolute shape, because an absolute path
-carries an instance root the store never persists. Every Agent-visible message
-projection (a channel message, the opening brief's declared inputs) states an
-attachment as `DurableProjectedAttachment`, the location-independent
+carries an instance root the store never persists. The opening brief states a
+declared input as `me.agentdir /` the location-independent
 `attachments/<resource_id>/<name>` suffix from
 `abi.execution.workdir.attachment_relative_path`, derived from the stored
-attachment alone. A projection therefore needs no Agent filesystem. The
-prompt rendering joins the Agent-private root onto that suffix
-when it renders it (`expand_attachment_paths`), and Agent-facing tool
+attachment alone, so it needs no Agent filesystem. Agent-facing tool
 projections such as `channel.messages()` state `ProjectedAttachment` with the
-same absolute path. This is a canonical-data/display-DTO split, not a second
-Agent-facing path form: an Agent only reads the absolute path.
+absolute path under the Agent-private root. This is a canonical-data/display-DTO
+split, not a second Agent-facing path form.
 
 The sandbox mode is the authority for which paths a confined run may read
 and write. A confined run reads the home except the protected paths

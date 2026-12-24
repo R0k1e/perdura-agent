@@ -35,7 +35,7 @@ from perdura.kernel.context.work.records import (
     WorkItemDefinition,
 )
 from perdura.kernel.context.work.state import WorkState
-from perdura.primitive.identities import ContextId, WorkItemId
+from perdura.primitive.identities import WorkItemId
 from pydantic import BaseModel
 
 _VISIBLE_NAMES = frozenset(
@@ -81,14 +81,6 @@ def _created_work_item(message: Message) -> WorkItemDefinition:
         location="work.transform.created",
     )
     return created.work_item
-
-
-def work_message_owner_context_id(state: WorkState, message: Message) -> ContextId:
-    """The Task that owns the WorkItem one visible Work fact is about."""
-
-    if message.meta.name == WORK_CREATED:
-        return _created_work_item(message).context_id
-    return state.require(_referenced_work_item_id(message)).context_id
 
 
 _TRANSITION_BY_NAME = {
@@ -201,5 +193,4 @@ def work_change_lines(
 
 __all__ = [
     "work_change_lines",
-    "work_message_owner_context_id",
 ]

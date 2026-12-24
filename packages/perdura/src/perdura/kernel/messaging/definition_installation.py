@@ -117,14 +117,6 @@ class EffectiveMessageDefinitionRegistry:
     def has_visibility(self, name: MessageName) -> bool:
         return self.snapshot().has_visibility(name)
 
-    def validate_payload(
-        self,
-        name: MessageName,
-        schema_version: SchemaVersion,
-        payload: BaseModel,
-    ) -> BaseModel:
-        return self.snapshot().validate_payload(name, schema_version, payload)
-
     def validate_current_payload(
         self,
         name: MessageName,

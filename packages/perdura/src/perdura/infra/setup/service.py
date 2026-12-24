@@ -3,21 +3,14 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
 from pathlib import Path
-from time import time
 from typing import Protocol
 
 import anyio
-from perdura.abi.plugin.email_credentials import (
-    MICROSOFT_SIGN_IN_FIELD,
-    MICROSOFT_SIGN_IN_KIND,
-)
 from perdura.abi.plugin.gateway import (
     IMSetupContract,
     IMSetupSessionStartRequest,
     IMSetupSessionStatus,
-    gateway_profile_id,
 )
 from perdura.abi.plugin.gateway_catalog import get_im_setup_contract
 from perdura.abi.plugin.im_presence import IMConnectionPresence
@@ -37,13 +30,10 @@ from perdura.app.config.scoped_settings import (
 )
 from perdura.app.config.service import ConfigService
 from perdura.app.gateway_session_use_cases import (
-    BackendGatewayCommandAccess,
     GatewayProfileActivationPort,
-    GatewaySessionUseCases,
 )
 from perdura.app.messaging_credential_admission import VerifiedMessagingProfile
 from perdura.app.operator_im_setup import OperatorIMSetupAdmission
-from perdura.app.plugin.configuration import plugin_credential_secret_name
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.settings_use_cases import InstanceSettingsRuntime, SettingsUseCases
 from perdura.app.setup_dashboard_service import IMPresenceSource, IMProfileSnapshot
@@ -73,35 +63,8 @@ from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import LogPosition, OccurredAt, OperationId
+from perdura.primitive.identities import LogPosition, OperationId
 from perdura.primitive.setup_phase import SetupPhase
-
-
-@dataclass(frozen=True)
-class _GatewayCommandAccess(BackendGatewayCommandAccess):
-    """Bridge `SetupService`'s instance references to `BackendGatewayCommandAccess`.
-
-    `GatewaySessionUseCases` is the single kernel authority for gateway
-    profile/session commands; this adapter lets `SetupService` reuse it
-    without duplicating command submission.
-    """
-
-    instance_state: Callable[[], InstanceState]
-    instance_commands: ActorRef[Command, AppendReceipt]
-    runtime_operation_timeout_seconds: float
-
-    @property
-    def state(self) -> InstanceState:
-        return self.instance_state()
-
-    def command_time(self) -> OccurredAt:
-        return OccurredAt(time())
-
-    async def submit_instance(self, command: Command) -> AppendReceipt:
-        return await self.instance_commands.ask(
-            command,
-            deadline=create_local_deadline(self.runtime_operation_timeout_seconds),
-        )
 
 
 class SetupPluginConfigPort(Protocol):
@@ -571,67 +534,6 @@ class SetupService:
                 f"platform={request.platform!r} name={request.name!r}"
             )
         return saved
-
-    async def remove_gateway_profile(self, *, platform: str, name: str) -> None:
-        """Delete a plugin-owned IM profile and its owned secret refs.
-
-        Removal is idempotent (a missing profile is a no-op) and also retires
-        the profile's kernel-committed identity through the existing
-        `decide_remove_gateway_profile` authority, which itself refuses a
-        profile with a live session.
-        """
-
-        current = self._im_config(
-            platform,
-            owner=IMProfileOwner.instance(),
-        )
-        existing = _profile_by_name(current, name)
-        if existing is None:
-            return
-        profiles = tuple(
-            profile for profile in current.profiles if profile.name != name
-        )
-        payload = IMPluginConfig(profiles=profiles).model_dump(mode="json")
-        await self._plugin_configs.write(
-            platform,
-            payload,
-            _im_config_idempotency_key(
-                platform,
-                payload,
-                owner_scope=OwnerScopeKind.INSTANCE,
-                owner_id=IMProfileOwner.instance().owner_id,
-            ),
-            owner=IMProfileOwner.instance(),
-        )
-        await GatewaySessionUseCases(
-            _GatewayCommandAccess(
-                instance_state=self._instance_state,
-                instance_commands=self._instance_commands,
-                runtime_operation_timeout_seconds=self._runtime_operation_timeout_seconds,
-            )
-        ).remove_profile(
-            gateway_profile_id(IMProfileOwner.instance(), platform, name),
-            operation_id=OperationId(f"gateway-profile-remove:{platform}:{name}"),
-        )
-        if (
-            platform == "email"
-            and existing.fields.get("sign_in_kind") == MICROSOFT_SIGN_IN_KIND
-        ):
-            reference = existing.secret_refs.get(MICROSOFT_SIGN_IN_FIELD)
-            prefix = plugin_credential_secret_name(
-                platform,
-                entry_name=name,
-                field_name=MICROSOFT_SIGN_IN_FIELD,
-                scope=OwnerScopeKind.INSTANCE,
-            )
-            if reference is not None and (
-                reference.name == prefix or reference.name.startswith(f"{prefix}.")
-            ):
-                await self._settings.remove_instance_secret(
-                    self._settings_runtime,
-                    reference.name,
-                    IdempotencyKey(f"email-sign-out:{reference.name}"),
-                )
 
     async def test_provider(self, request: ProviderTestRequest) -> ProviderTestResponse:
         return await self._provider_smoke_tester.test_provider(request)

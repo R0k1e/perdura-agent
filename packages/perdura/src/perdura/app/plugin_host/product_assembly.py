@@ -28,19 +28,6 @@ def product_assembly_registry_entries(
     return registration.registry_entries
 
 
-def product_assembly_surfaces_enabled(
-    *,
-    kind: ProductAssemblyKind,
-    surfaces: object,
-) -> bool:
-    registration = _product_assembly_registration(
-        kind=kind,
-        memory_providers={},
-        surfaces=surfaces,
-    )
-    return registration.surfaces_enabled
-
-
 def _product_assembly_registration(
     *,
     kind: ProductAssemblyKind,
@@ -65,5 +52,4 @@ __all__ = [
     "ProductAssemblyKind",
     "ProductAssemblyRegistration",
     "product_assembly_registry_entries",
-    "product_assembly_surfaces_enabled",
 ]

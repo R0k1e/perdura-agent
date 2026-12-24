@@ -11,7 +11,6 @@ this module bounds what one *line* and one Step's *set of lines* may be.
 
 from __future__ import annotations
 
-from perdura.abi.execution.verification import VerifyPassReceipt
 from perdura.abi.notice.message_definition import (
     MessageDefinition,
     MessageReducer,
@@ -19,7 +18,6 @@ from perdura.abi.notice.message_definition import (
 )
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.primitive.identities import ContextId, RunId, SchemaVersion, StepId
-from perdura.primitive.text import clip_cell
 from pydantic import BaseModel, ConfigDict, Field
 
 STEP_CHECK_RECEIPT = parse_message_name("step.check_receipt")
@@ -54,16 +52,6 @@ class StepCheckReceipt(BaseModel):
     checks_not_listed: int = Field(default=0, ge=0)
 
 
-def check_receipt_line(receipt: VerifyPassReceipt) -> str:
-    """One passing call's line, bounded.
-
-    The receipt's own label arrives already bounded; what is decided here is
-    the sentence and the whole line's ceiling.
-    """
-
-    return clip_cell(f"verify ok '{receipt.label}'", CHECK_RECEIPT_LINE_CHARACTERS)
-
-
 def step_check_receipt_message_definition(
     reducer: MessageReducer,
 ) -> MessageDefinition:
@@ -81,6 +69,5 @@ __all__ = [
     "MAX_CHECK_RECEIPT_LINES",
     "STEP_CHECK_RECEIPT",
     "StepCheckReceipt",
-    "check_receipt_line",
     "step_check_receipt_message_definition",
 ]
