@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from helpers.context_definitions import historical_context_commands as context_commands
+from helpers.context_definitions import context_commands
 from helpers.context_execution import bind_responsible, read_responsible
 from helpers.historical_step_commands import (
     RunOpeningFacts,
@@ -17,7 +17,6 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.models import ContextRecord
@@ -65,13 +64,7 @@ _SOURCE = RuntimeMessageSource(
 
 
 def _apply(state: ContextState, name: str, data: object) -> ContextState:
-    definition = next(
-        item
-        for item in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-        if str(item.name) == name
-    )
+    definition = next(item for item in context_commands() if str(item.name) == name)
     for message in definition.decision(data, state):
         reducer = next(
             item.reducer

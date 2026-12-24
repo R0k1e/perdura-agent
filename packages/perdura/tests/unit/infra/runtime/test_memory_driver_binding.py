@@ -11,7 +11,7 @@ import anyio
 import pytest
 from helpers.builtin_plugins import builtin_plugin_package_snapshot
 from helpers.config_service import build_test_secret_backend
-from helpers.context_definitions import historical_context_commands as context_commands
+from helpers.context_definitions import context_commands
 from helpers.context_execution import (
     bind_responsible,
     read_responsible,
@@ -97,7 +97,6 @@ from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     BoundVfsSyscallExecutor,
 )
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
@@ -247,11 +246,7 @@ class _Snapshots:
             opening_brief_message_ids=opening_brief_message_ids(CommandId("run-start")),
         )
         definition = next(
-            item
-            for item in context_commands(
-                ExecutionConfig(runtime_operation_timeout_seconds=30)
-            )
-            if str(item.name) == "run.start"
+            item for item in context_commands() if str(item.name) == "run.start"
         )
         for message in definition.decision(command, state):
             reducer = next(
@@ -274,11 +269,7 @@ class _Snapshots:
             source=command.source,
         )
         step_definition = next(
-            item
-            for item in context_commands(
-                ExecutionConfig(runtime_operation_timeout_seconds=30)
-            )
-            if str(item.name) == "run.start_step"
+            item for item in context_commands() if str(item.name) == "run.start_step"
         )
         for message in step_definition.decision(step, state):
             reducer = next(
