@@ -45,6 +45,7 @@ class FakeInstanceActorRef:
             ),
         )
         self.commands: list[Command] = []
+        self._receipts: dict[CommandId, AppendReceipt] = {}
 
     def read_state(self) -> InstanceRows:
         return self._state
@@ -57,10 +58,15 @@ class FakeInstanceActorRef:
         return OccurredAt(100.0)
 
     async def submit_instance(self, command: Command) -> AppendReceipt:
+        # As the store does, answer a repeated Command from its receipt.
+        if command.command_id in self._receipts:
+            return self._receipts[command.command_id]
         self._state, facts = run_command(self._state, command.data)
         if isinstance(command.data, ChangeSetupPhase | ConfigureInstancePlugin):
             self.commands.append(command)
-        return instance_receipt(self._state, facts)
+        receipt = instance_receipt(self._state, facts)
+        self._receipts[command.command_id] = receipt
+        return receipt
 
     async def ask(
         self, input_value: Command, *, deadline: LocalDeadline

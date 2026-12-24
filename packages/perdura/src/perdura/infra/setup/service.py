@@ -552,6 +552,7 @@ class SetupService:
                 payload,
                 owner_scope=request.owner.scope,
                 owner_id=request.owner.owner_id,
+                position=self._instance_state().log_position,
             ),
             owner=request.owner,
             lifecycle_operation_id=lifecycle_operation_id,
@@ -600,6 +601,7 @@ class SetupService:
                 payload,
                 owner_scope=OwnerScopeKind.INSTANCE,
                 owner_id=IMProfileOwner.instance().owner_id,
+                position=self._instance_state().log_position,
             ),
             owner=IMProfileOwner.instance(),
         )
@@ -665,7 +667,9 @@ class SetupService:
         await self._settings.patch_instance(
             self._settings_runtime,
             patch,
-            _setup_config_idempotency_key(patch),
+            _setup_config_idempotency_key(
+                patch, position=self._instance_state().log_position
+            ),
         )
 
     def _im_config(
@@ -696,19 +700,30 @@ def _im_config_idempotency_key(
     *,
     owner_scope: OwnerScopeKind,
     owner_id: str,
+    position: LogPosition,
 ) -> IdempotencyKey:
+    """One write on the Instance as it stood at `position`.
+
+    The same values written later are a new write, not a repeat of this one: a
+    person may remove an account and add it again.
+    """
+
     serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     digest = hashlib.sha256(
-        f"gateway-profile\0{owner_scope.value}\0{owner_id}\0{platform}\0{serialized}".encode()
+        f"gateway-profile\0{owner_scope.value}\0{owner_id}\0{platform}\0{position}\0{serialized}".encode()
     ).hexdigest()
     return IdempotencyKey(f"gateway-profile:{digest}")
 
 
-def _setup_config_idempotency_key(patch: ScopedSettingsPatch) -> IdempotencyKey:
+def _setup_config_idempotency_key(
+    patch: ScopedSettingsPatch, *, position: LogPosition
+) -> IdempotencyKey:
     serialized = json.dumps(
         patch.model_dump(mode="json"),
         sort_keys=True,
         separators=(",", ":"),
     )
-    digest = hashlib.sha256(f"setup-config\0{serialized}".encode()).hexdigest()
+    digest = hashlib.sha256(
+        f"setup-config\0{position}\0{serialized}".encode()
+    ).hexdigest()
     return IdempotencyKey(f"setup-config:{digest}")
