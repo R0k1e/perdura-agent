@@ -106,6 +106,40 @@ def happens(state: ContextState, name: CommandName, data: BaseModel) -> ContextS
     return folded(state, command.decision(data, state))
 
 
+def inference_admission(
+    state: ContextState,
+    lineage: ContextLineage | None = None,
+    *,
+    inference_id: OperationId = INFERENCE,
+    defaults: ExecutionSettings | ResolvedSettings | None = None,
+    at: float = 1.0,
+) -> AdmitInference:
+    """What a Host sends when an Inference is to answer what opened a Context."""
+
+    opened = state.record.opened_message_id
+    if opened is None:
+        raise ValueError("An Inference answers a Context that is open")
+    ancestors = () if lineage is None else lineage.nodes[:-1]
+    lineage = (lineage or ContextLineage(nodes=(state.record,))).model_copy(
+        update={"nodes": (*ancestors, state.record)}
+    )
+    return AdmitInference(
+        invocation=InferenceInvocation(
+            context_id=state.record.context_id,
+            operation_id=inference_id,
+            wake_message_id=opened,
+        ),
+        lineage=lineage,
+        configuration=resolve_context(
+            lineage, defaults=ExecutionSettings() if defaults is None else defaults
+        ),
+        responsible=read_responsible(state),
+        message_id=MessageId(f"{inference_id}:admitted"),
+        occurred_at=OccurredAt(at),
+        source=SOURCE,
+    )
+
+
 def with_inference(
     state: ContextState,
     lineage: ContextLineage | None = None,
@@ -124,27 +158,11 @@ def with_inference(
                 )
             }
         )
-    ancestors = () if lineage is None else lineage.nodes[:-1]
-    lineage = (lineage or ContextLineage(nodes=(state.record,))).model_copy(
-        update={"nodes": (*ancestors, state.record)}
-    )
     return happens(
         state,
         ADMIT_INFERENCE,
-        AdmitInference(
-            invocation=InferenceInvocation(
-                context_id=state.record.context_id,
-                operation_id=inference_id,
-                wake_message_id=state.record.opened_message_id,
-            ),
-            lineage=lineage,
-            configuration=resolve_context(
-                lineage, defaults=ExecutionSettings() if defaults is None else defaults
-            ),
-            responsible=read_responsible(state),
-            message_id=MessageId(f"{inference_id}:admitted"),
-            occurred_at=OccurredAt(at),
-            source=SOURCE,
+        inference_admission(
+            state, lineage, inference_id=inference_id, defaults=defaults, at=at
         ),
     )
 

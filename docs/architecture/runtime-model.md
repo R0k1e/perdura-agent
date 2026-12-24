@@ -554,7 +554,6 @@ Behavior evidence includes these paths relative to `packages/perdura/`:
 
 - `tests/integration/runtime/test_context_directory_restart.py`
 - `tests/integration/runtime/test_context_owner_fault_containment.py`
-- `tests/unit/infra/runtime/test_context_run_execution.py`
 - `tests/integration/runtime/test_context_lifecycle_transitions.py`
 - `tests/unit/infra/runtime/test_context_scheduler.py`
 - `tests/unit/infra/runtime/test_context_residency.py`
