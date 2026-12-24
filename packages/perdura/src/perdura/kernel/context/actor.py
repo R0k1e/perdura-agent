@@ -24,12 +24,18 @@ from perdura.kernel.actor.ref import (
     ActorRequest,
 )
 from perdura.kernel.communication.models import PostedCommunicationMessage
+from perdura.kernel.communication.reducer import retain_message_index
 from perdura.kernel.context.current_state import (
     assemble_context_state,
+    assemble_current_context_state,
+    carry_context_state_keys,
     plan_context_state_commit,
     prepare_context_state_keys,
 )
-from perdura.kernel.context.history_not_loaded import MessageNotLoaded
+from perdura.kernel.context.history_not_loaded import (
+    ContextHistoryNotLoaded,
+    MessageNotLoaded,
+)
 from perdura.kernel.context.inference_reading import historical_open_runs
 from perdura.kernel.context.loop_attribution import loop_work_of
 from perdura.kernel.context.reduced_message import finish_context_message
@@ -44,6 +50,9 @@ from perdura.kernel.context.unread_configuration import (
 from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
+from perdura.kernel.messaging.actor_current_state import (
+    ActorCurrentStateMaterialization,
+)
 from perdura.kernel.messaging.command import (
     ActorScope,
     Command,
@@ -74,6 +83,9 @@ from returns.result import Failure
 
 # How long a loaded history stays after the owner last served anything.
 HISTORY_IDLE_SECONDS = 60.0
+# How many Messages a view decided on may hold past its selection, posted or
+# read by id, before its owner selects it again from the store.
+HELD_GROWTH_BEFORE_RESELECTION = 256
 
 
 class ContextActor:
@@ -149,6 +161,17 @@ class ContextActor:
 
     @property
     def state(self) -> ContextState:
+        """A current view, the history with the held Messages, or everything.
+
+        Commands are decided on the history with only the held Messages; a
+        reader that walks every Message asks for the complete state, as it
+        does of a current view.
+        """
+
+        return self._resident
+
+    @property
+    def _resident(self) -> ContextState:
         if self._mailbox.fault_cause is not None:
             raise ActorFaultedError(
                 "Context owner is unavailable"
@@ -158,26 +181,49 @@ class ContextActor:
     async def complete_state(self) -> ContextState:
         """The complete state, loading the Context's history on first use."""
 
-        state = self.state
-        if not isinstance(state, CurrentContextState):
+        state = self._resident
+        if state.holds_whole_history:
             return state
         async with self._writer:
             return await self._complete_locked()
 
     async def _complete_locked(self) -> ContextState:
-        current = self.state
-        if not isinstance(current, CurrentContextState):
-            return current
-        # Limit the lifetime of complete materializations across Context owners.
+        """Every partition and every Message, loaded once and kept."""
+
+        if self._resident.holds_whole_history:
+            return self._resident
+        return await self._load_locked(self._message_log.read_complete_state)
+
+    async def _decision_locked(self) -> ContextState:
+        """What a Command is decided on: the history, with the held Messages.
+
+        A view that holds only some Messages decides like the complete state:
+        a decision that reads one it lacks stops, the owner reads that one by
+        id, and decides again (`_commit`). Only a decision that walks every
+        Message loads them all.
+        """
+
+        if not isinstance(self._resident, CurrentContextState):
+            return self._resident
+        return await self._load_locked(self._message_log.read_decision_state)
+
+    async def _load_locked(
+        self, read: Callable[[], Awaitable[ActorCurrentStateMaterialization]]
+    ) -> ContextState:
+        current = self._resident
+        # Limit the lifetime of loaded materializations across Context owners.
         # The writer stays held, and cancellation joins the worker before a
         # following caller can retry the unpublished load.
         async with self._history_load_slots:
-            materialization = await self._message_log.read_complete_state()
+            materialization = await read()
             complete = await to_thread.run_sync(assemble_context_state, materialization)
-        # Messages read by id since the view was selected are in the complete
-        # state anyway.
-        if complete.current_view() != current.selected_view():
-            raise ValueError("Context history does not extend its current state")
+        if isinstance(current, CurrentContextState):
+            # Messages read by id since the view was selected are in the
+            # loaded state anyway, or not held by it.
+            if complete.current_view() != current.selected_view():
+                raise ValueError("Context history does not extend its current state")
+        elif complete.log_position != current.log_position:
+            raise ValueError("Context history does not extend its loaded state")
         # What was read for a query or a decision stays read.
         for configuration in {
             id(run.configuration): run.configuration
@@ -205,12 +251,12 @@ class ContextActor:
         reads. Only this read fails then.
         """
 
-        run = run_by_id(self.state, run_id)
+        run = run_by_id(self._resident, run_id)
         if not isinstance(run.configuration, UnreadRunConfiguration):
             return run
         async with self._writer:
             await self._read_configuration_locked(run.configuration.sha256)
-            return run_by_id(self.state, run_id)
+            return run_by_id(self._resident, run_id)
 
     async def read_message(
         self, message_id: MessageId
@@ -224,41 +270,53 @@ class ContextActor:
         """
 
         try:
-            return self.state.communication.find_message(message_id)
+            return self._resident.communication.find_message(message_id)
         except MessageNotLoaded:
             pass
         if self._read_message is None:
             raise MessageNotLoaded(message_id)
         async with self._writer:
             try:
-                return self.state.communication.find_message(message_id)
+                return self._resident.communication.find_message(message_id)
             except MessageNotLoaded:
                 pass
-            held = await self._read_message(message_id)
+            await self._read_message_locked(message_id)
+            return self._resident.communication.find_message(message_id)
+
+    async def _read_message_locked(self, message_id: MessageId) -> None:
+        """Hold one Message read by id, or know the Context has none."""
+
+        if self._read_message is None:
+            raise MessageNotLoaded(message_id)
+        held = await self._read_message(message_id)
+        previous = self._resident
+        if not held:
+            state = previous.with_absent_message(message_id)
+        else:
             found = [item for item in held.values() if item.message_id == message_id]
             if len(found) != 1:
                 raise ValueError("A stored Message has another identity")
-            state = self.state
+            state = previous
             for order, item in sorted(held.items()):
                 state = state.with_read_message(item, order)
-            self._state = state
-            return found[0]
+        carry_context_state_keys(previous, state)
+        self._state = state
 
     async def read_inference_configuration(
         self, inference_id: OperationId
     ) -> ResolvedContext:
         """Read the exact configuration named by a committed Inference."""
-        admission = self.state.code_runs.inference_admission(inference_id)
+        admission = self._resident.code_runs.inference_admission(inference_id)
         if admission is None:
             raise LookupError("Inference does not belong to this Context")
         digest = admission.configuration_ref.sha256
         try:
-            return self.state.inference_configuration(digest)
+            return self._resident.inference_configuration(digest)
         except StoredRunConfigurationInvalid:
             pass
         async with self._writer:
             try:
-                return self.state.inference_configuration(digest)
+                return self._resident.inference_configuration(digest)
             except StoredRunConfigurationInvalid:
                 if self._read_run_configuration is None:
                     raise
@@ -266,8 +324,8 @@ class ContextActor:
                 configuration = await self._read_run_configuration(digest)
             except ValueError as error:
                 raise StoredRunConfigurationInvalid(digest) from error
-            self._state = self.state.with_inference_configuration(configuration)
-            return self.state.inference_configuration(digest)
+            self._state = self._resident.with_inference_configuration(configuration)
+            return self._resident.inference_configuration(digest)
 
     async def _read_configuration_locked(self, digest: str) -> None:
         if self._read_run_configuration is None:
@@ -275,12 +333,12 @@ class ContextActor:
         try:
             configuration = await self._read_run_configuration(digest)
         except ValueError as error:
-            self._state = self.state.with_lost_configuration(digest)
+            self._state = self._resident.with_lost_configuration(digest)
             raise StoredRunConfigurationInvalid(
                 f"The configuration of an ended Run of Context "
                 f"{self._state.record.context_id} cannot be read: {error}"
             ) from error
-        self._state = self.state.with_read_configuration(configuration)
+        self._state = self._resident.with_read_configuration(configuration)
 
     async def _release_idle_history(self) -> None:
         """Return to current state when the loaded history has gone unused."""
@@ -297,8 +355,41 @@ class ContextActor:
                 or legacy_steps.has_active_step(state)
             ):
                 return
-            self._state = state.current_view()
+            self._state = (
+                state.current_view()
+                if state.communication.is_complete
+                else await self._stored_view_locked(state)
+            )
             self._history_loaded_at = None
+
+    async def _stored_view_locked(self, state: ContextState) -> CurrentContextState:
+        """The current view the store selects for the state this owner holds.
+
+        A view decided on holds what was posted or read since its selection,
+        which only the store selects among again.
+        """
+
+        materialization = await self._message_log.read_current_state()
+        stored = await to_thread.run_sync(
+            assemble_current_context_state, materialization
+        )
+        if stored.log_position != state.log_position:
+            raise ValueError("Context store moved past its owner")
+        return stored
+
+    async def _reselect_held_locked(self) -> None:
+        """Bound the Messages a view decided on holds past its selection."""
+
+        state = self._state
+        held = state.communication.held
+        if (
+            isinstance(state, CurrentContextState)
+            or held is None
+            or held.posted + len(held.read) <= HELD_GROWTH_BEFORE_RESELECTION
+        ):
+            return
+        stored = await self._stored_view_locked(state)
+        self._state = state.model_copy(update={"communication": stored.communication})
 
     @staticmethod
     def _prepare_writer_indexes(state: ContextState) -> None:
@@ -310,11 +401,14 @@ class ContextActor:
         return self._mailbox.fault_cause
 
     def _install_state(self, state: ContextState) -> None:
+        retain_message_index(state.communication)
         self._state = state
 
     async def _process(self, request: ActorRequest[Command, AppendReceipt]) -> None:
         async with self._writer:
             receipt, committed = await self._commit(request.input)
+            if committed is not None:
+                await self._reselect_held_locked()
         await request.reply(receipt)
         self._publish(committed)
 
@@ -325,12 +419,25 @@ class ContextActor:
         configuration of an ended Run stops before anything is written, and is
         made again once that configuration is read. One that can go on without a
         lost configuration does; any other is refused with the cause.
+
+        The same holds for history: a decision on a view that lacks a Message
+        is made again once that Message is read by id, and one that needs
+        every Message once they are all loaded.
         """
 
         read: dict[str, StoredRunConfigurationInvalid | None] = {}
+        messages: set[MessageId] = set()
         while True:
             try:
                 return await self._decide_and_commit(command)
+            except MessageNotLoaded as missing:
+                if missing.message_id in messages or self._read_message is None:
+                    await self._load_all_or_refuse(missing)
+                else:
+                    messages.add(missing.message_id)
+                    await self._read_message_locked(missing.message_id)
+            except ContextHistoryNotLoaded as missing:
+                await self._load_all_or_refuse(missing)
             except RunConfigurationNotRead as missing:
                 if missing.digest in read:
                     if (lost := read[missing.digest]) is not None:
@@ -341,6 +448,11 @@ class ContextActor:
                     await self._read_configuration_locked(missing.digest)
                 except StoredRunConfigurationInvalid as error:
                     read[missing.digest] = error
+
+    async def _load_all_or_refuse(self, missing: ContextHistoryNotLoaded) -> None:
+        if self._resident.holds_whole_history:
+            raise CommandDecisionRefused(str(missing)) from missing
+        await self._complete_locked()
 
     async def _decide_and_commit(self, command: Command) -> DomainCommandResult:
         return await _process_domain_command(
@@ -361,7 +473,7 @@ class ContextActor:
             ),
             install_state=self._install_state,
             reduced_message_projector=finish_context_message,
-            prepare_state_for_new_command=self._complete_locked,
+            prepare_state_for_new_command=self._decision_locked,
         )
 
     def _publish(self, committed: CommittedDomainBatch | None) -> None:

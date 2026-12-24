@@ -48,6 +48,8 @@ CREATE TABLE message_index (
     answered_by_policy INTEGER,
     request_context_id TEXT,
     request_run_id TEXT,
+    origin_context_id TEXT,
+    origin_step_id TEXT,
     answered_by_ordinal INTEGER
 )
 """
@@ -63,6 +65,10 @@ MESSAGE_INDEX_INDEX_SQL: dict[str, str] = {
         "CREATE INDEX idx_message_index_request ON message_index "
         "(channel, ordinal) WHERE kind = 'interaction_request'"
     ),
+    "idx_message_index_origin": (
+        "CREATE INDEX idx_message_index_origin ON message_index "
+        "(origin_context_id, origin_step_id) WHERE origin_step_id IS NOT NULL"
+    ),
 }
 
 _REQUEST = "interaction_request"
@@ -71,8 +77,9 @@ _ROW_UPSERT = (
     "INSERT INTO message_index (ordinal, message_id, channel, kind, "
     "sender_endpoint_id, reply_to, occurred_at, addressing, alert, has_attachments, "
     "intent, waits_for_decision, goal_epoch, answered_by_policy, request_context_id, "
-    "request_run_id) VALUES (?, ?, (SELECT number FROM message_channel "
-    "WHERE channel_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+    "request_run_id, origin_context_id, origin_step_id) VALUES (?, ?, "
+    "(SELECT number FROM message_channel WHERE channel_id = ?), "
+    "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
     "ON CONFLICT(ordinal) DO UPDATE SET message_id = excluded.message_id, channel = excluded.channel, "
     "kind = excluded.kind, sender_endpoint_id = excluded.sender_endpoint_id, "
     "reply_to = excluded.reply_to, occurred_at = excluded.occurred_at, "
@@ -82,7 +89,15 @@ _ROW_UPSERT = (
     "goal_epoch = excluded.goal_epoch, "
     "answered_by_policy = excluded.answered_by_policy, "
     "request_context_id = excluded.request_context_id, "
-    "request_run_id = excluded.request_run_id"
+    "request_run_id = excluded.request_run_id, "
+    "origin_context_id = excluded.origin_context_id, "
+    "origin_step_id = excluded.origin_step_id"
+)
+# The retired Steps that posted any Message: only Messages a Step posted name
+# an origin, so this reads their rows alone.
+POSTING_STEPS_QUERY = (
+    "SELECT DISTINCT origin_context_id, origin_step_id FROM message_index "
+    "WHERE origin_step_id IS NOT NULL"
 )
 _ANSWER = (
     "UPDATE message_index SET answered_by_ordinal = ? "
@@ -137,6 +152,12 @@ def message_index_row(ordinal: int, record_key: str, payload_json: str) -> Index
         if isinstance(response, dict):
             intent = _text(response.get("intent"))
         by_policy = _flag(content.get("answered_by_policy", False))
+    origin = payload.get("origin")
+    origin_context: str | None = None
+    origin_step: str | None = None
+    if isinstance(origin, dict):
+        origin_context = _text(origin.get("context_id"))
+        origin_step = _text(origin.get("step_id"))
     attachments = payload.get("attachments")
     occurred_at = payload.get("occurred_at")
     if not isinstance(occurred_at, int | float):
@@ -158,6 +179,8 @@ def message_index_row(ordinal: int, record_key: str, payload_json: str) -> Index
         by_policy,
         request_context,
         request_run,
+        origin_context,
+        origin_step,
     )
 
 
@@ -244,6 +267,7 @@ __all__ = [
     "MESSAGE_INDEX_TABLE",
     "MESSAGE_INDEX_TABLE_SQL",
     "MESSAGE_PARTITION_NAME",
+    "POSTING_STEPS_QUERY",
     "channel_number",
     "create_message_index_on",
     "message_index_row",

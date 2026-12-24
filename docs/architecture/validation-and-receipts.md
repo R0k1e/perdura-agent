@@ -266,11 +266,12 @@ the backend and Dashboard serially after preparation. Repository maintainers
 read the measured values and budget failures in the Actions job log.
 The workflow is independent of member, batch, and required hosted validation.
 
-`tools/perdura_development/config/test-gates.toml` assigns four Python
+`tools/perdura_development/config/test-gates.toml` assigns five Python
 workloads to the `performance` marker:
 download start latency during concurrent transfers, start and shared settle
-latency for many downloads, a populated Actor's loop-thread CPU cost, and
-Host event-loop lag during shell sessions.
+latency for many downloads, a populated Actor's loop-thread CPU cost,
+Host event-loop lag during shell sessions, and a Message commit into a
+10,000-Message history against one into a short history.
 The Dashboard's 5,000-Step search benchmark runs in the same workflow. Each
 workload compares its measurement with
 [`tools/perdura_development/config/budgets.toml`](../../tools/perdura_development/config/budgets.toml).

@@ -32,6 +32,7 @@ from perdura.abi.plugin.events import (
 from perdura.abi.plugin.provider import ModelCompletion
 from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.abi.tool.availability import AgentRole
+from perdura.infra.persistence.message_log.held_messages import read_held_message
 from perdura.infra.persistence.message_log.run_configuration import (
     read_stored_run_configuration,
 )
@@ -42,6 +43,7 @@ from perdura.infra.plugin.message_definition_package import (
 )
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.kernel.actor.domain_command import ObserverPublishFailure
+from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.code_run_definitions import (
@@ -342,23 +344,37 @@ def aging_definitions() -> EffectiveMessageDefinitionRegistry:
     return _composed_definitions()[0]
 
 
+def aging_record() -> ContextRecord:
+    """The record of the aging Context, before its responsible Endpoint."""
+
+    return ContextRecord(
+        context_id=CONTEXT_ID,
+        parent_context_id=None,
+        layer=AgentRole.PERSONAL,
+        title="Personal",
+        instructions="Personal",
+        opened_message_id=MessageId("opened"),
+    )
+
+
 @asynccontextmanager
 async def open_aging_context(
-    root: Path, *, reopen: bool = False
+    root: Path,
+    *,
+    reopen: bool = False,
+    initial_state: ContextState | None = None,
+    message_reads: list[MessageId] | None = None,
 ) -> AsyncIterator[AgingContext]:
-    """A running Context owner on a new store, or on the one `root` holds."""
+    """A running Context owner on a new store, or on the one `root` holds.
 
-    initial = bind_responsible(
-        ContextState(
-            record=ContextRecord(
-                context_id=CONTEXT_ID,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title="Personal",
-                instructions="Personal",
-                opened_message_id=MessageId("opened"),
-            ),
-        )
+    A new store starts at `initial_state` when one is given. Each Message the
+    owner reads from the store by identity is appended to `message_reads`.
+    """
+
+    initial = (
+        bind_responsible(ContextState(record=aging_record()))
+        if initial_state is None
+        else initial_state
     )
     definitions, installer = _composed_definitions()
     commands = CommandDefinitionRegistry()
@@ -395,6 +411,13 @@ async def open_aging_context(
     async def read_configuration(digest: str) -> ResolvedContext:
         return read_stored_run_configuration(path, digest)
 
+    async def read_message(
+        message_id: MessageId,
+    ) -> dict[int, PostedCommunicationMessage]:
+        if message_reads is not None:
+            message_reads.append(message_id)
+        return read_held_message(path, owner_id=str(CONTEXT_ID), message_id=message_id)
+
     faults: list[BaseException] = []
     actor = ContextActor(
         message_log=log,
@@ -415,6 +438,7 @@ async def open_aging_context(
         mailbox_capacity=4,
         shutdown_timeout_seconds=30,
         read_run_configuration=read_configuration,
+        read_message=read_message,
     )
     async with actor.running():
         yield AgingContext(

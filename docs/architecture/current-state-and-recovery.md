@@ -66,7 +66,8 @@ snapshot field that is missing is a defect of the write, never filled by
 reading records.
 
 `ContextSupervisor.snapshot` and the first Command make the owner check, once
-under the writer lock, that its derived current state equals the stored one,
+under the writer lock, that the current view its loaded state selects equals
+the stored one,
 prepare the writer indexes and discard interrupted Resource preparation before
 the first write. Reads use `ContextSupervisor.current`; a
 `CurrentContextState` refuses every read of history with
@@ -120,12 +121,29 @@ Message records rest packed like every other record; the table is derived and
 the 5->6 upgrade rebuilds it from the records. `ContextState.current_view()` asks
 the same selection of the complete Messages, so the two views are equal. A
 Message's order is its stored ordinal and its position among all Messages;
-read cursors are kept by that order. The view knows every stored Message id:
-a lookup of a Message it does not hold raises `MessageNotLoaded`, a walk over
-all Messages raises `ContextHistoryNotLoaded`, and reducing a Command on it is
-refused. `ContextSupervisor.read_message` reads one Message by id from the
-store and keeps it in the view until the next selection, without loading
-history.
+read cursors are kept by that order. The view knows how many Messages are
+stored and the retired Steps that posted any of them (the index's origin
+columns), not their identities: a lookup of a Message it does not hold raises
+`MessageNotLoaded` until the store has answered it, and a walk over all
+Messages raises `ContextHistoryNotLoaded`. `ContextSupervisor.read_message`
+reads one Message by id from the store and keeps it in the view until the next
+selection, or remembers that the Context has none, without loading history.
+
+The owner decides a Command on its history with only the held Messages
+(`SQLiteMessageLog.read_decision_state`), never on every Message. A decision
+that reads a Message the view lacks, such as checking that a posted identity
+is new, stops before anything is written; the owner reads that Message by id
+and decides again. Only a decision that walks every Message loads them all. A
+commit writes the Message records it posted or rewrote, planned from the
+Messages the two states hold, so neither its time nor its reads grow with the
+Message history. The view holds what is posted into it until the owner selects
+it again from the store, which it does after 256 Messages past its selection
+and when it releases its idle history. A reader of the owner's state
+(`ContextSupervisor.current`) sees that history; one that walks every Message
+asks for the complete state, as it does of a current view. A
+complete state commits by appending too: its Message index is carried to the
+state the commit installs, so a commit on it does not index every Message
+again.
 
 A Dashboard or API query over a current view reads the Messages it lacks
 through `ContextSupervisor.stored_messages`

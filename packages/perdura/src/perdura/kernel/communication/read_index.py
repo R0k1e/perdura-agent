@@ -80,7 +80,7 @@ class CommunicationReadIndex:
         return self._messages
 
     def _refuse_unheld(self, message_id: MessageId) -> None:
-        if self._held is not None and message_id in self._held.stored:
+        if self._held is not None and self._held.may_store(message_id):
             raise MessageNotLoaded(message_id)
 
     def position(self, message_id: MessageId) -> int | None:

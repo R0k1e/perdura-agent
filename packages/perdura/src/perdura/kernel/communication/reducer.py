@@ -48,7 +48,6 @@ from perdura.kernel.communication.models import (
     resolve_endpoint_authority,
 )
 from perdura.kernel.context.history_not_loaded import (
-    ContextHistoryNotLoaded,
     MessageNotLoaded,
     messages_not_loaded,
 )
@@ -105,18 +104,38 @@ class HeldMessages(BaseModel):
     Every Message has an order: the place it was posted at among all the
     Context's Messages, which is also its stored ordinal. Messages are never
     removed, so the order of a Message never changes.
+
+    The view does not know the identities of the Messages it does not hold:
+    whether one is stored is asked of the store by id, and an identity found
+    absent is remembered in `absent`. A Message posted into the view is held
+    until the owner selects its view again.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     # The order of each held Message, parallel to `CommunicationState.messages`.
     orders: tuple[int, ...]
-    # The identity of every Message the Context holds, held here or not.
-    stored: frozenset[MessageId]
+    # How many Messages the Context holds, held here or not.
+    count: int
     # Those read by id after the view was selected; not part of the selection.
     read: frozenset[MessageId] = frozenset()
+    # Identities read by id that the Context does not have.
+    absent: frozenset[MessageId] = frozenset()
     # Those held with every reply to them, whose reply count the view knows.
     counted: frozenset[MessageId] = frozenset()
+    # The (Context, Step) origins of every Message, held or not; None when the
+    # view was not given them, so a read of them refuses.
+    posting_steps: frozenset[tuple[ContextId, StepId]] | None = None
+    # How many Messages were posted into the view since it was selected.
+    posted: int = 0
+
+    def may_store(self, message_id: MessageId) -> bool:
+        """Whether an identity the view does not hold may still be stored.
+
+        A view that holds every Message knows the rest are not.
+        """
+
+        return len(self.orders) < self.count and message_id not in self.absent
 
 
 class CommunicationState(BaseModel):
@@ -125,7 +144,8 @@ class CommunicationState(BaseModel):
     The complete state holds every Message, each at its order. A current view
     sets `held` and holds only the Messages its selection names; a read of one
     it does not hold refuses with `MessageNotLoaded`, and a walk over all of
-    them, `all_messages()`, refuses with `ContextHistoryNotLoaded`.
+    them, `all_messages()`, refuses with `ContextHistoryNotLoaded`. A Message
+    is posted into either (`with_posted`).
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -219,7 +239,7 @@ class CommunicationState(BaseModel):
     def is_complete(self) -> bool:
         """Whether this value holds every Message: a current view may too."""
 
-        return self.held is None or len(self.held.orders) == len(self.held.stored)
+        return self.held is None or len(self.held.orders) == self.held.count
 
     def all_messages(self) -> tuple[PostedCommunicationMessage, ...]:
         """Every Message in order; a current view that holds only some refuses."""
@@ -237,7 +257,7 @@ class CommunicationState(BaseModel):
     def message_count(self) -> int:
         """How many Messages the Context holds, held here or not."""
 
-        return len(self.messages) if self.held is None else len(self.held.stored)
+        return len(self.messages) if self.held is None else self.held.count
 
     def order_at(self, index: int) -> int:
         """The order of the held Message at `index` of `messages`."""
@@ -274,16 +294,28 @@ class CommunicationState(BaseModel):
         return message_index(self).position(message_id) is not None
 
     def stores_message(self, message_id: MessageId) -> bool:
-        """Whether the Context has this Message, held here or not."""
+        """Whether the Context has this Message, held here or not.
 
-        return (
-            message_index(self).position(message_id) is not None
-            if self.held is None
-            else message_id in self.held.stored
-        )
+        Raises `MessageNotLoaded` for one a current view neither holds nor
+        found absent: the store answers it (`ContextActor.read_message`).
+        """
+
+        if message_index(self).position(message_id) is not None:
+            return True
+        self._refuse_unheld(message_id)
+        return False
+
+    def posting_steps(self) -> frozenset[tuple[ContextId, StepId]]:
+        """The (Context, Step) origins of every Message, held here or not."""
+
+        if self.held is None:
+            return frozenset(message_index(self).posting_steps())
+        if self.held.posting_steps is None:
+            raise messages_not_loaded()
+        return self.held.posting_steps
 
     def _refuse_unheld(self, message_id: MessageId) -> None:
-        if self.held is not None and message_id in self.held.stored:
+        if self.held is not None and self.held.may_store(message_id):
             raise MessageNotLoaded(message_id)
 
     def with_read_message(
@@ -294,7 +326,7 @@ class CommunicationState(BaseModel):
         held = self.held
         if held is None or self.holds_message(message.message_id):
             return self
-        if message.message_id not in held.stored:
+        if not held.may_store(message.message_id) or not 0 <= order < held.count:
             raise CommunicationTransitionError(
                 "CommunicationState.with_read_message: the Context has no such "
                 f"Message; message_id={message.message_id!r}"
@@ -316,12 +348,60 @@ class CommunicationState(BaseModel):
             }
         )
 
-    def without_read_messages(self) -> CommunicationState:
-        """This view as it was selected, without the Messages read by id since."""
+    def with_absent_message(self, message_id: MessageId) -> CommunicationState:
+        """This view, knowing the Context has no Message of this identity."""
 
         held = self.held
-        if held is None or not held.read:
+        if held is None or not held.may_store(message_id):
             return self
+        if self.holds_message(message_id):
+            raise CommunicationTransitionError(
+                "CommunicationState.with_absent_message: the view holds it; "
+                f"message_id={message_id!r}"
+            )
+        return self.model_copy(
+            update={
+                "held": held.model_copy(update={"absent": held.absent | {message_id}})
+            }
+        )
+
+    def with_posted(self, posted: PostedCommunicationMessage) -> CommunicationState:
+        """This slice with one more Message, at the next order.
+
+        A current view holds what is posted into it until its next selection.
+        """
+
+        held = self.held
+        if held is None:
+            return self.model_copy(update={"messages": (*self.messages, posted)})
+        origin = posted.origin
+        return self.model_copy(
+            update={
+                "messages": (*self.messages, posted),
+                "held": held.model_copy(
+                    update={
+                        "orders": (*held.orders, held.count),
+                        "count": held.count + 1,
+                        "absent": held.absent - {posted.message_id},
+                        "posted": held.posted + 1,
+                        "posting_steps": held.posting_steps
+                        if held.posting_steps is None or origin is None
+                        else held.posting_steps | {(origin.context_id, origin.step_id)},
+                    }
+                ),
+            }
+        )
+
+    def without_read_messages(self) -> CommunicationState:
+        """This view as it was selected, without what was read by id since."""
+
+        held = self.held
+        if held is None or not (held.read or held.absent):
+            return self
+        if not held.read:
+            return self.model_copy(
+                update={"held": held.model_copy(update={"absent": frozenset()})}
+            )
         kept = tuple(
             index
             for index, message in enumerate(self.messages)
@@ -334,6 +414,7 @@ class CommunicationState(BaseModel):
                     update={
                         "orders": tuple(held.orders[index] for index in kept),
                         "read": frozenset(),
+                        "absent": frozenset(),
                     }
                 ),
             }
@@ -644,6 +725,18 @@ def message_index(state: CommunicationState) -> MessageIndex:
     return _MESSAGE_INDEXES.remember(state, _built_index(state.messages))
 
 
+def retain_message_index(state: CommunicationState) -> None:
+    """Keep for `state` the index a live value of an equal list holds.
+
+    A commit installs a validated copy of the value it reduced; the copy
+    finds the index while the reduced value still holds it, and keeps it
+    after that value is gone, so the next commit does not index every
+    Message again.
+    """
+
+    _found_index(state)
+
+
 def _found_index(state: CommunicationState) -> MessageIndex | None:
     """The index this value holds, or the shared one of a list the tip begins with."""
 
@@ -770,10 +863,9 @@ def reduce_communication(state: BaseModel, message: Message) -> CommunicationSta
         model_type=CommunicationState,
         location="reduce_communication.state",
     )
-    if current.held is not None:
-        # A fact is reduced into the complete state only: a view that holds
-        # some Messages cannot check one against the others.
-        raise ContextHistoryNotLoaded(None, f"reduce:{message.meta.name}")
+    # A current view reduces a fact as the complete state does: what a check
+    # reads of a Message it does not hold refuses with `MessageNotLoaded`, and
+    # its owner reads that Message by id and decides again.
     return _reduce_message(current, message)
 
 
@@ -920,7 +1012,7 @@ def _reduce_message_posted(
     message: Message,
 ) -> CommunicationState:
     payload = _payload(message, MessagePosted)
-    if message_index(state).position(message.meta.id) is not None:
+    if state.stores_message(message.meta.id):
         raise CommunicationTransitionError(
             "reduce_communication: duplicate Message identity; "
             f"message_id={message.meta.id!r}"
@@ -1008,7 +1100,7 @@ def _reduce_message_posted(
         code_run_id=payload.code_run_id,
         request_flags=payload.request_flags,
     )
-    return state.model_copy(update={"messages": (*state.messages, posted)})
+    return state.with_posted(posted)
 
 
 def _reduce_channel_cursor(
@@ -1064,4 +1156,5 @@ __all__ = [
     "effective_channel_read_cursor_target",
     "message_index",
     "reduce_communication",
+    "retain_message_index",
 ]
