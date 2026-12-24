@@ -203,7 +203,8 @@ def _context(*bindings: PluginBinding) -> ContextState:
             title="Research",
             instructions="Read",
             declarations=ContextDeclarations(plugin_bindings=bindings),
-        )
+        ),
+        definition_pins=tuple(map(ContextDefinitionPin.from_binding, bindings)),
     )
 
 

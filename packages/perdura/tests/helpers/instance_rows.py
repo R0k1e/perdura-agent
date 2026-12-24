@@ -165,7 +165,9 @@ class InstanceDesk:
             resources=rows.resources,
         ):
             kind = INSTANCE_KINDS.of(item)
-            self._store.put(kind.name, kind.key(item), item.model_dump_json(), ())
+            self._store.put(
+                kind.name, kind.key(item), item.model_dump_json(by_alias=True), ()
+            )
 
     @property
     def _store(self) -> SQLiteRows:

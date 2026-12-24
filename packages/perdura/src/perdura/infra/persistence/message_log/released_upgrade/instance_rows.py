@@ -47,7 +47,7 @@ def _current_settings(body: str) -> str:
 
     # The first released builds had no ceiling setting and used this one.
     stored = {"observation_window_ceiling": 30, **_SETTINGS.validate_json(body)}
-    return InstanceSettingsState.model_validate(stored).model_dump_json()
+    return InstanceSettingsState.model_validate(stored).model_dump_json(by_alias=True)
 
 
 def write_instance_rows(connection: sqlite3.Connection) -> None:

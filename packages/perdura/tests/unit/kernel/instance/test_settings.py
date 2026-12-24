@@ -501,7 +501,7 @@ def test_execution_context_settings_patch_rejects_deadline_fields() -> None:
 def test_an_instance_mode_is_committed_and_reset_without_changing_other_settings() -> (
     None
 ):
-    initial = build_empty_instance_settings()
+    initial = InstanceSettingsState()
     selected = _after(
         initial, _change(InstanceSettingsPatch(sandbox=SandboxMode.FULL_ACCESS))
     )
@@ -517,7 +517,7 @@ def test_an_instance_mode_is_committed_and_reset_without_changing_other_settings
 
 
 def test_resetting_subagents_enabled_restores_the_default() -> None:
-    initial = build_empty_instance_settings()
+    initial = InstanceSettingsState()
     hidden = _after(initial, _change(InstanceSettingsPatch(subagents_enabled=False)))
     assert hidden.subagents_enabled is False
     assert InstanceSettingField.SUBAGENTS_ENABLED in hidden.explicit_fields

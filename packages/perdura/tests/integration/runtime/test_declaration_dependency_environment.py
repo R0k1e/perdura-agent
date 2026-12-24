@@ -17,7 +17,11 @@ from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.plugin_host.validation.model import RuleId
 from perdura.infra.plugin.package_archive import build_canonical_source_package
-from perdura.kernel.context.models import ContextDeclarations, ContextRecord
+from perdura.kernel.context.models import (
+    ContextDeclarations,
+    ContextDefinitionPin,
+    ContextRecord,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.plugin_catalog import PluginCatalogPackage
 from perdura.kernel.instance.plugins import InstancePluginState
@@ -177,7 +181,8 @@ def admitted_package(tmp_path: Path) -> _Scenario:
             title="Bound",
             instructions="",
             declarations=ContextDeclarations(plugin_bindings=(binding,)),
-        )
+        ),
+        definition_pins=(ContextDefinitionPin.from_binding(binding),),
     )
     state_path = tmp_path / "state.json"
     state_path.write_text(

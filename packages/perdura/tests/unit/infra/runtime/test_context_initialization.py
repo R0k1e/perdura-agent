@@ -1,6 +1,7 @@
 """Personal Context provisioning stores identity and exact builtin bindings."""
 
 from collections.abc import Iterator
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -141,7 +142,8 @@ def test_seed_uses_exact_builtin_binding_without_external_catalog_admission(
         configured_state(), plugins=InstancePluginState(bindings=(binding,))
     )
     assert state.plugins.packages == ()
-    arguments = dict(
+    provision = partial(
+        personal_context_intent,
         state=state,
         context_id=ContextId("root"),
         operation_id=OperationId("create"),
@@ -150,9 +152,9 @@ def test_seed_uses_exact_builtin_binding_without_external_catalog_admission(
     )
     if mismatch is not None:
         with pytest.raises(ValueError):
-            personal_context_intent(**arguments)
+            provision()
         return
-    intent = personal_context_intent(**arguments)
+    intent = provision()
     (pin,) = intent.initial_declarations.plugin_bindings
     assert (pin.name, pin.version, pin.content_digest) == (name, version, digest)
     assert pin.binding_message_id != binding.binding_message_id

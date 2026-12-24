@@ -166,7 +166,7 @@ _RELEASED_TABLES = (
 )
 CURRENT_EXPECTED_TABLES = (*_RELEASED_TABLES, *OBJECT_TABLES)
 # A store of rows holds its objects and its log, next to derived tables.
-_ROW_TABLES = ("message_log", *OBJECT_TABLES)
+ROW_TABLES = ("message_log", *OBJECT_TABLES)
 # The current revision is this table set. A raw file that carries the current
 # user_version and an older table layout is not this revision. The upgrade
 # creates the object tables, and validates the copy once it has.
@@ -504,7 +504,7 @@ def _validate_store_on_connection(
     if generation == CURRENT_MESSAGE_LOG_GENERATION and (
         "actor_state_root" not in tables
     ):
-        expected_tables = _ROW_TABLES
+        expected_tables = ROW_TABLES
     auxiliary_tables = {
         # Derived rows a released Instance kept; the upgrade drops them.
         "run_projection": (
@@ -965,6 +965,7 @@ __all__ = [
     "NAMED_TIME_INDEX",
     "PERSISTENCE_FORMAT_ID",
     "PERSISTENCE_FORMAT_REVISION",
+    "ROW_TABLES",
     "TABLE_SQL",
     "initialize_auxiliary_storage",
     "initialize_store",

@@ -32,6 +32,7 @@ from perdura.kernel.instance.gateways import (
     RegisterEmailConnection,
     RegisterGatewayProfile,
     RegisterGatewaySession,
+    RemoveEmailBinding,
     RemoveEmailConnection,
     RemoveGatewaySession,
     SetEmailBinding,
@@ -140,6 +141,27 @@ def test_gateway_session_metadata_update_is_replayed_without_changing_identity()
     assert updated.session(existing.session_id) == enriched
 
 
+@pytest.mark.parametrize("retired", [False, True])
+def test_a_profile_identity_is_registered_once(retired: bool) -> None:
+    profile = GatewayProfile(
+        profile_id=GatewayProfileId("feishu:default"),
+        owner=IMProfileOwner.instance(),
+        platform="feishu",
+        connection_name="default",
+    )
+    held = profile.model_copy(update={"retired": retired})
+
+    with pytest.raises(ValueError, match="identity must be unique"):
+        _run(
+            InstanceGatewayState(profiles=(held,)),
+            RegisterGatewayProfile(
+                profile=profile,
+                message_id=MessageId("gateway-profile-registered-again"),
+                occurred_at=OccurredAt(1.0),
+            ),
+        )
+
+
 def test_im_runtime_failure_is_replayed_by_profile_identity() -> None:
     empty = InstanceGatewayState()
     profile = GatewayProfile(
@@ -196,7 +218,7 @@ def test_im_runtime_failure_is_replayed_by_profile_identity() -> None:
     assert recovered.ready_runtime(profile.profile_id) == ready_runtime
 
 
-def test_email_connection_removal_atomically_removes_its_bindings() -> None:
+def test_an_email_connection_is_removed_only_once_nothing_is_bound_to_it() -> None:
     empty = InstanceGatewayState()
     owner = IMProfileOwner.instance()
     connection = EmailConnection(
@@ -239,13 +261,21 @@ def test_email_connection_removal_atomically_removes_its_bindings() -> None:
         ),
     )
 
-    removed = _after(
+    remove = RemoveEmailConnection(
+        connection_id=connection.connection_id,
+        message_id=MessageId("email-connection-removed-1"),
+        occurred_at=OccurredAt(4.0),
+    )
+    with pytest.raises(ValueError, match="live bindings"):
+        _after(bound, remove)
+
+    unbound = _after(
         bound,
-        RemoveEmailConnection(
-            connection_id=connection.connection_id,
-            message_id=MessageId("email-connection-removed-1"),
+        RemoveEmailBinding(
+            binding_id=binding.binding_id,
+            message_id=MessageId("email-binding-removed-1"),
             occurred_at=OccurredAt(3.0),
         ),
     )
-    assert removed.email_connections == ()
-    assert removed.email_bindings == ()
+    assert unbound.email_bindings == ()
+    assert _after(unbound, remove).email_connections == ()

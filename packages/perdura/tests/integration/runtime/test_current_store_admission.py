@@ -11,6 +11,8 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import open_test_http_client, read_test_context_state
 from helpers.http_sdk_lane_app import open_lane_host
+from helpers.instance_actor import committed_rows
+from helpers.instance_rows import views
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     scripted_inference,
@@ -277,7 +279,7 @@ async def test_runner_applies_a_registered_adjacent_step_and_preserves_state(
         scope=MessageScope.INSTANCE,
         owner_id=ActorStateOwnerId("local"),
     )
-    original_state = await log.read_current_state()
+    original_state = views(await committed_rows(log))
     await log.close()
     source = CURRENT_MESSAGE_LOG_GENERATION
     target = source + 1
@@ -310,7 +312,7 @@ async def test_runner_applies_a_registered_adjacent_step_and_preserves_state(
         owner_id=ActorStateOwnerId("local"),
     )
     try:
-        assert await reopened.read_current_state() == original_state
+        assert views(await committed_rows(reopened)) == original_state
     finally:
         await reopened.close()
 
@@ -376,7 +378,7 @@ async def test_readiness_upgrades_both_instance_and_context_stores(
         lambda *args, **kwargs: chain,
     )
     monkeypatch.setattr(schema, "CURRENT_MESSAGE_LOG_GENERATION", target)
-    _target_structure(monkeypatch, target)
+    _target_structure(monkeypatch, target, schema.CURRENT_EXPECTED_TABLES)
     holder = InstanceLockHolder(
         pid=os.getpid(), started_at=0, runtime_id="test-upgrade"
     )
@@ -459,7 +461,7 @@ async def test_runner_never_publishes_an_invalid_upgrade(
     target = source + 1
 
     def break_structure(connection: sqlite3.Connection) -> None:
-        connection.execute("DROP TABLE actor_state_record")
+        connection.execute("DROP TABLE object_lookup")
         connection.execute(f"PRAGMA user_version = {target}")
 
     chain = build_generation_migrator_chain(
@@ -478,12 +480,16 @@ async def test_runner_never_publishes_an_invalid_upgrade(
     validate_existing_store(store)
 
 
-def _target_structure(monkeypatch: pytest.MonkeyPatch, target: int) -> None:
+def _target_structure(
+    monkeypatch: pytest.MonkeyPatch,
+    target: int,
+    expected: tuple[str, ...] = schema.ROW_TABLES,
+) -> None:
     tables = schema.generation_tables
 
     def resolve(generation: int) -> tuple[str, ...]:
         if generation == target:
-            return schema.CURRENT_EXPECTED_TABLES
+            return expected
         return tables(generation)
 
     monkeypatch.setattr(schema, "generation_tables", resolve)

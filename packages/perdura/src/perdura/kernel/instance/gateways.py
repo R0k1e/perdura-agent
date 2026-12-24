@@ -227,13 +227,7 @@ class EmailBindingRemoved(BaseModel):
 def register_gateway_profile(
     tx: InstanceTransaction, data: RegisterGatewayProfile
 ) -> None:
-    previous = tx.rows.gateways.profile(data.profile.profile_id)
-    if previous is not None and (
-        not previous.retired
-        or previous.owner != data.profile.owner
-        or previous.platform != data.profile.platform
-        or previous.connection_name != data.profile.connection_name
-    ):
+    if tx.rows.gateways.profile(data.profile.profile_id) is not None:
         raise ValueError(
             f"gateway profile identity must be unique; profile_id={data.profile.profile_id!r}"
         )
