@@ -97,6 +97,21 @@ class _Chat:
             },
         )
 
+    async def tests_account(self, platform: str, token: str) -> tuple[object, str]:
+        """Test an account before it is saved: the verdict and its first words."""
+
+        tested = await self.person.change(
+            "POST",
+            f"/ui-api/v1/plugins/{platform}/im/test",
+            {
+                "platform": platform,
+                "name": "main",
+                "enabled": True,
+                "fields": {"token": token},
+            },
+        )
+        return tested["ok"], str(tested["message"]).partition(";")[0]
+
     async def ask(self, text: str, program: str) -> None:
         """Write to the Agent on the Dashboard; it answers with `program`."""
 
@@ -139,6 +154,13 @@ async def test_a_telegram_chat_carries_files_questions_and_approvals(
 ) -> None:
     phone = TelegramPhone()
     async with _chat(tmp_path, monkeypatch, phone) as chat:
+        assert await chat.tests_account("telegram", phone.token) == (
+            True,
+            "Telegram bot token valid (@perdura_test_bot)",
+        )
+        refused, reason = await chat.tests_account("telegram", "123456:wrong")
+        assert not refused
+        assert "Unauthorized" in reason
         connected = await chat.setup("telegram", {"token": phone.token})
         assert connected["state"] == "completed", connected
         phone.writes("Hello bot")
@@ -282,12 +304,8 @@ await me.dashboard.send(f"Left: {left['attached']}, {session.status}")""",
         assert left == "Left: False, discovered"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Two defects: a confirmation shows no question, and testing an account "
-    "always fails.",
-)
-async def test_telegram_states_its_question_and_tests_its_account(
+@pytest.mark.xfail(strict=True, reason="A confirmation shows no question.")
+async def test_telegram_states_the_question_of_a_confirmation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     phone = TelegramPhone()
@@ -303,14 +321,4 @@ async def test_telegram_states_its_question_and_tests_its_account(
         phone.writes("Paint it")
         card = await phone.reads(lambda item: "reply_markup" in item, "a request")
         phone.presses(card, "Yes")
-        tested = await chat.person.change(
-            "POST",
-            "/ui-api/v1/plugins/telegram/im/test",
-            {
-                "platform": "telegram",
-                "name": "main",
-                "enabled": True,
-                "fields": {"token": phone.token},
-            },
-        )
-        assert ("Paint the wall?" in str(card["text"]), tested["ok"]) == (True, True)
+        assert "Paint the wall?" in str(card["text"])
