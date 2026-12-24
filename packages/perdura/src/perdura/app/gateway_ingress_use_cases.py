@@ -617,7 +617,7 @@ class CommunicationIngressService:
         return _IMDiscoveryAdmission(
             record=record,
             context_id=context_id,
-            envelope=source.read(record),
+            envelope=await source.read(record),
             channel_id=channel_id,
             pending_operation=(
                 activation.operation_id

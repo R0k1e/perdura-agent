@@ -93,7 +93,7 @@ class IsolatedPublication:
     ) -> ResourceId:
         raise AssertionError("This operation cannot register a Resource")
 
-    def materialize_path(self, resource_id: ResourceId) -> str:
+    async def materialize_path(self, resource_id: ResourceId) -> str:
         raise AssertionError("This operation cannot materialize a Resource")
 
     async def read_held(self, caller: ContextCaller, path: str) -> SubmissionFile:

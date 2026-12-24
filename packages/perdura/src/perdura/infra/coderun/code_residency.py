@@ -1056,11 +1056,11 @@ class ContextCodeEffects:
                         )
                     resource = published.file.resource
                     state.resources.require(resource.resource_id)
-                    record = source.resolve_record(resource.resource_id)
+                    record = await source.resolve_record(resource.resource_id)
                     prepared[path] = (
                         resource.name,
                         record.media_type,
-                        source.read(resource.resource_id),
+                        source.content(record),
                     )
                 else:
                     file = await to_thread.run_sync(

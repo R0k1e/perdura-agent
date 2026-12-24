@@ -80,14 +80,15 @@ from perdura.kernel.messaging.message_log import (
 )
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.resource.models import (
+    ResourceRecord,
     ResourceScope,
-    ResourceState,
 )
 from perdura.primitive.identities import (
     CommandId,
     LogPosition,
     MessageId,
     OccurredAt,
+    ResourceId,
 )
 from perdura.primitive.object_identity import ObjectKind, new_object_id
 from perdura.primitive.setup_phase import SetupPhase
@@ -182,10 +183,10 @@ class _InstanceResourceAccess:
     def __init__(self, lifecycle: InstanceLifecycle) -> None:
         self._lifecycle = lifecycle
 
-    def snapshot(self) -> ResourceState:
-        return self._lifecycle.state.resources
+    async def find(self, resource_id: ResourceId) -> ResourceRecord | None:
+        return self._lifecycle.state.resources.get(resource_id)
 
-    def writable(self) -> bool:
+    async def writable(self) -> bool:
         return True
 
     async def submit(self, command: Command) -> AppendReceipt:

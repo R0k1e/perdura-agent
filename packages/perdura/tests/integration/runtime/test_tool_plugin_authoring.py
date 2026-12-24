@@ -65,7 +65,6 @@ from perdura.primitive.identities import (
     PluginName,
     PluginVersion,
     RequestId,
-    ResourceId,
     RunId,
 )
 
@@ -78,9 +77,8 @@ class _ContentResources:
 
     def __init__(self, root: Path) -> None:
         self._store = ContentAddressedResourceStore(root)
-        self._records: dict[ResourceId, ResourceRecord] = {}
 
-    def prepare(
+    async def prepare(
         self,
         *,
         idempotency_key: IdempotencyKey,
@@ -88,18 +86,16 @@ class _ContentResources:
         media_type: MediaType,
     ) -> ResourceRecord:
         written = self._store.put(data)
-        record = ResourceRecord(
+        return ResourceRecord(
             resource_id=derive_resource_id(idempotency_key),
             digest=written.digest,
             size=written.size,
             media_type=media_type,
             locator=written.locator,
         )
-        self._records[record.resource_id] = record
-        return record
 
-    def read(self, resource_id: ResourceId) -> bytes:
-        return self._store.read(self._records[resource_id])
+    def content(self, record: ResourceRecord) -> bytes:
+        return self._store.read(record)
 
 
 class _CatalogRuntime:

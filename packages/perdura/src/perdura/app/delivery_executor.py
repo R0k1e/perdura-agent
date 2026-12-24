@@ -202,9 +202,9 @@ class DeliveryResourceReader(Protocol):
 
 
 class CanonicalContextResources(Protocol):
-    def resolve_record(self, resource_id: ResourceId) -> ResourceRecord: ...
+    async def resolve_record(self, resource_id: ResourceId) -> ResourceRecord: ...
 
-    def read(self, resource_id: ResourceId) -> bytes: ...
+    def content(self, record: ResourceRecord) -> bytes: ...
 
 
 class ContextResourceRuntime(Protocol):
@@ -221,14 +221,14 @@ class ContextDeliveryResourceReader:
 
     async def read(self, context_id: ContextId, record: ResourceRecord) -> bytes:
         resources = self._runtime.context_resource_service(context_id)
-        canonical = resources.resolve_record(record.resource_id)
+        canonical = await resources.resolve_record(record.resource_id)
         if canonical != record:
             raise RuntimeError(
                 "ContextDeliveryResourceReader.read: delivery references non-canonical "
                 f"resource metadata; context_id={context_id!r} "
                 f"resource_id={record.resource_id!r}"
             )
-        return resources.read(record.resource_id)
+        return resources.content(canonical)
 
 
 async def release_email_connections(

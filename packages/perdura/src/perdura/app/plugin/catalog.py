@@ -237,10 +237,12 @@ def read_catalog(self: PluginUseCases, runtime: PluginCatalogRuntime) -> Catalog
 
     admitted: list[ResolvedCatalogPackage] = []
     unreadable: list[UnreadableCatalogPackage] = []
+    held = runtime.state.resources
+    store = runtime.instance_resource_service()
     for package in runtime.state.plugins.packages:
         try:
             # Builtins never read the Instance store; only a stored package does.
-            content = runtime.instance_resource_service().read(package.package_id)
+            content = store.content(held.require(package.package_id))
         except ResourceCorrupt as error:
             unreadable.append(UnreadableCatalogPackage(package, str(error)))
             continue

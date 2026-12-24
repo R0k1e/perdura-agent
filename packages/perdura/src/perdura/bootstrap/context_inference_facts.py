@@ -359,7 +359,7 @@ class ContextInferenceFacts:
                 if record is None or str(record.media_type) not in _IMAGE_TYPES:
                     continue
                 yield MediaRefBlock(
-                    path=stored.materialize_path(attachment.resource_id),
+                    path=stored.content_path(record),
                     filename=attachment.name,
                     media_type=str(record.media_type),
                     sha256=str(record.digest),

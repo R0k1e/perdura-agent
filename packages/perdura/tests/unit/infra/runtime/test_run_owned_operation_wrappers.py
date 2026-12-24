@@ -138,7 +138,7 @@ class PublicationCrossing:
             self.resources.append(data)
         return ResourceId("registered")
 
-    def materialize_path(self, resource_id: ResourceId) -> str:
+    async def materialize_path(self, resource_id: ResourceId) -> str:
         return f"/resources/{resource_id}"
 
 

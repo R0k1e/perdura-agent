@@ -70,13 +70,14 @@ from perdura.kernel.plugin_activation import (
     PluginActivationRecord,
     PluginActivationTarget,
 )
-from perdura.kernel.resource.models import ResourceScope, ResourceState
+from perdura.kernel.resource.models import ResourceRecord, ResourceScope
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
     PluginName,
     PluginVersion,
+    ResourceId,
     RunId,
 )
 
@@ -91,10 +92,10 @@ class _ResourceAccess:
     def __init__(self, runtime: _Runtime) -> None:
         self._runtime = runtime
 
-    def snapshot(self) -> ResourceState:
-        return self._runtime.state.resources
+    async def find(self, resource_id: ResourceId) -> ResourceRecord | None:
+        return self._runtime.state.resources.get(resource_id)
 
-    def writable(self) -> bool:
+    async def writable(self) -> bool:
         return True
 
     async def submit(self, command: Command) -> AppendReceipt:

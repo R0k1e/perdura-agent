@@ -79,10 +79,10 @@ class _Access:
         self.state = ResourceState(scope=scope)
         self.commands: list[Command] = []
 
-    def snapshot(self) -> ResourceState:
-        return self.state
+    async def find(self, resource_id: ResourceId) -> ResourceRecord | None:
+        return self.state.get(resource_id)
 
-    def writable(self) -> bool:
+    async def writable(self) -> bool:
         return True
 
     async def submit(self, command: Command) -> AppendReceipt:
@@ -115,7 +115,7 @@ class _Access:
 
 
 class _ReadOnlyAccess(_Access):
-    def writable(self) -> bool:
+    async def writable(self) -> bool:
         return False
 
 
@@ -154,11 +154,12 @@ async def test_register_commits_one_scope_owned_resource_before_reading(
         str(command_data.record.digest),
         str(command_data.record.locator),
     }
-    assert service.read(resource_id) == b"canonical bytes"
-    assert service.resolve_record(resource_id) == command_data.record
+    assert await service.read(resource_id) == b"canonical bytes"
+    assert await service.resolve_record(resource_id) == command_data.record
 
 
-def test_read_rejects_content_not_registered_in_the_owning_state(
+@pytest.mark.anyio
+async def test_read_rejects_content_not_registered_in_the_owning_state(
     tmp_path: Path,
 ) -> None:
     service = ResourceApplicationService(
@@ -168,7 +169,7 @@ def test_read_rejects_content_not_registered_in_the_owning_state(
     )
 
     with pytest.raises(ValueError, match="not registered"):
-        service.read(ResourceId("foreign"))
+        await service.read(ResourceId("foreign"))
 
 
 @pytest.mark.anyio
@@ -234,7 +235,8 @@ async def test_global_file_upload_returns_only_registered_resource_identity(
         call_context=_call_context(IdempotencyKey("global-report")),
     )
     assert set(ResourceUploadResponse.model_fields) == {"resource_id", "filename"}
-    assert instance_service.read(instance_result.unwrap().resource_id) == b"report"
+    resource_id = instance_result.unwrap().resource_id
+    assert await instance_service.read(resource_id) == b"report"
 
 
 class _RetryAfterUpgradeAccess(_Access):

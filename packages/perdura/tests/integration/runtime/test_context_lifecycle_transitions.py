@@ -585,7 +585,9 @@ async def test_close_and_reopen_preserve_context_resources_and_history(
             assert current.record.lifecycle is ContextLifecycle.OPEN
             assert current.resources == initial.resources
             assert (
-                actual_runtime.context_resource_service(child).read(retained_resource)
+                await actual_runtime.context_resource_service(child).read(
+                    retained_resource
+                )
                 == b"retained Context evidence"
             )
             history = await opened.contexts.read_history(
@@ -600,7 +602,9 @@ async def test_close_and_reopen_preserve_context_resources_and_history(
         if not isinstance(recovered_runtime, LocalContextFileRuntime):
             raise TypeError("Resource recovery requires the actual operator adapter")
         assert (
-            recovered_runtime.context_resource_service(child).read(retained_resource)
+            await recovered_runtime.context_resource_service(child).read(
+                retained_resource
+            )
             == b"retained Context evidence"
         )
         retained = await recovered.contexts.read_history(

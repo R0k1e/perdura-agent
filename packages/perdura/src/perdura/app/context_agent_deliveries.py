@@ -23,7 +23,7 @@ from perdura.kernel.context.work.publications import PublishedResult, delivery_i
 from perdura.kernel.context.work.result_rows import current_results, result_version
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.resource.models import ResourceRecord
-from perdura.primitive.identities import ContextId, MessageId, ResourceId
+from perdura.primitive.identities import ContextId, MessageId
 from pydantic import TypeAdapter
 
 _JSON = TypeAdapter(JsonObject)
@@ -34,7 +34,7 @@ RESULT = "result"
 
 
 class DeliveryResourceReader(Protocol):
-    def read(self, resource_id: ResourceId) -> bytes: ...
+    def content(self, record: ResourceRecord) -> bytes: ...
 
 
 def _current_deliveries(
@@ -134,7 +134,7 @@ class ContextAgentDeliveries:
                 size=int(record.size),
                 content=None
                 if preparation
-                else self._resources(request.context_id).read(record.resource_id),
+                else self._resources(request.context_id).content(record),
             )
 
     async def _require_child(

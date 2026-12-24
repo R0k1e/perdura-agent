@@ -414,7 +414,7 @@ class ResourceRegistrarPort(Protocol):
         media_type: MediaType,
         occurred_at: OccurredAt,
     ) -> ResourceId: ...
-    def materialize_path(self, resource_id: ResourceId) -> str: ...
+    async def materialize_path(self, resource_id: ResourceId) -> str: ...
 
 
 class SubmissionFileReader(Protocol):
@@ -2747,7 +2747,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             operation_id=self.operation_id,
             source_path=fact.path,
             resource_id=resource_id,
-            resource_path=self.services.resources.materialize_path(resource_id),
+            resource_path=await self.services.resources.materialize_path(resource_id),
         )
         async with self.coordinator.hold():
             await self._validate_source()

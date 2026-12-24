@@ -480,8 +480,8 @@ class ContextAgentMessages:
                     attachments.append(attachment)
                     continue
                 resources = self._resources(caller.context_id)
-                file_bytes = resources.read(attachment.resource_id)
-                media_type = resources.resolve_record(attachment.resource_id).media_type
+                record = await resources.resolve_record(attachment.resource_id)
+                file_bytes, media_type = resources.content(record), record.media_type
                 name = attachment.name
             else:
                 if publications is None:

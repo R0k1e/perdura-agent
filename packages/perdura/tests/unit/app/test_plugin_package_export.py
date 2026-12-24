@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
-from helpers.instance_rows import instance_rows
+from helpers.instance_rows import instance_rows, package_resources
 from helpers.instance_state import build_empty_instance_settings
 from helpers.plugin_authoring import write_plugin_source
 from helpers.process_scratch import process_scratch_for_tests
@@ -71,9 +71,10 @@ class _ExportRuntime:
         self._state = instance_rows(
             settings=build_empty_instance_settings(),
             plugins=InstancePluginState(packages=packages),
+            resources=package_resources(packages, package_content),
         )
         self._resources = MagicMock(spec=ResourceApplicationService)
-        self._resources.read.return_value = package_content
+        self._resources.content.return_value = package_content
 
     @property
     def state(self) -> InstanceRows:

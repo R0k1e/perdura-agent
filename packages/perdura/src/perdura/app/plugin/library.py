@@ -664,7 +664,7 @@ async def _admit_canonical_package(
                 warnings=_admission_warning_messages(package),
             )
         )
-    package_record = runtime.instance_resource_service().prepare(
+    package_record = await runtime.instance_resource_service().prepare(
         idempotency_key=_derived_key(idempotency_key, "package-resource"),
         data=package.content,
         media_type=MediaType("application/zip"),

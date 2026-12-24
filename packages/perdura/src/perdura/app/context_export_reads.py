@@ -134,6 +134,6 @@ class ContextExportReads:
         )
         if current != frozen:
             raise ValueError("Export source changed immutable published content")
-        return self._port.context_resource_service(frozen.context_id).read(
+        return await self._port.context_resource_service(frozen.context_id).read(
             frozen.resource_id
         )

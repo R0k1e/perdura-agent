@@ -62,5 +62,5 @@ class NativePublication:
             self.boundary.state = reduce_context_message(self.boundary.state, fact)
         return resource_id
 
-    def materialize_path(self, resource_id):
+    async def materialize_path(self, resource_id):
         return f"/resource-store/{resource_id}"

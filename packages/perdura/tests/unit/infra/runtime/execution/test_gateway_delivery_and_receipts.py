@@ -311,13 +311,13 @@ class _ContextResources:
         self._content = content
         self.reads: list[ResourceId] = []
 
-    def resolve_record(self, resource_id: ResourceId) -> ResourceRecord:
+    async def resolve_record(self, resource_id: ResourceId) -> ResourceRecord:
         if resource_id != self._record.resource_id:
             raise AssertionError(f"unknown resource; resource_id={resource_id!r}")
         return self._record
 
-    def read(self, resource_id: ResourceId) -> bytes:
-        self.reads.append(resource_id)
+    def content(self, record: ResourceRecord) -> bytes:
+        self.reads.append(record.resource_id)
         return self._content
 
 

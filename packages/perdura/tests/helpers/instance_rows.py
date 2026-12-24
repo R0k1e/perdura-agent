@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
+from hashlib import sha256
 
 from perdura.abi.notice.message import Message
+from perdura.abi.plugin.resource import MediaType, ResourceDigest
 from perdura.infra.persistence.message_log.object_rows import (
     OBJECT_SCHEMA_SQL,
     SQLiteRows,
@@ -14,7 +16,7 @@ from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.instance.dashboard_seen import InstanceDashboardSeenState
 from perdura.kernel.instance.definitions import INSTANCE_COMMANDS
 from perdura.kernel.instance.gateways import InstanceGatewayState
-from perdura.kernel.instance.plugins import InstancePluginState
+from perdura.kernel.instance.plugins import InstancePluginState, PluginCatalogPackage
 from perdura.kernel.instance.rows import (
     INSTANCE_KINDS,
     HeldRows,
@@ -27,8 +29,11 @@ from perdura.kernel.instance.webhooks import InstanceWebhookState
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.resource.models import (
+    ByteCount,
     ResourceRecord,
+    ResourceScope,
     ResourceState,
+    canonical_resource_locator,
 )
 from perdura.primitive.identities import LogPosition
 from pydantic import BaseModel
@@ -70,6 +75,27 @@ def _objects(
         *webhooks.endpoints,
         *webhooks.deliveries,
         *resources.records,
+    )
+
+
+def package_resources(
+    packages: tuple[PluginCatalogPackage, ...], content: bytes
+) -> ResourceState:
+    """What the Instance holds of these packages, each with the same bytes."""
+
+    digest = ResourceDigest(sha256(content).hexdigest())
+    return ResourceState(
+        scope=ResourceScope.INSTANCE,
+        records=tuple(
+            ResourceRecord(
+                resource_id=package.package_id,
+                digest=digest,
+                size=ByteCount(len(content)),
+                media_type=MediaType("application/zip"),
+                locator=canonical_resource_locator(digest),
+            )
+            for package in packages
+        ),
     )
 
 

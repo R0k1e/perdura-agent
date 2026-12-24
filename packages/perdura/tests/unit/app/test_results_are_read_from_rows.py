@@ -32,6 +32,7 @@ from perdura.kernel.context.work.publications import (
 )
 from perdura.kernel.context.work.records import WorkDelegation
 from perdura.kernel.context.work.result_rows import released_results_owed
+from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -60,8 +61,8 @@ class _Child(StoredContext):
 
 def _deliveries(store: ContextStore, **bodies: bytes) -> ContextAgentDeliveries:
     class Bytes:
-        def read(self, resource_id: str) -> bytes:
-            return bodies[resource_id]
+        def content(self, record: ResourceRecord) -> bytes:
+            return bodies[record.resource_id]
 
     return ContextAgentDeliveries(
         access=cast("Any", _Child(store)),

@@ -853,7 +853,7 @@ class ContextDelegations:
             target = self._resources(personal_id)
             for ref in publication.refs:
                 resource = work_results(receiver).resolve(ref).file.resource
-                stored = source.resolve_record(resource.resource_id)
+                stored = await source.resolve_record(resource.resource_id)
                 resource_id = await target.register(
                     idempotency_key=IdempotencyKey(
                         derive_intent_digest(
@@ -862,7 +862,7 @@ class ContextDelegations:
                             str(ref.version_id),
                         )
                     ),
-                    data=source.read(resource.resource_id),
+                    data=source.content(stored),
                     media_type=stored.media_type,
                     occurred_at=at,
                 )
@@ -1080,7 +1080,7 @@ class ContextDelegations:
         attachments = []
         for attachment in posted.attachments:
             source = self._resources(source_id)
-            stored = source.resolve_record(attachment.resource_id)
+            stored = await source.resolve_record(attachment.resource_id)
             resource_id = await self._resources(target_id).register(
                 idempotency_key=IdempotencyKey(
                     derive_intent_digest(
@@ -1089,7 +1089,7 @@ class ContextDelegations:
                         str(attachment.resource_id),
                     )
                 ),
-                data=source.read(attachment.resource_id),
+                data=source.content(stored),
                 media_type=stored.media_type,
                 occurred_at=occurred_at,
             )

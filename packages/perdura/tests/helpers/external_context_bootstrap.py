@@ -46,10 +46,10 @@ class _InstanceResources:
     def __init__(self, runtime):
         self.runtime = runtime
 
-    def snapshot(self):
-        return self.runtime.state.resources
+    async def find(self, resource_id):
+        return self.runtime.state.resources.get(resource_id)
 
-    def writable(self):
+    async def writable(self):
         return True
 
     async def submit(self, command):

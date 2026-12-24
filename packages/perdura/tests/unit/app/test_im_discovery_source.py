@@ -54,13 +54,14 @@ from perdura.kernel.messaging.idempotency import (
     derive_resource_id,
 )
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
-from perdura.kernel.resource.models import ResourceScope, ResourceState
+from perdura.kernel.resource.models import ResourceRecord, ResourceScope
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
     LogPosition,
     MessageId,
     OccurredAt,
+    ResourceId,
 )
 
 
@@ -79,10 +80,10 @@ class _RegistrationControl:
 class _ResourceAccess:
     instance: InstanceLifecycle
 
-    def snapshot(self) -> ResourceState:
-        return self.instance.state.resources
+    async def find(self, resource_id: ResourceId) -> ResourceRecord | None:
+        return self.instance.state.resources.get(resource_id)
 
-    def writable(self) -> bool:
+    async def writable(self) -> bool:
         return True
 
     async def submit(self, command: Command) -> AppendReceipt:
@@ -251,10 +252,10 @@ async def test_discovery_resources_roundtrip_without_raw_and_freeze_redelivery_t
         service = IMDiscoverySource(runtime)
         retained = await service.retain(profile, event, envelope)
         assert retained is not None and retained.packet_resource_id is not None
-        restored = service.read(retained)
+        restored = await service.read(retained)
         assert restored == envelope
         assert restored.attachments[0].content == event.attachments[0].content
-        packet = runtime.resources.read(retained.packet_resource_id)
+        packet = await runtime.resources.read(retained.packet_resource_id)
         assert b"not retained as provider payload" not in packet
         duplicate = await service.retain(
             profile,
@@ -313,7 +314,7 @@ async def test_a_reserved_discovery_resumes_after_the_instance_restarts(
         )
         assert retained is not None
         assert retained.header == reserved.header
-        assert service.read(retained) == envelope
+        assert await service.read(retained) == envelope
 
 
 @pytest.mark.anyio
@@ -528,13 +529,13 @@ async def test_partial_attachment_registration_resumes_only_with_original_bytes(
             if resource.resource_id not in before
         }
         assert set(prefix) == set(expected_ids[:2])
-        assert runtime.resources.read(expected_ids[1]) == attachments[0].content
-        expected_bytes = len(runtime.resources.read(expected_ids[0])) + sum(
+        assert await runtime.resources.read(expected_ids[1]) == attachments[0].content
+        expected_bytes = len(await runtime.resources.read(expected_ids[0])) + sum(
             len(attachment.content) for attachment in attachments
         )
         assert reserved.header.reserved_bytes == expected_bytes
         with pytest.raises(ValueError):
-            service.read(reserved)
+            await service.read(reserved)
 
     async with open_instance_administration(tmp_path) as instance:
         runtime = _Runtime(instance, tmp_path)
@@ -554,7 +555,7 @@ async def test_partial_attachment_registration_resumes_only_with_original_bytes(
             == expected_bytes
         )
         with pytest.raises(ValueError):
-            service.read(reserved)
+            await service.read(reserved)
         # The reservation contains digests and capacity, not the missing bytes.
         # Resume only by redelivering the original event's complete attachment data.
         retained = await service.retain(profile, event, envelope)
@@ -572,4 +573,4 @@ async def test_partial_attachment_registration_resumes_only_with_original_bytes(
         assert sum(resource.size for resource in final.values()) == expected_bytes
         assert runtime.state.gateways.im_discoveries == (retained,)
         assert retained.header.reserved_bytes == expected_bytes
-        assert service.read(retained) == envelope
+        assert await service.read(retained) == envelope

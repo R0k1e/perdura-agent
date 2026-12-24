@@ -136,7 +136,7 @@ async def test_instance_catalog_admission_succeeds_beside_quarantined_context(
             await opened.contexts.snapshot(broken)
 
         resources = opened.instance.instance_resource_service()
-        package_record = resources.prepare(
+        package_record = await resources.prepare(
             idempotency_key=IdempotencyKey("catalog-isolation-package"),
             data=b"verified immutable catalog package fixture",
             media_type=MediaType("application/zip"),

@@ -87,8 +87,8 @@ class _ResourceService:
     def __init__(self, content: bytes) -> None:
         self._content = content
 
-    def read(self, resource_id: ResourceId) -> bytes:
-        del resource_id
+    def content(self, record: object) -> bytes:
+        del record
         return self._content
 
 
@@ -99,7 +99,10 @@ class _Runtime:
         package: object,
         content: bytes,
     ) -> None:
-        self.state = SimpleNamespace(plugins=_PackageState(binding, package))
+        self.state = SimpleNamespace(
+            plugins=_PackageState(binding, package),
+            resources=SimpleNamespace(require=lambda resource_id: resource_id),
+        )
         self._resources = _ResourceService(content)
 
     def instance_resource_service(self) -> _ResourceService:

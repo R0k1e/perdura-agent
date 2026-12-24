@@ -53,7 +53,7 @@ from perdura.primitive.identities import (
     ResourceId,
 )
 
-from helpers.instance_rows import instance_rows
+from helpers.instance_rows import instance_rows, package_resources
 from helpers.instance_state import build_empty_instance_settings
 
 TARGET = PluginName("target")
@@ -185,6 +185,9 @@ def context_directory(
     return ContextDirectory(personal_context_id=root_id, entries=tuple(entries))
 
 
+_PACKAGE = b"portable-plugin"
+
+
 class PluginRemovalRuntime:
     def __init__(
         self,
@@ -203,10 +206,11 @@ class PluginRemovalRuntime:
                 packages=packages,
                 bindings=instance_bindings,
             ),
+            resources=package_resources(packages, _PACKAGE),
         )
         self.submitted: list[Command] = []
         resource_service = MagicMock(spec=ResourceApplicationService)
-        resource_service.read.side_effect = lambda _resource_id: b"portable-plugin"
+        resource_service.content.return_value = _PACKAGE
         self._resource_service = resource_service
 
     def command_time(self) -> OccurredAt:

@@ -62,7 +62,7 @@ async def test_owned_resource_reads_preserve_metadata_and_content_without_state_
         record = await opened.reads.resource(call_context(), owner, resource_id)
 
         assert record == before.resources.require(resource_id)
-        assert service.read(resource_id) == b"shown"
+        assert await service.read(resource_id) == b"shown"
         assert await opened.contexts.snapshot(owner) == before
 
 
@@ -100,9 +100,9 @@ async def test_tampered_bytes_are_refused_by_content_while_owned_metadata_is_rea
         store.resolve_content_path(record.locator).write_bytes(b"tampered")
 
         with pytest.raises(ResourceCorrupt):
-            service.resolve_record(resource_id)
+            await service.resolve_record(resource_id)
         with pytest.raises(ResourceCorrupt):
-            service.read(resource_id)
+            await service.read(resource_id)
 
         assert await opened.reads.resource(call_context(), owner, resource_id) == record
         assert await opened.contexts.snapshot(owner) == state

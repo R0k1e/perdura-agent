@@ -323,12 +323,12 @@ class IMDiscoverySource:
             context_profile_revision=context_revision,
         )
 
-    def read(self, record: IMDiscoveryRecord) -> NormalizedIngressEnvelope:
+    async def read(self, record: IMDiscoveryRecord) -> NormalizedIngressEnvelope:
         """Verify retained bytes and rebuild the one canonical ingress envelope."""
         if record.packet_resource_id is None:
             raise ValueError("IM discovery reservation has not published its packet")
         service = self.runtime.instance_resource_service()
-        packet_bytes = service.read(record.packet_resource_id)
+        packet_bytes = await service.read(record.packet_resource_id)
         if _digest(packet_bytes) != record.header.packet_digest:
             raise IMDiscoveryRefused(IMDiscoveryRefusalKind.SOURCE_CHANGED)
         packet = IMDiscoverySourcePacket.model_validate_json(packet_bytes)
@@ -354,7 +354,7 @@ class IMDiscoverySource:
             header.attachment_digests,
             strict=True,
         ):
-            content = service.read(resource_id)
+            content = await service.read(resource_id)
             if _digest(content) != digest:
                 raise IMDiscoveryRefused(IMDiscoveryRefusalKind.SOURCE_CHANGED)
             total_bytes += len(content)

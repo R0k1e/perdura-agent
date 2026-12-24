@@ -47,7 +47,7 @@ BODY = "the report"
 
 
 class _Bytes:
-    def read(self, resource_id: ResourceId) -> bytes:
+    async def read(self, resource_id: ResourceId) -> bytes:
         assert resource_id == "r1"
         return BODY.encode()
 

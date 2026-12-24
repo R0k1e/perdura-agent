@@ -991,7 +991,7 @@ class ContextConversationDispatcher:
         attachments = []
         for attachment in posted.attachments:
             source = self._resources(source_id)
-            record = source.resolve_record(attachment.resource_id)
+            record = await source.resolve_record(attachment.resource_id)
             resource_id = await self._resources(target_id).register(
                 idempotency_key=IdempotencyKey(
                     derive_intent_digest(
@@ -1000,7 +1000,7 @@ class ContextConversationDispatcher:
                         str(attachment.resource_id),
                     )
                 ),
-                data=source.read(attachment.resource_id),
+                data=source.content(record),
                 media_type=record.media_type,
                 occurred_at=occurred_at,
             )

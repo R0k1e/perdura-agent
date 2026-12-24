@@ -210,7 +210,7 @@ async def test_declared_package_is_exactly_admitted_bound_and_selected_for_eager
     assert selected.origin.context_id == ContextId("leaf")
     assert len(runtime.state.plugins.packages) == 1
     assert (
-        runtime.instance_resource_service().read(
+        await runtime.instance_resource_service().read(
             runtime.state.plugins.packages[0].package_id
         )
         == selected.content

@@ -187,7 +187,9 @@ class InstalledPackageMcpOAuthAdapter(PackageMcpOAuthServerPort):
         )
         if package is not None:
             return (
-                runtime.instance_resource_service().read(package.package_id),
+                runtime.instance_resource_service().content(
+                    runtime.state.resources.require(package.package_id)
+                ),
                 str(package.version),
             )
         registered = self._registry.plugin_package(

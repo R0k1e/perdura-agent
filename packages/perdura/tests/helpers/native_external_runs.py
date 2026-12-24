@@ -117,10 +117,10 @@ class _ActorResources:
     def __init__(self, actor):
         self.actor = actor
 
-    def snapshot(self):
-        return self.actor.state.resources
+    async def find(self, resource_id):
+        return self.actor.state.resources.get(resource_id)
 
-    def writable(self):
+    async def writable(self):
         return True
 
     async def submit(self, command):

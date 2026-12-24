@@ -265,7 +265,7 @@ async def test_retained_executable_app_cannot_activate_or_reenable(
             workspace = ContextId(created.json()["context_id"])
             runtime = host_server_state(app).services.runtime
             # Record the immutable package as an earlier Host would have done.
-            resource = runtime.instance_resource_service().prepare(
+            resource = await runtime.instance_resource_service().prepare(
                 idempotency_key=IdempotencyKey("legacy-app-resource"),
                 data=package.content,
                 media_type=MediaType("application/zip"),
