@@ -417,6 +417,9 @@ async def test_a_picture_on_the_cache_boundary_reaches_anthropic(
             }
         )
         marked_message["tool_call_id"] = "call-chart"
+    if (provider, role) == ("claude-code", "assistant"):
+        # The Messages API takes pictures in user turns alone.
+        marked_message["content"] = [{"type": "text", "text": leading_text}]
     offset = len(leading_text) if role == "tool" else len("The")
     directive = PromptCacheDirective(
         message_index=len(messages),

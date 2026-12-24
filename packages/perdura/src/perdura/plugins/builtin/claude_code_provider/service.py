@@ -21,6 +21,10 @@ from perdura.abi.json import (
 )
 from perdura.abi.notice.message_transform import AgentContentBlockKind
 from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
+from perdura.abi.plugin.media import MediaBoundaryError
+from perdura.abi.plugin.media_capabilities import MediaCapabilityRegistry
+from perdura.abi.plugin.media_models import MediaPlanningContext
+from perdura.abi.plugin.media_planner import MediaPresentationPlanner
 from perdura.abi.plugin.native_calls import (
     NO_NATIVE_CALLS,
     NativeCallPart,
@@ -50,7 +54,6 @@ from perdura.abi.plugin.provider import (
 )
 from perdura.abi.plugin.provider_finish_reason import normalize_finish_reason
 from perdura.abi.plugin.provider_pricing import estimate_usage_cost
-from perdura.abi.plugin.provider_search import parse_sse_json
 from perdura.abi.plugin.provider_stream_liveness import iterate_with_idle_guard
 from perdura.abi.plugin.upstream_error import (
     UPSTREAM_ERROR_KEY,
@@ -68,7 +71,13 @@ from perdura.plugins.builtin.claude_code_provider.credentials import (
     claude_code_system_blocks,
 )
 from perdura.plugins.builtin.claude_code_provider.identity import CLAUDE_CODE_PROVIDER
-from perdura.plugins.media_renderer import prepare_media_bytes
+from perdura.plugins.builtin.claude_code_provider.metadata import METADATA
+from perdura.plugins.media_renderer import (
+    media_input_ref,
+    prepare_media_bytes,
+    render_presentation_artifacts,
+    selects_the_whole_pdf,
+)
 from perdura.plugins.network_httpx import host_configured_client
 from perdura.plugins.provider_http import (
     read_replacement_credentials,
@@ -80,6 +89,7 @@ from perdura.plugins.provider_inference import (
     close_stream,
     provider_error,
     read_function_tool,
+    read_stream_event,
     refused_request_text,
     refused_status_code,
     reported_count,
@@ -463,7 +473,7 @@ class HttpxClaudeCodeMessagesClient:
             ) as response:
                 await self._raise_refusal(response)
                 async for line in response.aiter_lines():
-                    event = parse_sse_json(line)
+                    event = read_stream_event(line)
                     if event is not None:
                         yield event
 
@@ -1119,6 +1129,40 @@ def _auth_file_path(model_config: ProviderModelConfig) -> Path | None:
     return Path(configured).expanduser()
 
 
+_MEDIA_REGISTRY = MediaCapabilityRegistry.from_capabilities(
+    CLAUDE_CODE_PROVIDER, METADATA.capabilities[0].media_capabilities
+)
+
+
+def _base64_block(kind: str, media_type: object, path: str) -> dict[str, object]:
+    return {
+        "type": kind,
+        "source": {
+            "type": "base64",
+            "media_type": media_type,
+            "data": prepare_media_bytes(path).base64,
+        },
+    }
+
+
+def _anthropic_document(block: dict[str, object]) -> dict[str, object]:
+    """The planned pages of one PDF as a single Messages ``document`` block.
+
+    The planner selects the shown page alone, so a long file does not use up
+    the pages one request may hold.
+    """
+    plan = MediaPresentationPlanner(_MEDIA_REGISTRY).plan(
+        media_input_ref(block),
+        MediaPlanningContext(provider=CLAUDE_CODE_PROVIDER, model=""),
+    )
+    path = (
+        plan.source.path
+        if selects_the_whole_pdf(plan)
+        else render_presentation_artifacts(plan)[0].path
+    )
+    return _base64_block("document", "application/pdf", path)
+
+
 def _anthropic_media_ref(block: dict[str, object]) -> dict[str, object]:
     media_type = block.get("media_type")
     path = block.get("path")
@@ -1128,14 +1172,14 @@ def _anthropic_media_ref(block: dict[str, object]) -> dict[str, object]:
         "image/gif",
         "image/webp",
     ) and isinstance(path, str):
-        return {
-            "type": "image",
-            "source": {
-                "type": "base64",
-                "media_type": media_type,
-                "data": prepare_media_bytes(path).base64,
-            },
-        }
+        return _base64_block("image", media_type, path)
+    if media_type == "application/pdf":
+        try:
+            return _anthropic_document(block)
+        except (MediaBoundaryError, OSError) as exc:
+            # The model is told below, so a PDF that cannot be prepared does
+            # not end every later request of a conversation that shows it.
+            logger.warning("[LLM/ClaudeCode] PDF not attached: {}", exc)
     filename = block.get("filename", "Attachment")
     return {"type": "text", "text": f"[{filename}: media unavailable for this request]"}
 
@@ -1153,21 +1197,15 @@ def _format_message_content(
         block_type = block.get("type")
         if block_type == "text" and isinstance(block.get("text"), str):
             blocks.append(block)
-        elif block_type in ("image", "document", AgentContentBlockKind.MEDIA_REF):
-            # Images and documents belong to user turns (including tool results).
-            if role == "assistant":
-                continue
-            blocks.append(
-                _anthropic_media_ref(block)
-                if block_type == AgentContentBlockKind.MEDIA_REF
-                else block
-            )
+        elif role != "assistant" and block_type == AgentContentBlockKind.MEDIA_REF:
+            blocks.append(_anthropic_media_ref(block))
+        elif role != "assistant" and block_type in ("image", "document"):
+            blocks.append(block)
         else:
-            blocks.append(
-                {
-                    "type": "text",
-                    "text": json.dumps(block, ensure_ascii=False, default=str),
-                }
+            # Leaving it out would have the model answer a conversation it was
+            # not shown. The Kernel writes no such block.
+            raise ValueError(
+                f"Anthropic {role} content cannot carry this {block_type!r} block"
             )
     return blocks
 
