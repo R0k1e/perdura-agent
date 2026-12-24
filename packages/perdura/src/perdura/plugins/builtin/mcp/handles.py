@@ -488,14 +488,10 @@ class MCPHandle(SessionHandle):
         custom_methods=(
             handle_method_contract(
                 "call",
-                description="Call a tool by the exact name in this Handle's list() "
-                "rows already in the window; positional args map to its "
-                "parameters in schema order, keyword args pass through. "
-                "A name the server does not list is not sent: the call method raises "
-                "TypeError naming the closest listed tools and their call "
-                "forms. Returns an MCPCallHandle at once; bind it as call_handle and "
-                "await call_handle for the result. The tool's output schema describes "
-                "the awaited result's structured block, not the call method's return.",
+                description="Call a tool by its listed name; "
+                "`await session.call('tool', **args)` returns its result. "
+                "Positional args follow the schema order. An unknown name "
+                "raises TypeError naming the closest tools.",
                 signature=(
                     "def call(tool: str, *args: object, **arguments: object) "
                     "-> MCPCallHandle"
@@ -522,7 +518,7 @@ class MCPHandle(SessionHandle):
                 "signature is the tool's JSON Schema as a Python signature "
                 '(objects as dicts, arrays as list[...], enums as "a"|"b", '
                 "defaults included); structured is its output schema in the "
-                "same form; annotations are advisory hints. The signature describes parameters, not executable values: call the Handle you hold with concrete arguments.",
+                "same form; annotations are advisory hints.",
                 signature="async def list() -> list[MCPToolDict]",
                 executor_kind=HandleMethodExecutorKind.KERNEL_CALL,
                 return_kind=ToolReturnKind.VALUE,
@@ -753,11 +749,10 @@ class MCPTool(Tool):
             kind=CallableExecutionKind.KERNEL_CALL,
             kernel_ops=frozenset({"mcp.connect"}),
         ),
-        description="Open a session to a configured server; name is a connect_id "
-        "from mcp.list(). A live MCPHandle you already hold is that "
-        "session, so connecting again is not needed. The Handle is also an async context "
-        "manager that closes on exit.",
-        signature="await mcp.connect(name: str) -> MCPHandle",
+        description="Open a session to a configured server; connect_id comes "
+        "from mcp.list(). The Handle is also an async context manager that "
+        "closes on exit.",
+        signature="await mcp.connect(connect_id: str) -> MCPHandle",
         tier=ToolTier.SIGNED,
         call_kind=ToolCallKind.HANDLE_FACTORY,
         return_kind=ToolReturnKind.HANDLE,
@@ -772,17 +767,12 @@ class MCPTool(Tool):
 
     async def connect(
         self,
-        name: str,
+        connect_id: str,
     ) -> MCPHandle:
-        """Open one configured MCP server by name and return a handle.
-
-        Args:
-            name: label for this session (used in logs and debug output)
-
-        """
+        """Open one configured MCP server and return a handle."""
         result = await self._ctx.sys_call(
             "mcp.connect",
-            {"connect_id": name},
+            {"connect_id": connect_id},
         )
         if not isinstance(result, dict):
             raise RuntimeError("mcp.connect: expected dict result from mcp.connect")
@@ -791,7 +781,7 @@ class MCPTool(Tool):
             raise RuntimeError("mcp.connect: missing session_id from mcp.connect")
         session_id = MCPSessionId(session_id_raw)
         handle = MCPHandle(
-            server_name=name,
+            server_name=connect_id,
             session_id=session_id,
         )
         handle.mark_session_live()
@@ -799,9 +789,9 @@ class MCPTool(Tool):
 
     async def __call__(
         self,
-        name: str,
+        connect_id: str,
     ) -> MCPHandle:
-        return await self.connect(name=name)
+        return await self.connect(connect_id)
 
 
 _JSON_OBJECT_ADAPTER = TypeAdapter(JsonObject)

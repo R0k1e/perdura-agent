@@ -279,7 +279,7 @@ class TestShowValue:
 
 
 class TestWhichCallIsAFile:
-    """SHOW-PATH-001 / -002 / -003 / -004: the spelling of the call decides."""
+    """SHOW-PATH-001 / -002 / -003 / -004: path= and existing names are files."""
 
     @pytest.mark.asyncio
     async def test_a_positional_string_is_a_value(self, tmp_path: Path) -> None:
@@ -294,11 +294,9 @@ class TestWhichCallIsAFile:
         assert [call[0] for call in ctx.captured_calls] == ["observation.show"]
 
     @pytest.mark.asyncio
-    async def test_a_positional_string_that_names_a_real_file_is_a_value(
+    async def test_a_positional_string_that_names_a_real_file_shows_it(
         self, tmp_path: Path
     ) -> None:
-        """The file exists and the str is absolute; it is still a value,
-        because nothing infers a file from what a str looks like."""
         f = tmp_path / "notes.txt"
         f.write_text("hello", encoding="utf-8")
         ctx = _make_file_ctx(tmp_path)
@@ -307,8 +305,9 @@ class TestWhichCallIsAFile:
 
         result = await tool(source=str(f))
 
-        assert result["type"] == "value"
-        assert [call[0] for call in ctx.captured_calls] == ["observation.show"]
+        assert result["type"] == "text"
+        assert result["text"] == "hello"
+        assert [call[0] for call in ctx.captured_calls] == ["file.show"]
 
     @pytest.mark.asyncio
     async def test_a_multiline_string_is_a_value(self, tmp_path: Path) -> None:

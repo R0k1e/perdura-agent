@@ -60,8 +60,8 @@ async def test_a_worker_writes_workspace_memory_its_workspace_reads(
     )
     child_turn = execute_python_turn(
         "Record the fact in workspace memory.",
-        'written = await wiki.write("deploy-window.md", "insight", '
-        '"Deploy window", "Releases run Tuesday 09:00-11:00 UTC.", '
+        'written = await wiki.write("deploy-window.md", type="insight", '
+        'title="Deploy window", content="Releases run Tuesday 09:00-11:00 UTC.", '
         'description="When releases may run", scope="workspace")\n'
         "worker_id = str(me.context_id)\n"
         'report = {"written": written, "worker": worker_id}\n'

@@ -127,6 +127,11 @@ class PersistentShellPort(Protocol):
 
     def get_cwd(self) -> str: ...
 
+    @property
+    def failed(self) -> bool:
+        """Whether the persistent process is lost and the session cannot run more."""
+        ...
+
     def begin_network_invocation(self, operation_id: str) -> None:
         """Bind this session's network mediation to one executing invocation.
 

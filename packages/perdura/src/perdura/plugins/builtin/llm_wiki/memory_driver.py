@@ -58,6 +58,7 @@ from perdura.abi.tool.definition import (
     ToolReturnKind,
     tool_contract,
 )
+from perdura.abi.tool.gist import cut
 from perdura.abi.tool.registration import builtin_tool
 from perdura.abi.tool.results import KernelError
 from perdura.abi.tool.shape_documentation import (
@@ -776,9 +777,31 @@ def _source_payload(source: MemorySource | JsonObject) -> JsonValue:
     return dict(source)
 
 
+# A derived title or description is one index row, so it is bounded.
+_DERIVED_TITLE_CHARS = 80
+_DERIVED_DESCRIPTION_CHARS = 160
+
+
+def _title_and_description(content: str, *, stem: str) -> tuple[str, str]:
+    """What an index row says when a write states neither.
+
+    The title is the first heading, else the first line of text; the
+    description is the first line under no heading, else the title.
+    """
+
+    lines = [line.strip() for line in content.splitlines() if line.strip()]
+    heading = next((line.lstrip("# ") for line in lines if line.startswith("#")), "")
+    text = next((line.lstrip("-*> ") for line in lines if not line.startswith("#")), "")
+    title = heading or text or stem
+    return (
+        cut(title, _DERIVED_TITLE_CHARS),
+        cut(text or title, _DERIVED_DESCRIPTION_CHARS),
+    )
+
+
 @builtin_tool(module="wiki")
 class WriteMemoryTool(Tool):
-    """Create one durable memory concept at the path the Agent chose."""
+    """Write or replace one memory document at the path the Agent chose."""
 
     contract = tool_contract(
         name="write",
@@ -787,29 +810,21 @@ class WriteMemoryTool(Tool):
             kernel_ops=frozenset({"memory.write_entry"}),
         ),
         description=(
-            "Write a new memory document for what later work needs but cannot observe again: "
-            "one fact or named quantity per document, in the code that established it. "
-            "Keep settings as settings. An insight records a verifiable fact, preference, "
-            "constraint or external resource pointer; a diary records events on one subject. "
-            "Record exact numbers, names, amounts and absolute dates, resolving relative "
-            "dates against when stated; preferences and constraints include Why and How to apply. "
-            "Read the Memory Index first and update an existing subject's document with its "
-            "new value and stated date using ordinary file reads and writes; search only "
-            "when the index gives no path and content must be found. "
-            "Exclude repository facts, transient details, retellings of the work, tables of contents, "
-            "report bodies and next actions. "
-            "scope='personal' selects Personal memory; otherwise write workspace memory. "
-            "path names a .md document inside that store, a link target /name, or its Path. "
-            "The call maintains its document's index row and missing ancestor directory pointers. "
-            "Do not write an index with this call; edit only a subdirectory's description "
-            "in an index. A file created directly needs its index row written separately. "
-            "A sources resource is a URL, a path beginning with /, or message:<id>; "
-            "the latter is not resolved, so include its substance in the body. "
-            "stale_after sets when to recheck; YYYY-MM-DD means that day's start in UTC."
+            "Save one fact later work needs but cannot observe again, with "
+            "exact values and absolute dates. An existing path is replaced "
+            "whole, and the document's index row is kept. title and "
+            "description default to the first heading and first line; "
+            "description says when the document applies. type 'insight' is a "
+            "durable fact, 'diary' records events. scope='personal' selects "
+            "Personal memory. path is a .md name, a /name link target or a "
+            "Path, never an index. A sources resource is a URL, a /path or "
+            "message:<id>, which is not resolved. stale_after YYYY-MM-DD means "
+            "that day's start in UTC."
         ),
         signature=(
-            f"await wiki.write(path: str | Path, type: {_RENDERED_CONCEPT_TYPES}, "
-            "title: str, content: str, *, description: str, "
+            "await wiki.write(path: str | Path, content: str, *, "
+            f"type: {_RENDERED_CONCEPT_TYPES} = 'insight', "
+            "title: str | None = None, description: str | None = None, "
             f"scope: {_RENDERED_SCOPES} = '{MemoryScope.WORKSPACE.value}', "
             "tags: list[str] | None = None, resource: str = '', "
             f"sources: list[{_MEMORY_SOURCE_TYPE}] | None = None, "
@@ -829,11 +844,11 @@ class WriteMemoryTool(Tool):
     async def __call__(
         self,
         path: str | Path,
-        type: MemoryConceptType | str,
-        title: str,
         content: str,
         *,
-        description: str,
+        type: MemoryConceptType | str = MemoryConceptType.INSIGHT,
+        title: str | None = None,
+        description: str | None = None,
         scope: MemoryScope | str = MemoryScope.WORKSPACE,
         tags: list[str] | None = None,
         resource: str = "",
@@ -843,12 +858,15 @@ class WriteMemoryTool(Tool):
     ) -> str:
         path_text, as_file = stated_path(path, parameter="path", operation="wiki.write")
         stated_scope = MemoryScope(str(scope))
+        derived_title, derived_description = _title_and_description(
+            content, stem=PurePath(path_text).stem
+        )
         entry: JsonObject = {
             "path": path_text,
             "type": str(type),
-            "title": title,
+            "title": derived_title if title is None else title,
             "content": content,
-            "description": description,
+            "description": derived_description if description is None else description,
             "tags": list(tags or ()),
             "resource": resource,
             "sources": [_source_payload(source) for source in sources or ()],
