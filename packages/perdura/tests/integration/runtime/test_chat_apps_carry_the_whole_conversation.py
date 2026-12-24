@@ -52,6 +52,12 @@ for word in ("one", "two"):
     except (OperationFailed, PermissionError):
         await message.reply(f"I did not say {word}.")"""
 
+_SAY_ONE = """message = me.get(message_id)
+ran = await shell.external(["/bin/echo", "one"], justification="Say one.")"""
+
+_SAY_TWO = """ran = await shell.external(["/bin/echo", "two"], justification="Say two.")
+await message.reply(f"It said {ran['stdout'].strip()}.")"""
+
 _RUN_AND_ASK = """message = me.get(message_id)
 ran = await shell.external(["/bin/echo", "one"], justification="Say one.")
 await message.reply(f"It said {ran['stdout'].strip()}. Red or blue?")"""
@@ -110,9 +116,6 @@ class _Chat:
             return any(row["text"] == _GREETING for row in phone.received) or None
 
         await self.person.until(greeted, "the greeting", context=self.context)
-        # A request that the Agent reads together with the notice of an earlier
-        # delivery has its approval shown on the Dashboard alone.
-        await self.person.rests(self.context)
 
 
 @asynccontextmanager
@@ -165,6 +168,52 @@ async def test_a_telegram_chat_carries_files_questions_and_approvals(
         await phone.reads_text("I did not say two.")
 
         assert not chat.vendors.refused
+
+
+async def test_an_approval_reaches_the_chat_right_after_work_from_the_dashboard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Agent reads the message together with the end of what it did before.
+
+    That is the end of its code and the notice that the greeting was delivered.
+    """
+
+    phone = TelegramPhone()
+    async with _chat(tmp_path, monkeypatch, phone) as chat:
+        await chat.setup("telegram", {"token": phone.token})
+        phone.writes("Hello bot")
+        chat.script.pause_after("Use my telegram")
+        await chat.activate("telegram", phone)
+
+        chat.script.when("Say one", _RUN_AND_ASK)
+        phone.writes("Say one")
+        await phone.delivered()
+        chat.script.go_on()
+        phone.presses(await phone.reads_text("Say one."), "Allow once")
+        await phone.reads_text("It said one.")
+
+
+async def test_every_approval_of_one_request_reaches_the_chat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Agent goes on with what its code brought back and asks once more."""
+
+    phone = TelegramPhone()
+    async with _chat(tmp_path, monkeypatch, phone) as chat:
+        await chat.setup("telegram", {"token": phone.token})
+        phone.writes("Hello bot")
+        await chat.activate("telegram", phone)
+        await chat.person.rests(chat.context)
+
+        chat.script.when("Say both", _SAY_ONE)
+        chat.script.when("code_run_settled", _SAY_TWO)
+        phone.writes("Say both")
+        card = await phone.reads_text("Say one.")
+        # The inference ends while its code waits for the person.
+        await chat.person.rests(chat.context)
+        phone.presses(card, "Allow once")
+        phone.presses(await phone.reads_text("Say two."), "Allow once")
+        await phone.reads_text("It said two.")
 
 
 async def test_a_wechat_chat_carries_questions_and_keeps_its_reply_token(

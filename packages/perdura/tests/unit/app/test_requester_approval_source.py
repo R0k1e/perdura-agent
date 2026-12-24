@@ -29,9 +29,17 @@ from perdura.kernel.communication.reducer import (
     EndpointProjection,
 )
 from perdura.kernel.context.code_run_state import (
+    CodeRunClaim,
+    CodeRunId,
+    CodeRunOrigin,
+    CodeRunOutcome,
+    CodeRunRecord,
+    CodeRunSettlement,
     CodeRunState,
+    CodeRunStillRunning,
     ContextInferenceOrigin,
     InferenceAdmission,
+    InferenceContextFull,
     InferenceLifecycle,
     InferencePhase,
 )
@@ -142,6 +150,23 @@ def _asker(state, run_id, origin):
 @pytest.mark.parametrize("asker", ("run", "code"))
 def test_the_recorded_im_source_is_one_exact_destination(asker):
     state, run_id, endpoint, channel = _source()
+    assert requester_approval_source(state, _asker(state, run_id, asker)) == (
+        channel,
+        endpoint,
+    )
+
+
+@pytest.mark.parametrize("asker", ("run", "code"))
+@pytest.mark.parametrize("outcome", ("succeeded", "abandoned"))
+def test_the_notice_of_an_earlier_delivery_leaves_one_requester(outcome, asker):
+    state, run_id, endpoint, channel = _source()
+    notice = inbox_entry(
+        MessageId("an-earlier-delivery"),
+        source_context_id=state.record.context_id,
+        claimed_by=InputClaim(kind=InputClaimKind.RUN, consumer_id=str(run_id)),
+        name=f"communication.delivery_{outcome}",
+    )
+    state = state.model_copy(update={"inbox": InboxState(entries=(notice,))})
     assert requester_approval_source(state, _asker(state, run_id, asker)) == (
         channel,
         endpoint,
@@ -321,4 +346,138 @@ def test_native_requester_uses_only_its_exact_inference_claims(
     )
     assert requester_approval_source(state, current.origin) == (
         None if foreign_claimed else (channel, endpoint)
+    )
+
+
+@pytest.mark.parametrize("carried_by", ("settlement", "reminder", "full context"))
+@pytest.mark.parametrize(
+    "opened_by", ("report", "report of two requests", "message beside the report")
+)
+def test_a_report_of_earlier_work_asks_only_when_nothing_else_does(
+    carried_by: str, opened_by: str
+) -> None:
+    state, old_id, endpoint, channel = _source()
+    old = run_by_id(state, old_id)
+    asked = old.invocation.communication_origin
+    assert asked is not None
+    owner = state.record.context_id
+
+    def admission(
+        identity: str, reads: MessageId, origin: RunCommunicationOrigin | None
+    ) -> InferenceAdmission:
+        return InferenceAdmission(
+            context_id=owner,
+            origin=ContextInferenceOrigin(
+                operation_id=OperationId(identity), input_message_id=reads
+            ),
+            admission_message_id=MessageId(f"{identity}-admitted"),
+            admitted_at=OccurredAt(1),
+            request_message_id=reads,
+            communication_origin=origin,
+            configuration_ref=configuration_ref(old.configuration),
+            request_flags=RequestFlags(),
+            permission_goal_epoch=old.permission_goal_epoch,
+            goal_revision=0,
+            responsible_endpoint_id=old.responsible_endpoint_id,
+            lifecycle=InferenceLifecycle(),
+        )
+
+    def claimed(by: str) -> InputClaim:
+        return InputClaim(kind=InputClaimKind.INFERENCE, consumer_id=by)
+
+    report = MessageId("a-report")
+    first = admission("first", asked.message_id, asked).model_copy(
+        update={
+            "lifecycle": InferenceLifecycle(
+                phase=InferencePhase.SUCCEEDED,
+                terminal_message_id=MessageId("first-ended"),
+                settled_at=OccurredAt(2),
+            )
+        }
+    )
+    led = opened_by == "message beside the report"
+    later = (
+        admission("later", asked.message_id, asked)
+        if led
+        else admission("later", report, None)
+    )
+    code, claim = CodeRunId("asked-code"), MessageId("asked-claim")
+    name, body = {
+        "settlement": (
+            "code_run.settled",
+            CodeRunSettlement(
+                claim=CodeRunClaim(code_run_id=code, context_id=owner, claim_id=claim),
+                outcome=CodeRunOutcome.SUCCEEDED,
+            ),
+        ),
+        "reminder": (
+            "code_run.still_running",
+            CodeRunStillRunning(
+                code_run_id=code,
+                context_id=owner,
+                claim_id=claim,
+                ordinal=1,
+                elapsed_seconds=600,
+            ),
+        ),
+        "full context": (
+            "inference.context_full",
+            InferenceContextFull(
+                context_id=owner,
+                inference_origin=first.origin,
+                input_message_id=asked.message_id,
+                progress_chain="first",
+                maintenance_request_id=MessageId("maintenance"),
+                reason="The context is full.",
+            ),
+        ),
+    }[carried_by]
+    entries = [
+        inbox_entry(
+            asked.message_id,
+            source_context_id=owner,
+            channel_id=channel,
+            claimed_by=claimed("later" if led else "first"),
+        ),
+        inbox_entry(
+            report,
+            source_context_id=owner,
+            position=LogPosition(2),
+            claimed_by=claimed("later"),
+            name=name,
+            body=body,
+        ),
+    ]
+    if opened_by != "report":
+        entries.append(
+            inbox_entry(
+                MessageId("another-request"),
+                source_context_id=owner,
+                channel_id=ChannelId("another-channel"),
+                position=LogPosition(3),
+                claimed_by=claimed("first"),
+            )
+        )
+    state = state.model_copy(
+        update={
+            "runs": (),
+            "code_runs": CodeRunState(
+                admissions=(first, later),
+                records=(
+                    CodeRunRecord(
+                        seq=0,
+                        code_run_id=code,
+                        submitted_message_id=MessageId("asked-code-sent"),
+                        submitted_at=OccurredAt(1),
+                        origin=CodeRunOrigin.INFERENCE,
+                        inference_id=first.origin.operation_id,
+                        claim_id=claim,
+                    ),
+                ),
+            ),
+            "inbox": InboxState(entries=tuple(entries)),
+        }
+    )
+    assert requester_approval_source(state, later.origin) == (
+        None if opened_by == "report of two requests" else (channel, endpoint)
     )
