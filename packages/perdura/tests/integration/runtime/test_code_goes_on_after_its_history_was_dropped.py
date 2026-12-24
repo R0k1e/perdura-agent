@@ -1,8 +1,8 @@
-"""A Context keeps the history it loaded while its code or calls run.
+"""Code goes on after its idle Context has dropped the history.
 
-Every call of running code reads the Operations it belongs to, and a call that
-outlives its code records its outcome on one. An idle Context drops them with
-its history, so it does so only once nothing runs.
+A Context drops the history it loaded once nothing used it for a while, also
+while its code runs. The code's next call loads it again, and a call that ran
+on meanwhile, within its code or past its end, still records its outcome.
 """
 
 from __future__ import annotations
@@ -41,12 +41,11 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
 
 _CHILD_GOAL = "Hold the notes of the parent."
 
-_SETUP = f"""import asyncio
+_SETUP = """import asyncio
 from pathlib import Path
 marker = Path(me.agentdir) / "go-on"
 note = Path(me.agentdir) / "note.txt"
 note.write_text("written before the wait")
-child = await agents.create({_CHILD_GOAL!r})
 early = await shell.spawn(["printf", "early"]).handle()
 while not marker.exists():
     await asyncio.sleep(0.05)
@@ -65,6 +64,22 @@ _ASK = """card = me.dashboard.request_choice(
 )
 assert (await card)["value"] == "red"
 await me.dashboard.send("Picked.")"""
+# Each call begins before the idle time and ends after it.
+_LONG_CALLS = {
+    "a-command": """done = await shell.spawn(["bash", "-c", wait, str(marker)])
+assert done["stdout"] == 'late'""",
+    "a-handle": """slow = await shell.spawn(["bash", "-c", wait, str(marker)]).handle()
+assert (await slow)["stdout"] == 'late'""",
+    "a-settled-and-a-running-handle": """import asyncio
+early = await shell.spawn(["printf", "early"]).handle()
+slow = await shell.spawn(["bash", "-c", wait, str(marker)]).handle()
+done = await asyncio.gather(early, slow)
+assert [item["stdout"] for item in done] == ["early", "late"]""",
+}
+_WAIT = """from pathlib import Path
+marker = Path(me.agentdir) / "go-on"
+wait = 'until test -e "$0"; do sleep 0.05; done; printf late'
+"""
 _SLOW_COMMAND = """from pathlib import Path
 marker = Path(me.agentdir) / "go-on"
 wait = 'until test -e "$0"; do sleep 0.05; done; printf late'
@@ -74,7 +89,7 @@ slow = await shell.spawn(["bash", "-c", wait, str(marker)]).handle()"""
 async def _idle_past_the_limit(
     host: LaneHost, context_id: str, predicate: Callable[[ContextState], bool]
 ) -> None:
-    """Let the Context stay idle well past the time its history is kept."""
+    """Let the Context stay idle until it has dropped its history."""
 
     await wait_for_context_state(
         host_server_state(host.app),
@@ -84,7 +99,16 @@ async def _idle_past_the_limit(
         ),
         what="the inference to end",
     )
+    # What still follows the inference loads the history again.
     await anyio.sleep(4 * _IDLE_SECONDS)
+    await _history_dropped(host, context_id)
+
+
+def _executing(state: ContextState) -> bool:
+    return any(
+        operation.phase is OperationPhase.EXECUTING
+        for operation in state.current_operations.operations
+    )
 
 
 def _go_on(root: Path, context_id: str) -> None:
@@ -146,13 +170,20 @@ async def test_code_that_waited_past_the_idle_time_makes_a_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call: str
 ) -> None:
     monkeypatch.setattr(actor, "HISTORY_IDLE_SECONDS", _IDLE_SECONDS)
+    # Only the call that sends has a child: a child's own posts load the history.
+    child = (
+        f"child = await agents.create({_CHILD_GOAL!r})\n"
+        if call == "send-to-an-agent"
+        else ""
+    )
     turns: tuple[ScriptedTurn, ...] = (
-        code_tool_turn("Wait.", _SETUP + _FIRST_CALLS[call], background=True),
+        code_tool_turn("Wait.", child + _SETUP + _FIRST_CALLS[call], background=True),
         *(["Noted."] * 6),
     )
     async with scripted_inference(tmp_path, monkeypatch, turns) as inference:
-        inference.answer_when(_CHILD_GOAL, "Ready.", by_input=True)
-        inference.answer_when("Still here", "Good.", by_input=True)
+        if child:
+            inference.answer_when(_CHILD_GOAL, "Ready.", by_input=True)
+            inference.answer_when("Still here", "Good.", by_input=True)
         async with open_lane_host(tmp_path) as host:
             context_id = await permitted_workspace_context(host)
             await post_directed_message(host, context_id, "Wait for me")
@@ -161,8 +192,24 @@ async def test_code_that_waited_past_the_idle_time_makes_a_call(
             )
             _go_on(tmp_path, context_id)
             await _settled(host, context_id, 1)
-            # With the code ended, the idle Context drops its history.
-            await _history_dropped(host, context_id)
+
+
+@pytest.mark.parametrize("call", tuple(_LONG_CALLS))
+async def test_a_call_that_ran_past_the_idle_time_returns_to_its_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    monkeypatch.setattr(actor, "HISTORY_IDLE_SECONDS", _IDLE_SECONDS)
+    turns: tuple[ScriptedTurn, ...] = (
+        code_tool_turn("Wait.", _WAIT + _LONG_CALLS[call], background=True),
+        *(["Noted."] * 6),
+    )
+    async with scripted_inference(tmp_path, monkeypatch, turns):
+        async with open_lane_host(tmp_path) as host:
+            context_id = await permitted_workspace_context(host)
+            await post_directed_message(host, context_id, "Wait for it")
+            await _idle_past_the_limit(host, context_id, _executing)
+            _go_on(tmp_path, context_id)
+            await _settled(host, context_id, 1)
 
 
 async def test_code_goes_on_when_its_card_is_answered_after_the_idle_time(
@@ -186,12 +233,6 @@ async def test_a_call_that_outlives_its_code_records_its_outcome(
 ) -> None:
     monkeypatch.setattr(actor, "HISTORY_IDLE_SECONDS", _IDLE_SECONDS)
 
-    def executing(state: ContextState) -> bool:
-        return any(
-            operation.phase is OperationPhase.EXECUTING
-            for operation in state.current_operations.operations
-        )
-
     turns: tuple[ScriptedTurn, ...] = (
         code_tool_turn("Start a slow command and leave it.", _SLOW_COMMAND),
         "It runs.",
@@ -207,13 +248,13 @@ async def test_a_call_that_outlives_its_code_records_its_outcome(
                 context_id,
                 lambda state: bool(state.code_runs.settled)
                 and not state.code_runs.running
-                and executing(state),
+                and _executing(state),
             )
             _go_on(tmp_path, context_id)
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: not executing(state),
+                predicate=lambda state: not _executing(state),
                 what="the outcome of the command to be recorded",
             )
             await _history_dropped(host, context_id)

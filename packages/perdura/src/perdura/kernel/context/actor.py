@@ -9,7 +9,6 @@ from functools import partial
 import anyio
 from anyio import to_thread
 from loguru import logger
-from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.kernel.actor.domain_command import (
     CommittedDomainBatch,
@@ -188,6 +187,13 @@ class ContextActor:
         async with self._writer:
             return await self._complete_locked()
 
+    async def load_history(self) -> None:
+        """Hold the history, with at least the held Messages, for the idle time."""
+
+        async with self._writer:
+            await self._decision_locked()
+            self._history_loaded_at = anyio.current_time()
+
     async def _complete_locked(self) -> ContextState:
         """Every partition and every Message, loaded once and kept."""
 
@@ -342,7 +348,11 @@ class ContextActor:
         self._state = self._resident.with_read_configuration(configuration)
 
     async def _release_idle_history(self) -> None:
-        """Return to current state when the loaded history has gone unused."""
+        """Return to current state when the loaded history has gone unused.
+
+        Code may still run: each of its calls loads the history again
+        (`load_history`), and the Operation of a call that runs on is current.
+        """
 
         async with self._writer:
             state = self._state
@@ -352,13 +362,6 @@ class ContextActor:
                 or loaded_at is None
                 or anyio.current_time() - loaded_at < self._history_idle_seconds
                 or state.code_runs.active_inference() is not None
-                # A call of running code, and one that outlived its code, reads
-                # the Operations it belongs to.
-                or state.code_runs.running
-                or any(
-                    operation.phase is OperationPhase.EXECUTING
-                    for operation in state.unsettled_operations()
-                )
                 or historical_open_runs(state)
                 or legacy_steps.has_active_step(state)
             ):

@@ -296,6 +296,10 @@ class ContextActorAccess(Protocol):
         """The complete state, loading the history a reopened Context has not."""
         ...
 
+    async def load_history(self, context_id: ContextId) -> None:
+        """Load the history for a call; it stays until it goes unused."""
+        ...
+
     async def submit(
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
     ) -> AppendReceipt: ...

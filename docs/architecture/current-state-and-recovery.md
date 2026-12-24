@@ -52,10 +52,10 @@ closed Contexts, workspace reclaim and Context filesystem projections decide fro
 current state; a Context loads its history only for a Command, a retained
 interrupted Step to settle, or input whose wake cannot be decided from bounded evidence.
 A loaded history is dropped again once its owner has served nothing for a minute
-and the Context holds no active Inference, no running CodeRun, no executing
-Operation, no unsettled historical Run and no retained active Step. A call of
-running code, and one that outlived its code, reads the Operations it belongs
-to, which are history.
+and the Context holds no active Inference, no unsettled historical Run and no
+retained active Step. Code may still run then: each of its calls loads the
+history first (`ContextActor.load_history`), and a call that runs on finds its
+own unsettled Operation in current state.
 Current partitions hold snapshots: each object's current
 state, the latest namespace commit, the unclaimed Inbox, subscriptions,
 WorkItems, running CodeRuns and routing counts. A snapshot holds current
@@ -73,7 +73,8 @@ the stored one,
 prepare the writer indexes and discard interrupted Resource preparation before
 the first write. Reads use `ContextSupervisor.current`; a
 `CurrentContextState` refuses every read of history with
-`ContextHistoryNotLoaded`, and runtime paths do not import the raw-record query
+`ContextHistoryNotLoaded` except that of an Operation it holds, by id, and
+runtime paths do not import the raw-record query
 interface. An import contract keeps them from naming the record of a model
 request, which changes no state. The current partitions are derived in the same commit as the raw
 records, so a crash leaves both or neither, and a rebuild from history gives
