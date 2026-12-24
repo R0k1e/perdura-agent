@@ -565,7 +565,7 @@ async def test_vendor_onboarding_preserves_object_authority_and_confidentiality(
     ):
         with _VendorInference(()) as inference:
             for key, turn in _script(folder).items():
-                inference.answer_when(key, turn, by_input=True)
+                inference.answer_when(key, turn)
             await configure_local_provider(root, inference.port, monkeypatch)
             async with open_lane_host(root) as host:
                 created = await host.http.post(

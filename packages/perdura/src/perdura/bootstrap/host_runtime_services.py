@@ -210,7 +210,6 @@ def log_browser_module_state(chromium: PlaywrightProbeResult) -> None:
 
 def prepare_host_plugin_registry(
     *,
-    bootstrap: FinalBootstrapConfig,
     chromium: PlaywrightProbeResult,
     package_roots: PluginPackageRootStore,
     process_scratch: ProcessScratch,
