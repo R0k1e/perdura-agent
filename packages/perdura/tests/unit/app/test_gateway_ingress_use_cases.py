@@ -12,6 +12,7 @@ import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.builtin_plugins import builtin_plugin_module
 from helpers.communication_state import complete_communication, with_messages
+from helpers.instance_rows import instance_rows
 from helpers.instance_state import build_empty_instance_settings
 from helpers.long_context_history import long_context
 from helpers.network_egress import configured_transport_egress
@@ -56,7 +57,6 @@ from perdura.app.gateway_ingress_use_cases import (
 from perdura.app.interaction_rendering import render_interaction_request
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.communication.interaction_commands import ResolveInteraction
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
@@ -101,6 +101,7 @@ from perdura.kernel.instance.gateways import (
     InstanceGatewayState,
     RegisterGatewaySession,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.plugins.builtin.telegram.adapter import (
@@ -127,7 +128,7 @@ _CHOICE_RUN = RunId("run-choice")
 
 @dataclass
 class _Runtime:
-    state: InstanceState
+    state: InstanceRows
     contexts: dict[ContextId, ContextState]
     instance_commands: list[Command] = field(default_factory=list)
     context_commands: list[tuple[ContextId, Command]] = field(default_factory=list)
@@ -239,7 +240,7 @@ def _runtime(*memberships: tuple[ContextId, ChannelId]) -> _Runtime:
         for context_id, channel_id in memberships
     }
     return _Runtime(
-        state=InstanceState(
+        state=instance_rows(
             settings=build_empty_instance_settings(),
             gateways=InstanceGatewayState(profiles=(_profile(),)),
         ),
@@ -727,7 +728,7 @@ def _context_asking_a_choice(
         )
     )
     runtime = _Runtime(
-        state=InstanceState(
+        state=instance_rows(
             settings=build_empty_instance_settings(),
             gateways=InstanceGatewayState(profiles=(profile,)),
         ),

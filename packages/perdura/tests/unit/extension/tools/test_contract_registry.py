@@ -183,24 +183,23 @@ def test_every_future_shaped_call_of_the_live_catalog_declares_async_handle() ->
     """
 
     registry = _live_registry()
-    contracts = registry.contract_registry
-    handle_types = tuple(spec.handle_type for spec in registry.list_handle_specs())
+    handles = {spec.handle_type: spec for spec in registry.list_handle_specs()}
+    tools = {spec.qualified_name: spec for spec in registry.iter_tool_specs()}
+    handle_types = tuple(handles)
     read_later = {
         handle_type
         for handle_type in handle_types
-        if contracts.get_handle(handle_type).result_read_later
+        if handles[handle_type].result_read_later
     }
 
     def producer(name: str) -> tuple[ToolReturnKind, str]:
         owner, _, member = name.partition(".")
         if owner in handle_types:
             method = next(
-                method
-                for method in contracts.get_handle(owner).methods
-                if method.name == member
+                method for method in handles[owner].methods if method.name == member
             )
             return method.return_kind, method.return_handle_type
-        tool = contracts.get_tool(name)
+        tool = tools[name]
         return tool.return_kind, tool.handle_type
 
     for name in (
@@ -224,7 +223,7 @@ def test_every_future_shaped_call_of_the_live_catalog_declares_async_handle() ->
         assert return_kind is ToolReturnKind.ASYNC_HANDLE, name
         assert handle_type in read_later, name
     for handle_type in handle_types:
-        spec = contracts.get_handle(handle_type)
+        spec = handles[handle_type]
         handle_class = registry.handle_classes.resolve(spec.handle_type)
         if issubclass(handle_class, ResultCapability):
             assert spec.result_read_later, spec.handle_type

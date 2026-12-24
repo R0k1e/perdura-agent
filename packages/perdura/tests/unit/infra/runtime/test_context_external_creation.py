@@ -28,8 +28,8 @@ from perdura.infra.persistence.context.layout import context_store_root
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.permissions import resolve_context_permissions
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId, PrincipalId, RequestId
 

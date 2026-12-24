@@ -34,7 +34,7 @@ from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.status import PluginLoadStatus
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import (

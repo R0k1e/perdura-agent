@@ -61,7 +61,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningIntent,
     ContextProvisioningPhase,
 )
-from perdura.kernel.instance.context_provisioning_definitions import (
+from perdura.kernel.instance.context_provisioning_commands import (
     ACKNOWLEDGE_CONTEXT,
     MARK_CONTEXTS_DELETING,
     PROVISION_CONTEXT,

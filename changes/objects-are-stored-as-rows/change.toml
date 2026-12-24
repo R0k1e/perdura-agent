@@ -1,0 +1,55 @@
+[change]
+schema_version = 2
+id = "objects-are-stored-as-rows"
+
+[change.source]
+kind = "human_direction"
+summary = "Section 8.u of the architecture consolidation plan: the core keeps one form per fact. This member is its storage part: the shared row store and the Instance."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized closing the core so that each fact has one form, by replacing the old forms and without losing a user-visible feature. The authorization was given before this code was written; drafts of the code were written in a clone before this record was committed."
+
+[change.contract]
+version = 1
+approved_base = "fd3d80818418b4c416212f30b8b434bc38455417" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "One stored row per object is the only truth of an Instance. A Command reads and writes rows and appends its facts and its receipt in one transaction."
+acceptance = ["A refused or failed Command leaves rows, facts and receipts as they were.", "A repeated Command returns its stored receipt and changes nothing, also for receipts a released build wrote.", "The cost of a Command does not depend on how many rows the store holds.", "No Instance code decides, reduces or partitions a state document."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A row whose stored bytes changed outside a Command is refused with an error that names the row."
+acceptance = ["A changed body that still decodes is refused when it is read."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "A released Instance store becomes rows in the one upgrade to revision 7, without losing an object."
+acceptance = ["Every released Instance capture converts to rows that say what its records said, and its history is unchanged."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "The shared engine of Commands, reducers, partitions and state roots is gone once Contexts are stored as rows too."
+acceptance = ["No product module of the old engine is left after the Context objects have moved.", "The change removes more product lines than it adds."]
+
+[change.contract.autonomy]
+allowed = ["Replace the storage, Command and recovery code of the Instance and the shared store", "Delete tests that only state the replaced internals and port tests of behavior"]
+requires_confirmation = ["Losing any user-visible feature or reading of old work", "Changing a decision constraint"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Add the shared row store, move every Instance object to it and delete the Instance's old path."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-003"]
+action = "Convert released Instance stores to rows and check copies of the released captures."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-004"]
+action = "Delete the shared engine after the Context objects have moved."

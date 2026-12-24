@@ -32,7 +32,6 @@ from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.infra.persistence.instance.store_layout import instance_resources_root
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.communication.message_commands import POST_MESSAGE
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
 from perdura.kernel.context.state import ContextState
@@ -49,6 +48,7 @@ from perdura.kernel.instance.im_discovery_models import (
     IMDiscoveryRefused,
     im_discovery_source_key,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -134,7 +134,7 @@ class _Runtime:
         self.resources = _Resources(self.instance, self.root, self.control)
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self.instance.state
 
     async def current(self, context_id: ContextId) -> ContextState:

@@ -1,0 +1,395 @@
+"""What the cards of a Context say now: who waits on one, and what it allows.
+
+A card is a Message that asks a person. It has one answer, the first
+interaction response to it. An approval belongs to the permission goal it was
+asked in. Allow once admits the one call of code that waited on the card, so
+the call and its cards are read together.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import NamedTuple
+
+from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, allow_covers
+from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationPhase
+from perdura.abi.plugin.interaction_protocol import (
+    ApprovalDecision,
+    ApprovalRequest,
+    ApprovalResponse,
+)
+from perdura.abi.plugin.permission import PermissionRequirement
+from perdura.kernel.communication.message_rows import response_to
+from perdura.kernel.communication.models import (
+    InteractionRequestContent,
+    InteractionResponseContent,
+    PostedCommunicationMessage,
+)
+from perdura.kernel.context.authorization import is_domain_authorization
+from perdura.kernel.context.models import ContextMetadata
+from perdura.kernel.context.permission_match import (
+    object_covers,
+    rule_applies_to_context,
+)
+from perdura.kernel.context.permissions import level_covers
+from perdura.kernel.context.rows import (
+    CODE_RUN_RECORD,
+    MESSAGE,
+    OPERATION,
+    PERMISSION_RULE,
+    SUBSCRIPTION,
+    context_of,
+)
+from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.primitive.identities import MessageId, OperationId
+
+
+class ApprovalCard(NamedTuple):
+    """One card that asks for an approval."""
+
+    posted: PostedCommunicationMessage
+    content: InteractionRequestContent
+    request: ApprovalRequest
+
+    @property
+    def message_id(self) -> MessageId:
+        return self.posted.message_id
+
+    def asks_for(self, requirement: PermissionRequirement) -> bool:
+        return any(
+            requirement in permission.requirements
+            for permission in self.request.permissions
+        )
+
+
+def approval_card(
+    posted: PostedCommunicationMessage | None,
+) -> ApprovalCard | None:
+    if (
+        posted is None
+        or not isinstance(content := posted.content, InteractionRequestContent)
+        or not isinstance(request := content.request, ApprovalRequest)
+    ):
+        return None
+    return ApprovalCard(posted, content, request)
+
+
+def cards_of_goal(rows: RowReader, goal_epoch: int) -> tuple[ApprovalCard, ...]:
+    """The approvals asked in one goal, answered or not, in order."""
+
+    return tuple(
+        card
+        for posted in rows.where(MESSAGE, "approval_goal", str(goal_epoch))
+        if (card := approval_card(posted)) is not None
+    )
+
+
+def approval_answer(rows: RowReader, card_id: MessageId) -> ApprovalResponse | None:
+    """What the person answered on one approval; None while it is open."""
+
+    answer = response_to(rows, card_id)
+    if (
+        answer is None
+        or not isinstance(answer.content, InteractionResponseContent)
+        or not isinstance(answer.content.response, ApprovalResponse)
+    ):
+        return None
+    return answer.content.response
+
+
+def pending_card(
+    rows: RowReader,
+    requirement: PermissionRequirement,
+    asked: InteractionRequestContent,
+    request: ApprovalRequest,
+    *,
+    among: tuple[MessageId, ...] | None = None,
+) -> ApprovalCard | None:
+    """An open card that can decide this requirement for the one who asks.
+
+    It was raised by the same kind of asker, shows the same blocks, and waits
+    for a decision or not as this one does. `among` limits the search to the
+    cards one call already waits on.
+    """
+
+    for card in cards_of_goal(rows, request.goal_epoch):
+        if (
+            (among is None or card.message_id in among)
+            and card.content.context_id == asked.context_id
+            and card.content.subscription_id == asked.subscription_id
+            and card.content.run_id is None
+            and card.asks_for(requirement)
+            and card.request.blocks == request.blocks
+            and card.request.waits_for_decision is request.waits_for_decision
+            and response_to(rows, card.message_id) is None
+        ):
+            return card
+    return None
+
+
+def denied_card(
+    rows: RowReader,
+    requirement: PermissionRequirement,
+    *,
+    goal_epoch: int,
+    stands: Callable[[PostedCommunicationMessage], bool],
+) -> ApprovalCard | None:
+    """The latest refusal of exactly this object and level by code's card.
+
+    `stands` tells whether a refused card still answers for its work; one that
+    does not leaves the same thing to be asked again.
+    """
+
+    for card in reversed(cards_of_goal(rows, goal_epoch)):
+        if (
+            card.content.subscription_id is None
+            and card.asks_for(requirement)
+            and (answer := approval_answer(rows, card.message_id)) is not None
+            and answer.decision is ApprovalDecision.DENY
+            and stands(card.posted)
+        ):
+            return card
+    return None
+
+
+def cards_of_call(rows: RowReader, operation_id: OperationId) -> tuple[MessageId, ...]:
+    """The cards one call waits on: those it noted, and those that name it.
+
+    A call that has not entered its effect notes its cards in its own row. A
+    call in flight is named by the card.
+    """
+
+    operation = rows.get(OPERATION, str(operation_id))
+    if operation is None:
+        return ()
+    noted = (
+        ()
+        if operation.authorization is None
+        else operation.authorization.request_message_ids
+    )
+    naming = (
+        posted.message_id
+        for posted in rows.where(MESSAGE, "waiting_call", str(operation_id))
+    )
+    return tuple(dict.fromkeys((*noted, *naming)))
+
+
+def calls_waiting_on(
+    rows: RowReader, card_id: MessageId
+) -> tuple[NativeOperationRecord, ...]:
+    """Every call that waits or waited on one card, ended ones included.
+
+    A call notes only cards that its own CodeRun posted. A card that names no
+    CodeRun is older than that, and only an open call can still wait on it.
+    """
+
+    posted = rows.get(MESSAGE, str(card_id))
+    if posted is None or not isinstance(
+        content := posted.content, InteractionRequestContent
+    ):
+        return ()
+    record = (
+        None
+        if posted.code_run_id is None
+        else rows.get(CODE_RUN_RECORD, str(posted.code_run_id))
+    )
+    noted = (
+        rows.where(OPERATION, "open", "1")
+        if record is None or record.claim_id is None
+        else rows.where(OPERATION, "claim", str(record.claim_id))
+    )
+    named = (
+        None
+        if content.in_flight_operation_id is None
+        else rows.get(OPERATION, str(content.in_flight_operation_id))
+    )
+    calls = {
+        call.operation_id: call
+        for call in noted
+        if call.authorization is not None
+        and card_id in call.authorization.request_message_ids
+    }
+    if named is not None:
+        calls[named.operation_id] = named
+    return tuple(calls.values())
+
+
+def code_waits_on_card(rows: RowReader, card_id: MessageId) -> bool:
+    """Whether a call of code asked this card: its Allow once is that call's."""
+
+    return any(
+        isinstance(operation.origin, CodeRunOperationOrigin)
+        for operation in calls_waiting_on(rows, card_id)
+    )
+
+
+def allowed_once_for_call(
+    rows: RowReader, operation_id: OperationId
+) -> tuple[AlwaysAllowEntry, ...]:
+    """The leavings a person allowed once on this call's own cards.
+
+    They admit traffic the call opens in another task, such as a browser
+    page's requests, as they admit the call itself.
+    """
+
+    entries: list[AlwaysAllowEntry] = []
+    for card_id in cards_of_call(rows, operation_id):
+        card = approval_card(rows.get(MESSAGE, str(card_id)))
+        answer = approval_answer(rows, card_id)
+        if (
+            card is not None
+            and answer is not None
+            and answer.decision is ApprovalDecision.APPROVE
+        ):
+            entries.extend(card.request.sandbox_entries_for(answer))
+    return tuple(dict.fromkeys(entries))
+
+
+def unspent_approval(
+    rows: RowReader, context: ContextMetadata, requirement: PermissionRequirement
+) -> MessageId | None:
+    """The card code asked itself, allowed once, that no call has used yet."""
+
+    for card in cards_of_goal(rows, context.permission_goal_epoch):
+        if (
+            card.content.from_code
+            and card.asks_for(requirement)
+            and (answer := approval_answer(rows, card.message_id)) is not None
+            and answer.decision is ApprovalDecision.APPROVE
+            and not code_waits_on_card(rows, card.message_id)
+        ):
+            return card.message_id
+    return None
+
+
+def answered_for_the_goal(
+    rows: RowReader, context: ContextMetadata, card_id: MessageId
+) -> tuple[AlwaysAllowEntry, ...] | None:
+    """The leavings a lasting answer to another card allows a call of code.
+
+    None while this card still needs its own answer. An object a lasting
+    answer allows is a rule by then, which the call's next check reads.
+    """
+
+    asked = approval_card(rows.get(MESSAGE, str(card_id)))
+    if asked is None or asked.content.run_id is not None or asked.request.blocks:
+        return None
+    granted = [
+        entry
+        for other in cards_of_goal(rows, asked.request.goal_epoch)
+        if (answer := approval_answer(rows, other.message_id)) is not None
+        and answer.decision not in {ApprovalDecision.APPROVE, ApprovalDecision.DENY}
+        for entry in other.request.sandbox_entries_for(answer)
+    ]
+    rules = tuple(
+        rule
+        for rule in rows.all(PERMISSION_RULE)
+        if rule_applies_to_context(
+            rule, context.context_id, context.context_id, context.permission_goal_epoch
+        )
+    )
+    covered = all(
+        any(allow_covers(entry, item) for entry in granted)
+        for item in asked.request.always_allow
+    )
+    ruled = all(
+        any(
+            object_covers(rule.object, requirement.object)
+            and level_covers(rule.level, requirement.level)
+            for rule in rules
+        )
+        for permission in asked.request.permissions
+        for requirement in permission.requirements
+        if is_domain_authorization(requirement)
+    )
+    return asked.request.always_allow if covered and ruled else None
+
+
+def approval_refusal(
+    rows: RowReader,
+    context: ContextMetadata,
+    content: InteractionRequestContent,
+    card_id: MessageId | None,
+) -> str | None:
+    """Why a positive answer to this approval is refused, if it is.
+
+    A card of code belongs to its Context and is current while that is open,
+    whether or not the code still waits. One that calls wait on is current
+    only until the last of them ended: allowing it later would grant what
+    nobody asks for any more. A subscription's card is current while the
+    subscription is not cancelled. A card of a released Run asks for a task
+    the conversion ended. The goal is checked against the request.
+    """
+
+    is_open = context.lifecycle is ContextLifecycle.OPEN
+    if content.run_id is not None:
+        return "Approval belongs to a task that is no longer current"
+    if content.subscription_id is not None:
+        subscription = rows.get(SUBSCRIPTION, str(content.subscription_id))
+        if not is_open or subscription is None or subscription.cancelled:
+            return "Approval belongs to a subscription that is no longer active"
+        return None
+    if not is_open:
+        return "Approval belongs to an Agent that is closed"
+    calls = () if card_id is None else calls_waiting_on(rows, card_id)
+    if any(isinstance(call.origin, CodeRunOperationOrigin) for call in calls) and all(
+        call.phase is OperationPhase.SETTLED for call in calls
+    ):
+        return "The call that asked for this approval has ended"
+    return None
+
+
+def approval_still_applies(
+    rows: RowReader,
+    context: ContextMetadata,
+    content: InteractionRequestContent,
+    card_id: MessageId,
+) -> bool:
+    """Whether a waiting approval can still be allowed, ever.
+
+    A request every positive answer would refuse is offered by no surface.
+    """
+
+    request = content.request
+    if not isinstance(request, ApprovalRequest) or not request.waits_for_decision:
+        return True
+    return (
+        request.goal_epoch == context.permission_goal_epoch
+        and approval_refusal(rows, context, content, card_id) is None
+    )
+
+
+def unanswered_cards(rows: RowReader) -> tuple[PostedCommunicationMessage, ...]:
+    """The cards of this Context a person can still answer, oldest first."""
+
+    context = context_of(rows)
+    return tuple(
+        posted
+        # A lookup of the cards replaces this read of every message.
+        for posted in rows.all(MESSAGE)
+        if isinstance(content := posted.content, InteractionRequestContent)
+        and content.context_id == context.context_id
+        and response_to(rows, posted.message_id) is None
+        and approval_still_applies(rows, context, content, posted.message_id)
+    )
+
+
+__all__ = [
+    "ApprovalCard",
+    "allowed_once_for_call",
+    "answered_for_the_goal",
+    "approval_answer",
+    "approval_card",
+    "approval_refusal",
+    "approval_still_applies",
+    "calls_waiting_on",
+    "cards_of_call",
+    "cards_of_goal",
+    "code_waits_on_card",
+    "denied_card",
+    "pending_card",
+    "unanswered_cards",
+    "unspent_approval",
+]

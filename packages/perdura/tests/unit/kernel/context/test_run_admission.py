@@ -41,7 +41,6 @@ from perdura.abi.plugin.permission import (
     PermissionRuleProvenance,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run, resolve_run_configuration
 from perdura.kernel.context.commands import AdmitRun
@@ -51,6 +50,7 @@ from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import CancellationMode, ErrorCategory
 from perdura.kernel.execution.step_interruption import StepExecutionEvidence
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import ResolvedSettings
 from perdura.kernel.legacy.runs import original_invocation, run_by_id
 from perdura.kernel.messaging.command import Command

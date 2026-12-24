@@ -102,7 +102,6 @@ from perdura.infra.runtime.file_watch_authority import (
 )
 from perdura.infra.transport.gateway.webhook.constants import _WEAK_SECRET_VALUES
 from perdura.infra.transport.gateway.webhook.schemes import webhook_scheme_row
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.events.commands import (
     first_event_timer_due,
     resumed_timer_due,
@@ -123,6 +122,7 @@ from perdura.kernel.context.security_commands import (
     ChangeContextSecret,
     ContextSecretChanged,
 )
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.instance.webhooks import (
     REGISTER_WEBHOOK_ENDPOINT,
@@ -670,7 +670,7 @@ class RunWebhookOperations:
         self,
         context: RunWorkOperationContext,
         *,
-        instance_state: Callable[[], InstanceState],
+        instance_state: Callable[[], InstanceRows],
         plugin_agent: WebhookPluginAgent,
         secrets: WebhookSecrets,
         public_base_url: str,

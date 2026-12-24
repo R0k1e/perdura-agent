@@ -61,9 +61,9 @@ from perdura.app.app_command_ports import (
 )
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.transport.remote_access.access import PERDURA_DASHBOARD_PORT_ENV
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId as RuntimeContextId
 from perdura.sdk import (

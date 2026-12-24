@@ -9,8 +9,8 @@ settle work a stopped Host left open are appended. Each transform is its own mod
 only on a store whose scope it concerns. The first transforms bring the
 retired Run and Step records to the shapes the later ones read; the next three
 read partitions that later transforms merge, so they run before the merge. The
-Inbox settles last: its rule reads the whole Context, which only the merged
-store reads as one state.
+Inbox settles after them: its rule reads the whole Context, which only the
+merged store reads as one state. The Instance's objects become rows last.
 """
 
 from __future__ import annotations
@@ -25,10 +25,11 @@ from ..retired_waits_and_actions_upgrade import retire_waits_and_event_actions
 from ..settled_input_upgrade import release_settled_input_and_prompt_copies
 from .active_work import activate_created_work_items
 from .inbox import build_inbox
-from .instance_merge import merge_instance_objects
+from .instance_rows import write_instance_rows
 from .legacy_execution import move_legacy_execution
 from .message_index import index_context_messages
 from .object_merge import merge_context_objects
+from .object_tables import create_object_tables
 from .pending_event_firings import materialize_pending_event_firings
 from .results import move_results
 from .retired_work import convert_retired_work
@@ -52,8 +53,9 @@ RELEASED_UPGRADE_TRANSFORMS: tuple[StructuralUpgrade, ...] = (
     activate_created_work_items,
     convert_retired_work,
     merge_context_objects,
-    merge_instance_objects,
     settle_inbox,
+    create_object_tables,
+    write_instance_rows,
     seal_released_upgrade,
 )
 

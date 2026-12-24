@@ -42,11 +42,6 @@ from perdura.abi.plugin.events import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.infra.plugin.message_definition_package import (
-    PinnedPluginMessageDefinitionPublicationLoader,
-    ResourcePluginPackageReader,
-)
-from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.kernel.actor.domain_command import ObserverPublishFailure
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.actor import ContextActor
@@ -58,7 +53,6 @@ from perdura.kernel.context.current_state import (
 from perdura.kernel.context.definitions import (
     ADMIT_RUN,
     context_message_definitions,
-    select_context_resources,
 )
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
@@ -83,11 +77,10 @@ from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.resource.models import ResourceScope
 from perdura.kernel.run.commands import RecordStepExit, RunContinue, RunReturn, RunWait
 from perdura.kernel.run.messages import STEP_STARTED, StepStarted
 from perdura.kernel.run.models import RunInvocation
@@ -148,7 +141,7 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
         additional_registrations=(),
     )
     registry.close()
-    definitions, installer = compose_effective_message_definition_registry(registry)
+    definitions = EffectiveMessageDefinitionRegistry(registry)
     commands = CommandDefinitionRegistry()
     for definition in context_command_definitions(
         ExecutionConfig(runtime_operation_timeout_seconds=5),
@@ -172,15 +165,6 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
         initial_state=initial,
         commands=commands,
         message_definitions=definitions,
-        publication_loader=PinnedPluginMessageDefinitionPublicationLoader(
-            ResourcePluginPackageReader(
-                state_selector=select_context_resources,
-                store=ContentAddressedResourceStore(tmp_path / "resources"),
-                scope=ResourceScope.CONTEXT,
-            ),
-            frozenset(),
-        ),
-        publication_installer=installer,
         observer=_Observer(),
         on_fault=faults.append,
         mailbox_capacity=4,

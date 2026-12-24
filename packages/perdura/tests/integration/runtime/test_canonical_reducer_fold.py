@@ -85,7 +85,6 @@ from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import CommandDefinition
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.run.commands import RecordStepExit, RunContinue, RunReturn, RunWait
@@ -136,9 +135,7 @@ def _run_fold_harness() -> _RunFoldHarness:
         additional_registrations=(),
     )
     registry.close()
-    message_definitions, _installer = compose_effective_message_definition_registry(
-        registry
-    )
+    message_definitions = EffectiveMessageDefinitionRegistry(registry)
     commands = {
         str(definition.name): definition
         for definition in run_command_definitions(

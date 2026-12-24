@@ -117,6 +117,7 @@ _ENDED = {
     "killed_pause": {InferencePhase.PAUSED},
     "killed_python": {InferencePhase.FAILED},
     "model_never_answered": {InferencePhase.FAILED},
+    "namespace_kinds": {InferencePhase.SUCCEEDED},
     "retired_subscriptions": {InferencePhase.SUCCEEDED},
     "stopped_between_steps": {InferencePhase.FAILED},
     "three_steps": {InferencePhase.SUCCEEDED},
@@ -211,6 +212,16 @@ async def test_retired_work_keeps_every_step_call_and_cost(
         assert [
             admission.origin.run_id for admission in after.code_runs.admissions
         ] == [run.invocation.run_id for run in before.runs]
+        # A CodeRun counts the time its code ran, not its model call.
+        for step, record in zip(steps, after.code_runs.records, strict=True):
+            execution = step.execution
+            if step.terminal is not None and execution is not None:
+                assert execution.execution_ms is not None
+                assert record.settled_at is not None
+                assert record.started_at is not None
+                assert record.settled_at - record.started_at == pytest.approx(
+                    execution.execution_ms / 1000, abs=1e-3
+                )
         answered = {turn.code_run_id for turn in after.code_runs.turns}
         assert all(
             item.code

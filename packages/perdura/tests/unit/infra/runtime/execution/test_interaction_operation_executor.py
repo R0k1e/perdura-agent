@@ -71,7 +71,6 @@ from perdura.abi.tool.communication_message import (
     send_to_channel,
 )
 from perdura.app.context_live_permissions import ContextLivePermissions
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.channel_commands import (
     ADD_MEMBER,
     CREATE_CHANNEL,
@@ -102,6 +101,7 @@ from perdura.kernel.communication.queries import (
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import HostApprovalGrants, bind_approval_grants
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id

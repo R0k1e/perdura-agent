@@ -6,6 +6,7 @@ from threading import Event
 import anyio
 import pytest
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
+from helpers.context_directory import acknowledge_context_ready, admit_context_intent
 from helpers.context_execution import responsible_descriptor
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context_resources import (
@@ -15,7 +16,6 @@ from perdura.abi.context_resources import (
 )
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.notice.message import (
-    Message,
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
@@ -58,19 +58,13 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
     ContextProvisioningIntent,
-    acknowledge_context_ready,
-    admit_context_intent,
 )
 from perdura.kernel.messaging.command import (
     Command,
     CommandDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_installation import (
-    ValidatedMessageDefinitionPublication,
-    compose_effective_message_definition_registry,
-)
-from perdura.kernel.messaging.definition_publication import (
-    CurrentMessageDefinitionArtifacts,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.idempotency import derive_downstream_command_id
@@ -90,17 +84,6 @@ from perdura.primitive.identities import (
     PluginVersion,
     RuntimeComponentId,
 )
-from pydantic import BaseModel
-
-
-class Publications:
-    async def load(
-        self, message: Message, state: BaseModel
-    ) -> ValidatedMessageDefinitionPublication:
-        raise ValueError("No package publications in this traversal")
-
-    async def load_current(self, state: BaseModel) -> CurrentMessageDefinitionArtifacts:
-        return CurrentMessageDefinitionArtifacts(definitions=(), presentations=())
 
 
 class Artifacts:
@@ -109,7 +92,7 @@ class Artifacts:
         for definition in context_message_definitions():
             registry.register(definition)
         registry.close()
-        definitions, installer = compose_effective_message_definition_registry(registry)
+        definitions = EffectiveMessageDefinitionRegistry(registry)
         commands = CommandDefinitionRegistry()
         for definition in context_command_definitions(
             ExecutionConfig(runtime_operation_timeout_seconds=5),
@@ -122,8 +105,7 @@ class Artifacts:
         return ContextActorArtifacts(
             commands=commands,
             message_definitions=definitions,
-            publication_loader=Publications(),
-            publication_installer=installer,
+            require_packages=lambda state: None,
         )
 
 

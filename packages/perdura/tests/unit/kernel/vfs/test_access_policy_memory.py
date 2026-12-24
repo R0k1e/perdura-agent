@@ -23,11 +23,11 @@ from perdura.abi.plugin.permission import (
     PermissionRuleProvenance,
 )
 from perdura.infra.persistence.context.layout import ContextDirectories
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.filesystem_sources import (
     FilesystemSourceRegistry,
     source_binding,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
 
 

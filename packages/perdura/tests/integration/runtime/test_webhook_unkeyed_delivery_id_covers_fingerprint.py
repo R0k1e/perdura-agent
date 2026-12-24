@@ -19,7 +19,7 @@ from perdura.contracts.webhooks import (
     WebhookResult,
 )
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
-from perdura.kernel.actor.state import InstanceState
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.instance.webhooks import (
     REGISTER_WEBHOOK_ENDPOINT,
     RegisterWebhookEndpoint,
@@ -46,7 +46,7 @@ class _FixedClockRuntime:
         self.commands: list[Command] = []
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self._runtime.state
 
     def command_time(self) -> OccurredAt:

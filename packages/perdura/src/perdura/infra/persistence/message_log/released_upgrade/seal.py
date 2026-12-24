@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import sqlite3
 
+from perdura.abi.notice.message_definition import MessageScope
+
 from ..format_identity import PERSISTENCE_FORMAT_REVISION
 from ..partition_rewrite import reseal_partition_root
+from ..schema import stored_scope_on
 
 
 def seal_released_upgrade(connection: sqlite3.Connection) -> None:
@@ -15,9 +18,7 @@ def seal_released_upgrade(connection: sqlite3.Connection) -> None:
     VACUUM returns them, so the upgraded store is no larger than its source.
     """
 
-    if connection.execute(
-        "SELECT 1 FROM actor_state_root WHERE singleton = 1"
-    ).fetchone():
+    if stored_scope_on(connection) is MessageScope.CONTEXT:
         reseal_partition_root(connection)
     connection.execute(f"PRAGMA user_version = {PERSISTENCE_FORMAT_REVISION}")
     connection.commit()

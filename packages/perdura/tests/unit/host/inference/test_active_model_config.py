@@ -3,19 +3,14 @@
 from __future__ import annotations
 
 import pytest
+from helpers.instance_rows import after_commands, instance_rows
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.security import SecretBindingMetadata, SecretNotBoundError
 from perdura.infra.runtime.inference.registry import selected_provider_model_metadata
-from perdura.kernel.instance.settings import (
-    build_instance_settings_changed_message,
-    decide_instance_settings_change,
-    reduce_instance_settings_changed,
-)
 from perdura.kernel.instance.settings_models import (
     ChangeInstanceSettings,
     InstanceModelSettings,
     InstanceSecretBinding,
-    InstanceSettingsChanged,
     InstanceSettingsPatch,
     InstanceSettingsState,
 )
@@ -67,13 +62,7 @@ def _instance_model_settings() -> InstanceSettingsState:
         occurred_at=OccurredAt(1),
         caused_by=None,
     )
-    message = build_instance_settings_changed_message(
-        change, decide_instance_settings_change(change, before)
-    )
-    assert isinstance(message.data, InstanceSettingsChanged)
-    return reduce_instance_settings_changed(
-        before, message.data, message_id=message.meta.id
-    )
+    return after_commands(instance_rows(settings=before), change).settings
 
 
 def test_step_selection_uses_the_actual_binding_and_ignores_other_model_credentials() -> (

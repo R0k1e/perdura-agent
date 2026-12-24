@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
+from helpers.context_directory import acknowledge_context_ready, admit_context_intent
 from helpers.context_execution import responsible_descriptor
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.tool.availability import AgentRole
@@ -24,26 +25,13 @@ from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningIntent,
-    acknowledge_context_ready,
-    admit_context_intent,
 )
 from perdura.kernel.messaging.command import CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
-)
-from perdura.kernel.messaging.definition_publication import (
-    CurrentMessageDefinitionArtifacts,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt, OperationId
-
-
-class _Publications:
-    async def load(self, message, state):
-        raise ValueError("The fixture admits no package publications")
-
-    async def load_current(self, state):
-        return CurrentMessageDefinitionArtifacts(definitions=(), presentations=())
 
 
 class _Artifacts:
@@ -52,7 +40,7 @@ class _Artifacts:
         for definition in context_message_definitions():
             messages.register(definition)
         messages.close()
-        effective, installer = compose_effective_message_definition_registry(messages)
+        effective = EffectiveMessageDefinitionRegistry(messages)
         commands = CommandDefinitionRegistry()
         for definition in context_command_definitions(
             ExecutionConfig(runtime_operation_timeout_seconds=5),
@@ -65,8 +53,7 @@ class _Artifacts:
         return ContextActorArtifacts(
             commands=commands,
             message_definitions=effective,
-            publication_loader=_Publications(),
-            publication_installer=installer,
+            require_packages=lambda state: None,
         )
 
 

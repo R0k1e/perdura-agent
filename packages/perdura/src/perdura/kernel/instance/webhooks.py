@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from perdura.kernel.instance.rows import InstanceTransaction
+
 from perdura.abi.notice.message import (
-    Message,
     MessageAuthority,
 )
 from perdura.abi.notice.message_name import MessageName, parse_message_name
@@ -43,8 +47,6 @@ from .webhook_delivery_commands import (
 )
 from .webhook_delivery_state import (
     WebhookDeliveryRecord,
-    bounded_endpoint_deliveries,
-    webhook_message,
 )
 
 REGISTER_WEBHOOK_ENDPOINT = CommandName("webhook.register_endpoint")
@@ -137,6 +139,16 @@ class InstanceWebhookState(BaseModel):
             None,
         )
 
+    def delivery(self, received_message_id: MessageId) -> WebhookDeliveryRecord | None:
+        return next(
+            (
+                record
+                for record in self.deliveries
+                if record.received_message_id == received_message_id
+            ),
+            None,
+        )
+
     def has_delivery(
         self,
         endpoint_id: WebhookEndpointId,
@@ -189,387 +201,208 @@ class WebhookEventTargetDetached(BaseModel):
     target: WebhookEventTarget
 
 
-def decide_register_webhook_endpoint(
-    command: RegisterWebhookEndpoint,
-    state: InstanceWebhookState,
-) -> Message:
-    owner_context_id = command.config.owner_context_id
+def _require_endpoint(
+    tx: InstanceTransaction, endpoint_id: WebhookEndpointId
+) -> WebhookEndpointRecord:
+    endpoint = tx.rows.webhooks.endpoint(endpoint_id)
+    if endpoint is None:
+        raise ValueError(
+            f"webhook endpoint is not registered; endpoint_id={endpoint_id!r}"
+        )
+    return endpoint
+
+
+def _require_delivery(
+    tx: InstanceTransaction, received_message_id: MessageId
+) -> WebhookDeliveryRecord:
+    delivery = tx.rows.webhooks.delivery(received_message_id)
+    if delivery is None:
+        raise ValueError(
+            "webhook delivery does not exist; "
+            f"received_message_id={received_message_id!r}"
+        )
+    return delivery
+
+
+def register_webhook_endpoint(
+    tx: InstanceTransaction, data: RegisterWebhookEndpoint
+) -> None:
+    endpoints = tx.rows.webhooks.endpoints
     refuse_register_webhook_endpoint(
-        command.config,
-        taken_endpoint_ids=frozenset(
-            record.config.endpoint_id for record in state.endpoints
-        ),
+        data.config,
+        taken_endpoint_ids=frozenset(record.config.endpoint_id for record in endpoints),
         owned=tuple(
             record.config
-            for record in state.endpoints
-            if record.config.owner_context_id == owner_context_id
+            for record in endpoints
+            if record.config.owner_context_id == data.config.owner_context_id
         ),
-        owner_endpoint_limit=command.owner_endpoint_limit,
+        owner_endpoint_limit=data.owner_endpoint_limit,
     )
-    return webhook_message(
-        WEBHOOK_ENDPOINT_REGISTERED,
-        command.message_id,
-        command.occurred_at,
-        WebhookEndpointRegistered(config=command.config),
-        content_authority=MessageAuthority.RUNTIME,
+    tx.put(
+        WebhookEndpointRecord(config=data.config, registered_message_id=data.message_id)
     )
+    tx.fact(WEBHOOK_ENDPOINT_REGISTERED, WebhookEndpointRegistered(config=data.config))
 
 
-def decide_remove_webhook_endpoint(
-    command: RemoveWebhookEndpoint,
-    state: InstanceWebhookState,
-) -> Message:
-    if state.endpoint(command.endpoint_id) is None:
-        raise ValueError(
-            "webhook removal requires an existing endpoint; "
-            f"endpoint_id={command.endpoint_id!r}"
-        )
-    return webhook_message(
-        WEBHOOK_ENDPOINT_REMOVED,
-        command.message_id,
-        command.occurred_at,
-        WebhookEndpointRemoved(endpoint_id=command.endpoint_id),
-        content_authority=MessageAuthority.RUNTIME,
+def remove_webhook_endpoint(
+    tx: InstanceTransaction, data: RemoveWebhookEndpoint
+) -> None:
+    tx.delete(
+        _require_endpoint(tx, data.endpoint_id),
+        *(
+            record
+            for record in tx.rows.webhooks.deliveries
+            if record.delivery.endpoint_id == data.endpoint_id
+        ),
+    )
+    tx.fact(
+        WEBHOOK_ENDPOINT_REMOVED, WebhookEndpointRemoved(endpoint_id=data.endpoint_id)
     )
 
 
-def decide_receive_webhook_delivery(
-    command: ReceiveWebhookDelivery,
-    state: InstanceWebhookState,
-) -> Message:
-    if state.endpoint(command.endpoint_id) is None:
-        raise ValueError(
-            "webhook delivery requires an existing endpoint; "
-            f"endpoint_id={command.endpoint_id!r}"
-        )
-    endpoint = state.endpoint(command.endpoint_id)
-    if endpoint is None:
-        raise ValueError("Webhook delivery endpoint disappeared")
-    if endpoint.config.profile_id is not None:
-        source = command.im_source
+def receive_webhook_delivery(
+    tx: InstanceTransaction, data: ReceiveWebhookDelivery
+) -> None:
+    config = _require_endpoint(tx, data.endpoint_id).config
+    if config.profile_id is not None:
+        source = data.im_source
         if (
             source is None
-            or endpoint.config.im_account is None
-            or source.profile.profile_id != endpoint.config.profile_id
-            or source.profile.platform != endpoint.config.provider
-            or source.account != endpoint.config.im_account
-            or source.credential_binding != endpoint.config.credential_binding
+            or config.im_account is None
+            or source.profile.profile_id != config.profile_id
+            or source.profile.platform != config.provider
+            or source.account != config.im_account
+            or source.credential_binding != config.credential_binding
         ):
             raise ValueError(
                 "IM webhook delivery has no verified receive-time account snapshot"
             )
-    elif command.im_source is not None:
+    elif data.im_source is not None:
         raise ValueError("Generic webhook cannot claim an IM source")
-    if command.delivery_id is not None and state.has_delivery(
-        command.endpoint_id, command.delivery_id, command.im_source
+    if data.delivery_id is not None and tx.rows.webhooks.has_delivery(
+        data.endpoint_id, data.delivery_id, data.im_source
     ):
         raise ValueError(
             "webhook delivery id is already committed; "
-            f"endpoint_id={command.endpoint_id!r} delivery_id={command.delivery_id!r}"
+            f"endpoint_id={data.endpoint_id!r} delivery_id={data.delivery_id!r}"
         )
-    return webhook_message(
-        WEBHOOK_DELIVERY_RECEIVED,
-        command.message_id,
-        command.occurred_at,
-        WebhookDeliveryReceived(
-            endpoint_id=command.endpoint_id,
-            delivery_id=command.delivery_id,
-            event_name=command.event_name,
-            payload=command.payload,
-            headers=command.headers,
-            im_source=command.im_source,
-        ),
-        content_authority=MessageAuthority.EXTERNAL,
+    received = WebhookDeliveryReceived(
+        endpoint_id=data.endpoint_id,
+        delivery_id=data.delivery_id,
+        event_name=data.event_name,
+        payload=data.payload,
+        headers=data.headers,
+        im_source=data.im_source,
     )
+    tx.put(
+        WebhookDeliveryRecord(
+            delivery=received,
+            received_message_id=data.message_id,
+            received_at=data.occurred_at,
+        )
+    )
+    tx.fact(WEBHOOK_DELIVERY_RECEIVED, received, authority=MessageAuthority.EXTERNAL)
 
 
-def decide_mark_webhook_delivery_routed(
-    command: MarkWebhookDeliveryRouted,
-    state: InstanceWebhookState,
-) -> Message:
-    record = next(
-        (
-            item
-            for item in state.deliveries
-            if item.received_message_id == command.received_message_id
-        ),
-        None,
-    )
-    if record is None:
-        raise ValueError(
-            "webhook routing requires an existing delivery; "
-            f"received_message_id={command.received_message_id!r}"
-        )
+def mark_webhook_delivery_routed(
+    tx: InstanceTransaction, data: MarkWebhookDeliveryRouted
+) -> None:
+    """Record the routing, drop the routed payload and the oldest deliveries."""
+
+    record = _require_delivery(tx, data.received_message_id)
     if record.routed_message_id is not None:
         raise ValueError(
             "webhook delivery is already routed; "
-            f"received_message_id={command.received_message_id!r}"
+            f"received_message_id={data.received_message_id!r}"
         )
-    return webhook_message(
-        WEBHOOK_DELIVERY_ROUTED,
-        command.message_id,
-        command.occurred_at,
-        WebhookDeliveryRouted(
-            received_message_id=command.received_message_id,
-            effect_count=command.effect_count,
-            delivery_record_limit=command.delivery_record_limit,
-        ),
-        content_authority=MessageAuthority.RUNTIME,
+    tx.put(
+        record.model_copy(
+            update={
+                "routed_message_id": data.message_id,
+                "effect_count": data.effect_count,
+                "delivery": record.delivery.model_copy(update={"payload": None}),
+            }
+        )
     )
-
-
-def decide_record_webhook_target_outcome(
-    command: RecordWebhookTargetOutcome,
-    state: InstanceWebhookState,
-) -> Message:
-    record = next(
+    kept = sorted(
         (
             item
-            for item in state.deliveries
-            if item.received_message_id == command.received_message_id
+            for item in tx.rows.webhooks.deliveries
+            if item.delivery.endpoint_id == record.delivery.endpoint_id
         ),
-        None,
+        key=lambda item: (float(item.received_at), str(item.received_message_id)),
     )
-    if record is None:
-        raise ValueError(
-            "webhook target outcome requires an existing delivery; "
-            f"received_message_id={command.received_message_id!r}"
-        )
-    if any(
-        item.target_id == command.outcome.target_id for item in record.target_outcomes
-    ):
+    tx.delete(*kept[: max(0, len(kept) - data.delivery_record_limit)])
+    tx.fact(
+        WEBHOOK_DELIVERY_ROUTED,
+        WebhookDeliveryRouted(
+            received_message_id=data.received_message_id,
+            effect_count=data.effect_count,
+            delivery_record_limit=data.delivery_record_limit,
+        ),
+    )
+
+
+def record_webhook_target_outcome(
+    tx: InstanceTransaction, data: RecordWebhookTargetOutcome
+) -> None:
+    record = _require_delivery(tx, data.received_message_id)
+    if any(item.target_id == data.outcome.target_id for item in record.target_outcomes):
         raise ValueError(
             "webhook target outcome is already terminal; "
-            f"received_message_id={command.received_message_id!r} "
-            f"target_id={command.outcome.target_id!r}"
+            f"received_message_id={data.received_message_id!r} "
+            f"target_id={data.outcome.target_id!r}"
         )
-    return webhook_message(
+    outcomes = sorted(
+        (*record.target_outcomes, data.outcome), key=lambda item: str(item.target_id)
+    )
+    tx.put(record.model_copy(update={"target_outcomes": tuple(outcomes)}))
+    tx.fact(
         WEBHOOK_TARGET_OUTCOME_RECORDED,
-        command.message_id,
-        command.occurred_at,
         WebhookTargetOutcomeRecorded(
-            received_message_id=command.received_message_id,
-            outcome=command.outcome,
+            received_message_id=data.received_message_id, outcome=data.outcome
         ),
-        content_authority=MessageAuthority.RUNTIME,
     )
 
 
-def decide_attach_webhook_event_target(
-    command: AttachWebhookEventTarget,
-    state: InstanceWebhookState,
-) -> Message:
-    endpoint = state.endpoint(command.endpoint_id)
-    if endpoint is None:
-        raise ValueError(
-            "webhook target attach requires an existing endpoint; "
-            f"endpoint_id={command.endpoint_id!r}"
-        )
-    if command.target in endpoint.config.targets:
+def attach_webhook_event_target(
+    tx: InstanceTransaction, data: AttachWebhookEventTarget
+) -> None:
+    endpoint = _require_endpoint(tx, data.endpoint_id)
+    if data.target in endpoint.config.targets:
         raise ValueError(
             "webhook target attach is already committed; "
-            f"endpoint_id={command.endpoint_id!r} target={command.target!r}"
+            f"endpoint_id={data.endpoint_id!r} target={data.target!r}"
         )
-    return webhook_message(
+    tx.put(_with_targets(endpoint, (*endpoint.config.targets, data.target)))
+    tx.fact(
         WEBHOOK_EVENT_TARGET_ATTACHED,
-        command.message_id,
-        command.occurred_at,
-        WebhookEventTargetAttached(
-            endpoint_id=command.endpoint_id,
-            target=command.target,
-        ),
-        content_authority=MessageAuthority.RUNTIME,
+        WebhookEventTargetAttached(endpoint_id=data.endpoint_id, target=data.target),
     )
 
 
-def decide_detach_webhook_event_target(
-    command: DetachWebhookEventTarget,
-    state: InstanceWebhookState,
-) -> Message:
-    endpoint = state.endpoint(command.endpoint_id)
-    if endpoint is None:
-        raise ValueError(
-            "webhook target detach requires an existing endpoint; "
-            f"endpoint_id={command.endpoint_id!r}"
-        )
-    if command.target not in endpoint.config.targets:
+def detach_webhook_event_target(
+    tx: InstanceTransaction, data: DetachWebhookEventTarget
+) -> None:
+    endpoint = _require_endpoint(tx, data.endpoint_id)
+    targets = tuple(item for item in endpoint.config.targets if item != data.target)
+    if targets == endpoint.config.targets:
         raise ValueError(
             "webhook target detach is not committed; "
-            f"endpoint_id={command.endpoint_id!r} target={command.target!r}"
+            f"endpoint_id={data.endpoint_id!r} target={data.target!r}"
         )
-    return webhook_message(
+    tx.put(_with_targets(endpoint, targets))
+    tx.fact(
         WEBHOOK_EVENT_TARGET_DETACHED,
-        command.message_id,
-        command.occurred_at,
-        WebhookEventTargetDetached(
-            endpoint_id=command.endpoint_id,
-            target=command.target,
-        ),
-        content_authority=MessageAuthority.RUNTIME,
+        WebhookEventTargetDetached(endpoint_id=data.endpoint_id, target=data.target),
     )
 
 
-def reduce_webhook_message(
-    state: InstanceWebhookState,
-    message: Message,
-) -> InstanceWebhookState:
-    if message.meta.name == WEBHOOK_ENDPOINT_REGISTERED:
-        payload = WebhookEndpointRegistered.model_validate(message.data)
-        return InstanceWebhookState(
-            endpoints=tuple(
-                sorted(
-                    (
-                        *state.endpoints,
-                        WebhookEndpointRecord(
-                            config=payload.config,
-                            registered_message_id=message.meta.id,
-                        ),
-                    ),
-                    key=lambda record: str(record.config.endpoint_id),
-                )
-            ),
-            deliveries=state.deliveries,
-        )
-    if message.meta.name == WEBHOOK_ENDPOINT_REMOVED:
-        payload = WebhookEndpointRemoved.model_validate(message.data)
-        return InstanceWebhookState(
-            endpoints=tuple(
-                record
-                for record in state.endpoints
-                if record.config.endpoint_id != payload.endpoint_id
-            ),
-            deliveries=tuple(
-                record
-                for record in state.deliveries
-                if record.delivery.endpoint_id != payload.endpoint_id
-            ),
-        )
-    if message.meta.name == WEBHOOK_EVENT_TARGET_ATTACHED:
-        payload = WebhookEventTargetAttached.model_validate(message.data)
-        return _update_endpoint_targets(
-            state, payload.endpoint_id, payload.target, add=True
-        )
-    if message.meta.name == WEBHOOK_EVENT_TARGET_DETACHED:
-        payload = WebhookEventTargetDetached.model_validate(message.data)
-        return _update_endpoint_targets(
-            state, payload.endpoint_id, payload.target, add=False
-        )
-    if message.meta.name == WEBHOOK_DELIVERY_RECEIVED:
-        payload = WebhookDeliveryReceived.model_validate(message.data)
-        return InstanceWebhookState(
-            endpoints=state.endpoints,
-            deliveries=tuple(
-                sorted(
-                    (
-                        *state.deliveries,
-                        WebhookDeliveryRecord(
-                            delivery=payload,
-                            received_message_id=message.meta.id,
-                            received_at=message.meta.at,
-                        ),
-                    ),
-                    key=lambda record: (
-                        str(record.delivery.endpoint_id),
-                        (
-                            ""
-                            if record.delivery.delivery_id is None
-                            else str(record.delivery.delivery_id)
-                        ),
-                        str(record.received_message_id),
-                    ),
-                )
-            ),
-        )
-    if message.meta.name == WEBHOOK_DELIVERY_ROUTED:
-        payload = WebhookDeliveryRouted.model_validate(message.data)
-        routed_endpoint_id = next(
-            (
-                record.delivery.endpoint_id
-                for record in state.deliveries
-                if record.received_message_id == payload.received_message_id
-            ),
-            None,
-        )
-        updated = tuple(
-            record.model_copy(
-                update={
-                    "routed_message_id": message.meta.id,
-                    "effect_count": payload.effect_count,
-                    "delivery": record.delivery.model_copy(update={"payload": None}),
-                }
-            )
-            if record.received_message_id == payload.received_message_id
-            else record
-            for record in state.deliveries
-        )
-        if routed_endpoint_id is not None:
-            updated = bounded_endpoint_deliveries(
-                updated,
-                routed_endpoint_id,
-                payload.delivery_record_limit,
-            )
-        return InstanceWebhookState(
-            endpoints=state.endpoints,
-            deliveries=updated,
-        )
-    if message.meta.name == WEBHOOK_TARGET_OUTCOME_RECORDED:
-        payload = WebhookTargetOutcomeRecorded.model_validate(message.data)
-        return InstanceWebhookState(
-            endpoints=state.endpoints,
-            deliveries=tuple(
-                record.model_copy(
-                    update={
-                        "target_outcomes": tuple(
-                            sorted(
-                                (*record.target_outcomes, payload.outcome),
-                                key=lambda outcome: str(outcome.target_id),
-                            )
-                        )
-                    }
-                )
-                if record.received_message_id == payload.received_message_id
-                else record
-                for record in state.deliveries
-            ),
-        )
-    raise ValueError(
-        "reduce_webhook_message: unexpected Message; "
-        f"message_id={message.meta.id!r} name={message.meta.name!r}"
-    )
-
-
-def _update_endpoint_targets(
-    state: InstanceWebhookState,
-    endpoint_id: WebhookEndpointId,
-    target: WebhookEventTarget,
-    *,
-    add: bool,
-) -> InstanceWebhookState:
-    return InstanceWebhookState(
-        endpoints=tuple(
-            record.model_copy(
-                update={
-                    "config": record.config.model_copy(
-                        update={
-                            "targets": (
-                                tuple((*record.config.targets, target))
-                                if add
-                                else tuple(
-                                    item
-                                    for item in record.config.targets
-                                    if item != target
-                                )
-                            )
-                        }
-                    )
-                }
-            )
-            if record.config.endpoint_id == endpoint_id
-            else record
-            for record in state.endpoints
-        ),
-        deliveries=state.deliveries,
-    )
+def _with_targets(
+    endpoint: WebhookEndpointRecord, targets: tuple[WebhookEventTarget, ...]
+) -> WebhookEndpointRecord:
+    config = endpoint.config.model_copy(update={"targets": targets})
+    return endpoint.model_copy(update={"config": config})
 
 
 __all__ = [
@@ -609,12 +442,11 @@ __all__ = [
     "WebhookHeader",
     "WebhookSecretRef",
     "WebhookTargetOutcomeRecorded",
-    "decide_attach_webhook_event_target",
-    "decide_detach_webhook_event_target",
-    "decide_mark_webhook_delivery_routed",
-    "decide_receive_webhook_delivery",
-    "decide_record_webhook_target_outcome",
-    "decide_register_webhook_endpoint",
-    "decide_remove_webhook_endpoint",
-    "reduce_webhook_message",
+    "attach_webhook_event_target",
+    "detach_webhook_event_target",
+    "mark_webhook_delivery_routed",
+    "receive_webhook_delivery",
+    "record_webhook_target_outcome",
+    "register_webhook_endpoint",
+    "remove_webhook_endpoint",
 ]

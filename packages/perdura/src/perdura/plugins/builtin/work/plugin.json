@@ -10,13 +10,7 @@
       "description": {
         "en": "Lets Agents plan work and track its progress.",
         "zh-CN": "让 Agent 规划工作并跟踪进度。"
-      },
-      "definitions": [
-        {
-          "name": "plugin.tool-work.tool_result",
-          "schema_version": 1
-        }
-      ]
+      }
     }
   }
 }

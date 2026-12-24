@@ -51,10 +51,10 @@ from perdura.infra.runtime.email_certificate_authority import EmailCertificateAu
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.infra.runtime.execution.sandbox_launch import RunSandboxProfileResolver
 from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.config import ResidencyConfig
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.identities import OccurredAt, RunId
 
 
@@ -100,7 +100,7 @@ class ContextExecutionAuthorities:
 def compose_context_execution_authorities(
     *,
     instance_root: Path,
-    instance: Callable[[], InstanceState],
+    instance: Callable[[], InstanceRows],
     contexts: ContextSupervisor,
     commands: ContextCommandAdmission,
     configurations: ContextRuntimeQueries,

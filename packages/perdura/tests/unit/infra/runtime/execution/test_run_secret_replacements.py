@@ -4,9 +4,9 @@ import pytest
 from helpers.run_canonical_code import canonical_source_executor
 from perdura.abi.plugin.security import OpaqueSecretRef
 from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id

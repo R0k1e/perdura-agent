@@ -27,7 +27,6 @@ from perdura.abi.plugin.permission import (
     PermissionRequest,
     PermissionRequirement,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.attention_queries import (
     attention_by_channel,
     attention_summary,
@@ -71,6 +70,7 @@ from perdura.kernel.communication.reply_queries import (
     CommunicationReplyThreadPage,
     reply_thread_for_channel,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,

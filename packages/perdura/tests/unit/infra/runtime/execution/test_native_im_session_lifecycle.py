@@ -74,7 +74,6 @@ from perdura.app.plugin_host.runtime_config_binding import ProjectedRuntimeConfi
 from perdura.infra.runtime.provider_delivery import (
     ProductionProviderDeliveryPortResolver,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     PostCommunicationMessage,
@@ -93,6 +92,7 @@ from perdura.kernel.instance.gateways import (
     REGISTER_GATEWAY_SESSION,
     UPDATE_GATEWAY_SESSION,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
 from perdura.plugins.builtin.im.execution_provider import IMExecutionProvider
 from perdura.primitive.identities import (

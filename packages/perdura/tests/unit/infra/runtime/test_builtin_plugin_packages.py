@@ -2,14 +2,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from helpers.builtin_plugins import builtin_plugin_package_snapshot
-from perdura.abi.notice.message_definition import MessageScope
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.runtime.builtin_plugin_packages import (
     builtin_plugin_package_identities,
     builtin_plugins_root,
     canonical_builtin_plugin_packages,
-    load_builtin_plugin_message_artifacts,
     open_builtin_plugin_package_snapshot,
 )
 from perdura.infra.runtime.instance_cache import InstanceCache
@@ -19,32 +16,6 @@ from perdura.infra.runtime.instance_cache import InstanceCache
 # is ever shown one again. Naming the
 # exception here is the point: every other declared definition is projected, and
 # a second unprojected name would have to be decided the same way.
-_RETAINED_WITHOUT_A_PRESENTATION = ("plugin.im.setup_session_settled",)
-
-
-def test_builtin_packages_load_every_manifest_declared_message_definition() -> None:
-    packages = builtin_plugin_package_snapshot()
-    manifest_names = tuple(
-        str(reference.name)
-        for package in packages
-        for reference in package.manifest.definitions
-    )
-
-    artifacts = load_builtin_plugin_message_artifacts(
-        packages, scope=MessageScope.CONTEXT
-    )
-
-    assert (
-        tuple(str(definition.name) for definition in artifacts.definitions)
-        == manifest_names
-    )
-    assert tuple(
-        str(presentation.target) for presentation in artifacts.presentations
-    ) == tuple(
-        name for name in manifest_names if name not in _RETAINED_WITHOUT_A_PRESENTATION
-    )
-    assert frozenset(_RETAINED_WITHOUT_A_PRESENTATION) <= frozenset(manifest_names)
-    assert "plugin.tool-events.tool_result" in manifest_names
 
 
 def test_in_memory_builtin_identities_match_the_admitted_snapshot(

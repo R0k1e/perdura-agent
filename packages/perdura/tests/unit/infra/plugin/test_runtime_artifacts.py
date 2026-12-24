@@ -11,18 +11,15 @@ from helpers.directory_storage_owner import directory_storage_guard
 from perdura.abi.execution.workdir import PLUGINS_ROOT_RELATIVE
 from perdura.abi.plugin.filesystem import ArtifactCopyScope
 from perdura.infra.plugin.artifact_materializer import (
-    PinnedPluginArtifactBinding,
-    ResolvedPluginPackage,
     materialize_pinned_plugin_artifacts,
 )
-from perdura.infra.plugin.package_archive import build_canonical_plugin_package
-from perdura.primitive.identities import (
-    PluginName,
-    PluginVersion,
+from perdura.infra.plugin.package_archive import (
+    CanonicalPluginPackage,
+    build_canonical_plugin_package,
 )
 
 
-def _package(*, name: str, target: str) -> ResolvedPluginPackage:
+def _package(*, name: str, target: str) -> CanonicalPluginPackage:
     manifest_bytes = json.dumps(
         {
             "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
@@ -56,34 +53,18 @@ def _package(*, name: str, target: str) -> ResolvedPluginPackage:
             destination = source / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(value)
-        canonical = build_canonical_plugin_package(source)
-    content = canonical.content
-    manifest = canonical.manifest
-    return ResolvedPluginPackage(
-        name=PluginName(name),
-        version=PluginVersion("1.0.0"),
-        content=content,
-        content_digest=canonical.content_digest,
-        manifest=manifest,
-    )
+        return build_canonical_plugin_package(source)
 
 
 def test_a_run_plugin_materializes_its_exact_pinned_package(
     tmp_path: Path, request: pytest.FixtureRequest
 ) -> None:
     package = _package(name="weather", target="weather")
-    binding = PinnedPluginArtifactBinding(
-        name=package.name,
-        version=package.version,
-        content_digest=package.content_digest,
-        manifest=package.manifest,
-    )
     workdir = tmp_path / "workdir"
     workdir.mkdir()
 
     materialized = materialize_pinned_plugin_artifacts(
         storage_guard=directory_storage_guard(tmp_path, request=request),
-        binding=binding,
         package=package,
         scope=ArtifactCopyScope.CONTEXT,
         target_root=workdir,

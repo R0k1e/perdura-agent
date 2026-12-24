@@ -54,7 +54,7 @@ from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
 )
 from perdura.abi.plugin.runtime_settings import MCPServerConfig as NativeMCPServerConfig
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId, OperationId
 from perdura.sdk import (
     Client,

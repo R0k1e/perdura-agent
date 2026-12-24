@@ -1,6 +1,7 @@
 """Object authority and callable catalog availability are separate facts."""
 
 import pytest
+from helpers.tool_surfaces import register_tool_classes
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.permission import (
     ContextPermissionObject,
@@ -50,7 +51,7 @@ def _registry(availability: CallableAvailability = AVAILABLE) -> PluginRegistry:
         availability=availability,
     )
     reader = type("ContextReader", (Tool,), {"contract": spec})
-    registry.register_tool(reader, module="contexts")
+    register_tool_classes(registry, "contexts", tools=(reader,))
     return registry
 
 

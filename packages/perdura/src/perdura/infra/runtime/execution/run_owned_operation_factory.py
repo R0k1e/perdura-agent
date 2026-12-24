@@ -36,10 +36,10 @@ from perdura.infra.runtime.execution.run_interaction_operations import (
     InteractionSupportPort,
 )
 from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.execution.namespace_state import StepRuntimeMailboxHandleBinding
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.identities import (
     ContextId,
     OccurredAt,
@@ -107,7 +107,7 @@ class NativeRunOwnedOperationBuilderFactory:
     file_sources: FileWatchAuthority
     interaction_support: InteractionSupportPort
     im_admission: RunIMAdmission
-    instance_state: Callable[[], InstanceState]
+    instance_state: Callable[[], InstanceRows]
     settings: SettingsUseCases
     public_base_url: str
     endpoint_limit: int

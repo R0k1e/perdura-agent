@@ -92,7 +92,6 @@ from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.message_log import AppendReceipt, MessageLog
@@ -157,7 +156,7 @@ def _message_definitions() -> EffectiveMessageDefinitionRegistry:
     for definition in syscall_message_definitions(reduce_syscall_message):
         bootstrap.register(definition)
     bootstrap.close()
-    definitions, _installer = compose_effective_message_definition_registry(bootstrap)
+    definitions = EffectiveMessageDefinitionRegistry(bootstrap)
     return definitions
 
 
@@ -1419,8 +1418,7 @@ async def test_hook_surface_is_gated_by_the_surface_grant(tmp_path: Path) -> Non
     )
     hook_registry = _CountingHookRegistry()
     registry = PluginRegistry(hook_registry=hook_registry)
-    before = registry.snapshot()
-    context = _register_hook_plugin(
+    _register_hook_plugin(
         registry,
         plugin_name="gate-plugin",
         bindings=(_binding(HookPhase.TOOL_PRE_USE, hook),),
@@ -1428,7 +1426,6 @@ async def test_hook_surface_is_gated_by_the_surface_grant(tmp_path: Path) -> Non
     )
 
     assert hook_registry.hooks_for(HookPhase.TOOL_PRE_USE, _WRITE_TOOL) == ()
-    assert PluginSurface.HOOK not in context.provided_surfaces_since(before)
 
     log = await _open_log(tmp_path)
     try:
