@@ -336,7 +336,8 @@ a refusal is that Operation's result inside the action like in any other
 CodeRun. The
 consecutive no-progress ceiling, counted per subscription, pauses a
 subscription whose action keeps settling without progress and tells the person
-the source, the count and the latest error. One occurrence can wait while an
+the source, the count and the latest error. An action that handles one outside
+occurrence after another makes progress; a timer's firing alone is none. One occurrence can wait while an
 action CodeRun runs. The Context's CodeRun records keep each action
 settlement.
 

@@ -164,7 +164,11 @@ async def _claim(context: AgingContext, submission: CodeRunSubmission) -> CodeRu
     return claim
 
 
-async def _settle(context: AgingContext, claim: CodeRunClaim) -> None:
+async def _settle(
+    context: AgingContext,
+    claim: CodeRunClaim,
+    outcome: CodeRunOutcome = CodeRunOutcome.FAILED,
+) -> None:
     identity = MessageId(f"settle-{claim.code_run_id}")
     await context.ask(
         str(identity),
@@ -174,11 +178,36 @@ async def _settle(context: AgingContext, claim: CodeRunClaim) -> None:
             occurred_at=context.tick(),
             source=SOURCE,
             settlement=CodeRunSettlement(
-                claim=claim, outcome=CodeRunOutcome.SUCCEEDED, value_excerpt="42"
+                claim=claim, outcome=outcome, exception_type="ValueError"
             ),
             progress_limit=1,
         ),
     )
+
+
+@pytest.mark.anyio
+async def test_an_action_that_handles_outside_occurrences_is_not_held(
+    tmp_path: Path,
+) -> None:
+    """Each occurrence is new input, however alike what the action does with it."""
+
+    async with open_aging_context(tmp_path) as context:
+        await _register(context, tmp_path, "handled")
+
+        async def round_ends(label: str, outcome: CodeRunOutcome) -> object:
+            firing = await _fire(context, "handled", label)
+            claim = await _claim(context, await _submit(context, firing))
+            await _settle(context, claim, outcome)
+            return context.state.events.require(SubscriptionId("handled")).hold
+
+        for label in ("first", "second", "third"):
+            assert await round_ends(label, CodeRunOutcome.SUCCEEDED) is None
+        # The same failure is not made progress by the occurrence it failed on.
+        assert await round_ends("fourth", CodeRunOutcome.FAILED) is None
+        assert (
+            await round_ends("fifth", CodeRunOutcome.FAILED)
+            is SubscriptionHoldReason.NO_PROGRESS
+        )
 
 
 def _raw_history(database: Path) -> list[tuple[object, ...]]:

@@ -27,7 +27,7 @@ from perdura.abi.notice.message_definition import MessageDefinition, MessageScop
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.observability import InterruptedCallReason
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
-from perdura.abi.plugin.events import SubscriptionHoldReason
+from perdura.abi.plugin.events import EventSourceKind, SubscriptionHoldReason
 from perdura.abi.plugin.provider import (
     ModelCompletion,
     ProviderAttempt,
@@ -1429,6 +1429,23 @@ def _judged_request(
     )
 
 
+def _handles_outside_occurrence(
+    state: ContextState, submission: CodeRunSubmission
+) -> bool:
+    """Whether the action was given something that happened outside its trigger.
+
+    A timer only says that time passed.
+    """
+
+    if submission.subscription_id is None:
+        return False
+    record = state.events.get(submission.subscription_id)
+    return (
+        record is not None
+        and record.subscription.source.kind is not EventSourceKind.TIMER
+    )
+
+
 def _settled_progress(
     state: ContextState,
     submission: CodeRunSubmission | None,
@@ -1456,11 +1473,14 @@ def _settled_progress(
         else settlement.stopped_at.line,
         printed=settlement.stdout_tail + settlement.stderr_tail,
         value_excerpt=settlement.value_excerpt,
-        inputs_digest=text_sha256(submission.inputs.model_dump_json()),
+        # A firing's input names that firing and its time, never a finding.
+        inputs_digest=None
+        if submission.subscription_id is not None
+        else text_sha256(submission.inputs.model_dump_json()),
         operations=operations,
     )
     return chain, execution_progress(
-        new_input=False,
+        new_input=succeeded and _handles_outside_occurrence(state, submission),
         state_changed=code_run_state_changed(
             succeeded=succeeded,
             namespace_written=settlement.namespace_commit is not None

@@ -70,10 +70,13 @@ def code_run_observation_digest(
     failed_line: int | None,
     printed: str,
     value_excerpt: str | None,
-    inputs_digest: str,
+    inputs_digest: str | None,
     operations: tuple[OperationRecord, ...],
 ) -> str:
-    """Digest what one CodeRun observed, judged like a Step's observation."""
+    """Digest what one CodeRun observed, judged like a Step's observation.
+
+    `inputs_digest` is None when the inputs are no part of the comparison.
+    """
 
     requests = [
         {"name": str(operation.request.name), "arguments": operation.request.arguments}
