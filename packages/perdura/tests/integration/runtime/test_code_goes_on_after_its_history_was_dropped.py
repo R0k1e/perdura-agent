@@ -204,8 +204,8 @@ async def test_code_that_waited_past_the_idle_time_makes_a_call(
     )
     async with scripted_inference(tmp_path, monkeypatch, turns) as inference:
         if child:
-            inference.answer_when(_CHILD_GOAL, "Ready.", by_input=True)
-            inference.answer_when("Still here", "Good.", by_input=True)
+            inference.answer_when(_CHILD_GOAL, "Ready.")
+            inference.answer_when("Still here", "Good.")
         async with open_lane_host(tmp_path) as host:
             context_id = await permitted_workspace_context(host)
             await post_directed_message(host, context_id, "Wait for me")

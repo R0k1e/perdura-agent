@@ -1,8 +1,9 @@
 """What one memory operation costs, counted rather than timed.
 
-A read of a store that has not changed lists no directory on disk and parses no document; a write renders the rows it changed; a snapshot of a store
-that has not changed is not rendered again. Each is checked at two store sizes,
-so the count it asserts is one that does not grow with the store. Every
+A read of a store that has not changed lists each directory once and parses no
+document; a write renders the rows it changed; a snapshot of a store that has not
+changed is not rendered again. Each is checked at two store sizes, so the count
+it asserts is one that does not grow with the documents. Every
 external edit must still reach the next read.
 """
 
@@ -131,7 +132,8 @@ async def test_an_unchanged_store_is_not_walked_by_a_read(
             await store.build_context_snapshot()
             store.indexed_records()
 
-        assert work.listings == 0, (concepts, work)
+        # Four reads list the root and the five areas once each.
+        assert work.listings == 4 * 6, (concepts, work)
         assert work.document_reads == 0, (concepts, work)
         assert work.index_writes == 0, (concepts, work)
         await store.shutdown()

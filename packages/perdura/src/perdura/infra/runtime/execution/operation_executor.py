@@ -472,9 +472,6 @@ class RunOperationServices:
     cancel_delegated: (
         Callable[[WorkCancelRequest, OperationId], Awaitable[JsonObject]] | None
     ) = None
-    remember_always_allow: (
-        Callable[[tuple[AlwaysAllowEntry, ...], str], Awaitable[None]] | None
-    ) = None
 
 
 class _PreparedCanonicalCode(BaseModel):
@@ -1707,6 +1704,12 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
 
         return validate_approval_source
 
+    def _standing_grants(self) -> tuple[AlwaysAllowEntry, ...]:
+        """What a person allowed for good, as Settings hold it now."""
+
+        queries = self.services.configurations
+        return () if queries is None else queries.security.always_allow
+
     async def _grant_waiting(
         self, attempt: Callable[[], Awaitable[_Granted]]
     ) -> _Granted:
@@ -1720,7 +1723,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             context_id=self.context_id,
             snapshot=lambda: self.contexts.snapshot(self.context_id),
             validate_source=self._approval_source_validator(),
-            remember_always=self.services.remember_always_allow,
+            standing=self._standing_grants,
             note=self._note_pre_effect_authorization,
             attempt=attempt_or_wait,
         )
