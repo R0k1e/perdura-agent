@@ -2,21 +2,17 @@
 
 from __future__ import annotations
 
-import sqlite3
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
-from typing import Protocol
 
 import anyio
 from anyio import to_thread
 from anyio.abc import TaskGroup, TaskStatus
 from loguru import logger
-from perdura.abi.context import ContextLifecycle
-from perdura.abi.context_resources import ContextResourceGrant
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -27,7 +23,6 @@ from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_history import MessageHistoryPage
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.observability import ContextOwnerFailure, ContextUnavailableCause
-from perdura.abi.plugin.permission import ObjectPermissionRule
 from perdura.abi.plugin.resource import ResourceDigest
 from perdura.abi.runtime_diagnostics import (
     RUNTIME_DIAGNOSTIC_SUMMARY_MAX_CHARS,
@@ -40,9 +35,11 @@ from perdura.app.context_actor_access import (
     known_context_entry,
     ready_context_entry,
     require_context_metadata_owner,
-    require_context_store_owner,
 )
-from perdura.app.context_builtin_upgrade import ContextBuiltinSnapshot
+from perdura.app.context_builtin_upgrade import (
+    ContextBuiltinSnapshot,
+    builtin_snapshot,
+)
 from perdura.app.receipt_buckets import ReceiptBuckets
 from perdura.app.receipt_work_history import ReceiptWorkHistory
 from perdura.infra.persistence.context.layout import (
@@ -51,15 +48,6 @@ from perdura.infra.persistence.context.layout import (
     context_store_path,
 )
 from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
-from perdura.infra.persistence.message_log.current_state_record import (
-    CurrentStateRecordMissing,
-    read_current_state_partitions,
-    read_current_state_record,
-)
-from perdura.infra.persistence.message_log.held_messages import read_held_message
-from perdura.infra.persistence.message_log.run_configuration import (
-    read_stored_run_configuration,
-)
 from perdura.infra.persistence.message_log.sqlite import (
     MessageLogStoreAlreadyExists,
     SQLiteMessageLog,
@@ -67,10 +55,8 @@ from perdura.infra.persistence.message_log.sqlite import (
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.context_packages import ContextPackagesUnavailable
 from perdura.infra.runtime.stop_budget import unwind_seconds
-from perdura.infra.runtime.stored_messages import SupervisedStoredMessages
 from perdura.infra.runtime.value_adoption import adopt_legacy_values
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
-from perdura.kernel.actor.domain_command import _process_domain_command
 from perdura.kernel.actor.log_advance import (
     CombinedLogAdvanceObserver,
     ContextChangeSubscription,
@@ -78,63 +64,33 @@ from perdura.kernel.actor.log_advance import (
     LogAdvanceSubscription,
 )
 from perdura.kernel.actor.ref import ActorClosedError
-from perdura.kernel.communication.models import PostedCommunicationMessage
-from perdura.kernel.communication.stored_messages import StoredMessageReads
 from perdura.kernel.context.actor import ContextActor
-from perdura.kernel.context.code_run_state import InferenceExecution, InferencePhase
+from perdura.kernel.context.command_table import ContextCommands
 from perdura.kernel.context.commands import OPEN_CONTEXT, OpenContext
-from perdura.kernel.context.current_state import (
-    assemble_context_state,
-    assemble_current_context_state,
-    plan_context_state_commit,
-    plan_initial_context_state,
-    read_context_metadata,
+from perdura.kernel.context.first_rows import write_first_rows
+from perdura.kernel.context.interrupted_request import (
+    OpenRequestReader,
+    no_open_request,
 )
 from perdura.kernel.context.models import (
     ContextMetadata,
-    ContextRecord,
-    retain_definition_pins,
 )
 from perdura.kernel.context.now import ContextNow, context_now
-from perdura.kernel.context.partitions.configuration import (
-    CONTEXT_RUN_CONFIGURATION,
-    CONTEXT_RUN_CONFIGURATION_PART,
-)
-from perdura.kernel.context.partitions.declaration import (
-    CONTEXT_PERMISSION_RULE,
-    CONTEXT_PLUGIN_BINDING,
-    CONTEXT_PLUGIN_CONFIGURATION,
-    CONTEXT_PLUGIN_DISABLEMENT,
-    CONTEXT_RESOURCE_GRANT,
-    CONTEXT_SECRET_BINDING,
-)
-from perdura.kernel.context.partitions.inference import CONTEXT_INFERENCE_ADMISSION
-from perdura.kernel.context.partitions.legacy_execution import (
-    CONTEXT_STEP,
-)
-from perdura.kernel.context.partitions.metadata import CONTEXT_METADATA
-from perdura.kernel.context.partitions.operation_history import CONTEXT_OPERATION
-from perdura.kernel.context.partitions.work import CONTEXT_WORK_ITEM
 from perdura.kernel.context.plugin_commands import UpgradeContextBuiltinPlugins
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.reduced_message import finish_context_message
-from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.context.rows import ContextTransaction, context_of
+from perdura.kernel.context.value_rows import committed_digests
 from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
     ContextProvisioningPhase,
 )
-from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.actor_current_state import (
     ActorStateOwnerId,
-    actor_state_record_key,
 )
 from perdura.kernel.messaging.command import (
-    ActorScope,
     Command,
-    CommandDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -147,7 +103,6 @@ from perdura.kernel.messaging.message_log import (
     ActorCurrentStateInvalid,
     AppendReceipt,
     CommandCommitReceipt,
-    LegacyRuntimeStateDetected,
     MessageLogDecodeFailed,
     MessageLogOperationFailed,
     MessageLogPage,
@@ -156,13 +111,10 @@ from perdura.kernel.messaging.message_log import (
     PositionedMessage,
     StoredRowInvalid,
 )
+from perdura.kernel.messaging.row_commands import execute_command
+from perdura.kernel.messaging.rows import RowReader, RowStore
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
-from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.operation.stop_clock import SharedStopClock
-from perdura.kernel.resource.models import ResourceScope, ResourceState
-from perdura.kernel.run.configuration_parts import restored_configurations
-from perdura.kernel.run.models import RunRecord
-from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import (
     CommandId,
@@ -170,10 +122,7 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
-    OperationId,
-    RunId,
     RuntimeComponentId,
-    StepId,
     WorkItemId,
 )
 from pydantic import ValidationError
@@ -182,19 +131,28 @@ from returns.result import Failure
 
 @dataclass(frozen=True)
 class ContextActorArtifacts:
-    commands: CommandDefinitionRegistry
+    """What every owner on this Host works with; no part belongs to one Context."""
+
+    commands: ContextCommands
     message_definitions: EffectiveMessageDefinitionRegistry
-    require_packages: Callable[[ContextState], None]
-
-
-class ContextActorArtifactsFactory(Protocol):
-    async def build(self) -> ContextActorArtifacts: ...
+    require_packages: Callable[[RowReader], None]
+    open_request: OpenRequestReader = no_open_request
 
 
 @dataclass
 class _OwnerClosure:
     completed: anyio.Event
     failure: BaseException | None = None
+
+
+@dataclass
+class _Owner:
+    """The open writer of one Context and the log it holds."""
+
+    actor: ContextActor
+    log: SQLiteMessageLog
+    # Who reads the log now. A release waits for none of them; it is refused.
+    readers: int = 0
 
 
 class _OwnerFailurePhase(StrEnum):
@@ -215,8 +173,13 @@ _RECORD_VALIDATION_FAILURES = (
     ActorCurrentStateInvalid,
     MessageLogDecodeFailed,
     MessageLogValidationFailed,
+    StoredRowInvalid,
     ValidationError,
 )
+
+# Bytes that no row names are discarded only when they are a day older than this
+# Host. No writer of this Host can have put them, even if its clock was set back.
+_ABANDONED_SECONDS = 86_400.0
 
 
 def _failure_chain(error: BaseException) -> tuple[BaseException, ...]:
@@ -238,6 +201,9 @@ def _owner_failure(
     """
 
     chain = _failure_chain(error)
+    for item in chain:
+        if isinstance(item, ContextRuntimeUnavailableError) and item.failure:
+            return item.failure
     if phase is _OwnerFailurePhase.OPENING:
         if any(isinstance(item, _RECORD_VALIDATION_FAILURES) for item in chain):
             return ContextOwnerFailure.RECORDS_INVALID
@@ -265,7 +231,7 @@ class ContextSupervisor:
         instance_root: Path,
         activity: LogAdvanceHub,
         directory: Callable[[], ContextDirectory],
-        artifacts: ContextActorArtifactsFactory,
+        artifacts: ContextActorArtifacts,
         clock: Callable[[], OccurredAt],
         mailbox_capacity: int,
         command_timeout_seconds: float,
@@ -286,26 +252,23 @@ class ContextSupervisor:
         self._command_timeout_seconds = command_timeout_seconds
         self._shutdown_timeout_seconds = shutdown_timeout_seconds
         self._stop_clock = stop_clock
-        self._actors: dict[ContextId, ContextActor] = {}
-        self._logs: dict[ContextId, SQLiteMessageLog] = {}
-        self._owner_artifacts: dict[ContextId, ContextActorArtifacts] = {}
+        self._owners: dict[ContextId, _Owner] = {}
+        # A hub outlives the owners that publish into it, so whoever listens to
+        # a quiet Context hears the next owner as well.
         self._hubs: dict[ContextId, LogAdvanceHub] = {}
+        self._last_positions: dict[ContextId, LogPosition] = {}
         self._stops: dict[ContextId, anyio.Event] = {}
         self._closures: dict[ContextId, _OwnerClosure] = {}
         self._unavailable: dict[ContextId, BaseException] = {}
         self._failures: dict[ContextId, ContextOwnerFailure] = {}
         self._opening_steps: dict[ContextId, _OpeningStep] = {}
-        # What a store without an open owner states. Only its owner and the
-        # Builtin re-pin write it, so it holds until either one runs; every
-        # Inference lists the Workspaces, the closed ones included.
-        self._unopened_metadata: dict[ContextId, ContextMetadata] = {}
-        self._stored_grants: dict[ContextId, tuple[ContextResourceGrant, ...]] = {}
         self._quiescing: set[ContextId] = set()
         self._open_locks: dict[ContextId, anyio.Lock] = {}
         self._task_group: TaskGroup | None = None
         self._opened_once = False
-        self._history_loads: dict[ContextId, int] = {}
-        self._state_load_slots = anyio.Semaphore(1)
+        self._abandoned_before = float(clock()) - _ABANDONED_SECONDS
+        # Contexts whose abandoned bytes this Host has discarded.
+        self._swept: set[ContextId] = set()
 
     def _shutdown_limit(self) -> float:
         """Seconds left for this owner on the shared stop clock.
@@ -416,9 +379,48 @@ class ContextSupervisor:
         await self._close_owner(context_id)
 
     async def _close_owner(self, context_id: ContextId) -> None:
-        opening = self._open_locks.setdefault(context_id, anyio.Lock())
-        async with opening:
+        async with self._open_lock(context_id):
             await self._close_owner_held(context_id)
+        await self._close_hub(context_id)
+
+    async def release(self, context_id: ContextId) -> bool:
+        """Close the owner of a Context at rest; the next Command opens it again.
+
+        False when a Command is queued or running, or its log is being read. The
+        Context keeps its listeners, and every read answers as before.
+        """
+
+        async with self._open_lock(context_id):
+            owner = self._owners.get(context_id)
+            if owner is None or context_id in self._unavailable:
+                # A failed owner closed its own log, and stays failed.
+                return True
+            if owner.readers or not owner.actor.is_quiet:
+                return False
+            await self._close_owner_held(context_id)
+            return True
+
+    def is_open(self, context_id: ContextId) -> bool:
+        """Whether an owner holds the Context's store open now."""
+
+        return context_id in self._owners and context_id not in self._unavailable
+
+    def _open_lock(self, context_id: ContextId) -> anyio.Lock:
+        return self._open_locks.setdefault(context_id, anyio.Lock())
+
+    def _hub(self, context_id: ContextId) -> LogAdvanceHub:
+        hub = self._hubs.get(context_id)
+        if hub is None:
+            hub = LogAdvanceHub(location=f"Context:{context_id}")
+            self._hubs[context_id] = hub
+        return hub
+
+    async def _close_hub(self, context_id: ContextId) -> None:
+        """End every subscription to a Context that commits nothing more here."""
+
+        hub = self._hubs.pop(context_id, None)
+        if hub is not None:
+            await hub.aclose()
 
     async def _close_owner_held(self, context_id: ContextId) -> None:
         stop = self._stops.get(context_id)
@@ -440,16 +442,15 @@ class ContextSupervisor:
             raise
         except Exception as error:
             raise ContextRuntimeUnavailableError(context_id) from error
+        owner = self._owners.get(context_id)
+        if owner is not None:
+            self._last_positions[context_id] = owner.actor.position
         for owned in (
-            self._actors,
-            self._logs,
-            self._owner_artifacts,
-            self._hubs,
+            self._owners,
             self._stops,
             self._closures,
             self._unavailable,
             self._failures,
-            self._unopened_metadata,
         ):
             owned.pop(context_id, None)
 
@@ -459,26 +460,43 @@ class ContextSupervisor:
             raise ActorClosedError("ContextSupervisor lifetime is not open")
         return group
 
-    async def _owner(self, entry: ContextDirectoryEntry) -> ContextActor:
+    def _require_available(self, context_id: ContextId) -> None:
+        if context_id in self._quiescing:
+            raise ContextRuntimeUnavailableError(context_id)
+        if context_id in self._unavailable:
+            raise self._unavailable_error(context_id) from self._unavailable[context_id]
+
+    async def _owner(self, entry: ContextDirectoryEntry) -> _Owner:
+        """The open owner, opened now if there is none.
+
+        It returns without another await, so a caller that hands it a Command at
+        once cannot lose it to a release.
+        """
+
         group = self._group()
         context_id = entry.intent.context_id
-        opening = self._open_locks.setdefault(context_id, anyio.Lock())
-        async with opening:
-            if context_id in self._quiescing:
-                raise ContextRuntimeUnavailableError(context_id)
-            if context_id in self._unavailable:
-                raise self._unavailable_error(context_id) from self._unavailable[
-                    context_id
-                ]
-            existing = self._actors.get(context_id)
+        async with self._open_lock(context_id):
+            self._require_available(context_id)
+            existing = self._owners.get(context_id)
             if existing is not None:
                 return existing
-            self._unopened_metadata.pop(context_id, None)
             try:
                 return await group.start(self._serve_owner, entry)
             except Exception as error:
                 self._quarantine(context_id, error, _OwnerFailurePhase.OPENING)
+                await self._close_hub(context_id)
                 raise self._unavailable_error(context_id) from error
+
+    @asynccontextmanager
+    async def _log(self, context_id: ContextId) -> AsyncIterator[SQLiteMessageLog]:
+        """The Context's log, which no release closes while it is read."""
+
+        owner = await self._owner(self._entry(context_id))
+        owner.readers += 1
+        try:
+            yield owner.log
+        finally:
+            owner.readers -= 1
 
     async def read[AnswerT](
         self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
@@ -491,9 +509,14 @@ class ContextSupervisor:
         fails this caller alone; what the question itself raises is its answer.
         """
 
-        entry = self._entry(context_id)
         if context_id in self._quiescing:
             raise ContextRuntimeUnavailableError(context_id)
+        return await self._answer(self._entry(context_id), question)
+
+    async def _answer[AnswerT](
+        self, entry: ContextDirectoryEntry, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        context_id = entry.intent.context_id
 
         def asked(rows: ContextRows) -> AnswerT:
             try:
@@ -525,261 +548,17 @@ class ContextSupervisor:
 
         return await self.read(context_id, context_now)
 
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        """The complete state: loads the Context's history on its first read."""
-        actor = await self._owner(self._entry(context_id))
-        return await actor.complete_state()
-
-    async def current(self, context_id: ContextId) -> ContextState:
-        """Current state, without loading history the owner has not loaded.
-
-        It is a `CurrentContextState` until a read or a Command loads the
-        history: a Command loads it with only the held Messages, a read of
-        every Message the complete state.
-        """
-        return (await self._owner(self._entry(context_id))).state
-
-    async def read_run(self, context_id: ContextId, run_id: RunId) -> RunRecord:
-        """One Run with its configuration, which an ended Run holds unread."""
-        return await (await self._owner(self._entry(context_id))).read_run(run_id)
-
-    async def read_message(
-        self, context_id: ContextId, message_id: MessageId
-    ) -> PostedCommunicationMessage | None:
-        """One Message by identity; a current view reads one it lacks from the store.
-
-        None when the Context has no such Message.
-        """
-        return await (await self._owner(self._entry(context_id))).read_message(
-            message_id
-        )
-
-    async def stored_messages(
-        self, context_id: ContextId, *, through: int
-    ) -> StoredMessageReads:
-        """Paged reads of a Context's stored Messages whose order is below `through`.
-
-        A query over a current view reads the Messages it lacks through these,
-        never by loading the complete state.
-        """
-        await self._owner(self._entry(context_id))
-        return SupervisedStoredMessages(
-            context_store_path(self._instance_root, context_id),
-            context_id=context_id,
-            through=through,
-        )
-
-    async def read_inference_configuration(
-        self, context_id: ContextId, inference_id: OperationId
-    ) -> ResolvedContext:
-        actor = await self._owner(self._entry(context_id))
-        return await actor.read_inference_configuration(inference_id)
-
-    async def read_startup_lifecycle(self, context_id: ContextId) -> ContextLifecycle:
-        """Read the recorded lifecycle for startup reconciliation without opening an owner."""
-        return (await self.read_routing_metadata(context_id)).lifecycle
-
-    async def read_routing_metadata(self, context_id: ContextId) -> ContextMetadata:
-        """Read current owner metadata without opening a Context for inference."""
-        self._group()
-        entry = self._entry(context_id)
-        opening = self._open_locks.setdefault(context_id, anyio.Lock())
-        async with opening:
-            if context_id in self._quiescing:
-                raise ContextRuntimeUnavailableError(context_id)
-            if context_id in self._unavailable:
-                raise self._unavailable_error(context_id) from self._unavailable[
-                    context_id
-                ]
-            actor = self._actors.get(context_id)
-            if actor is not None:
-                return actor.state.record
-            kept = self._unopened_metadata.get(context_id)
-            if kept is not None:
-                return kept
-            try:
-                materialization = await to_thread.run_sync(
-                    partial(
-                        read_current_state_partitions,
-                        context_store_path(self._instance_root, context_id),
-                        scope=MessageScope.CONTEXT,
-                        partitions=(CONTEXT_METADATA.partition,),
-                    )
-                )
-                metadata = read_context_metadata(materialization)
-                require_context_metadata_owner(metadata, entry)
-            except Exception as error:
-                self._quarantine(context_id, error, _OwnerFailurePhase.OPENING)
-                raise self._unavailable_error(context_id) from error
-            self._unopened_metadata[context_id] = metadata
-            return metadata
-
-    async def read_secret_bindings(
-        self, context_id: ContextId
-    ) -> tuple[InstanceSecretBinding, ...]:
-        """Read the committed secret bindings without opening the Context's owner.
-
-        A failure is the caller's alone: it leaves the Context available.
-        """
-        entry = self._entry(context_id)
-        materialization = await to_thread.run_sync(
-            partial(
-                read_current_state_partitions,
-                context_store_path(self._instance_root, context_id),
-                scope=MessageScope.CONTEXT,
-                partitions=(
-                    CONTEXT_METADATA.partition,
-                    CONTEXT_SECRET_BINDING.partition,
-                ),
-            )
-        )
-        require_context_metadata_owner(read_context_metadata(materialization), entry)
-        return CONTEXT_SECRET_BINDING.payloads(materialization)
-
-    async def read_resource_grants(
-        self, context_id: ContextId
-    ) -> tuple[ContextResourceGrant, ...]:
-        """Read whom the Context shares its resources with, without opening its owner.
-
-        Every inference asks this of every Context. Only an owner changes the
-        records, so one read serves until the owner opens. A failure is the
-        caller's alone: it leaves the Context available.
-        """
-        entry = self._entry(context_id)
-        opening = self._open_locks.setdefault(context_id, anyio.Lock())
-        async with opening:
-            if context_id in self._quiescing:
-                raise ContextRuntimeUnavailableError(context_id)
-            if context_id in self._unavailable:
-                raise self._unavailable_error(context_id) from self._unavailable[
-                    context_id
-                ]
-            actor = self._actors.get(context_id)
-            if actor is not None:
-                return actor.state.record.declarations.resource_grants
-            stored = self._stored_grants.get(context_id)
-            if stored is None:
-                try:
-                    materialization = await to_thread.run_sync(
-                        partial(
-                            read_current_state_partitions,
-                            context_store_path(self._instance_root, context_id),
-                            scope=MessageScope.CONTEXT,
-                            partitions=(
-                                CONTEXT_METADATA.partition,
-                                CONTEXT_RESOURCE_GRANT.partition,
-                            ),
-                        )
-                    )
-                    require_context_metadata_owner(
-                        read_context_metadata(materialization), entry
-                    )
-                    stored = CONTEXT_RESOURCE_GRANT.payloads(materialization)
-                except Exception as error:
-                    raise ContextRuntimeUnavailableError(context_id) from error
-                self._stored_grants[context_id] = stored
-            return stored
-
-    async def read_work_end(
-        self, context_id: ContextId, work_item_id: WorkItemId
-    ) -> MessageId | None:
-        """Read the fact that last ended a WorkItem, without opening its owner.
-
-        None when the item has not ended or its record does not name the fact.
-        """
-        entry = self._entry(context_id)
-        actor = self._actors.get(context_id)
-        if actor is not None:
-            item = actor.state.work.get(work_item_id)
-            return None if item is None else item.terminal_message_id
-        try:
-            materialization = await to_thread.run_sync(
-                partial(
-                    read_current_state_partitions,
-                    context_store_path(self._instance_root, context_id),
-                    scope=MessageScope.CONTEXT,
-                    partitions=(
-                        CONTEXT_METADATA.partition,
-                        CONTEXT_WORK_ITEM.partition,
-                    ),
-                )
-            )
-            require_context_metadata_owner(
-                read_context_metadata(materialization), entry
-            )
-        except Exception as error:
-            raise ContextRuntimeUnavailableError(context_id) from error
-        return next(
-            (
-                item.terminal_message_id
-                for item in CONTEXT_WORK_ITEM.payloads(materialization)
-                if item.work_item_id == work_item_id
-            ),
-            None,
-        )
-
-    async def read_current_operation(
-        self, context_id: ContextId, operation_id: OperationId
-    ) -> NativeOperationRecord:
-        await self._owner(self._entry(context_id))
-        try:
-            record = await to_thread.run_sync(
-                partial(
-                    read_current_state_record,
-                    context_store_path(self._instance_root, context_id),
-                    scope=MessageScope.CONTEXT,
-                    owner_id=ActorStateOwnerId(str(context_id)),
-                    partition=CONTEXT_OPERATION.partition,
-                    record_key=actor_state_record_key(str(operation_id)),
-                )
-            )
-        except CurrentStateRecordMissing as error:
-            raise LookupError(
-                f"No Operation with operation_id={operation_id!r}"
-            ) from error
-        operation = CONTEXT_OPERATION.decode_record(record)
-        if operation.context_id != context_id:
-            raise ValueError("Operation belongs to another Context")
-        return operation
-
-    async def read_replay_step(
-        self, context_id: ContextId, step_id: StepId
-    ) -> StepProjectionFacts:
-        await self._owner(self._entry(context_id))
-        record = await to_thread.run_sync(
-            partial(
-                read_current_state_record,
-                context_store_path(self._instance_root, context_id),
-                scope=MessageScope.CONTEXT,
-                owner_id=ActorStateOwnerId(str(context_id)),
-                partition=CONTEXT_STEP.partition,
-                record_key=CONTEXT_STEP.key(str(step_id)),
-            )
-        )
-        step = CONTEXT_STEP.decode_record(record)
-        if step.context_id != context_id:
-            raise ValueError("Replay Step belongs to another Context")
-        return step
-
-    def history_loads(self, context_id: ContextId) -> int:
-        """How many times this Host loaded the Context's history.
-
-        Zero while the Context runs on its current state; a read or a
-        Command that needs the history loads it once for the owner's life.
-        """
-        return self._history_loads.get(context_id, 0)
-
     async def read_receipt_work(
         self, context_id: ContextId, through: LogPosition
     ) -> ReceiptWorkHistory | None:
-        await self._owner(self._entry(context_id))
-        return await self._logs[context_id].read_receipt_work(through)
+        async with self._log(context_id) as log:
+            return await log.read_receipt_work(through)
 
     async def read_receipt_buckets(
         self, context_id: ContextId, through: LogPosition
     ) -> ReceiptBuckets | None:
-        await self._owner(self._entry(context_id))
-        return await self._logs[context_id].read_receipt_buckets(through)
+        async with self._log(context_id) as log:
+            return await log.read_receipt_buckets(through)
 
     async def receipt_message_positions(
         self,
@@ -787,163 +566,26 @@ class ContextSupervisor:
         through: LogPosition,
         identities: tuple[MessageId, ...],
     ) -> dict[MessageId, int]:
-        await self._owner(self._entry(context_id))
-        return await self._logs[context_id].message_positions(
-            identities, through=through
-        )
+        async with self._log(context_id) as log:
+            return await log.message_positions(identities, through=through)
 
     async def read_builtin_snapshot(
         self, context_id: ContextId
     ) -> ContextBuiltinSnapshot:
         """What Host start reads of a Context before any owner opens.
 
-        The owner reads the same records when it opens, so a Context whose
-        records do not read is unavailable from here on.
+        A Context whose rows do not read is unavailable from here on.
         """
 
         self._group()
         entry = self._entry(context_id)
-        opening = self._open_locks.setdefault(context_id, anyio.Lock())
-        async with opening:
-            if context_id in self._unavailable:
-                raise self._unavailable_error(context_id) from self._unavailable[
-                    context_id
-                ]
+        async with self._open_lock(context_id):
+            self._require_available(context_id)
             try:
-                return await self._stored_builtin_snapshot(context_id, entry)
+                return await self._answer(entry, builtin_snapshot)
             except Exception as error:
-                self._opening_steps[context_id] = (
-                    _OpeningStep.STORE
-                    if isinstance(error, (LegacyRuntimeStateDetected, sqlite3.Error))
-                    else _OpeningStep.RECORDS
-                )
                 self._quarantine(context_id, error, _OwnerFailurePhase.OPENING)
                 raise self._unavailable_error(context_id) from error
-
-    async def _stored_builtin_snapshot(
-        self, context_id: ContextId, entry: ContextDirectoryEntry
-    ) -> ContextBuiltinSnapshot:
-        materialization = await to_thread.run_sync(
-            partial(
-                read_current_state_partitions,
-                context_store_path(self._instance_root, context_id),
-                scope=MessageScope.CONTEXT,
-                partitions=(
-                    CONTEXT_METADATA.partition,
-                    CONTEXT_PLUGIN_BINDING.partition,
-                    CONTEXT_PLUGIN_CONFIGURATION.partition,
-                    CONTEXT_PLUGIN_DISABLEMENT.partition,
-                    CONTEXT_INFERENCE_ADMISSION.partition,
-                ),
-            )
-        )
-        metadata = read_context_metadata(materialization)
-        require_context_metadata_owner(metadata, entry)
-        root = materialization.root
-        if root is None:
-            raise ValueError("Builtin snapshot requires a Context current-state root")
-        inference = next(
-            (
-                admission
-                for admission in CONTEXT_INFERENCE_ADMISSION.payloads(materialization)
-                if admission.lifecycle is not None
-                and admission.lifecycle.phase is InferencePhase.QUEUED
-            ),
-            None,
-        )
-        configurations = await self._unfinished_configurations(
-            context_id, has_unfinished=inference is not None
-        )
-        return ContextBuiltinSnapshot(
-            metadata=metadata,
-            log_position=root.position,
-            bindings=CONTEXT_PLUGIN_BINDING.payloads(materialization),
-            configurations=CONTEXT_PLUGIN_CONFIGURATION.payloads(materialization),
-            disabled_plugins=tuple(
-                item.name
-                for item in CONTEXT_PLUGIN_DISABLEMENT.payloads(materialization)
-            ),
-            unfinished_inference=None
-            if inference is None
-            else InferenceExecution(
-                admission=inference,
-                configuration=configurations[inference.configuration_ref.sha256],
-            ),
-        )
-
-    async def _unfinished_configurations(
-        self, context_id: ContextId, *, has_unfinished: bool
-    ) -> dict[str, ResolvedContext]:
-        if not has_unfinished:
-            return {}
-        materialization = await to_thread.run_sync(
-            partial(
-                read_current_state_partitions,
-                context_store_path(self._instance_root, context_id),
-                scope=MessageScope.CONTEXT,
-                # The store reads the configuration the unfinished Inference
-                # names, so it reads its record too.
-                partitions=(
-                    CONTEXT_INFERENCE_ADMISSION.partition,
-                    CONTEXT_RUN_CONFIGURATION.partition,
-                    CONTEXT_RUN_CONFIGURATION_PART.partition,
-                ),
-            )
-        )
-        return restored_configurations(
-            CONTEXT_RUN_CONFIGURATION.payloads(materialization),
-            CONTEXT_RUN_CONFIGURATION_PART.payloads(materialization),
-        )
-
-    async def read_stored_permission_rules(
-        self, context_id: ContextId
-    ) -> tuple[ContextMetadata, tuple[ObjectPermissionRule, ...]]:
-        self._group()
-        entry = self._entry(context_id)
-        materialization = await to_thread.run_sync(
-            partial(
-                read_current_state_partitions,
-                context_store_path(self._instance_root, context_id),
-                scope=MessageScope.CONTEXT,
-                partitions=(
-                    CONTEXT_METADATA.partition,
-                    CONTEXT_PERMISSION_RULE.partition,
-                ),
-            )
-        )
-        metadata = read_context_metadata(materialization)
-        require_context_metadata_owner(metadata, entry)
-        rules = CONTEXT_PERMISSION_RULE.payloads(materialization)
-        if any(rule.owner_context_id != metadata.context_id for rule in rules):
-            raise ValueError("Persisted permission rule belongs to another Context")
-        return metadata, rules
-
-    async def read_stored_state(self, context_id: ContextId) -> CurrentContextState:
-        """Read intact current state without opening executable contributions.
-
-        It holds no history: its readers use declarations and current records.
-        """
-
-        self._group()
-        entry = self._entry(context_id)
-        artifacts = await self._artifacts.build()
-        log, materialization = await SQLiteMessageLog.open_read_only_with_state(
-            context_store_path(self._instance_root, context_id),
-            definitions=artifacts.message_definitions,
-            scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId(str(context_id)),
-            validate_history=False,
-        )
-        try:
-            async with self._state_load_slots:
-                state = await to_thread.run_sync(
-                    assemble_current_context_state, materialization
-                )
-            require_context_store_owner(state, entry)
-            return state
-        finally:
-            with anyio.CancelScope(shield=True):
-                await log.close()
 
     async def repin_builtins(
         self, context_id: ContextId, command: Command
@@ -961,82 +603,59 @@ class ContextSupervisor:
             or command.data.context_id != context_id
         ):
             raise ValueError("Builtin management requires its exact upgrade Command")
-        opening = self._open_locks.setdefault(context_id, anyio.Lock())
-        async with opening:
-            if context_id in self._actors or context_id in self._unavailable:
+
+        def begin(
+            rows: RowStore, position: LogPosition, _command: Command
+        ) -> ContextTransaction:
+            tx = ContextTransaction(rows, position)
+            require_context_metadata_owner(tx.context, entry)
+            return tx
+
+        async with self._open_lock(context_id):
+            if context_id in self._owners or context_id in self._unavailable:
                 raise RuntimeError(
                     f"Builtin re-pin requires an owner that has not opened: {context_id}"
                 )
-            self._unopened_metadata.pop(context_id, None)
             # Host shutdown cannot interrupt the commit halfway.
             with anyio.CancelScope(shield=True):
-                artifacts = await self._artifacts.build()
-                log = await SQLiteMessageLog.open(
-                    context_store_path(self._instance_root, context_id),
-                    definitions=artifacts.message_definitions,
-                    scope=MessageScope.CONTEXT,
-                    owner_id=ActorStateOwnerId(str(context_id)),
-                    validate_history=False,
-                    existing_only=True,
-                )
+                log = await self._open_log(entry)
                 try:
-                    state = assemble_context_state(await log.read_complete_state())
-                    require_context_store_owner(state, entry)
-                    await log.validate_typed_history()
-                    receipt, _batch = await _process_domain_command(
-                        command=command,
-                        state=state,
-                        state_type=ContextState,
-                        installed_position=state.log_position,
-                        actor_scope=ActorScope.CONTEXT,
-                        message_scope=MessageScope.CONTEXT,
-                        commands=artifacts.commands,
-                        message_definitions=artifacts.message_definitions,
-                        message_log=log,
-                        state_commit_planner=partial(
-                            plan_context_state_commit, owner_id=log.owner_id
-                        ),
-                        reduced_message_projector=finish_context_message,
-                        install_state=lambda state: None,
+                    committed = await execute_command(
+                        log, self._artifacts.commands, command, begin
                     )
                 finally:
                     await log.close()
                 await SQLiteMessageLog.await_pending_closes(
                     context_store_path(self._instance_root, context_id)
                 )
-                return receipt
+                return committed.receipt
 
-    def resident_state(self, context_id: ContextId) -> ContextState:
-        self._group()
-        self._entry(context_id)
-        if context_id in self._unavailable:
-            raise self._unavailable_error(context_id) from self._unavailable[context_id]
-        actor = self._actors.get(context_id)
-        if actor is None or context_id in self._quiescing:
-            raise ContextRuntimeUnavailableError(context_id)
-        return actor.state
+    @property
+    def message_definitions(self) -> EffectiveMessageDefinitionRegistry:
+        """Every Message a Context log holds, the same for all of them."""
 
-    def artifacts_for(self, context_id: ContextId) -> ContextActorArtifacts:
-        self.resident_state(context_id)
-        return self._owner_artifacts[context_id]
+        return self._artifacts.message_definitions
 
     async def request_close_reconciliation(self, context_id: ContextId) -> None:
-        state = await self.snapshot(context_id)
-        self._activity.publish_for_context(context_id, state.log_position).unwrap()
+        position = await self.read(context_id, lambda rows: rows.position)
+        self._activity.publish_for_context(context_id, position).unwrap()
 
     def publish_live_hint(self, context_id: ContextId) -> None:
-        """Tell readers a resident Context's live facts moved without a commit.
+        """Tell readers a Context's live facts moved without a commit.
 
         Its reads change while its log does not, as when the model request of
         its live Step waits to be retried.
         """
 
-        actor = self._actors.get(context_id)
-        if actor is None:
-            return
-        published = self._activity.publish_for_context(
-            context_id, actor.state.log_position
+        owner = self._owners.get(context_id)
+        position = (
+            self._last_positions.get(context_id)
+            if owner is None
+            else owner.actor.position
         )
+        if position is None:
+            return
+        published = self._activity.publish_for_context(context_id, position)
         if isinstance(published, Failure):
             # A closed hub has no reader left to tell.
             logger.debug(
@@ -1059,18 +678,21 @@ class ContextSupervisor:
         self._activity.publish_backend().unwrap()
 
     def subscribe(self, context_id: ContextId) -> LogAdvanceSubscription:
-        self.resident_state(context_id)
-        return self._hubs[context_id].subscribe()
+        """Hear every commit of a Context, whether or not its owner is open now."""
+
+        self._group()
+        self._entry(context_id)
+        self._require_available(context_id)
+        return self._hub(context_id).subscribe()
 
     async def submit(
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
     ) -> AppendReceipt:
-        actor = await self._owner(self._entry(context_id))
-        return await actor.ref.ask(command, deadline=deadline)
+        owner = await self._owner(self._entry(context_id))
+        return await owner.actor.ref.ask(command, deadline=deadline)
 
     async def message(self, context_id: ContextId, message_id: MessageId) -> Message:
-        await self._owner(self._entry(context_id))
-        positioned = await self._logs[context_id].get(message_id)
+        positioned = await self.get_message(context_id, message_id)
         if positioned is None:
             raise LookupError(f"Context Message does not exist: {message_id}")
         return positioned[2]
@@ -1078,32 +700,32 @@ class ContextSupervisor:
     async def read_command_receipt(
         self, context_id: ContextId, command_id: CommandId
     ) -> CommandCommitReceipt | None:
-        await self._owner(self._entry(context_id))
-        return await self._logs[context_id].read_command_receipt(command_id)
+        async with self._log(context_id) as log:
+            return await log.read_command_receipt(command_id)
 
     async def read_history(
         self, context_id: ContextId, *, after: LogPosition, limit: int
     ) -> MessageHistoryPage:
-        await self._owner(self._entry(context_id))
-        return await self._logs[context_id].read_history(after=after, limit=limit)
+        async with self._log(context_id) as log:
+            return await log.read_history(after=after, limit=limit)
 
     async def get_message(
         self, context_id: ContextId, message_id: MessageId
     ) -> PositionedMessage | None:
-        await self._owner(self._entry(context_id))
-        return await self._logs[context_id].get(message_id)
+        async with self._log(context_id) as log:
+            return await log.get(message_id)
 
     async def get_messages(
         self, context_id: ContextId, message_ids: tuple[MessageId, ...]
     ) -> Mapping[MessageId, PositionedMessage]:
-        await self._owner(self._entry(context_id))
-        return await self._logs[context_id].get_many(message_ids)
+        async with self._log(context_id) as log:
+            return await log.get_many(message_ids)
 
     async def read_after(
         self, context_id: ContextId, position: LogPosition, *, limit: int
     ) -> MessageLogPage:
-        await self._owner(self._entry(context_id))
-        return await self._logs[context_id].read_after(position, limit=limit)
+        async with self._log(context_id) as log:
+            return await log.read_after(position, limit=limit)
 
     async def first_work_terminal_after(
         self,
@@ -1113,10 +735,10 @@ class ContextSupervisor:
         after: LogPosition,
         through: LogPosition,
     ) -> WorkTerminal | None:
-        await self._owner(self._entry(context_id))
-        return await self._logs[context_id].first_work_terminal_after(
-            work_item_id, after=after, through=through
-        )
+        async with self._log(context_id) as log:
+            return await log.first_work_terminal_after(
+                work_item_id, after=after, through=through
+            )
 
     async def read_work_terminal(
         self,
@@ -1126,18 +748,16 @@ class ContextSupervisor:
         *,
         through: LogPosition,
     ) -> WorkTerminal | None:
-        await self._owner(self._entry(context_id))
-        return await self._logs[context_id].read_work_terminal(
-            work_item_id, terminal_message_id, through=through
-        )
+        async with self._log(context_id) as log:
+            return await log.read_work_terminal(
+                work_item_id, terminal_message_id, through=through
+            )
 
     async def latest_work_terminal(
         self, context_id: ContextId, work_item_id: WorkItemId, *, through: LogPosition
     ) -> WorkTerminal | None:
-        await self._owner(self._entry(context_id))
-        return await self._logs[context_id].latest_work_terminal(
-            work_item_id, through=through
-        )
+        async with self._log(context_id) as log:
+            return await log.latest_work_terminal(work_item_id, through=through)
 
     async def read_by_name(
         self,
@@ -1147,8 +767,8 @@ class ContextSupervisor:
         after: LogPosition,
         limit: int,
     ) -> MessageLogPage:
-        await self._owner(self._entry(context_id))
-        return await self._logs[context_id].read_by_name(name, after=after, limit=limit)
+        async with self._log(context_id) as log:
+            return await log.read_by_name(name, after=after, limit=limit)
 
     async def read_named_before_time(
         self,
@@ -1160,14 +780,14 @@ class ContextSupervisor:
         limit: int,
         not_before: OccurredAt | None = None,
     ) -> MessageLogPage:
-        await self._owner(self._entry(context_id))
-        return await self._logs[context_id].read_named_before_time(
-            name,
-            high_water=high_water,
-            before=before,
-            limit=limit,
-            not_before=not_before,
-        )
+        async with self._log(context_id) as log:
+            return await log.read_named_before_time(
+                name,
+                high_water=high_water,
+                before=before,
+                limit=limit,
+                not_before=not_before,
+            )
 
     async def ensure_context(self, entry: ContextDirectoryEntry) -> MessageId:
         self._group()
@@ -1179,8 +799,8 @@ class ContextSupervisor:
             raise ValueError(
                 "Context store requires its exact committed Instance intent"
             )
-        actor = await self._owner(committed)
-        metadata = actor.state.record
+        owner = await self._owner(committed)
+        metadata = await self._answer(committed, context_of)
         if (
             metadata.provisioning_message_id != entry.provisioning_message_id
             or metadata.parent_context_id != entry.intent.parent_context_id
@@ -1199,7 +819,7 @@ class ContextSupervisor:
         command_id = derive_downstream_command_id(
             entry.provisioning_message_id, OPEN_CONTEXT
         )
-        await actor.ref.ask(
+        await owner.actor.ref.ask(
             Command(
                 command_id=command_id,
                 name=OPEN_CONTEXT,
@@ -1219,70 +839,98 @@ class ContextSupervisor:
             ),
             deadline=create_local_deadline(self._command_timeout_seconds),
         )
-        opened = actor.state.record.opened_message_id
+        opened = (await self._answer(committed, context_of)).opened_message_id
         if opened is None:
             raise ValueError("Context opening committed no acknowledgement")
         return opened
 
+    async def _open_log(self, entry: ContextDirectoryEntry) -> SQLiteMessageLog:
+        """The Context's store, created with its first rows if it has none yet."""
+
+        intent = entry.intent
+        path = context_store_path(self._instance_root, intent.context_id)
+        owner_id = ActorStateOwnerId(str(intent.context_id))
+        if entry.phase is ContextProvisioningPhase.INTENT:
+            context = ContextMetadata(
+                context_id=intent.context_id,
+                parent_context_id=intent.parent_context_id,
+                layer=intent.layer,
+                title=intent.title,
+                title_source=intent.title_source,
+                instructions=intent.instructions,
+                creation_requires_activation=intent.creation_preparation is not None,
+                provisioning_message_id=entry.provisioning_message_id,
+            )
+            try:
+                return await SQLiteMessageLog.create_exclusive(
+                    path,
+                    definitions=self._artifacts.message_definitions,
+                    scope=MessageScope.CONTEXT,
+                    owner_id=owner_id,
+                    first_rows=lambda rows: write_first_rows(
+                        ContextTransaction(rows, LogPosition(0)),
+                        context,
+                        intent.initial_declarations,
+                        workspace_grants=intent.initial_workspace_grants,
+                        resources=intent.initial_resources,
+                    ),
+                )
+            except MessageLogStoreAlreadyExists:
+                pass
+        return await SQLiteMessageLog.open(
+            path,
+            definitions=self._artifacts.message_definitions,
+            scope=MessageScope.CONTEXT,
+            owner_id=owner_id,
+            validate_history=False,
+            existing_only=True,
+        )
+
+    async def _discard_abandoned(
+        self, entry: ContextDirectoryEntry, log: SQLiteMessageLog
+    ) -> None:
+        """Discard the bytes an earlier Host put for a fact it never committed."""
+
+        context_id = entry.intent.context_id
+        if context_id in self._swept:
+            return
+        named = await log.read_rows(
+            lambda rows, position: committed_digests(ContextRows(rows, position))
+        )
+        # The Instance names an external creation's input in this Context's
+        # store before any fact of the Context does.
+        preparation = entry.intent.creation_preparation
+        if preparation is not None and preparation.input.digest is not None:
+            named |= {ResourceDigest(preparation.input.digest)}
+        store = ContentAddressedResourceStore(
+            context_resources_root(self._instance_root, context_id)
+        )
+        await to_thread.run_sync(
+            partial(
+                store.reconcile_unpublished,
+                (),
+                indexed_digests=named,
+                put_before=self._abandoned_before,
+            )
+        )
+        self._swept.add(context_id)
+
     async def _serve_owner(
-        self, entry: ContextDirectoryEntry, *, task_status: TaskStatus[ContextActor]
+        self, entry: ContextDirectoryEntry, *, task_status: TaskStatus[_Owner]
     ) -> None:
         context_id = entry.intent.context_id
-        initial = ContextState(
-            record=ContextRecord(
-                context_id=context_id,
-                parent_context_id=entry.intent.parent_context_id,
-                layer=entry.intent.layer,
-                title=entry.intent.title,
-                title_source=entry.intent.title_source,
-                instructions=entry.intent.instructions,
-                creation_requires_activation=entry.intent.creation_preparation
-                is not None,
-                provisioning_message_id=entry.provisioning_message_id,
-                declarations=entry.intent.initial_declarations,
-            ),
-            workspace_grants=entry.intent.initial_workspace_grants,
-            resources=ResourceState(
-                scope=ResourceScope.CONTEXT, records=entry.intent.initial_resources
-            ),
-            definition_pins=retain_definition_pins(
-                (), entry.intent.initial_declarations.plugin_bindings
-            ),
-        )
-        artifacts = await self._artifacts.build()
-        path = context_store_path(self._instance_root, context_id)
-        owner_id = ActorStateOwnerId(str(context_id))
+
+        def admitted(rows: RowStore, position: LogPosition) -> LogPosition:
+            held = ContextRows(rows, position)
+            require_context_metadata_owner(held.context, entry)
+            self._artifacts.require_packages(held)
+            return position
+
         self._opening_steps[context_id] = _OpeningStep.STORE
-        if entry.phase is ContextProvisioningPhase.INTENT:
-            try:
-                log = await SQLiteMessageLog.create_exclusive(
-                    path,
-                    definitions=artifacts.message_definitions,
-                    scope=MessageScope.CONTEXT,
-                    owner_id=owner_id,
-                    initial_plan=plan_initial_context_state(initial),
-                )
-                materialization = None
-            except MessageLogStoreAlreadyExists:
-                log, materialization = await SQLiteMessageLog.open_with_state(
-                    path,
-                    definitions=artifacts.message_definitions,
-                    scope=MessageScope.CONTEXT,
-                    owner_id=owner_id,
-                    validate_history=False,
-                )
-        else:
-            log, materialization = await SQLiteMessageLog.open_with_state(
-                path,
-                definitions=artifacts.message_definitions,
-                scope=MessageScope.CONTEXT,
-                owner_id=owner_id,
-                validate_history=False,
-            )
+        log = await self._open_log(entry)
         stop = anyio.Event()
         closure = _OwnerClosure(completed=anyio.Event())
         self._closures[context_id] = closure
-        hub = LogAdvanceHub(location=f"Context:{context_id}")
         started = False
         log_closed = False
 
@@ -1292,98 +940,39 @@ class ContextSupervisor:
 
         try:
             self._opening_steps[context_id] = _OpeningStep.RECORDS
-            if materialization is None:
-                materialization = await log.read_current_state()
-            async with self._state_load_slots:
-                recovered = await to_thread.run_sync(
-                    assemble_current_context_state, materialization
-                )
-            del materialization
-            require_context_store_owner(recovered, entry)
-            resource_store = ContentAddressedResourceStore(
-                context_resources_root(self._instance_root, context_id)
-            )
-
-            async def read_message(
-                message_id: MessageId,
-            ) -> dict[int, PostedCommunicationMessage]:
-                return await to_thread.run_sync(
-                    partial(
-                        read_held_message,
-                        path,
-                        owner_id=str(context_id),
-                        message_id=message_id,
-                    )
-                )
-
-            async def read_configuration(digest: str) -> ResolvedContext:
-                return await to_thread.run_sync(
-                    read_stored_run_configuration, path, digest
-                )
-
-            reconciled = False
-            # The Instance names an external creation's input in this
-            # Context's store before any fact of the Context indexes it.
-            preparation = entry.intent.creation_preparation
-            instance_named: frozenset[ResourceDigest] = (
-                frozenset()
-                if preparation is None or preparation.input.digest is None
-                else frozenset({ResourceDigest(preparation.input.digest)})
-            )
-
-            async def history_loaded(state: ContextState) -> None:
-                nonlocal reconciled
-                # Interrupted preparation is discarded before this open's
-                # first write. A later reload while the owner runs keeps the
-                # bytes a running writer put before its fact commits.
-                if not reconciled:
-                    await to_thread.run_sync(
-                        partial(
-                            resource_store.reconcile_unpublished,
-                            state.resources.records,
-                            indexed_digests=state.value_index.committed_digests()
-                            | instance_named,
-                        )
-                    )
-                    reconciled = True
-                self._history_loads[context_id] = self.history_loads(context_id) + 1
-
-            artifacts.require_packages(recovered)
+            position = await log.read_rows(admitted)
             await log.validate_typed_history()
+            await self._discard_abandoned(entry, log)
             self._opening_steps[context_id] = _OpeningStep.ACTOR
             actor = ContextActor(
+                context_id=context_id,
                 message_log=log,
-                initial_state=recovered,
-                commands=artifacts.commands,
-                message_definitions=artifacts.message_definitions,
+                position=position,
+                commands=self._artifacts.commands,
                 observer=CombinedLogAdvanceObserver(
-                    hub, self._activity.scoped(context_id)
+                    self._hub(context_id), self._activity.scoped(context_id)
                 ),
                 on_fault=quarantine,
                 mailbox_capacity=self._mailbox_capacity,
                 shutdown_timeout_seconds=self._shutdown_timeout_seconds,
                 stop_clock=self._stop_clock,
-                history_loaded=history_loaded,
-                history_load_slots=self._state_load_slots,
-                read_run_configuration=read_configuration,
-                read_message=read_message,
+                open_request=self._artifacts.open_request,
             )
             async with actor.running():
                 await adopt_legacy_values(
                     actor,
+                    log,
+                    context_id,
                     context_store_path(self._instance_root, context_id).parent,
                     clock=self._clock,
                     command_timeout_seconds=self._command_timeout_seconds,
                 )
-                self._actors[context_id] = actor
-                self._stored_grants.pop(context_id, None)
-                self._owner_artifacts[context_id] = artifacts
-                self._logs[context_id] = log
-                self._hubs[context_id] = hub
+                owner = _Owner(actor, log)
+                self._owners[context_id] = owner
                 self._stops[context_id] = stop
                 self._opening_steps.pop(context_id, None)
                 started = True
-                task_status.started(actor)
+                task_status.started(owner)
                 await stop.wait()
             log_closed = True
         except anyio.get_cancelled_exc_class() as error:
@@ -1414,24 +1003,20 @@ class ContextSupervisor:
             )
         finally:
             with anyio.CancelScope(shield=True):
-                for resource, close in (
-                    ("message_log", log.close),
-                    ("log_advance_hub", hub.aclose),
-                ):
-                    if resource == "message_log" and log_closed:
-                        continue
+                if not log_closed:
                     try:
                         with anyio.fail_after(self._shutdown_limit()):
-                            await close()
+                            await log.close()
                     except (Exception, anyio.get_cancelled_exc_class()) as error:
                         closure.failure = error
                         self._quarantine(context_id, error, _OwnerFailurePhase.CLEANUP)
                         logger.error(
-                            "Context owner cleanup failed: context_id={} resource={} error={}",
+                            "Context owner cleanup failed: context_id={} error={}",
                             context_id,
-                            resource,
                             error,
                         )
+                if context_id in self._unavailable:
+                    await self._close_hub(context_id)
                 closure.completed.set()
 
     @asynccontextmanager
@@ -1439,11 +1024,16 @@ class ContextSupervisor:
         if self._opened_once:
             raise RuntimeError("ContextSupervisor has already owned its lifetime")
         self._opened_once = True
-        async with anyio.create_task_group() as group:
-            self._task_group = group
-            try:
-                yield self
-            finally:
-                for stop in self._stops.values():
-                    stop.set()
-                self._task_group = None
+        try:
+            async with anyio.create_task_group() as group:
+                self._task_group = group
+                try:
+                    yield self
+                finally:
+                    for stop in self._stops.values():
+                        stop.set()
+                    self._task_group = None
+        finally:
+            with anyio.CancelScope(shield=True):
+                for context_id in tuple(self._hubs):
+                    await self._close_hub(context_id)

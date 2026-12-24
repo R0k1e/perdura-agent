@@ -10,7 +10,6 @@ from pathlib import Path
 from time import time
 
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.plugin.delivery import DeliveryPolicy
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.plugin.permission import (
     PermissionLevel,
@@ -84,7 +83,7 @@ from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.builtin_plugin_packages import BuiltinPluginPackageIdentity
 from perdura.infra.runtime.config.model_price import read_configured_model_prices
 from perdura.infra.runtime.context_activity_reads import LocalContextActivityReads
-from perdura.infra.runtime.context_artifacts import NativeContextArtifactsFactory
+from perdura.infra.runtime.context_artifacts import context_actor_artifacts
 from perdura.infra.runtime.context_delivery_targets import ContextDeliveryTargets
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
 from perdura.infra.runtime.context_files import LocalContextFileRuntime
@@ -109,15 +108,15 @@ from perdura.infra.runtime.registration import (
 )
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.communication.messages import ProviderTarget
 from perdura.kernel.context.permissions import HostApprovalGrants
+from perdura.kernel.context.rows import ContextTransaction
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings import instance_execution_settings_with_origin
 from perdura.kernel.operation.stop_clock import SharedStopClock
-from perdura.kernel.resource.definitions import ResourceCommandDependencies
-from perdura.kernel.resource.models import ResourceRecord, ResourceScope, ResourceState
+from perdura.kernel.resource.models import ResourceRecord
+from perdura.kernel.syscall.commands import RecordSyscallSuccess
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import (
     ContextId,
@@ -125,7 +124,6 @@ from perdura.primitive.identities import (
     OperationId,
     PluginName,
 )
-from pydantic import BaseModel
 
 
 @dataclass(frozen=True)
@@ -222,20 +220,11 @@ async def compose_context_owners(
     ContextTransportPreparation,
     ContextCommandAdmission,
 ]:
-    def delivery_policies(
-        provider: str, *, state: BaseModel, target: ProviderTarget
-    ) -> DeliveryPolicy:
-        return context_transports(provider, state=state, target=target)
-
-    context_artifacts = NativeContextArtifactsFactory(
+    context_artifacts = context_actor_artifacts(
         instance_state=lambda: runtime.state,
         builtin_names=frozenset(name for name, _, _ in builtin_package_identities),
-        resource_dependencies=ResourceCommandDependencies(
-            state_selector=_context_resource_state,
-            integrity_validator=partial(_verify_context_resource, config.instance_dir),
-        ),
-        execution_config=bootstrap.runtime.execution,
-        delivery_policies=delivery_policies,
+        bytes_match=partial(_verify_context_resource, config.instance_dir),
+        record_success=_no_setup_call_on_rows,
         open_request=open_requests,
         skill_is_effective=lambda configuration, plugin, name: any(
             item.plugin_name == plugin and item.declaration.name == name
@@ -411,9 +400,7 @@ def compose_context_file_services(
         context_commands,
         context_transports,
         ContextConversationDispatcher(
-            definitions=lambda context_id: contexts.artifacts_for(
-                context_id
-            ).message_definitions,
+            definitions=lambda _context_id: contexts.message_definitions,
             resources=ContextResourceServices(
                 config.instance_dir, contexts, context_deadline
             ),
@@ -602,17 +589,18 @@ def compose_context_execution_services(
     return (provisioner, context_service, context_plugins, execution_authorities)
 
 
-def _context_resource_state(state: BaseModel, scope: ResourceScope) -> ResourceState:
-    if not isinstance(state, ContextState) or scope is not ResourceScope.CONTEXT:
-        raise ValueError("Context Resource command selected another owner")
-    return state.resources
+def _no_setup_call_on_rows(tx: ContextTransaction, data: RecordSyscallSuccess) -> None:
+    """Calls have no rows yet, so configuring a Plugin cannot end its setup call."""
+
+    del tx
+    raise NotImplementedError(
+        f"No Command records a call on rows; operation_id={data.operation_id}"
+    )
 
 
 def _verify_context_resource(
-    instance_root: Path, record: ResourceRecord, state: BaseModel
+    instance_root: Path, context_id: ContextId, record: ResourceRecord
 ) -> bool:
-    if not isinstance(state, ContextState):
-        raise ValueError("Context Resource integrity requires Context state")
     return ContentAddressedResourceStore(
-        context_resources_root(instance_root, state.record.context_id)
+        context_resources_root(instance_root, context_id)
     ).verify(record)

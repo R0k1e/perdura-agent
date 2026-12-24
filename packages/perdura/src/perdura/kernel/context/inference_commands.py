@@ -87,6 +87,7 @@ from perdura.kernel.context.rows import (
     TURN,
     WORK_ITEM,
     ContextTransaction,
+    active_inference,
     latest,
 )
 from perdura.kernel.context.section_rows import (
@@ -117,12 +118,6 @@ PROGRESS_WINDOW = 64
 
 CODE_RUN_CLAIMED = parse_message_name("code_run.claimed")
 CODE_RUN_CANCEL_REQUESTED = parse_message_name("code_run.cancel_requested")
-
-
-def active_inference(tx: ContextTransaction) -> InferenceAdmission | None:
-    """The one Inference that has not ended, if there is one."""
-
-    return next(iter(tx.where(INFERENCE, "live", "1")), None)
 
 
 def require_open_inference(
@@ -796,7 +791,6 @@ __all__ = [
     "CODE_RUN_CANCEL_REQUESTED",
     "CODE_RUN_CLAIMED",
     "INFERENCE_COMMANDS",
-    "active_inference",
     "answered_work",
     "chain_progress",
     "continued_inference",

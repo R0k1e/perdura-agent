@@ -608,6 +608,8 @@ class SQLiteMessageLog:
             if validate_history:
                 await message_log._validate_typed_history()
             materialization = await message_log._admit_owner()
+            # Receipts of a store of rows are summed from its rows.
+            keeps_receipt_totals = materialization is not None
             if not retain_state:
                 materialization = None
             with translate_sqlite_errors(
@@ -615,7 +617,7 @@ class SQLiteMessageLog:
                 path=resolved_path,
             ):
                 await initialize_auxiliary_storage(connection, path=resolved_path)
-            if scope is MessageScope.CONTEXT:
+            if keeps_receipt_totals:
                 await message_log.rebuild_receipt_work_if_needed()
         except BaseException as failure:
             await shielded_close_after_failure(connection, failure)

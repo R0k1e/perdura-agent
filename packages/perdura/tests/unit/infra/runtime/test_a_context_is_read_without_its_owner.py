@@ -4,6 +4,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from helpers.context_definitions import context_message_registry
 from helpers.context_execution import responsible_descriptor
 from helpers.context_store import CONTEXT, ContextStore, open_context_store
 from perdura.abi.execution.context import ExecutionSettings
@@ -28,16 +29,16 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningIntent,
     ContextProvisioningPhase,
 )
+from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt, OperationId
 
 _PROVISIONED = MessageId("provisioned")
 
 
-class _NoOwner:
-    """Whoever opens an owner needs its artifacts, and these reads open none."""
+def _no_owner(_rows: RowReader) -> None:
+    """Whoever opens an owner checks its packages, and these reads open none."""
 
-    async def build(self) -> ContextActorArtifacts:
-        raise AssertionError("A read opened an owner")
+    raise AssertionError("A read opened an owner")
 
 
 def _entry(
@@ -81,7 +82,11 @@ async def _context(root: Path) -> tuple[ContextStore, ContextSupervisor]:
             personal_context_id=CONTEXT,
             entries=(entry, _entry(ContextId("lost"), CONTEXT)),
         ),
-        artifacts=_NoOwner(),
+        artifacts=ContextActorArtifacts(
+            commands={},
+            message_definitions=context_message_registry(),
+            require_packages=_no_owner,
+        ),
         clock=lambda: OccurredAt(1.0),
         mailbox_capacity=1,
         command_timeout_seconds=5,

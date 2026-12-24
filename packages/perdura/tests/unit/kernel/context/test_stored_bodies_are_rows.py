@@ -121,7 +121,9 @@ async def test_a_resource_is_registered_once_and_only_with_its_bytes(
 ) -> None:
     store = await open_context_store(tmp_path / "domain.db")
     damaged = _resource("damaged", body="damaged")
-    commands = context_resource_commands(lambda record: record != damaged)
+    commands = context_resource_commands(
+        lambda context_id, record: context_id == CONTEXT and record != damaged
+    )
 
     def registers(record: ResourceRecord, message: str) -> RegisterResource:
         return RegisterResource(

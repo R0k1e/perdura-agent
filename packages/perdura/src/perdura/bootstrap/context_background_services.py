@@ -211,9 +211,7 @@ def compose_context_lifecycle_services(
         closing=closing,
         reclaim_workspace=WorkspaceReclaim(
             forwarding=plugin_library_runtime.conversations,
-            definitions=lambda context_id: context_actors.artifacts_for(
-                context_id
-            ).message_definitions,
+            definitions=lambda _context_id: context_actors.message_definitions,
             contexts=context_actors,
             directory=lambda: runtime.state.contexts,
             gateways=lambda: runtime.state.gateways,

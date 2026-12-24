@@ -381,6 +381,12 @@ class ActorMailbox[InputT, ReplyT]:
 
         return self._endpoint_state.fault
 
+    @property
+    def has_requests(self) -> bool:
+        """Whether anyone still waits for an answer, queued or being served."""
+
+        return bool(self._endpoint_state.pending)
+
     async def receive(self) -> ActorRequest[InputT, ReplyT]:
         while True:
             request = await self._receive_stream.receive()

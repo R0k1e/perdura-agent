@@ -169,7 +169,7 @@ class LocalContextFileRuntime:
         return await self._reads.directory(call_context)
 
     def definitions(self, context_id: ContextId) -> EffectiveMessageDefinitionRegistry:
-        return self._contexts.artifacts_for(context_id).message_definitions
+        return self._contexts.message_definitions
 
     def subscribe(self, context_id: ContextId) -> ContextLogAdvanceSubscription:
         return self._contexts.subscribe(context_id)

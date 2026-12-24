@@ -45,6 +45,7 @@ from perdura.app.plugin.configuration import (
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.registry_contracts import PluginPackageRegistration
 from perdura.kernel.context.code_run_state import InferenceExecution
+from perdura.kernel.context.configuration_rows import kept_configuration
 from perdura.kernel.context.models import (
     ContextMetadata,
     ContextPluginConfiguration,
@@ -55,7 +56,14 @@ from perdura.kernel.context.plugin_commands import (
     RunBuiltinReplacement,
     UpgradeContextBuiltinPlugins,
 )
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.rows import (
+    PLUGIN_BINDING,
+    PLUGIN_CONFIGURATION,
+    PLUGIN_DISABLED,
+    active_inference,
+)
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.instance.plugins import InstancePluginState
 from perdura.kernel.messaging.command import Command
@@ -90,6 +98,25 @@ class ContextBuiltinSnapshot:
     configurations: tuple[ContextPluginConfiguration, ...]
     disabled_plugins: tuple[PluginName, ...]
     unfinished_inference: InferenceExecution | None = None
+
+
+def builtin_snapshot(rows: ContextRows) -> ContextBuiltinSnapshot:
+    """What a Context binds itself, and the Inference that has not ended."""
+
+    active = active_inference(rows)
+    return ContextBuiltinSnapshot(
+        metadata=rows.context,
+        log_position=rows.position,
+        bindings=rows.all(PLUGIN_BINDING),
+        configurations=rows.all(PLUGIN_CONFIGURATION),
+        disabled_plugins=tuple(row.name for row in rows.all(PLUGIN_DISABLED)),
+        unfinished_inference=None
+        if active is None
+        else InferenceExecution(
+            admission=active,
+            configuration=kept_configuration(rows, active.configuration_ref),
+        ),
+    )
 
 
 class ContextBuiltinRepinRuntime(Protocol):

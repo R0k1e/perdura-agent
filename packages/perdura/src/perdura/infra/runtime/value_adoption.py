@@ -20,6 +20,7 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.infra.persistence.instance.store_layout import store_resources_root
+from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.python_value_repository import (
     LegacyValue,
@@ -28,6 +29,8 @@ from perdura.infra.runtime.python_value_repository import (
     remove_legacy_values,
 )
 from perdura.kernel.context.actor import ContextActor
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import VALUE
 from perdura.kernel.context.value_commands import ADOPT_VALUES, AdoptValues
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
@@ -36,11 +39,13 @@ from perdura.kernel.messaging.idempotency import (
 )
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import OccurredAt, RuntimeComponentId
+from perdura.primitive.identities import ContextId, OccurredAt, RuntimeComponentId
 
 
 async def adopt_legacy_values(
     actor: ContextActor,
+    log: SQLiteMessageLog,
+    context_id: ContextId,
     context_root: Path,
     *,
     clock: Callable[[], OccurredAt],
@@ -48,14 +53,17 @@ async def adopt_legacy_values(
 ) -> None:
     if not legacy_values_root(context_root).exists():
         return
-    # Loading history first lets the owner discard unpublished bytes before
-    # this puts any.
-    state = await actor.complete_state()
     found = await to_thread.run_sync(legacy_values, context_root)
-    fresh = tuple(value for value in found if not state.value_index.holds(value.entry))
+    fresh = await log.read_rows(
+        lambda rows, position: tuple(
+            value
+            for value in found
+            if ContextRows(rows, position).get(VALUE, *VALUE.identity(value.entry))
+            is None
+        )
+    )
     if fresh:
         await to_thread.run_sync(store_legacy_values, context_root, fresh)
-        context_id = state.record.context_id
         material = "\n".join(
             f"{value.entry.python_value_id}:{value.entry.digest}" for value in fresh
         )

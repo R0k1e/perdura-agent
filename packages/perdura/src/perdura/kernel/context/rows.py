@@ -559,6 +559,12 @@ def context_record(rows: RowReader) -> ContextRecord:
     )
 
 
+def active_inference(rows: RowReader) -> InferenceAdmission | None:
+    """The one Inference that has not ended, if there is one."""
+
+    return next(iter(rows.where(INFERENCE, "live", "1")), None)
+
+
 def latest[RowT: BaseModel](rows: RowReader, kind: RowKind[RowT]) -> RowT | None:
     """The row of a kind that was put last."""
 
@@ -768,6 +774,7 @@ __all__ = [
     "WORKSPACE_GRANTS",
     "WORK_ITEM",
     "ContextTransaction",
+    "active_inference",
     "context_of",
     "context_record",
     "latest",

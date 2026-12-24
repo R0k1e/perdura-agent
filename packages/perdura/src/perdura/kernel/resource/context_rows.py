@@ -22,7 +22,12 @@ from perdura.kernel.resource.messages import (
     resource_registered_name,
 )
 from perdura.kernel.resource.models import ResourceRecord, ResourceScope
-from perdura.primitive.identities import CommandName, ResourceId, RuntimeComponentId
+from perdura.primitive.identities import (
+    CommandName,
+    ContextId,
+    ResourceId,
+    RuntimeComponentId,
+)
 
 _SOURCE = RuntimeMessageSource(
     kind=MessageSourceKind.RUNTIME,
@@ -43,13 +48,13 @@ def registered_resource(rows: RowReader, resource_id: ResourceId) -> ResourceRec
 
 
 def context_resource_commands(
-    bytes_match: Callable[[ResourceRecord], bool],
+    bytes_match: Callable[[ContextId, ResourceRecord], bool],
 ) -> dict[CommandName, RowCommand[ContextTransaction]]:
     """The Resource Commands of one Context, whose store checks the bytes."""
 
     def register(tx: ContextTransaction, data: RegisterResource) -> None:
         record = data.record
-        if not bytes_match(record):
+        if not bytes_match(tx.context.context_id, record):
             raise ValueError(
                 "Resource registration requires verified content integrity; "
                 f"resource_id={record.resource_id!r}"

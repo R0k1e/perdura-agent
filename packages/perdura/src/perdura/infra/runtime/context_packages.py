@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from perdura.abi.context import ContextLifecycle
-from perdura.kernel.context.inference_reading import active_execution_configurations
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.configuration_rows import kept_configuration
+from perdura.kernel.context.rows import PLUGIN_BINDING, active_inference, context_of
 from perdura.kernel.instance.plugins import InstancePluginState
+from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import PluginName, PluginVersion
 
 
@@ -19,7 +20,7 @@ class ContextPackagesUnavailable(ValueError):
 
 
 def require_context_packages(
-    state: ContextState,
+    rows: RowReader,
     catalog: InstancePluginState,
     *,
     builtin_names: frozenset[PluginName],
@@ -30,14 +31,18 @@ def require_context_packages(
     in the running Host answers is released by the Builtin upgrade instead.
     """
 
+    active = active_inference(rows)
     bindings = [
         plugin.binding
-        for _, configuration in active_execution_configurations(state)
-        for plugin in configuration.plugins
+        for plugin in (
+            ()
+            if active is None
+            else kept_configuration(rows, active.configuration_ref).plugins
+        )
         if plugin.binding is not None
     ]
-    if state.record.lifecycle in {ContextLifecycle.OPEN, ContextLifecycle.CLOSING}:
-        bindings.extend(state.record.declarations.plugin_bindings)
+    if context_of(rows).lifecycle in {ContextLifecycle.OPEN, ContextLifecycle.CLOSING}:
+        bindings.extend(rows.all(PLUGIN_BINDING))
     missing = {
         (binding.name, binding.version)
         for binding in bindings
