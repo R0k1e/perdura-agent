@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from contextlib import AbstractAsyncContextManager
-from typing import Protocol, Self
+from functools import partial
+from typing import NamedTuple, Protocol, Self
 
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context import ExecutionSettings
@@ -39,6 +40,7 @@ from perdura.app.config.scoped_settings_document import (
     context_settings_intent,
 )
 from perdura.app.context_permission_rules import materialize_permission_rules
+from perdura.app.context_row_reads import OperatorRowReads
 from perdura.app.execution.sandbox_capability import (
     resolve_execution_policy_patch,
 )
@@ -67,8 +69,11 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.permissions import rule_applies_to_context
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
+from perdura.kernel.context.rows import CHANNEL, addressed_inference
 from perdura.kernel.context.security_commands import (
     ChangeContextPermissions,
     ChangeContextResourceGrants,
@@ -79,7 +84,6 @@ from perdura.kernel.context.settings_commands import (
     CHANGE_CONTEXT_SETTINGS,
     ChangeContextSettings,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
@@ -100,6 +104,7 @@ from perdura.kernel.messaging.message_log import (
     PositionedMessage,
 )
 from perdura.primitive.identities import (
+    ChannelId,
     CommandId,
     CommandName,
     ContextId,
@@ -112,9 +117,47 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from returns.result import Failure, Result
 
 
-class ContextSettingsRuntime(InstanceSettingsRuntime, Protocol):
+class _PermissionsAsked(NamedTuple):
+    now: ContextNow
+    goal_epoch: int
+
+
+def _permissions_asked(
+    rows: ContextRows, *, inference_id: InferenceAddress | None
+) -> _PermissionsAsked:
+    """The Context, and the goal whose rules hold: its own or an Inference's."""
+
+    now = context_now(rows)
+    admission = (
+        None if inference_id is None else addressed_inference(rows, inference_id)
+    )
+    return _PermissionsAsked(
+        now=now,
+        goal_epoch=now.record.permission_goal_epoch
+        if admission is None
+        else admission.permission_goal_epoch,
+    )
+
+
+class _KnownObjects(NamedTuple):
+    now: ContextNow
+    open_channels: tuple[ChannelId, ...]
+
+
+def _known_objects(rows: ContextRows) -> _KnownObjects:
+    return _KnownObjects(
+        now=context_now(rows),
+        open_channels=tuple(
+            channel.definition.channel_id
+            for channel in rows.all(CHANNEL)
+            if channel.is_open
+        ),
+    )
+
+
+class ContextSettingsRuntime(InstanceSettingsRuntime, OperatorRowReads, Protocol):
     async def pending_requests(
-        self, call: BoundaryCallContext, state: ContextState
+        self, call: BoundaryCallContext, state: ContextNow
     ) -> tuple[PostedCommunicationMessage, ...]: ...
 
     async def snapshot_directory(
@@ -134,18 +177,18 @@ class ContextSettingsRuntime(InstanceSettingsRuntime, Protocol):
     ) -> CommandCommitReceipt | None: ...
     async def snapshot(
         self, call_context: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState: ...
+    ) -> ContextNow: ...
     async def get_message(
         self, context_id: ContextId, message_id: MessageId
     ) -> PositionedMessage | None: ...
 
     async def read_configuration(
-        self, state: ContextState, run_id: InferenceAddress | None = None
+        self, state: ContextNow, run_id: InferenceAddress | None = None
     ) -> ResolvedContext: ...
     async def read_configuration_held(
-        self, state: ContextState, run_id: InferenceAddress | None = None
+        self, state: ContextNow, run_id: InferenceAddress | None = None
     ) -> ResolvedContext: ...
-    async def lineage_for_held(self, state: ContextState) -> ContextLineage: ...
+    async def lineage_for_held(self, state: ContextNow) -> ContextLineage: ...
 
 
 class ContextSettingsApplicationService(Protocol):
@@ -474,21 +517,15 @@ class ContextSettingsUseCases:
     ) -> Result[DashboardContextPermissionsView, BoundaryError]:
         async def operation() -> DashboardContextPermissionsView:
             async with self._runtime.hold():
-                state = await self._runtime.snapshot(call, context_id)
+                state, goal_epoch = await self._runtime.read(
+                    call,
+                    context_id,
+                    partial(_permissions_asked, inference_id=inference_id),
+                )
                 configuration = await self._runtime.read_configuration_held(
                     state, inference_id
                 )
                 lineage = await self._runtime.lineage_for_held(state)
-                admission = (
-                    None
-                    if inference_id is None
-                    else state.code_runs.inference_for_public_id(inference_id)
-                )
-                goal_epoch = (
-                    state.record.permission_goal_epoch
-                    if admission is None
-                    else admission.permission_goal_epoch
-                )
                 read_only = inference_id is not None or any(
                     node.lifecycle is not ContextLifecycle.OPEN
                     for node in lineage.nodes
@@ -525,7 +562,8 @@ class ContextSettingsUseCases:
     ) -> Result[DashboardPermissionObjectCatalogView, BoundaryError]:
         async def operation() -> DashboardPermissionObjectCatalogView:
             authorize_operator_call(call)
-            state = await self._runtime.snapshot(call, context_id)
+            known = await self._runtime.read(call, context_id, _known_objects)
+            state = known.now
             pending = await self._runtime.pending_requests(call, state)
             objects: list[PermissionObject] = [
                 AllPermissionObjects(instance_id=LOCAL_INSTANCE_ID)
@@ -549,9 +587,9 @@ class ContextSettingsUseCases:
                     continue
                 target_id = entry.intent.context_id
                 target = (
-                    state
+                    known
                     if target_id == context_id
-                    else await self._runtime.snapshot(call, target_id)
+                    else await self._runtime.read(call, target_id, _known_objects)
                 )
                 objects.append(
                     ContextPermissionObject(
@@ -562,15 +600,14 @@ class ContextSettingsUseCases:
                     ChannelPermissionObject(
                         instance_id=LOCAL_INSTANCE_ID,
                         context_id=target_id,
-                        channel_id=channel.definition.channel_id,
+                        channel_id=channel_id,
                     )
-                    for channel in target.communication.channels
-                    if channel.is_open
+                    for channel_id in target.open_channels
                 )
                 resolved = (
                     configuration
                     if target_id == context_id
-                    else await self._runtime.read_configuration(target)
+                    else await self._runtime.read_configuration(target.now)
                 )
                 objects.extend(
                     PluginBindingPermissionObject(

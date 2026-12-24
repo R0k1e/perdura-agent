@@ -21,6 +21,7 @@ from perdura.kernel.communication.read_cursor_commands import AdvanceChannelRead
 from perdura.kernel.context.filesystem import ContextFilesystemRoots
 from perdura.kernel.context.lifecycle_commands import ReopenContext, RequestContextClose
 from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.instance.rows import InstanceRows
@@ -83,6 +84,14 @@ class LocalContextFileRuntime:
 
     def hold(self) -> AbstractAsyncContextManager[None]:
         return self._coordinator.hold()
+
+    async def read[AnswerT](
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        question: Callable[[ContextRows], AnswerT],
+    ) -> AnswerT:
+        return await self._reads.read(call, context_id, question)
 
     async def snapshot(
         self, call_context: BoundaryCallContext, context_id: ContextId

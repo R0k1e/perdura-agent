@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from helpers.held_contexts import HeldContext, HeldContexts
 from perdura.abi.plugin.security import OpaqueSecretRef, SecretNotBoundError
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.plugin_host.context_secrets import (
@@ -15,8 +16,8 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
+from perdura.kernel.context.now import context_now
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
@@ -59,14 +60,9 @@ def test_context_consumer_uses_selected_owner_revision_and_rejects_wrong_caller(
         instructions="",
     )
     configuration = resolve_context(ContextLineage(nodes=(parent, child)))
-    states = {
-        record.context_id: ContextState(
-            record=record,
-        )
-        for record in (parent, child)
-    }
+    contexts = HeldContexts((HeldContext(parent), HeldContext(child)))
     factory = ConfiguredContextSecretResolvers(
-        configuration, backend, SameRunSecretWrites(states.__getitem__, backend)
+        configuration, backend, SameRunSecretWrites(contexts.now_at_once, backend)
     )
     resolver = factory(context_id=child.context_id, run_id=None)
     assert (
@@ -147,7 +143,9 @@ def test_a_binding_rotates_in_place_and_a_recreated_one_is_not_substituted(
     resolver = ConfiguredContextSecretResolvers(
         resolve_context(ContextLineage(nodes=(admitted,))),
         backend,
-        SameRunSecretWrites(lambda _owner: ContextState(record=current[0]), backend),
+        SameRunSecretWrites(
+            lambda _owner: HeldContext(current[0]).ask(context_now), backend
+        ),
     )(context_id=admitted.context_id, run_id=None)
     assert resolver.resolve(str(name)) == "first"
     current[0] = bound("second", written_by=CommandId("rotate"), lifetime=created)

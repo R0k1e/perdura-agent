@@ -30,6 +30,7 @@ from anyio import (
     to_thread,
 )
 from loguru import logger
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.network import TaskEgressUpstreamProxy
 from perdura.abi.execution.process_boundary import ResolvedProcessBoundary
 from perdura.abi.execution.process_environment import (
@@ -1359,7 +1360,7 @@ async def _open_context_services(
             runtime=runtime,
             package_roots=package_roots,
             secret_backend=secret_backend,
-            resident_state=lambda context_id: contexts.resident_state(context_id),
+            now_at_once=lambda context_id: contexts.now_at_once(context_id),
         )
         open_requests = OpenModelRequests()
         (
@@ -1880,9 +1881,12 @@ async def _open_instance_runtime_capabilities(
                     create_task_group() as context_tasks,
                 ):
                     await context_deletion.resume()
-                    await run_closing.repair_closed_ancestors(
-                        context.actors.read_startup_lifecycle
-                    )
+
+                    async def lifecycle(context_id: ContextId) -> ContextLifecycle:
+                        now = await context.actors.now(context_id)
+                        return now.record.lifecycle
+
+                    await run_closing.repair_closed_ancestors(lifecycle)
                     context_tasks.start_soon(residencies.run)
                     context_tasks.start_soon(
                         partial(

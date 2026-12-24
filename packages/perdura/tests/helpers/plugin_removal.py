@@ -22,12 +22,11 @@ from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.app.setup_dashboard_service import SetupDashboardPort
 from perdura.kernel.communication.models import ContextEndpointDescriptor
-from perdura.kernel.context.models import (
-    ContextDeclarations,
-    ContextDefinitionPin,
-    ContextRecord,
-)
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.code_run_state import InferenceAdmission
+from perdura.kernel.context.configuration_rows import keep_configuration
+from perdura.kernel.context.models import ContextDeclarations, ContextRecord
+from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.rows import ContextTransaction, context_record
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
@@ -53,8 +52,10 @@ from perdura.primitive.identities import (
     ResourceId,
 )
 
+from helpers.held_contexts import HeldContext, HeldContexts
 from helpers.instance_rows import instance_rows, package_resources
 from helpers.instance_state import build_empty_instance_settings
+from helpers.work_rows import queued_inference
 
 TARGET = PluginName("target")
 TARGET_VERSION = PluginVersion("1.0.0")
@@ -112,16 +113,16 @@ def manifest(
     )
 
 
-def context_state(
+def held_context(
     context_id: ContextId,
     *,
-    pins: tuple[PluginBinding, ...] = (),
     bindings: tuple[PluginBinding, ...] = (),
+    disabled: tuple[PluginName, ...] = (),
     lifecycle: ContextLifecycle = ContextLifecycle.OPEN,
     parent_context_id: ContextId | None = None,
-) -> ContextState:
-    return ContextState(
-        record=ContextRecord(
+) -> HeldContext:
+    return HeldContext(
+        ContextRecord(
             context_id=context_id,
             parent_context_id=parent_context_id,
             layer=AgentRole.PERSONAL
@@ -131,10 +132,45 @@ def context_state(
             instructions="Plugin removal test Context",
             lifecycle=lifecycle,
             opened_message_id=MessageId(f"{context_id}-opened"),
-            declarations=ContextDeclarations(plugin_bindings=bindings),
-        ),
-        definition_pins=tuple(ContextDefinitionPin.from_binding(item) for item in pins),
+            declarations=ContextDeclarations(
+                plugin_bindings=bindings, disabled_plugins=disabled
+            ),
+        )
     )
+
+
+def runs_with(
+    context: HeldContext, name: str, *bindings: PluginBinding
+) -> InferenceAdmission:
+    """An Inference that began while the Context had these bindings."""
+
+    record = context.ask(context_record)
+    given = resolve_context(
+        ContextLineage(
+            nodes=(
+                record.model_copy(
+                    update={
+                        "parent_context_id": None,
+                        "declarations": ContextDeclarations(plugin_bindings=bindings),
+                    }
+                ),
+            )
+        )
+    )
+    admitted: list[InferenceAdmission] = []
+
+    def admit(tx: ContextTransaction) -> None:
+        admitted.append(
+            queued_inference(
+                name,
+                context_id=context.context_id,
+                configuration_ref=keep_configuration(tx, given),
+            )
+        )
+        tx.put(*admitted)
+
+    context.write(admit)
+    return admitted[0]
 
 
 def _context_endpoint(context_id: ContextId) -> ContextEndpointDescriptor:
@@ -188,17 +224,16 @@ def context_directory(
 _PACKAGE = b"portable-plugin"
 
 
-class PluginRemovalRuntime:
+class PluginRemovalRuntime(HeldContexts):
     def __init__(
         self,
         *,
         packages: tuple[PluginCatalogPackage, ...] = (),
         instance_bindings: tuple[PluginBinding, ...] = (),
-        contexts: tuple[tuple[ContextId, ContextState], ...] = (),
+        contexts: tuple[HeldContext, ...] = (),
     ) -> None:
-        self.contexts = dict(contexts)
-        self.context_snapshot_calls: list[ContextId] = []
-        context_ids = tuple(context_id for context_id, _state in contexts)
+        super().__init__(contexts)
+        context_ids = tuple(item.context_id for item in contexts)
         self.state = instance_rows(
             settings=build_empty_instance_settings(),
             contexts=context_directory(context_ids),
@@ -226,10 +261,6 @@ class PluginRemovalRuntime:
 
     def instance_resource_service(self) -> ResourceApplicationService:
         return self._resource_service
-
-    async def context_snapshot(self, context_id: ContextId) -> ContextState:
-        self.context_snapshot_calls.append(context_id)
-        return self.contexts[context_id]
 
 
 def use_cases(*, builtins: tuple[tuple[str, str], ...] = ()) -> PluginUseCases:
@@ -274,8 +305,9 @@ __all__ = [
     "TARGET_VERSION",
     "PluginRemovalRuntime",
     "binding",
-    "context_state",
     "dashboard_call",
+    "held_context",
     "package",
+    "runs_with",
     "use_cases",
 ]

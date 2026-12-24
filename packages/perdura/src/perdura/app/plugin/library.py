@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from anyio import to_thread
 from perdura.abi.context import ContextLifecycle
@@ -89,14 +89,17 @@ from perdura.contracts.dashboard.plugins import (
     PluginRemovalSkillPinnedRefusal,
     PluginSkillReference,
 )
-from perdura.kernel.context.code_run_state import (
-    InferenceAdmission,
-    inference_public_id,
-)
+from perdura.kernel.context.code_run_state import inference_public_id
+from perdura.kernel.context.configuration_rows import kept_configuration
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.inference_reading import active_execution_configurations
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.resolution import (
+    ContextLineage,
+    ResolvedContext,
+    resolve_context,
+)
+from perdura.kernel.context.rows import active_inference, context_record
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.instance.plugin_commands import (
     ADMIT_INSTANCE_PLUGIN,
@@ -926,6 +929,26 @@ def _dependency_refusal(
     return None
 
 
+class _PluginUse(NamedTuple):
+    """What a Context declares, and what its running Inference was given."""
+
+    record: ContextRecord
+    running: tuple[InferenceAddress, ResolvedContext] | None
+
+
+def _plugin_use(rows: ContextRows) -> _PluginUse:
+    active = active_inference(rows)
+    return _PluginUse(
+        record=context_record(rows),
+        running=None
+        if active is None
+        else (
+            inference_public_id(active.origin),
+            kept_configuration(rows, active.configuration_ref),
+        ),
+    )
+
+
 async def _binding_references(
     runtime: PluginLibraryRuntime,
     name: PluginName,
@@ -941,17 +964,17 @@ async def _binding_references(
         and binding.content_digest == content_digest
     ):
         references.append(PluginOwnerReference(scope=OwnerScopeKind.INSTANCE))
-    states: dict[ContextId, ContextState] = {}
+    uses: dict[ContextId, _PluginUse] = {}
     for entry in runtime.state.contexts.entries:
         if entry.phase is not ContextProvisioningPhase.READY:
             continue
-        state = await runtime.context_snapshot(entry.intent.context_id)
-        if state.record.context_id != entry.intent.context_id:
+        use = await runtime.read(entry.intent.context_id, _plugin_use)
+        if use.record.context_id != entry.intent.context_id:
             raise ValueError("Plugin retention scan returned a different Context")
-        states[state.record.context_id] = state
+        uses[use.record.context_id] = use
 
-    for state in states.values():
-        context_is_live = state.record.lifecycle in {
+    for use in uses.values():
+        context_is_live = use.record.lifecycle in {
             ContextLifecycle.OPEN,
             ContextLifecycle.CLOSING,
         }
@@ -959,7 +982,7 @@ async def _binding_references(
         if context_is_live:
             lineage = []
             seen: set[ContextId] = set()
-            current: ContextState | None = state
+            current: _PluginUse | None = use
             while current is not None:
                 context_id = current.record.context_id
                 if context_id in seen:
@@ -967,7 +990,7 @@ async def _binding_references(
                 seen.add(context_id)
                 lineage.append(current.record)
                 parent_id = current.record.parent_context_id
-                current = None if parent_id is None else states.get(parent_id)
+                current = None if parent_id is None else uses.get(parent_id)
                 if parent_id is not None and current is None:
                     raise ValueError(
                         "Plugin retention scan is missing a Context ancestor: "
@@ -985,10 +1008,11 @@ async def _binding_references(
             references.append(
                 PluginOwnerReference(
                     scope=OwnerScopeKind.CONTEXT,
-                    context_id=state.record.context_id,
+                    context_id=use.record.context_id,
                 )
             )
-        for execution, configuration in active_execution_configurations(state):
+        if use.running is not None:
+            inference_id, configuration = use.running
             if any(
                 plugin.name == name
                 and plugin.binding is not None
@@ -998,10 +1022,7 @@ async def _binding_references(
             ):
                 inference_references.append(
                     PluginInferenceReference(
-                        context_id=state.record.context_id,
-                        inference_id=inference_public_id(execution.origin)
-                        if isinstance(execution, InferenceAdmission)
-                        else InferenceAddress(str(execution.invocation.run_id)),
+                        context_id=use.record.context_id, inference_id=inference_id
                     )
                 )
     return tuple(references), tuple(inference_references)

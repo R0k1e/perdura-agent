@@ -12,14 +12,14 @@ from perdura.app.secret_operations import (
     SecretBindingOwnerKind,
     SecretOperationPort,
 )
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, RunId, SecretRevision
 
 
 @dataclass(frozen=True)
 class SameRunSecretWrites:
-    resident_state: Callable[[ContextId], ContextState]
+    now_at_once: Callable[[ContextId], ContextNow]
     backend: SecretOperationPort
 
     def configured_binding(
@@ -32,7 +32,7 @@ class SameRunSecretWrites:
         if selected is None or selected.binding is None:
             return None
         for origin in reversed(configuration.lineage):
-            state = self.resident_state(origin.context_id)
+            state = self.now_at_once(origin.context_id)
             if (
                 state.record.context_id != origin.context_id
                 or state.record.lifecycle is not ContextLifecycle.OPEN

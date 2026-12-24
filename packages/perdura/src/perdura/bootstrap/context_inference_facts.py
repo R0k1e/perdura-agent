@@ -65,6 +65,7 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_state import InferenceExecution
+from perdura.kernel.context.flag_rows import limit_beside_running_code
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt_instruction_entries import (
     instruction_changes_body,
@@ -76,10 +77,7 @@ from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.inbox.entries import inbox_entry
 from perdura.kernel.inbox.inputs import is_opening_input
 from perdura.kernel.memory.message_recall import recall_text_memory
-from perdura.kernel.run.runtime_projection import (
-    instance_flags,
-    submitted_now_security,
-)
+from perdura.kernel.run.runtime_projection import instance_flags
 from perdura.primitive.identities import MessageId, OccurredAt, PluginName, RunId
 
 # What a Provider reads as an image. Another file is named with its path, and
@@ -172,14 +170,20 @@ class ContextInferenceFacts:
         async with runtime.coordinator.hold():
             # A permission may change after the inference was dispatched. What
             # its code may do is read from the Context as it is now.
-            current = await runtime.contexts.current(state.record.context_id)
-            security = submitted_now_security(
-                current,
-                inference.admission.request_flags,
-                instance=instance_flags(
-                    await runtime.configurations.runtime_file_policy(current)
+            context_id = state.record.context_id
+            current = await runtime.contexts.now(context_id)
+            requested = inference.admission.request_flags
+            limit = await runtime.contexts.read(
+                context_id,
+                partial(
+                    limit_beside_running_code,
+                    flags=requested,
+                    instance=instance_flags(
+                        await runtime.configurations.runtime_file_policy(current)
+                    ),
                 ),
             )
+            security = requested if limit is None else limit.flags
             authority = await host_file_authority_held(
                 runtime, current, security=security
             )

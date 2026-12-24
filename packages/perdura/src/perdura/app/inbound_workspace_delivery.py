@@ -27,7 +27,7 @@ from perdura.primitive.identities import CommandId, ContextId, OccurredAt
 
 
 class InboundWorkspaceContexts(Protocol):
-    async def snapshot(self, context_id: ContextId) -> ContextNow: ...
+    async def now(self, context_id: ContextId) -> ContextNow: ...
 
     async def read_command_receipt(
         self, context_id: ContextId, command_id: CommandId
@@ -87,7 +87,7 @@ class InboundWorkspaces:
         return self.clock()
 
     async def snapshot(self, context_id: ContextId) -> ContextNow:
-        return await self.contexts.snapshot(context_id)
+        return await self.contexts.now(context_id)
 
     async def receipt(
         self, context_id: ContextId, command_id: CommandId

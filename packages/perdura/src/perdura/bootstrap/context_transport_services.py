@@ -83,8 +83,8 @@ from perdura.infra.runtime.gateway.im_adapter_coordinator import (
 )
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
 from perdura.infra.setup.service import SetupService
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, PluginName, RunId
 from pydantic import TypeAdapter
 
@@ -276,7 +276,7 @@ def compose_im_services(
             resolver=ConfiguredContextSecretResolvers(
                 configuration,
                 secret_backend,
-                SameRunSecretWrites(context_actors.resident_state, secret_backend),
+                SameRunSecretWrites(context_actors.now_at_once, secret_backend),
             )(context_id=ContextId(owner.owner_id), run_id=None),
             owner=owner,
             inheritance_units=selected.plugin_config_inheritance_units,
@@ -380,11 +380,11 @@ def compose_im_services(
 def _context_is_open(context_actors: ContextSupervisor) -> Callable[[ContextId], bool]:
     def is_open(context_id: ContextId) -> bool:
         try:
-            state = context_actors.resident_state(context_id)
+            now = context_actors.now_at_once(context_id)
         except Exception:
-            # A Context whose state is no longer resident has been released.
+            # A Context that cannot answer has been retired or its owner stopped.
             return False
-        return state.record.lifecycle is ContextLifecycle.OPEN
+        return now.record.lifecycle is ContextLifecycle.OPEN
 
     return is_open
 
@@ -398,15 +398,15 @@ def compose_delivery_context_callbacks(
     runtime: InstanceLifecycle,
     residencies: Callable[[], ContextResidencyCoordinator],
 ) -> tuple[
-    Callable[[ContextState], Awaitable[SecretResolverPort]],
+    Callable[[ContextNow], Awaitable[SecretResolverPort]],
     Callable[[EmailConnection, EmailOperationContext], Awaitable[Callable[[], None]]],
 ]:
-    async def delivery_secrets(state: ContextState) -> SecretResolverPort:
+    async def delivery_secrets(state: ContextNow) -> SecretResolverPort:
         configuration = await context_configurations.configuration_for(state)
         return ConfiguredContextSecretResolvers(
             configuration,
             secret_backend,
-            SameRunSecretWrites(context_actors.resident_state, secret_backend),
+            SameRunSecretWrites(context_actors.now_at_once, secret_backend),
         )(context_id=state.record.context_id, run_id=None)
 
     async def prepare_email_lease(

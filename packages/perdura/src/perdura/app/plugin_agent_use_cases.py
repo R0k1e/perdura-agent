@@ -47,7 +47,6 @@ from perdura.abi.plugin.permission import (
     PluginRequestSource,
     person_answered_object,
 )
-from perdura.app.context_actor_access import ContextActorAccess
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.plugin.catalog import PluginLibraryRuntime
 from perdura.app.plugin.library import (
@@ -61,7 +60,7 @@ from perdura.app.plugin.skills import EffectiveSkillPackage
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.kernel.context.code_run_state import CodeRunClaim, InferenceAdmission
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.reads import ContextReads, ContextRows
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.rows import INFERENCE, OPERATION, latest
 from perdura.kernel.context.skill.commands import (
@@ -84,6 +83,7 @@ from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
+    ContextId,
     MessageId,
     RuntimeComponentId,
 )
@@ -173,13 +173,21 @@ class PluginAgentUseCasesPort(Protocol):
     async def read_instance_message(self, message_id: MessageId) -> Message | None: ...
 
 
+class SkillContexts(ContextReads, Protocol):
+    """The Contexts whose code asks for a Skill, and where the answer is kept."""
+
+    async def submit(
+        self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
+    ) -> AppendReceipt: ...
+
+
 class PluginAgentUseCases:
     def __init__(
         self,
         use_cases: PluginUseCases,
         runtime: PluginLibraryRuntime,
         *,
-        contexts: ContextActorAccess,
+        contexts: SkillContexts,
         configurations: ContextRuntimeQueries,
         deadline_factory: Callable[[], LocalDeadline],
         catalog: PluginCatalogPermissionObject,
@@ -670,7 +678,7 @@ class SkillAgentUseCases:
         use_cases: PluginUseCases,
         runtime: PluginLibraryRuntime,
         *,
-        contexts: ContextActorAccess,
+        contexts: SkillContexts,
         configurations: ContextRuntimeQueries,
         deadline_factory: Callable[[], LocalDeadline],
     ) -> None:

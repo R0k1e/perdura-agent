@@ -13,7 +13,10 @@ from typing import Protocol
 from anyio import to_thread
 from perdura.abi.notice.message import Message
 from perdura.app.application_boundary import BoundaryCallContext
-from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.app.context_actor_access import (
+    ContextRuntimeUnavailableError,
+    ready_context_entry,
+)
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.infra.persistence.context.deletion_backup import (
     backup_damaged_workspace,
@@ -35,6 +38,7 @@ from perdura.infra.runtime.execution.task_environment_registry import (
 )
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
 from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
@@ -75,6 +79,15 @@ class LocalContextDeletion:
 
     async def snapshot(self, context_id: ContextId) -> ContextNow:
         return await self._contexts.now(context_id)
+
+    async def require_owner(self, context_id: ContextId) -> None:
+        entry = ready_context_entry(self.directory(), context_id)
+        await self._contexts.ensure_context(entry)
+
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        return await self._contexts.read(context_id, question)
 
     async def submit_instance(self, command: Command) -> AppendReceipt:
         return await self._instance.submit_instance(command)

@@ -34,7 +34,8 @@ from perdura.app.plugin_host.registry_contracts import (
 )
 from perdura.app.plugin_host.validation.model import RuleSeverity, Violation
 from perdura.app.resource_use_cases import ResourceApplicationService
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.instance.plugin_catalog import PluginCatalogPackage
 from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import Command
@@ -78,8 +79,8 @@ class PluginInstanceRuntime(PluginCatalogRuntime, Protocol):
     async def read_instance_message(self, message_id: MessageId) -> Message | None: ...
 
 
-class PluginLibraryRuntime(PluginInstanceRuntime, Protocol):
-    async def context_snapshot(self, context_id: ContextId) -> ContextState: ...
+class PluginLibraryRuntime(PluginInstanceRuntime, ContextReads, Protocol):
+    async def context_snapshot(self, context_id: ContextId) -> ContextNow: ...
 
 
 def _binding_load_report(

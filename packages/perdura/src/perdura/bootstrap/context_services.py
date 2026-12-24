@@ -108,8 +108,8 @@ from perdura.infra.runtime.registration import (
 )
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings import instance_execution_settings_with_origin
@@ -161,7 +161,7 @@ async def open_context_packages(
     runtime: InstanceLifecycle,
     package_roots: PluginPackageRootStore,
     secret_backend: SecretOperationBackend,
-    resident_state: Callable[[ContextId], ContextState],
+    now_at_once: Callable[[ContextId], ContextNow],
 ) -> ContextPluginRuntime:
     def workspace_authored(binding: PluginBinding) -> bool:
         stored = runtime.state.plugins.package(binding.name, binding.version)
@@ -184,10 +184,7 @@ async def open_context_packages(
             secret_resolvers=lambda configuration: ConfiguredContextSecretResolvers(
                 configuration,
                 secret_backend,
-                SameRunSecretWrites(
-                    resident_state,
-                    secret_backend,
-                ),
+                SameRunSecretWrites(now_at_once, secret_backend),
             ),
         )
     )
