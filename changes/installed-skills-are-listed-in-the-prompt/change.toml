@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "installed-skills-are-listed-in-the-prompt"
+
+[change.source]
+kind = "human_direction"
+summary = "Since the execution model was rewritten after 0.1.4, the prompt no longer names a Skill that is installed and not active. The Agent learns of it only when it calls skill.list() on its own."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Covered by the scope of the core closure of 2026-12-25, which loses no user-visible feature. The scope and this task were relayed by the coordinating Agent; the implementing Agent did not see the approval itself."
+
+[change.contract]
+version = 1
+approved_base = "d068154008c8db40843317b904c0661f492968e3" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The prompt of every inference names each installed Skill that is not active and says when to use it, in one bounded line."
+acceptance = ["The assembled prompt of a Context with an installed Skill names that Skill before the Agent calls anything.", "The Skill leaves the list when it is active.", "A list over the bound states how many Skills it leaves out and which call lists them."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The list does not change between inferences unless the installed or active Skills change."
+acceptance = ["Two inferences with the same Skills carry the same list."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The reader of the old opening message, which nothing calls, is gone."
+acceptance = ["No unused capability reader remains beside the one in use."]
+
+[change.contract.autonomy]
+allowed = ["Choose the bound of a line and of the list", "Choose the place in the prompt", "Choose the wording"]
+requires_confirmation = ["Any new stored state", "Any new message kind", "Any change of the Plugin interface"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Read the inactive Skills with the facts of an inference, render them beside the MCP servers connected ahead, and remove the unused reader."
