@@ -398,7 +398,8 @@ async def test_the_public_schedule_is_read_from_the_exact_context_event(
             )
             assert response.status_code == 200, response.text
             report = json.loads(response.content)
-            assert report["refused_bounds"] == [True] * 6
+            # A recurring timer needs no ceiling; a ceiling below one is refused.
+            assert report["refused_bounds"] == [False, True, True] * 2
             assert report["state_has_subscriptions"] is False
             expected_ids = {row.event_id for row in by_text.values()}
             runtime_ids = set(report["runtime_ids"])
