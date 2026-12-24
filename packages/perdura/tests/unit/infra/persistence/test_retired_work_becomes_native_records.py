@@ -26,6 +26,8 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.provider import ProviderErrorCode, UsageMetrics
+from perdura.app.code_run_facts import code_run_sources
+from perdura.app.context_receipt_projection import opening_receipt_item
 from perdura.infra.persistence.instance.generation_upgrade_runner import (
     run_message_log_generation_upgrades,
 )
@@ -35,6 +37,7 @@ from perdura.infra.persistence.message_log.codec import (
     stored_row,
 )
 from perdura.infra.persistence.message_log.current_state_record import (
+    read_current_state_on,
     read_current_state_partitions,
 )
 from perdura.infra.persistence.message_log.record_payload import (
@@ -51,20 +54,24 @@ from perdura.infra.persistence.message_log.released_upgrade.retired_work import 
 from perdura.kernel.context.archived_code_run import ArchivedCodeRunStatus
 from perdura.kernel.context.carried_steps import carried_sections, steps_to_carry
 from perdura.kernel.context.code_run_state import InferencePhase, InferenceTurnRecord
-from perdura.kernel.context.current_state import assemble_context_state
+from perdura.kernel.context.current_state import (
+    CONTEXT_HISTORY_PARTITIONS,
+    assemble_context_state,
+    assemble_current_context_state,
+)
 from perdura.kernel.context.inference_admission import (
     INFERENCE_TERMINATED,
     InferenceTerminated,
 )
 from perdura.kernel.context.partitions.legacy_execution import CONTEXT_RUN_NAME
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.execution.usage import job_spend, turn_calls
 from perdura.kernel.legacy.steps import retained_steps
 from perdura.kernel.messaging.actor_state_partitions import CONTEXT_STATE_PARTITIONS
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.models import RunNameEntry, RunNameRecord
 from perdura.kernel.syscall.messages import SYSCALL_CANCELLED, SYSCALL_OUTCOME_UNKNOWN
-from perdura.primitive.identities import RunId
+from perdura.primitive.identities import OccurredAt, RunId
 
 pytestmark = [
     pytest.mark.anyio,
@@ -537,3 +544,41 @@ async def test_a_run_name_and_its_cost_stay_with_the_inference(
     spent, before = job_spend(_state(store)).usage, job_spend(_state(unconverted)).usage
     assert spent.input_tokens == (before.input_tokens or 0) + 120
     assert spent.output_tokens == (before.output_tokens or 0) + 7
+
+
+def _current(store: Path) -> CurrentContextState:
+    """The state a Context opens with: reading a history field raises."""
+
+    with closing(sqlite3.connect(store)) as connection:
+        return assemble_current_context_state(
+            read_current_state_on(
+                connection,
+                path=store,
+                scope=MessageScope.CONTEXT,
+                omitted_partitions=CONTEXT_HISTORY_PARTITIONS,
+            )
+        )
+
+
+async def test_the_upgraded_workspace_is_read_through_its_code_runs_only(
+    tmp_path: Path,
+) -> None:
+    stores = await _upgraded_from(tmp_path, _RELEASED / "work_fact_before_receipt")
+    (store,) = (store for store in stores if _state(store).work.items)
+    current = _current(store)
+
+    # Neither read reaches the Steps, which a current state does not hold.
+    assert tuple(code_run_sources(current)) == _state(store).code_runs.records
+    # The Task the workspace opened with created its one item, so the
+    # receipt carries that item.
+    (item,) = current.work.items
+    assert (
+        await opening_receipt_item(
+            current,
+            opening_words=(),
+            opened_at=OccurredAt(1.0),
+            instructions_revised=False,
+            agent_opened=False,
+        )
+        == item.work_item_id
+    )

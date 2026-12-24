@@ -42,26 +42,12 @@ _SOURCES: DerivedIndex[ContextState, tuple[CodeRunSource, ...]] = DerivedIndex()
 
 
 def code_run_sources(state: ContextState) -> Sequence[CodeRunSource]:
-    """Every execution by number, without projecting one."""
+    """Every execution by number, without projecting one.
 
-    records = state.code_runs.records
-    if not records:
-        return legacy_steps.retained_steps(state)
-    steps = legacy_steps.retained_steps(state)
-    if not steps:
-        return records
+    The upgrade made each Step a released build ran a CodeRun record.
+    """
 
-    def build() -> tuple[CodeRunSource, ...]:
-        if len(steps) <= records[0].seq:
-            return (*steps, *records)
-        numbered = [(step_number(state, step.seq), step) for step in steps]
-        merged: list[tuple[int, CodeRunSource]] = [
-            *numbered,
-            *((record.seq, record) for record in records),
-        ]
-        return tuple(source for _, source in sorted(merged, key=lambda item: item[0]))
-
-    return _SOURCES.of(state, build)
+    return state.code_runs.records
 
 
 def source_number(state: ContextState, source: CodeRunSource) -> int:

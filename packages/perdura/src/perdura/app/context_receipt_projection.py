@@ -37,10 +37,7 @@ from perdura.kernel.context.inference_reading import historical_runs
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
-from perdura.kernel.legacy import runs as legacy_runs
-from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
-from perdura.kernel.legacy.steps import StepProjectionFacts
 from perdura.primitive.identities import (
     EndpointId,
     InferenceAddress,
@@ -48,7 +45,6 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     RunId,
-    StepId,
     WorkItemId,
 )
 
@@ -63,7 +59,6 @@ async def opening_receipt_item(
     opened_at: OccurredAt | None,
     instructions_revised: bool,
     agent_opened: bool,
-    read_step: Callable[[StepId], Awaitable[StepProjectionFacts]] | None = None,
     person_wrote: Callable[[frozenset[EndpointId]], Awaitable[bool]] | None = None,
 ) -> WorkItemId | None:
     """A single opening item can carry the workspace's complete record.
@@ -77,7 +72,7 @@ async def opening_receipt_item(
     if len(state.work.items) != 1 or not person_opened or instructions_revised:
         return None
     (item,) = state.work.items
-    if not await _is_opening_work(state, item, opened_at, read_step):
+    if not _is_opening_work(state, item, opened_at):
         return None
     users = {
         binding.endpoint_id
@@ -98,41 +93,18 @@ async def opening_receipt_item(
     return item.work_item_id
 
 
-async def _is_opening_work(
-    state: ContextState,
-    item: WorkItemRecord,
-    opened_at: OccurredAt | None,
-    read_step: Callable[[StepId], Awaitable[StepProjectionFacts]] | None,
+def _is_opening_work(
+    state: ContextState, item: WorkItemRecord, opened_at: OccurredAt | None
 ) -> bool:
-    if opened_at is None or not (
-        legacy_runs.retained_runs(state) or state.code_runs.admissions
-    ):
+    """Whether the Inference that opened the workspace created this item.
+
+    Every later Inference must be recorded to serve it.
+    """
+
+    if opened_at is None or not state.code_runs.admissions:
         return False
-    native = state.code_runs.admissions[0] if state.code_runs.admissions else None
-    run = (
-        legacy_runs.retained_runs(state)[0]
-        if legacy_runs.retained_runs(state)
-        else None
-    )
-    if (
-        run is not None
-        and native is not None
-        and run.admitted_at is not None
-        and run.admitted_at < native.admitted_at
-    ):
-        native = None
-    if native is not None:
-        first_id = inference_public_id(native.origin)
-        wake_id = native.origin.input_message_id
-        communication = native.communication_origin
-        recovery = None
-    elif run is not None:
-        first_id = InferenceAddress(str(run.invocation.run_id))
-        wake_id = run.invocation.wake_message_id
-        communication = run.invocation.communication_origin
-        recovery = run.invocation.recovery_of
-    else:
-        return False
+    first = state.code_runs.admissions[0]
+    first_id = inference_public_id(first.origin)
     if item.created_by_run_id is None:
         created_by = next(
             (
@@ -144,28 +116,19 @@ async def _is_opening_work(
         )
     else:
         created_by = InferenceAddress(str(item.created_by_run_id))
-    if created_by != first_id:
+    if created_by != first_id or first.communication_origin is not None:
         return False
-    if communication is not None or recovery is not None:
-        return False
-    if wake_id not in (
+    if first.origin.input_message_id not in (
         None,
         state.record.opened_message_id,
         state.record.creation_message_id,
     ):
         return False
-    later = tuple(
-        candidate
-        for candidate in legacy_runs.retained_runs(state)
-        if InferenceAddress(str(candidate.invocation.run_id)) != first_id
-    )
-    native_later = {
+    later = {
         inference_public_id(candidate.origin)
         for candidate in state.code_runs.admissions
         if inference_public_id(candidate.origin) != first_id
     }
-    if not later and not native_later:
-        return True
     served = {
         code_run_public_execution_id(record)
         for record in state.code_runs.records
@@ -175,28 +138,7 @@ async def _is_opening_work(
         for turn in state.code_runs.turns
         if item.work_item_id in turn.work_item_ids
     }
-    if not native_later <= served:
-        return False
-    if read_step is not None:
-        for candidate in later:
-            if InferenceAddress(str(candidate.invocation.run_id)) in served:
-                continue
-            for step_id in candidate.step_ids:
-                if item.work_item_id in (await read_step(step_id)).work_item_ids:
-                    break
-            else:
-                return False
-        return True
-    # Later Inferences join the episode by the work they are recorded to serve.
-    admitted_runs = served | {
-        InferenceAddress(str(step.run_id))
-        for step in legacy_steps.retained_steps(state)
-        if item.work_item_id in step.work_item_ids
-    }
-    return all(
-        InferenceAddress(str(candidate.invocation.run_id)) in admitted_runs
-        for candidate in later
-    )
+    return later <= served
 
 
 def receipt_outcome(

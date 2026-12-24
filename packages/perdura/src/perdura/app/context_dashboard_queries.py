@@ -1006,7 +1006,6 @@ class ContextDashboardQueries:
                 opened_at=await self._created_at(call, source, kept=history),
                 instructions_revised=history.instructions_revised,
                 agent_opened=await self._agent_opened(call, source),
-                read_step=read_step,
                 person_wrote=person_wrote,
             )
         questions = (
