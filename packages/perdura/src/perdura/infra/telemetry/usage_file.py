@@ -15,20 +15,26 @@ so older lines keep the count they were written with.
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping
+from functools import partial
 from pathlib import Path
 from threading import Lock
+from typing import NamedTuple
 
 from loguru import logger
 from perdura.abi.observability import FailedModelCallsView, MeasuredCostView
 from perdura.abi.plugin.provider import CostBasis
 from perdura.kernel.context.code_run_state import InferenceTurnRecord
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import TURN
 from perdura.kernel.execution.usage import ModelPrices, UsageTally, turn_calls
+from perdura.kernel.messaging.rows import RowPage
 from perdura.primitive.identities import ContextId
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 USAGE_FILE_NAME = "usage.jsonl"
 HOUR_SECONDS = 3600
+_TURN_PAGE = 200
 
 type BucketKey = tuple[ContextId, int]
 
@@ -107,6 +113,43 @@ def hour_of(at: float) -> int:
     return int(at // HOUR_SECONDS) * HOUR_SECONDS
 
 
+class GainedTurns(NamedTuple):
+    """The model turns of every hour, from the first that gained one, whole."""
+
+    turns: tuple[InferenceTurnRecord, ...]
+    # The row number of the newest turn.
+    newest: int
+
+
+def _gained_turns(
+    rows: ContextRows, *, after: int | None, since: int
+) -> GainedTurns | None:
+    """The hours that gained turns after row `after`, None when none did.
+
+    Without `after`, every hour from `since` counts as one that gained.
+    """
+
+    if after is None:
+        gained = rows.page(TURN, RowPage(limit=1, newest_first=True))
+    else:
+        gained = rows.page(TURN, RowPage(after=after))
+        since = min((hour_of(turn.completed_at) for _, turn in gained), default=since)
+    if not gained:
+        return None
+    found: list[InferenceTurnRecord] = []
+    before: int | None = None
+    while page := rows.page(
+        TURN, RowPage(before=before, limit=_TURN_PAGE, newest_first=True)
+    ):
+        found.extend(turn for _number, turn in page if turn.completed_at >= since)
+        # Turns are recorded in completion order, so a whole earlier hour ends
+        # the search.
+        if page[-1][1].completed_at < since - HOUR_SECONDS:
+            break
+        before = page[-1][0]
+    return GainedTurns(tuple(found), gained[-1][0])
+
+
 def _bucket(
     context_id: ContextId,
     hour: int,
@@ -168,49 +211,48 @@ class UsageLedger:
         self._lock = Lock()
         self._written: dict[BucketKey, UsageBucket] | None = None
         self._pending: dict[BucketKey, UsageBucket] = {}
+        # The row number of the newest turn counted of each Context.
         self._seen: dict[ContextId, int] = {}
         self._active_lines: int | None = None
 
+    def gained_since(
+        self, context_id: ContextId
+    ) -> Callable[[ContextRows], GainedTurns | None]:
+        """What to ask a Context for the turns no bucket here counts yet."""
+
+        with self._lock:
+            if (seen := self._seen.get(context_id)) is not None:
+                return partial(_gained_turns, after=seen, since=self._since_hour)
+            newest = max(
+                (hour for owner, hour in self._load() if owner == context_id),
+                default=self._since_hour,
+            )
+        return partial(_gained_turns, after=None, since=min(newest, self._since_hour))
+
     def visit(
-        self,
-        context_id: ContextId,
-        turns: Sequence[InferenceTurnRecord],
-        prices: ModelPrices,
+        self, context_id: ContextId, gained: GainedTurns | None, prices: ModelPrices
     ) -> None:
         """Recompute the hours that gained turns since the last visit."""
-        seen = self._seen.get(context_id)
-        if seen == len(turns):
+
+        if gained is None:
             return
+        by_hour: dict[int, list[InferenceTurnRecord]] = {}
+        for turn in gained.turns:
+            by_hour.setdefault(hour_of(turn.completed_at), []).append(turn)
         with self._lock:
+            if (seen := self._seen.get(context_id)) is not None and (
+                seen >= gained.newest
+            ):
+                # Another visit counted a later answer of the Context.
+                return
             written = self._load()
-            if seen is None:
-                newest = max(
-                    (hour for owner, hour in written if owner == context_id),
-                    default=self._since_hour,
-                )
-                since = min(newest, self._since_hour)
-                gained = {
-                    hour_of(turn.completed_at)
-                    for turn in turns
-                    if turn.completed_at >= since
-                }
-            else:
-                gained = {hour_of(turn.completed_at) for turn in turns[seen:]}
-            for hour in gained:
-                in_hour: list[InferenceTurnRecord] = []
-                # Turns are recorded in completion order, so a whole earlier
-                # hour ends the search.
-                for turn in reversed(turns):
-                    if turn.completed_at < hour - HOUR_SECONDS:
-                        break
-                    if hour_of(turn.completed_at) == hour:
-                        in_hour.append(turn)
-                bucket = _bucket(context_id, hour, in_hour, prices)
+            for hour, turns in by_hour.items():
+                bucket = _bucket(context_id, hour, turns, prices)
                 if written.get(bucket.key) == bucket:
                     self._pending.pop(bucket.key, None)
                 else:
                     self._pending[bucket.key] = bucket
-            self._seen[context_id] = len(turns)
+            self._seen[context_id] = gained.newest
 
     def latest(self) -> Mapping[BucketKey, UsageBucket]:
         """Every retained bucket, including the ones not written yet."""
@@ -264,6 +306,7 @@ __all__ = [
     "HOUR_SECONDS",
     "USAGE_FILE_NAME",
     "BucketKey",
+    "GainedTurns",
     "UsageBucket",
     "UsageLedger",
     "active_line_count",

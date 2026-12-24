@@ -12,19 +12,34 @@ from unittest.mock import MagicMock
 
 import pytest
 from helpers.context_store import CONTEXT
+from helpers.held_contexts import HeldContexts
 from helpers.lived_context import LivedContext, open_lived_context
+from helpers.plugin_removal import held_context
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.context_resources import (
+    ContextResourceGrant,
+    ResourceAudience,
+    SharedContextResource,
+)
 from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.syscall import OperationPhase
-from perdura.app.context_actor_access import ContextAccessDenied
+from perdura.abi.execution.workdir import FileAccess
+from perdura.app.context_actor_access import (
+    ContextAccessDenied,
+    ContextRuntimeUnavailableError,
+)
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
 from perdura.kernel.context.code_run_state import CodeRunClaim
+from perdura.kernel.context.now import ContextNow, context_now
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.operation.deadline import LocalDeadline
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.primitive.identities import OperationId, RunId
+from perdura.primitive.identities import ContextId, OperationId, RunId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("permission.admission")]
+_CHILD = ContextId("child")
 
 
 class _OpenContexts:
@@ -148,3 +163,70 @@ async def test_a_caller_is_only_the_code_that_made_the_call(tmp_path: Path) -> N
             async with coordinator.hold():
                 with pytest.raises(ContextAccessDenied):
                     await access.snapshot(_caller(call).model_copy(update=another))
+
+
+class _CallerAndChild(HeldContexts):
+    """The caller's own store, and a child whose owner failed."""
+
+    def __init__(self, caller: LivedContext) -> None:
+        super().__init__((held_context(_CHILD, parent_context_id=CONTEXT),))
+        self._caller = caller
+
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        if context_id == CONTEXT:
+            return await self._caller.read(question)
+        return await super().read(context_id, question)
+
+    def require_available(self, context_id: ContextId) -> None:
+        raise ContextRuntimeUnavailableError(context_id)
+
+
+class _Ancestry(_OpenContexts):
+    """Reads the child's ancestry; `granted` says whether the caller controls it."""
+
+    def __init__(self, contexts: _CallerAndChild, *, granted: bool) -> None:
+        self._contexts = contexts
+        self._grants = (
+            ContextResourceGrant(
+                resource=SharedContextResource.CONTEXT,
+                audience=ResourceAudience.CONTEXT,
+                grantee_context_id=CONTEXT,
+                export_id=None,
+                access=FileAccess.READ_WRITE,
+            ),
+        ) * granted
+
+    async def lineage_for_held(self, state: ContextNow) -> ContextLineage:
+        root = await self._contexts.read(CONTEXT, context_now)
+        declared = state.record.declarations.model_copy(
+            update={"resource_grants": self._grants}
+        )
+        child = state.record.model_copy(update={"declarations": declared})
+        return ContextLineage(nodes=(root.record, child))
+
+
+@pytest.mark.parametrize("granted", [True, False])
+async def test_a_child_whose_owner_failed_is_no_target_though_its_rows_answer(
+    tmp_path: Path, granted: bool
+) -> None:
+    async with _calling(tmp_path, OperationPhase.EXECUTING) as (context, _claim, call):
+        coordinator = ContextAdmissionCoordinator()
+        contexts = _CallerAndChild(context)
+        access = LocalContextExecutionAccess(
+            contexts=contexts,
+            commands=MagicMock(),
+            configurations=_Ancestry(contexts, granted=granted),
+            coordinator=coordinator,
+            deadline=LocalDeadline.idle_only,
+            instance_root=tmp_path,
+        )
+        assert (await contexts.now(_CHILD)).record.context_id == _CHILD
+        async with coordinator.hold():
+            for reach in (access.target, access.preparation_target):
+                # Whoever may not reach it is not told how it is.
+                with pytest.raises(
+                    ContextRuntimeUnavailableError if granted else ContextAccessDenied
+                ):
+                    await reach(_caller(call), _CHILD, FileAccess.READ_ONLY)

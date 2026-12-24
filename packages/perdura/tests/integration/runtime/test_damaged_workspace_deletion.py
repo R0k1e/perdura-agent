@@ -10,6 +10,7 @@ import anyio
 import httpx
 import pytest
 from helpers.computing_step import COMPUTE_UNTIL_RELEASED, release_computing_step
+from helpers.context_faults import damage_rows, refuse_commits
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
@@ -20,7 +21,6 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.sqlite_transaction import sqlite_transaction
 from perdura.infra.inbox.scheduler import ContextLanes
 from perdura.infra.persistence.context.layout import (
     context_shared_root,
@@ -194,9 +194,7 @@ async def _create(host: LaneHost, title: str) -> ContextId:
 
 async def _fault(host: LaneHost, root: Path, owner: ContextId, title: str) -> None:
     detail = await host.http.get(f"/ui-api/v1/contexts/{owner}")
-    with sqlite_transaction(context_store_path(root, owner)) as connection:
-        connection.execute("""CREATE TRIGGER reject_actor_state_root BEFORE UPDATE ON actor_state_root
-            BEGIN SELECT RAISE(ABORT, 'injected owner commit failure'); END""")
+    refuse_commits(root, owner)
     failed = await host.http.patch(
         f"/ui-api/v1/contexts/{owner}",
         json={"expected_revision": detail.json()["revision"], "title": "Rejected"},
@@ -267,24 +265,35 @@ async def test_damaged_workspace_requires_explicit_backup_before_removal(
 
 
 @pytest.mark.anyio
-async def test_unreadable_external_reference_owner_blocks_damaged_deletion(
+@pytest.mark.parametrize("readable", (False, True))
+async def test_an_external_reader_blocks_damaged_deletion_only_while_unreadable(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    readable: bool,
 ) -> None:
+    """Whether a Context refers to the damaged one is asked of its rows.
+
+    One that cannot answer blocks. One whose owner failed still answers.
+    """
+
     async with scripted_inference(tmp_path, monkeypatch, ()):
         async with open_lane_host(tmp_path) as host:
             owner = await _damage(host, tmp_path, "Damaged target")
-            external = await _damage(host, tmp_path, "Unknown references")
+            external = await _create(host, "Unknown references")
+            if readable:
+                await _fault(host, tmp_path, external, "Unknown references")
+            else:
+                damage_rows(tmp_path, external)
             result = await host.http.post(
                 f"/ui-api/v1/workspaces/{owner}:delete-damaged",
                 json={
                     "confirmed_workspace_id": owner,
                     "acknowledge_retained_private_backup": True,
                 },
-                headers={"Idempotency-Key": "blocked-reference-check"},
+                headers={"Idempotency-Key": "reference-check"},
             )
-            assert result.status_code == 503, result.text
-            assert context_store_path(tmp_path, owner).is_file()
+            assert result.status_code == (200 if readable else 503), result.text
+            assert context_store_path(tmp_path, owner).is_file() is not readable
             assert context_store_path(tmp_path, external).is_file()
 
 

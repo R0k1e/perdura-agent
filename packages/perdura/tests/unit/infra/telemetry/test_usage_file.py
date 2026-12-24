@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from helpers.held_contexts import HeldContext
+from helpers.plugin_removal import held_context
 from perdura.abi.plugin.provider import CostBasis, ProviderErrorCode, UsageMetrics
 from perdura.infra.telemetry.usage_file import (
     UsageLedger,
@@ -37,6 +39,22 @@ def _turn(seq: int, at: float, *, cost: float | None = 0.5) -> InferenceTurnReco
     )
 
 
+def _context(*turns: InferenceTurnRecord) -> HeldContext:
+    context = held_context(ContextId("context-a"))
+    for turn in turns:
+        _ends(context, turn)
+    return context
+
+
+def _ends(context: HeldContext, turn: InferenceTurnRecord) -> None:
+    context.write(lambda tx: tx.put(turn))
+
+
+def _visit(ledger: UsageLedger, context: HeldContext) -> None:
+    gained = context.ask(ledger.gained_since(context.context_id))
+    ledger.visit(context.context_id, gained, ModelPrices())
+
+
 def _ledger(path: Path, *, max_buckets: int = 100) -> UsageLedger:
     return UsageLedger(path, max_buckets=max_buckets, started_at=_START)
 
@@ -45,15 +63,14 @@ def test_a_bucket_is_the_hour_total_and_a_restart_does_not_count_twice(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "usage.jsonl"
-    context = ContextId("context-a")
-    turns = [_turn(0, _START + 10)]
+    context = _context(_turn(0, _START + 10))
     ledger = _ledger(path)
-    ledger.visit(context, turns, ModelPrices())
+    _visit(ledger, context)
     ledger.flush()
-    turns.append(_turn(1, _START + 20, cost=None))
-    ledger.visit(context, turns, ModelPrices())
+    _ends(context, _turn(1, _START + 20, cost=None))
+    _visit(ledger, context)
     # Not written yet, and already part of what a reader is told.
-    pending = ledger.latest()[context, int(_START)]
+    pending = ledger.latest()[context.context_id, int(_START)]
     assert (pending.model_calls, pending.input_tokens, pending.unpriced_calls) == (
         2,
         20,
@@ -62,10 +79,10 @@ def test_a_bucket_is_the_hour_total_and_a_restart_does_not_count_twice(
     ledger.flush()
 
     restarted = _ledger(path)
-    restarted.visit(context, turns, ModelPrices())
+    _visit(restarted, context)
     restarted.flush()
 
-    assert read_usage_buckets(path) == {(context, int(_START)): pending}
+    assert read_usage_buckets(path) == {(context.context_id, int(_START)): pending}
     assert len(read_lines(path)) == 2
 
 
@@ -73,12 +90,11 @@ def test_the_pair_stays_within_its_bound_and_drops_the_oldest_hours(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "usage.jsonl"
-    context = ContextId("context-a")
+    context = _context()
     ledger = _ledger(path, max_buckets=4)
-    turns: list[InferenceTurnRecord] = []
     for hour in range(20):
-        turns.append(_turn(hour, _START + hour * _HOUR + 1))
-        ledger.visit(context, turns, ModelPrices())
+        _ends(context, _turn(hour, _START + hour * _HOUR + 1))
+        _visit(ledger, context)
         ledger.flush()
 
     assert len(read_lines(path)) <= 8
@@ -88,7 +104,6 @@ def test_the_pair_stays_within_its_bound_and_drops_the_oldest_hours(
 
 def test_a_bucket_counts_the_calls_that_failed_and_says_why(tmp_path: Path) -> None:
     path = tmp_path / "usage.jsonl"
-    context = ContextId("context-a")
     answered = _turn(0, _START + 10)
     retried = answered.model_copy(
         update={
@@ -103,11 +118,12 @@ def test_a_bucket_counts_the_calls_that_failed_and_says_why(tmp_path: Path) -> N
             ),
         }
     )
+    context = _context(retried)
     ledger = _ledger(path)
-    ledger.visit(context, [retried], ModelPrices())
+    _visit(ledger, context)
     ledger.flush()
 
-    bucket = read_usage_buckets(path)[context, int(_START)]
+    bucket = read_usage_buckets(path)[context.context_id, int(_START)]
 
     assert (bucket.model_calls, bucket.input_tokens) == (3, 50)
     assert (bucket.unmeasured_calls, bucket.unpriced_calls) == (1, 2)
@@ -123,17 +139,47 @@ def test_a_turn_recorded_without_reasons_states_its_failed_calls_as_unknown(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "usage.jsonl"
-    context = ContextId("context-a")
     answered = _turn(0, _START + 10)
     retried = answered.model_copy(update={"usages": (None, *answered.usages)})
     refused = _turn(1, _START + 20).model_copy(
         update={"usages": (None, None), "finish_reason": "error"}
     )
+    context = _context(retried, refused)
     ledger = _ledger(path)
-    ledger.visit(context, [retried, refused], ModelPrices())
+    _visit(ledger, context)
     ledger.flush()
 
-    failed = read_usage_buckets(path)[context, int(_START)].failed_calls
+    failed = read_usage_buckets(path)[context.context_id, int(_START)].failed_calls
 
     assert failed is not None
     assert [(row.reason, row.call_count) for row in failed.by_reason] == [(None, 3)]
+
+
+def test_an_hour_that_gains_one_more_turn_keeps_all_it_had(tmp_path: Path) -> None:
+    """More turns than one page reads, in the hour before and in this one."""
+
+    path = tmp_path / "usage.jsonl"
+    context = _context(*(_turn(seq, _START + seq) for seq in range(250)))
+    for seq in range(250, 500):
+        _ends(context, _turn(seq, _START + _HOUR + seq - 250))
+    ledger = _ledger(path)
+    _visit(ledger, context)
+    _ends(context, _turn(500, _START + _HOUR + 300))
+    _visit(ledger, context)
+    _visit(ledger, context)
+
+    calls = {hour: bucket.model_calls for (_, hour), bucket in ledger.latest().items()}
+
+    assert calls == {int(_START): 250, int(_START + _HOUR): 251}
+
+
+def test_an_older_answer_does_not_take_back_a_counted_turn(tmp_path: Path) -> None:
+    context = _context(_turn(0, _START + 10))
+    ledger = _ledger(tmp_path / "usage.jsonl")
+    older = context.ask(ledger.gained_since(context.context_id))
+    _ends(context, _turn(1, _START + 20))
+    _visit(ledger, context)
+
+    ledger.visit(context.context_id, older, ModelPrices())
+
+    assert ledger.latest()[context.context_id, int(_START)].model_calls == 2

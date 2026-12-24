@@ -43,7 +43,6 @@ from perdura.infra.telemetry.usage_file import (
 )
 from perdura.kernel.actor.log_advance import ContextChangeSubscription
 from perdura.kernel.context.maintenance_effect import context_tokens
-from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.reads import ContextReads, ContextRows
 from perdura.kernel.context.rows import context_of
 from perdura.kernel.context.section_rows import read_sections
@@ -195,7 +194,7 @@ def _directory_bytes(path: str) -> int:
 
 
 class ResidentContexts(ContextReads, Protocol):
-    def resident_state(self, context_id: ContextId) -> ContextNow: ...
+    def is_open(self, context_id: ContextId) -> bool: ...
 
     def subscribe_changes(self) -> ContextChangeSubscription: ...
 
@@ -206,16 +205,6 @@ def ready_context_ids(directory: ContextDirectory) -> tuple[ContextId, ...]:
         for entry in directory.entries
         if entry.phase is ContextProvisioningPhase.READY
     )
-
-
-def resident_state(
-    contexts: ResidentContexts, context_id: ContextId
-) -> ContextNow | None:
-    """The open Context's held state; None when it is not open. Loads nothing."""
-    try:
-        return contexts.resident_state(context_id)
-    except ContextRuntimeUnavailableError:
-        return None
 
 
 @dataclass(frozen=True)
@@ -264,24 +253,33 @@ class ResourceSampler:
         opened: list[_Open] = []
         closed: list[ContextId] = []
         for context_id in ready_context_ids(self._directory()):
-            state = resident_state(self._contexts, context_id)
-            if state is None:
-                if not include_closed:
-                    continue
+            if await self._measured_open(context_id, opened):
+                continue
+            if include_closed:
                 last = self._closed_sampled_at.get(context_id)
                 if last is None or at - last >= CLOSED_CONTEXT_SAMPLE_SECONDS:
                     self._closed_sampled_at[context_id] = at
                     closed.append(context_id)
-                continue
+        self._opened = {item.context_id: item for item in opened}
+        return await to_thread.run_sync(
+            partial(self._measure, at, tuple(opened), tuple(closed))
+        )
+
+    async def _measured_open(self, context_id: ContextId, opened: list[_Open]) -> bool:
+        """Read what an open Context holds; say whether there was one to read."""
+
+        if not self._contexts.is_open(context_id):
+            return False
+        try:
             opened.append(
                 await self._contexts.read(
                     context_id, partial(_opened, last=self._opened.get(context_id))
                 )
             )
-        self._opened = {item.context_id: item for item in opened}
-        return await to_thread.run_sync(
-            partial(self._measure, at, tuple(opened), tuple(closed))
-        )
+        except ContextRuntimeUnavailableError:
+            # Its size is all that is left to measure.
+            return False
+        return True
 
     def _measure(
         self, at: float, opened: tuple[_Open, ...], closed: tuple[ContextId, ...]
@@ -328,7 +326,7 @@ class ResourceSampler:
 class HostObservation:
     """The running Host's usage ledger and resource curve.
 
-    Turns are read from the states of the Contexts that are open as their logs
+    Turns are read from the rows of the Contexts that are open as their logs
     move; every interval the changed buckets and one resource sample are written.
     Nothing here may stop the Host.
     """
@@ -372,7 +370,7 @@ class HostObservation:
         finally:
             with CancelScope(shield=True):
                 try:
-                    self._visit_all()
+                    await self._visit_all()
                     self._storage_guard()
                     await to_thread.run_sync(self._ledger.flush)
                     # The curve ends where the Host stopped, however briefly
@@ -386,7 +384,7 @@ class HostObservation:
     async def usage_buckets(self) -> Mapping[BucketKey, UsageBucket]:
         """Every bucket, including what completed since the last write."""
         await self._refresh_prices()
-        self._visit_all()
+        await self._visit_all()
         return self._ledger.latest()
 
     async def resource_samples(self) -> tuple[ResourceSample, ...]:
@@ -408,25 +406,29 @@ class HostObservation:
             except (EndOfStream, ClosedResourceError):
                 return
             for context_id in changes.contexts:
-                self._visit(context_id)
+                await self._visit(context_id)
             await sleep(1.0)
 
-    def _visit(self, context_id: ContextId) -> None:
+    async def _visit(self, context_id: ContextId) -> None:
         try:
-            state = resident_state(self._contexts, context_id)
-            if state is not None:
-                self._ledger.visit(context_id, state.code_runs.turns, self._prices)
+            if self._contexts.is_open(context_id):
+                gained = await self._contexts.read(
+                    context_id, self._ledger.gained_since(context_id)
+                )
+                await to_thread.run_sync(
+                    self._ledger.visit, context_id, gained, self._prices
+                )
         except Exception:
             logger.exception("Usage of Context {} was not read", context_id)
 
-    def _visit_all(self) -> None:
+    async def _visit_all(self) -> None:
         for context_id in ready_context_ids(self._directory()):
-            self._visit(context_id)
+            await self._visit(context_id)
 
     async def _tick(self) -> None:
         try:
             await self._refresh_prices()
-            self._visit_all()
+            await self._visit_all()
             self._storage_guard()
             await to_thread.run_sync(self._ledger.flush)
             sample = await self._sampler.sample()
@@ -446,6 +448,5 @@ __all__ = [
     "ResourceSampler",
     "read_resource_samples",
     "ready_context_ids",
-    "resident_state",
     "resolve_resource_file_path",
 ]

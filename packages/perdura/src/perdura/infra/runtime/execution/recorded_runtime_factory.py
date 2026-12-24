@@ -31,13 +31,18 @@ class UnavailableContextReadsUnknown:
     holding it keeps going either way.
     """
 
+    access: ContextActorAccess
     authority: DurableControlAuthority
 
     async def observe(
         self, identity: Mapping[str, JsonValue]
     ) -> DurableControlObservation | None:
         try:
-            return await self.authority.observe(identity)
+            observed = await self.authority.observe(identity)
+            if observed is not None:
+                # Its rows answer also when nothing can be written to it.
+                self.access.require_available(ContextId(str(identity["context_id"])))
+            return observed
         except ContextRuntimeUnavailableError as unavailable:
             context_id = identity.get("context_id")
             if not isinstance(context_id, str):
@@ -62,6 +67,6 @@ def recorded_handle_authorities(
     return {
         **authorities,
         CONTEXT_HANDLE_TYPE: UnavailableContextReadsUnknown(
-            authorities[CONTEXT_HANDLE_TYPE]
+            access, authorities[CONTEXT_HANDLE_TYPE]
         ),
     }

@@ -311,6 +311,8 @@ def idle_work_reminder(state: ContextState) -> Command | None:
 
 
 class ContextDelegationActorPort(ContextCommandActorPort, Protocol):
+    def require_available(self, context_id: ContextId) -> None: ...
+
     async def read_message(
         self, context_id: ContextId, message_id: MessageId
     ) -> PostedCommunicationMessage | None: ...
@@ -566,6 +568,8 @@ class ContextDelegations:
                 ):
                     self._drained.add(drained)
                     return
+        # An owner that failed never ends the item; its rows would not say so.
+        self._contexts.require_available(record.receiver_context_id)
         receiver = await self._contexts.current(record.receiver_context_id)
         item = receiver.work.get(record.work_item_id)
         if item is None:
@@ -986,6 +990,7 @@ class ContextDelegations:
         receiver_id = record.receiver_context_id
         try:
             await self._configurations.require_context_access_held(receiver_id)
+            self._contexts.require_available(receiver_id)
             receiver = await self._contexts.current(receiver_id)
         except (ContextAccessDenied, ContextNotFoundError):
             return "The Agent that owns this request is no longer reachable"

@@ -389,6 +389,9 @@ class LocalContextExecutionAccess:
         )
         lineage = await self._configurations.lineage_for_held(target)
         require_context_control_access(lineage, caller.context_id, access)
+        if target is not source:
+            # Its rows would still answer for an owner that can act no more.
+            self._contexts.require_available(target_context_id)
         if access is FileAccess.READ_WRITE:
             await self._configurations.require_context_access_held(target_context_id)
         return target

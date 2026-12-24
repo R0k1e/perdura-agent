@@ -461,7 +461,14 @@ class ContextSupervisor:
             raise ActorClosedError("ContextSupervisor lifetime is not open")
         return group
 
-    def _require_available(self, context_id: ContextId) -> None:
+    def require_available(self, context_id: ContextId) -> None:
+        """Refuse, with the cause, a Context whose owner failed or is being closed.
+
+        A read answers from the store and does not notice either. Whoever
+        decides or states that a Context can act asks this as well. An owner
+        that was never opened is not known to fail.
+        """
+
         if context_id in self._quiescing:
             raise ContextRuntimeUnavailableError(context_id)
         if context_id in self._unavailable:
@@ -477,7 +484,7 @@ class ContextSupervisor:
         group = self._group()
         context_id = entry.intent.context_id
         async with self._open_lock(context_id):
-            self._require_available(context_id)
+            self.require_available(context_id)
             existing = self._owners.get(context_id)
             if existing is not None:
                 if not self._stops[context_id].is_set():
@@ -606,7 +613,7 @@ class ContextSupervisor:
         self._group()
         entry = self._entry(context_id)
         async with self._open_lock(context_id):
-            self._require_available(context_id)
+            self.require_available(context_id)
             try:
                 return await self._answer(entry, builtin_snapshot)
             except Exception as error:
@@ -708,7 +715,7 @@ class ContextSupervisor:
 
         self._group()
         self._entry(context_id)
-        self._require_available(context_id)
+        self.require_available(context_id)
         return self._hub(context_id).subscribe()
 
     async def submit(

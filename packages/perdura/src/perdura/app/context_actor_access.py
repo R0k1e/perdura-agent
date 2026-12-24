@@ -294,6 +294,10 @@ class ContextActorAccess(ContextReads, Protocol):
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
     ) -> AppendReceipt: ...
 
+    def require_available(self, context_id: ContextId) -> None:
+        """Raise `ContextRuntimeUnavailableError` when its owner cannot serve."""
+        ...
+
     def subscribe(self, context_id: ContextId) -> ContextLogAdvanceSubscription: ...
 
     async def get_message(

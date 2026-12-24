@@ -12,6 +12,7 @@ import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_definitions import context_message_registry
 from helpers.context_execution import responsible_descriptor
+from helpers.context_faults import refuse_commits
 from helpers.context_store import CONTEXT, SOURCE
 from perdura.abi.context import ContextControlAction
 from perdura.abi.observability import ContextOwnerFailure
@@ -231,6 +232,29 @@ async def test_a_context_whose_row_is_damaged_refuses_every_writer(tmp_path) -> 
             assert refused.value.failure is ContextOwnerFailure.RECORDS_INVALID
             # Releasing what already failed does not make it serve again.
             assert await contexts.release(CONTEXT)
+
+
+async def test_a_failed_owner_is_told_and_ends_its_listeners_while_its_rows_answer(
+    tmp_path,
+) -> None:
+    host = _Host(tmp_path)
+    async with host.running() as contexts:
+        contexts.require_available(CONTEXT)
+        listener = contexts.subscribe(CONTEXT)
+        refuse_commits(tmp_path, CONTEXT)
+
+        with pytest.raises(Exception, match="injected owner commit failure"):
+            await _send(contexts, _control(ContextControlAction.PAUSE, "pause"))
+
+        # Running code listens here, and ends when nobody can commit for it.
+        with anyio.fail_after(5), pytest.raises(anyio.EndOfStream):
+            while True:
+                await listener.receive()
+        assert not (await contexts.now(CONTEXT)).record.paused
+        assert not contexts.is_open(CONTEXT)
+        with pytest.raises(ContextRuntimeUnavailableError) as refused:
+            contexts.require_available(CONTEXT)
+        assert refused.value.failure is ContextOwnerFailure.STORE_FAILED
 
 
 async def test_opening_discards_only_what_an_earlier_host_abandoned(tmp_path) -> None:

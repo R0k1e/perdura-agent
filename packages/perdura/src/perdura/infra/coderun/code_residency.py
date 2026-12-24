@@ -559,6 +559,9 @@ async def workspace_readings(
             continue
         try:
             reading = await runtime.contexts.read(intent.context_id, _open_workspace)
+            if reading is not None:
+                # Its rows answer also when nothing can be written to it.
+                runtime.contexts.require_available(intent.context_id)
         except ContextRuntimeUnavailableError as unavailable:
             # Its owner cannot serve: Personal reads that, and why, instead
             # of losing the Workspace from its directory.
@@ -1227,6 +1230,8 @@ class ContextCodeEffects:
             ):
                 try:
                     target = await runtime.contexts.now(ContextId(object_id))
+                    if target.record.context_id != self.context_id:
+                        runtime.contexts.require_available(target.record.context_id)
                 except LookupError:
                     target = None
                 except ContextRuntimeUnavailableError as unavailable:
@@ -1527,6 +1532,8 @@ class ContextCodeEffects:
                                 ),
                                 **terminal_result(terminal),
                             }
+                    # An owner that failed never ends the item: say so, not wait.
+                    runtime.contexts.require_available(request.context_id)
                 while True:
                     changes = await subscription.receive()
                     if changes.unscoped or not relevant.isdisjoint(changes.contexts):

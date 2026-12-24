@@ -1,5 +1,7 @@
 """Deleting a Context asks the other Contexts' rows who still reads its files."""
 
+from collections.abc import Callable
+
 import pytest
 from helpers.held_contexts import HeldContext, HeldContexts
 from helpers.instance_rows import InstanceDesk, instance_receipt, instance_rows
@@ -16,6 +18,7 @@ from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_deletion_use_cases import ContextDeletionUseCases
 from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
@@ -33,10 +36,20 @@ ROOT, SOURCE, READER = ContextId("root"), ContextId("source"), ContextId("reader
 
 
 class _Deletions(HeldContexts):
-    """An Instance whose directory names these Contexts; `failed` lost their owner."""
+    """An Instance whose directory names these Contexts.
 
-    def __init__(self, *contexts: HeldContext, failed: frozenset[ContextId]) -> None:
+    The owner of a `failed` one is lost; the rows of an `unreadable` one do not
+    answer.
+    """
+
+    def __init__(
+        self,
+        *contexts: HeldContext,
+        failed: frozenset[ContextId],
+        unreadable: frozenset[ContextId],
+    ) -> None:
         super().__init__(contexts)
+        self._unreadable = unreadable
         self._desk = InstanceDesk(
             instance_rows(
                 contexts=context_directory(tuple(item.context_id for item in contexts))
@@ -53,6 +66,13 @@ class _Deletions(HeldContexts):
 
     def directory(self) -> ContextDirectory:
         return self._desk.rows.contexts
+
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        if context_id in self._unreadable:
+            raise ContextRuntimeUnavailableError(context_id)
+        return await super().read(context_id, question)
 
     async def snapshot(self, context_id: ContextId) -> ContextNow:
         return await self.now(context_id)
@@ -99,6 +119,7 @@ def _deletions(
     reads_from: ContextId = SOURCE,
     running: bool = False,
     failed: frozenset[ContextId] = frozenset(),
+    unreadable: frozenset[ContextId] = frozenset(),
 ) -> _Deletions:
     reading = held_context(READER, lifecycle=reader, parent_context_id=ROOT)
     reading.write(
@@ -121,6 +142,7 @@ def _deletions(
         held_context(SOURCE, lifecycle=source, parent_context_id=ROOT),
         reading,
         failed=failed,
+        unreadable=unreadable,
     )
 
 
@@ -191,3 +213,35 @@ async def test_a_context_that_still_works_is_not_deleted_as_damaged() -> None:
     assert isinstance(refused, Failure)
     assert contexts.backed_up == []
     assert contexts.removed == []
+
+
+async def test_a_reader_that_does_not_answer_blocks_a_damaged_deletion() -> None:
+    contexts = _deletions(
+        source=ContextLifecycle.OPEN,
+        reads_from=ROOT,
+        failed=frozenset({SOURCE}),
+        unreadable=frozenset({READER}),
+    )
+
+    refused = await ContextDeletionUseCases(contexts).delete_damaged(
+        dashboard_call("delete"), SOURCE, SOURCE, True
+    )
+
+    assert isinstance(refused, Failure)
+    assert contexts.backed_up == []
+    assert contexts.removed == []
+
+
+async def test_a_reader_whose_owner_failed_still_answers_and_does_not_block() -> None:
+    contexts = _deletions(
+        source=ContextLifecycle.OPEN,
+        reads_from=ROOT,
+        failed=frozenset({SOURCE, READER}),
+    )
+
+    deleted = await ContextDeletionUseCases(contexts).delete_damaged(
+        dashboard_call("delete"), SOURCE, SOURCE, True
+    )
+
+    assert isinstance(deleted, Success)
+    assert contexts.removed == [SOURCE]
