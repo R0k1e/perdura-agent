@@ -284,6 +284,7 @@ def requested_send(
     name: str,
     context_id: ContextId = SENDING_CONTEXT,
     target: ImDeliveryTarget = SLACK_TARGET,
+    endpoint_id: EndpointId = SLACK_THREAD,
 ) -> NativeOperationRecord:
     return NativeOperationRecord(
         operation_id=OperationId(f"send-{name}"),
@@ -300,7 +301,7 @@ def requested_send(
         requested_at=OccurredAt(1.0),
         phase=OperationPhase.REQUEST_COMMITTED,
         host_handle_source_operation_id=None,
-        delivery=OutboundDelivery(endpoint_id=SLACK_THREAD, provider_target=target),
+        delivery=OutboundDelivery(endpoint_id=endpoint_id, provider_target=target),
     )
 
 

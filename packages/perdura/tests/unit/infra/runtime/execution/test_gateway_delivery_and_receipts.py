@@ -1358,7 +1358,13 @@ async def test_only_a_provider_that_accepted_the_message_gives_a_receipt() -> No
     for status in (IMSendStatus.SENT, IMSendStatus.FAILED):
         contexts = SendingContexts(
             sending_context(
-                requested_send("1", _CONTEXT, target=_im_target()), context_id=_CONTEXT
+                requested_send(
+                    "1",
+                    _CONTEXT,
+                    target=_im_target(),
+                    endpoint_id=im_session_endpoint_id(_PLATFORM, _CONNECTION, _CHAT),
+                ),
+                context_id=_CONTEXT,
             )
         )
         resolver = ProductionProviderDeliveryPortResolver(
@@ -1366,7 +1372,9 @@ async def test_only_a_provider_that_accepted_the_message_gives_a_receipt() -> No
             email=_UnusedEmail(),
             gateway_specs=(_im_spec(_PLATFORM),),
         )
-        await sending_host(contexts, resolver, _policy()).reconcile(_CONTEXT)
+        await sending_host(contexts, resolver(_im_target()), _policy()).reconcile(
+            _CONTEXT
+        )
         ended.append(contexts.send())
 
     accepted, refused = ended

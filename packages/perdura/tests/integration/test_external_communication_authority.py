@@ -72,7 +72,12 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
 from perdura.app.plugin_host.secret_resolver import SecretResolver
-from perdura.app.provider_request import FailedAttempt, ProviderSendRequest, SendAttempt
+from perdura.app.provider_request import (
+    FailedAttempt,
+    ProviderSendPort,
+    ProviderSendRequest,
+    SendAttempt,
+)
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.app.webhook_ingress_saga import (
     CommittedWebhookIngressSaga,
@@ -504,16 +509,28 @@ def _sending(error: Exception) -> tuple[SendingContexts, _FailingIMRuntime]:
             owner=owner, platform="telegram", name="main", identity=_DELIVERY_IDENTITY
         ),
     )
-    contexts = SendingContexts(sending_context(requested_send("1", target=target)))
+    contexts = SendingContexts(
+        sending_context(
+            requested_send(
+                "1",
+                target=target,
+                endpoint_id=im_session_endpoint_id("telegram", "main", "chat-1"),
+            )
+        )
+    )
     return contexts, _FailingIMRuntime(error=error)
 
 
-def _providers(transport: _FailingIMRuntime) -> ProductionProviderDeliveryPortResolver:
+def _gateway(
+    contexts: SendingContexts, transport: _FailingIMRuntime
+) -> ProviderSendPort:
+    """The port a Host resolves for the recipient of the one send."""
+
     return ProductionProviderDeliveryPortResolver(
         im=transport,
         email=_UnusedEmailRuntime(),
         gateway_specs=(build_provider_spec(host_configured_egress),),
-    )
+    )(contexts.send().delivery.provider_target)
 
 
 _SEND_REQUEST = httpx.Request("POST", "https://provider.example/send")
@@ -570,11 +587,9 @@ async def test_a_send_the_provider_refused_is_tried_on_its_schedule(
     error: Exception, category: DeliveryErrorCategory, delay: float
 ) -> None:
     contexts, transport = _sending(error)
-    providers = _providers(transport)
+    gateway = _gateway(contexts, transport)
 
-    due = await sending_host(contexts, providers, _THREE_TRIES).reconcile(
-        SENDING_CONTEXT
-    )
+    due = await sending_host(contexts, gateway, _THREE_TRIES).reconcile(SENDING_CONTEXT)
 
     assert due == contexts.now + delay
     waiting = contexts.send()
@@ -584,7 +599,7 @@ async def test_a_send_the_provider_refused_is_tried_on_its_schedule(
     assert waiting.error.possibly_delivered is False
 
     # A new Host reads the schedule from the stored Operation.
-    host = sending_host(contexts, providers, _THREE_TRIES)
+    host = sending_host(contexts, gateway, _THREE_TRIES)
     assert await host.reconcile(SENDING_CONTEXT) == due
     assert len(transport.calls) == 1
     for attempt in (2, 3):
@@ -658,7 +673,7 @@ async def test_a_send_that_may_have_arrived_or_never_can_is_made_once(
     error: Exception, category: DeliveryErrorCategory, outcome: OperationOutcome
 ) -> None:
     contexts, transport = _sending(error)
-    host = sending_host(contexts, _providers(transport), _THREE_TRIES)
+    host = sending_host(contexts, _gateway(contexts, transport), _THREE_TRIES)
 
     assert await host.reconcile(SENDING_CONTEXT) is None
     assert await host.reconcile(SENDING_CONTEXT) is None
