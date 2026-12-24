@@ -39,10 +39,6 @@ from perdura.kernel.vfs.port import IVFSDispatcher
 from perdura.primitive.identities import ContextId, PluginName, RunId, SecretName
 
 
-def _json(config: ValidatedPluginConfig) -> str:
-    return json.dumps(config.model_dump(mode="json"), sort_keys=True)
-
-
 @dataclass(frozen=True)
 class _ViewInputs:
     """What of a configuration its Plugin view is built from."""
@@ -74,7 +70,9 @@ class _ViewInputs:
     def same_as(self, other: _ViewInputs) -> bool:
         # Python calls the JSON values true, 1 and 1.0 equal, a Plugin need not.
         return self == other and all(
-            mine is theirs or _json(mine) == _json(theirs)
+            mine is theirs
+            or json.dumps(mine.values, sort_keys=True)
+            == json.dumps(theirs.values, sort_keys=True)
             for (*_, mine), (*_, theirs) in zip(
                 self.configurations, other.configurations, strict=True
             )
