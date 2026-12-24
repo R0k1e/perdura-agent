@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import anyio
+import typer
 from anyio import to_thread
 from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.execution.step_mode import StepMode
@@ -44,8 +45,8 @@ from perdura.cli.composition.trajectory_inferences import (
 from perdura.cli.protocol_stdout import protocol_stdout
 from perdura.infra.config.paths import (
     PerduraPaths,
-    current_instance_selection,
     ensure_instance_dir,
+    resolve_perdura_paths,
 )
 from perdura.infra.diagnostics.archive import write_zip_exclusive
 from perdura.infra.persistence.context.layout import (
@@ -173,6 +174,15 @@ _SNAPSHOT_KEYS_COPIED_FROM_FRONT = (
     "static_prompt_content",
     "capability_instruction",
     "capabilities",
+)
+
+CONTEXT_ID_OPTION = typer.Option(
+    ..., "--context-id", help="Context whose trajectory to export."
+)
+OUTPUT_OPTION = typer.Option(
+    None,
+    "--output",
+    help="Trajectory ZIP output path; defaults to perdura-trajectory.zip.",
 )
 
 
@@ -1268,19 +1278,14 @@ def run_trajectory_export(
     return 0
 
 
-def trajectory_export_selected(
-    *,
-    context_id: str,
-    output: Path | None,
+def trajectory_command(
+    context_id: str = CONTEXT_ID_OPTION,
+    output: Path | None = OUTPUT_OPTION,
 ) -> int:
-    selection = current_instance_selection()
-    if selection is None:
-        raise RuntimeError("CLI Instance selection is unavailable")
+    """Write one non-overwriting Perdura-native Context trajectory ZIP."""
     return run_trajectory_export(
-        paths=selection.paths,
-        context_id=context_id,
-        output=output,
+        paths=resolve_perdura_paths(), context_id=context_id, output=output
     )
 
 
-__all__ = ["run_trajectory_export", "trajectory_export_selected"]
+__all__ = ["run_trajectory_export", "trajectory_command"]

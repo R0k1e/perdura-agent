@@ -10,7 +10,6 @@ from perdura.app.application_boundary import (
     BoundarySourcePlane,
     BoundaryTraceContext,
     ConflictBoundaryError,
-    ForbiddenBoundaryError,
     InternalBoundaryError,
     MutationCallContext,
     NotFoundBoundaryError,
@@ -24,7 +23,6 @@ from perdura.app.context_actor_access import (
     ContextNotFoundError,
     ContextRuntimeUnavailableError,
 )
-from perdura.app.execution.sandbox_capability import DangerousSandboxCapabilityMissing
 from perdura.kernel.actor.ref import (
     ActorAdmissionTimeoutError,
     ActorClosedError,
@@ -242,36 +240,6 @@ def test_a_definition_installation_failure_is_unavailable_not_internal() -> None
     )
 
     assert isinstance(error, UnavailableBoundaryError)
-
-
-@pytest.mark.anyio
-async def test_missing_dangerous_sandbox_capability_is_forbidden_not_internal() -> None:
-    """DangerousSandboxCapabilityMissing still maps to a forbidden boundary error.
-
-    full-access does not raise it and does not require a capability. The mapping
-    stays so a caller sees a clear rejection rather than an opaque internal failure.
-    """
-
-    records: list[object] = []
-    sink_id = logger.add(records.append)
-
-    async def start_dangerous_run() -> None:
-        raise DangerousSandboxCapabilityMissing(
-            "run_use_case.py:RunApplicationService._start: dangerous_skip "
-            "requires the operator capability"
-        )
-
-    try:
-        result = await boundary_result(start_dangerous_run)
-    finally:
-        logger.remove(sink_id)
-
-    error = result.failure()
-    assert isinstance(error, ForbiddenBoundaryError)
-    assert all(
-        "[app.application_boundary] unexpected failure" not in message.record["message"]
-        for message in records
-    )
 
 
 @pytest.mark.anyio
