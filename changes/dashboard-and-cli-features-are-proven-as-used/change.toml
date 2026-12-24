@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "dashboard-and-cli-features-are-proven-as-used"
+
+[change.source]
+kind = "human_direction"
+summary = "Architecture consolidation plan approved 2026-12-23/24, and its rule of 2026-12-25 that replacing the core loses no user-visible feature: 46 of 197 listed features have no test through a public entry point."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Before the core is replaced, the features a person reaches through the Dashboard, the desktop app or the command line that no public test covers get tests that use the page or the command and assert what the person sees. The product does not change."
+
+[change.contract]
+version = 1
+approved_base = "fc922798ddb6ff3b7682dff10de475c1fef6a9dd" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The features a person uses through the Dashboard, the desktop app or the command line and that no public test covered are each proven by a test that uses the page or the command."
+acceptance = ["Each new test passes on the product as it is and names no reducer, table, internal class, component name or style class.", "Models and vendors are scripted servers on this machine, on a temporary Instance and free ports.", "A feature that does not work is reported with its reproduction, and its test is not weakened."]
+
+[change.contract.autonomy]
+allowed = ["Add tests and test helpers", "Group features on one Host start to keep the suite fast"]
+requires_confirmation = ["A change to product code"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Drive the Dashboard in a headless browser and the command line in subprocesses against temporary Hosts, and assert the visible text, the command output and the files."
