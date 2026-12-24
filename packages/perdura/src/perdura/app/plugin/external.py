@@ -19,14 +19,16 @@ from perdura.app.application_boundary import (
     BoundaryError,
     MutationCallContext,
     boundary_result,
+    boundary_result_passthrough,
 )
 from perdura.app.plugin.catalog import PluginCatalogRuntime, _in_catalog
 from perdura.app.plugin.command_keys import _derived_key, _json_object
 from perdura.app.plugin.library import (
     _admission_refusal_message,
     _admit_canonical_package,
+    admission_refusal,
 )
-from perdura.app.plugin.package import PluginPackageArchive
+from perdura.app.plugin.package import PluginPackageArchive, PortablePluginPackage
 from perdura.app.plugin_host.validation.model import RuleId, Violation
 from perdura.contracts.dashboard.plugins import (
     PluginAdmissionReceipt,
@@ -53,7 +55,7 @@ from perdura.primitive.identities import (
     PluginVersion,
 )
 from pydantic import BaseModel, ConfigDict, model_validator
-from returns.result import Failure, Result
+from returns.result import Failure, Result, Success
 
 if TYPE_CHECKING:
     from perdura.app.plugin.use_cases import PluginUseCases
@@ -414,10 +416,12 @@ def _dropped_components(
     ]
 
 
+_IMPORT_OPERATION = "dashboard.plugins.import_external"
+
+
 def _external_contents(
-    archive: PluginPackageArchive, root: Path
+    archive: PluginPackageArchive, root: Path, package: PortablePluginPackage
 ) -> PluginExternalContentsView:
-    package = archive.build(root)
     source_paths = {member.path for member in archive.list_members(root=root)}
     kept: list[PluginExternalKeptComponent] = []
     for declaration in archive.discover_skills(package):
@@ -445,29 +449,44 @@ def _external_contents(
 async def dashboard_inspect_external_plugin(
     self: PluginUseCases,
     context: BoundaryCallContext,
+    runtime: PluginCatalogRuntime,
     *,
     candidate_id: PluginExternalCandidateId,
 ) -> Result[PluginExternalContentsView, BoundaryError]:
-    """Read a candidate's package in scratch and say what an import would keep.
+    """Say what an import of this candidate would keep, or why it is refused.
 
-    The package is materialized exactly as an import would, then only read;
-    nothing is admitted and the Catalog is untouched.
+    The package is materialized and judged as an import would, without running
+    its code; nothing is admitted and the Catalog is untouched.
     """
 
     del context
 
-    async def operation() -> PluginExternalContentsView:
+    async def operation() -> Result[PluginExternalContentsView, BoundaryError]:
         candidate = (await self._external_catalog.resolve((candidate_id,)))[0]
         if candidate.root is None:
             raise ValueError(
                 "External Plugin candidate has no package to read; "
                 f"candidate_id={candidate_id!r} status={candidate.status.value!r}"
             )
-        return await to_thread.run_sync(
-            _external_contents, self._package_archive, candidate.root
+        package = await to_thread.run_sync(
+            _candidate_package, self._package_archive, candidate
+        )
+        refusal = await admission_refusal(
+            self,
+            runtime,
+            package,
+            operation=_IMPORT_OPERATION,
+            run_package_code=False,
+        )
+        if refusal is not None:
+            return Failure(refusal)
+        return Success(
+            await to_thread.run_sync(
+                _external_contents, self._package_archive, candidate.root, package
+            )
         )
 
-    return await boundary_result(operation)
+    return await boundary_result_passthrough(operation)
 
 
 async def dashboard_import_external_plugins(
@@ -508,15 +527,13 @@ async def dashboard_import_external_plugins(
     return await boundary_result(operation)
 
 
-async def _import_external_candidate(
-    self: PluginUseCases,
-    runtime: PluginCatalogRuntime,
-    *,
-    context: MutationCallContext,
-    candidate: ExternalPluginCandidate,
-) -> PluginAdmissionReceipt:
+def _candidate_package(
+    archive: PluginPackageArchive, candidate: ExternalPluginCandidate
+) -> PortablePluginPackage:
+    """Build the package of a ready candidate and hold it to what was listed."""
+
     root, version, content_digest = candidate.ready_package()
-    package = self._package_archive.build(root)
+    package = archive.build(root)
     if (package.manifest.name, package.manifest.version) != (
         candidate.name,
         version,
@@ -534,11 +551,22 @@ async def _import_external_candidate(
             f"expected_digest={content_digest!r} "
             f"actual_digest={package.content_digest!r}"
         )
+    return package
+
+
+async def _import_external_candidate(
+    self: PluginUseCases,
+    runtime: PluginCatalogRuntime,
+    *,
+    context: MutationCallContext,
+    candidate: ExternalPluginCandidate,
+) -> PluginAdmissionReceipt:
+    package = _candidate_package(self._package_archive, candidate)
     admitted = await _admit_canonical_package(
         self,
         runtime,
         package=package,
-        operation="dashboard.plugins.import_external",
+        operation=_IMPORT_OPERATION,
         idempotency_key=_derived_key(
             context.idempotency_key,
             f"candidate:{candidate.candidate_id}",

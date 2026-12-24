@@ -427,8 +427,10 @@ and marker publication. Host composition uses its existing Instance root lease;
 settings commands use their existing Instance lifecycle lease. No candidate
 snapshot is persisted and the catalog is not a second Catalog.
 
-The Dashboard's contents check resolves a signed candidate the same way, then
-only builds its package and reports the Skills, commands and MCP servers an
+The Dashboard's contents check resolves a signed candidate the same way and
+judges its package with the admission checks of the import. A package the import
+would refuse gets that same refusal. The check never runs package code, so only
+the import can report a failing `register()`. For any other package it reports the Skills, commands and MCP servers an
 import keeps (a Claude Code command is kept as a Skill) and the foreign
 components it drops, classified from the archive authority's drop warnings. It
 admits nothing and leaves the Catalog untouched.
