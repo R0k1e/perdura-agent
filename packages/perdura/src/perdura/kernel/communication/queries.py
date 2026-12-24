@@ -277,27 +277,6 @@ def messages_for_channel(
     )
 
 
-def latest_readable_message(
-    state: CommunicationState,
-    channel_id: ChannelId,
-    reader_endpoint_id: EndpointId,
-) -> PostedCommunicationMessage | None:
-    """Return the latest Channel Message only when the reader is a member."""
-
-    current = _state(state)
-    _require_channel(current, channel_id)
-    if not current.is_member(channel_id, reader_endpoint_id):
-        return None
-    return next(
-        (
-            message
-            for message in reversed(current.all_messages())
-            if message.channel_id == channel_id
-        ),
-        None,
-    )
-
-
 def channel_summary(
     state: CommunicationState,
     channel_id: ChannelId,
@@ -318,43 +297,6 @@ def channel_summary(
         channel=channel,
         members=members_for_channel(current, channel_id),
         message_count=len(channel_messages),
-        last_message_id=latest.message_id if latest is not None else None,
-        last_occurred_at=latest.occurred_at if latest is not None else None,
-    )
-
-
-def context_communication_summary(
-    state: CommunicationState,
-) -> ContextCommunicationSummary:
-    """Derive all Channel summaries and whole-Job message totals."""
-
-    current = _state(state)
-    summaries_in_creation_order = tuple(
-        _required_channel_summary(current, channel.definition.channel_id)
-        for channel in current.channels
-    )
-    channel_creation_indexes = {
-        channel.definition.channel_id: index
-        for index, channel in enumerate(current.channels)
-    }
-    summaries = tuple(
-        sorted(
-            summaries_in_creation_order,
-            key=lambda summary: (
-                _last_channel_message_index(
-                    current,
-                    summary.channel.definition.channel_id,
-                ),
-                channel_creation_indexes[summary.channel.definition.channel_id],
-            ),
-            reverse=True,
-        )
-    )
-    latest = current.all_messages()[-1] if current.all_messages() else None
-    return ContextCommunicationSummary(
-        channels=summaries,
-        channel_count=len(summaries),
-        message_count=len(current.all_messages()),
         last_message_id=latest.message_id if latest is not None else None,
         last_occurred_at=latest.occurred_at if latest is not None else None,
     )
@@ -391,30 +333,6 @@ def _message_index(state: CommunicationState, message_id: MessageId) -> int:
     )
 
 
-def _required_channel_summary(
-    state: CommunicationState,
-    channel_id: ChannelId,
-) -> ChannelCommunicationSummary:
-    summary = channel_summary(state, channel_id)
-    if summary is None:
-        raise CommunicationQueryError(
-            "context_communication_summary: Channel disappeared from one frozen state; "
-            f"channel_id={channel_id!r}"
-        )
-    return summary
-
-
-def _last_channel_message_index(
-    state: CommunicationState,
-    channel_id: ChannelId,
-) -> int:
-    latest_index = -1
-    for index, message in enumerate(state.all_messages()):
-        if message.channel_id == channel_id:
-            latest_index = index
-    return latest_index
-
-
 __all__ = [
     "ChannelCommunicationSummary",
     "CommunicationMessagePage",
@@ -425,10 +343,8 @@ __all__ = [
     "channel_summary",
     "channels_with_member",
     "context_channels",
-    "context_communication_summary",
     "context_operator_channel",
     "interaction_response_for",
-    "latest_readable_message",
     "members_for_channel",
     "message_by_id",
     "messages_for_channel",

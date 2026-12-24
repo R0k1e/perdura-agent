@@ -70,7 +70,7 @@ export function receiptFixture(activity: DashboardWorkActivityPageOutput, result
     }] : [],
     elapsed_seconds: now - created, active_seconds: long ? 3480 : 25, waiting_on_person_seconds: long ? 6733 : 0,
     code_run_count: number, request_count: long ? 1 : 0, open_request_count: 0, input_tokens: long ? 560_000 : 1200, output_tokens: long ? 48_000 : 220,
-    cost_basis: "estimated", cost: long ? 1.86 : 0.02,
+    cost_basis: "estimated", cost: long ? 1.86 : 0.02, unmeasured_call_count: 0,
   } satisfies DashboardContextSummaryViewOutput;
   return { title, goal, results, summary, activity: { ...activity, items, source_high_water: items.length } };
 }

@@ -563,12 +563,6 @@ def as_partition_kind[ModelT: BaseModel](
     return contract
 
 
-def kind_name(key: ActorStateRecordKey | str) -> str:
-    """The kind a record key of a partition that holds several starts with."""
-
-    return str(key).split("\0", 1)[0]
-
-
 __all__ = [
     "SINGLETON_RECORD_KEY",
     "ActorStatePartitionCardinality",
@@ -583,6 +577,5 @@ __all__ = [
     "as_partition_kind",
     "contextual_partition_contract",
     "keyed_partition_contract",
-    "kind_name",
     "singleton_partition_contract",
 ]

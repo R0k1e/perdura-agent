@@ -170,18 +170,21 @@ class ContextInferenceFacts:
     ) -> InferenceFacts:
         runtime = self.runtime
         async with runtime.coordinator.hold():
+            # A permission may change after the inference was dispatched. What
+            # its code may do is read from the Context as it is now.
+            current = await runtime.contexts.current(state.record.context_id)
             security = submitted_now_security(
-                state,
+                current,
                 inference.admission.request_flags,
                 instance=instance_flags(
-                    await runtime.configurations.runtime_file_policy(state)
+                    await runtime.configurations.runtime_file_policy(current)
                 ),
             )
             authority = await host_file_authority_held(
-                runtime, state, security=security
+                runtime, current, security=security
             )
             references = await runtime.authorities.references.deliver_held(
-                state, delivery=version_delivery
+                current, delivery=version_delivery
             )
         registry = runtime.configurations.runtime_for(authority.configuration).registry
         tool_docs = code_run_tool_docs(registry, authority.configuration)

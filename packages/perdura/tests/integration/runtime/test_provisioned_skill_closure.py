@@ -112,7 +112,6 @@ async def test_recovered_run_keeps_its_skill_package_and_pending_confirmation(
             {
                 "execution": {
                     "max_code_runs_without_progress": 1,
-                    "max_system_recovery_restarts": 1,
                 }
             },
         )

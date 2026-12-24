@@ -10,6 +10,7 @@ from typing import Protocol
 
 from anyio import Lock, to_thread
 from anyio.lowlevel import checkpoint
+from loguru import logger
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.run_phase import RunPhase
@@ -18,7 +19,11 @@ from perdura.abi.execution.syscall import (
     OperationPhase,
 )
 from perdura.abi.notice.message import Message, MessageAuthority
-from perdura.abi.observability import ContextUnavailableCause, FailedModelCallsView
+from perdura.abi.observability import (
+    ContextUnavailableCause,
+    FailedModelCallsView,
+    MeasuredCostView,
+)
 from perdura.abi.plugin.events import (
     EventSubscriptionStatus,
 )
@@ -86,10 +91,6 @@ from perdura.app.stored_message_views import (
     stored_channel_attention,
     stored_delivered,
     stored_messages_source,
-)
-from perdura.app.work_item_accounting import (
-    WorkItemAccounting,
-    project_work_item_accounting,
 )
 from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityItem,
@@ -201,6 +202,7 @@ from perdura.kernel.context.events.projections import (
     next_agent_timer_fire_at,
     next_fire_at_for_subscription,
 )
+from perdura.kernel.context.history_not_loaded import ContextHistoryNotLoaded
 from perdura.kernel.context.inference_reading import historical_runs
 from perdura.kernel.context.messages import CONTEXT_OPENED, ContextOpened
 from perdura.kernel.context.reply_wait import waits_only_for_reply
@@ -600,6 +602,8 @@ def _spend_fields(spend: JobSpend) -> dict[str, object]:
         "cost_basis": _cost_basis(spend),
         "cost": spend.total_cost,
         "failed_calls": spend.failed,
+        "measured_cost": spend.measured_cost,
+        "unmeasured_call_count": spend.unmeasured_calls,
     }
 
 
@@ -637,6 +641,8 @@ def _bucket_summary(
         else _cost_basis(spend),
         cost=None if spend is None else spend.total_cost,
         failed_calls=FailedModelCallsView() if spend is None else spend.failed,
+        measured_cost=MeasuredCostView() if spend is None else spend.measured_cost,
+        unmeasured_call_count=0 if spend is None else spend.unmeasured_calls,
     )
 
 
@@ -1163,6 +1169,36 @@ class ContextDashboardQueries:
                             ),
                             unavailable_failure=None if inherited else error.failure,
                             unavailable_plugins=() if inherited else error.plugins,
+                        ),
+                        state=None,
+                    )
+                )
+                continue
+            except ContextHistoryNotLoaded as error:
+                # A row that reads history its Context has not loaded is a
+                # defect of that row's read: it is logged and the row says it
+                # cannot be read, and every other row is still listed.
+                logger.exception(
+                    "A directory row read history its Context has not loaded; "
+                    "context_id={} subject={}",
+                    owner,
+                    error.subject,
+                )
+                self._rows.pop(owner, None)
+                self._home_records.pop(owner, None)
+                items.append(
+                    _DirectoryRow(
+                        item=DashboardContextDirectoryItemView(
+                            context_id=owner,
+                            parent_context_id=entry.intent.parent_context_id,
+                            layer=entry.intent.layer,
+                            title=await self._port.stored_title(call, owner),
+                            instructions=None,
+                            lifecycle=None,
+                            revision=None,
+                            availability=DashboardContextAvailability.UNAVAILABLE,
+                            unavailable_reason="Context row could not be read",
+                            unavailable_context_id=owner,
                         ),
                         state=None,
                     )
@@ -1746,22 +1782,6 @@ class ContextDashboardQueries:
             if record.status is EventSubscriptionStatus.ACTIVE
         )
 
-    async def work_item_accounting(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> WorkItemAccounting:
-        state = await self._snapshot(call, context_id)
-        end = _work_ended_at(state, self._clock())
-        created_at = await self._created_at(call, state)
-        start = min(end, end if created_at is None else created_at)
-        prices = await to_thread.run_sync(self._read_model_prices)
-        return project_work_item_accounting(
-            state,
-            start=start,
-            end=end,
-            resolve_price=prices.by_id.get,
-            subscriptions=prices.subscriptions,
-        )
-
     async def summary(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> DashboardContextSummaryView:
@@ -1861,6 +1881,8 @@ class ContextDashboardQueries:
             cost_basis=_cost_basis(spend),
             cost=spend.total_cost,
             failed_calls=spend.failed,
+            measured_cost=spend.measured_cost,
+            unmeasured_call_count=spend.unmeasured_calls,
         )
 
     async def workspace_receipts(

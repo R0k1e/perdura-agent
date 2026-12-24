@@ -32,6 +32,7 @@ from perdura.infra.runtime.execution.model_request import (
     inference_request_failed,
 )
 from perdura.infra.runtime.inference.retry import RetryWrappedLLMService
+from perdura.kernel.execution.provider_calls import InterruptedCall, ProviderCallLog
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.primitive.identities import (
     ContextId,
@@ -68,14 +69,17 @@ def _completion() -> ModelCompletion:
     )
 
 
+type _Scripted = Result[ModelCompletion, ProviderError] | Exception
+
+
 class _ScriptedProvider:
     def __init__(
         self,
-        results: list[Result[ModelCompletion, ProviderError]],
+        results: Sequence[_Scripted],
         *,
         stops_at_the_end: ProviderStop | None = None,
     ) -> None:
-        self._results = results
+        self._results = list(results)
         self._stops_at_the_end = stops_at_the_end
 
     async def complete(
@@ -96,11 +100,14 @@ class _ScriptedProvider:
         del context_id, run_id, step_id
         if len(self._results) == 1 and self._stops_at_the_end is not None:
             self._stops_at_the_end.set()
-        return self._results.pop(0)
+        result = self._results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
 
 
 def _retrying(
-    results: list[Result[ModelCompletion, ProviderError]],
+    results: Sequence[_Scripted],
     *,
     max_attempts: int = 3,
     wait_seconds: float = 0.0,
@@ -224,7 +231,21 @@ async def test_a_stopped_request_keeps_the_calls_it_made() -> None:
         RetryConfig(max_attempts=3, wait_min=0.0, wait_max=0.0),
     )
 
-    with bind_provider_stop(stop), pytest.raises(ProviderRequestStopped) as stopped:
-        await service.complete((), deadline=create_local_deadline(60.0))
+    calls = ProviderCallLog()
+    with bind_provider_stop(stop), pytest.raises(ProviderRequestStopped):
+        await service.complete((), deadline=create_local_deadline(60.0), calls=calls)
 
-    assert stopped.value.calls == (_RETRIED_TRANSPORT, _RETRIED_TRANSPORT)
+    assert calls.ended == (_RETRIED_TRANSPORT, _RETRIED_TRANSPORT)
+    assert calls.interrupted is None
+
+
+@pytest.mark.asyncio
+async def test_a_call_whose_adapter_raises_is_counted_unmeasured() -> None:
+    service = _retrying([Failure(_transport_failure()), LookupError("adapter bug")])
+    calls = ProviderCallLog()
+
+    with pytest.raises(LookupError):
+        await service.complete((), deadline=create_local_deadline(60.0), calls=calls)
+
+    assert calls.ended == (_RETRIED_TRANSPORT,)
+    assert calls.interrupted == InterruptedCall()

@@ -16,9 +16,7 @@ from helpers.long_context_reads import (
     LongContextStepReads,
     call_context,
 )
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message_name import MessageName
-from perdura.abi.plugin.endpoint import dashboard_endpoint_id
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
     RuntimeDiagnosticDraft,
@@ -31,10 +29,6 @@ from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_result_queries import ContextResultQueries
 from perdura.infra.diagnostics.observability_query import ObservabilityQueryProvider
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticFileStore
-from perdura.kernel.communication.attention_queries import (
-    attention_by_reader,
-    attention_summary,
-)
 from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.state import ContextState
@@ -75,29 +69,6 @@ async def test_context_summary_reads_one_diagnostic_batch(
     )
     assert {item.inference_id for item in view.inferences} == {
         run.invocation.run_id for run in fixture.state.runs
-    }
-
-
-def test_shared_context_attention_batch_matches_individual_readers() -> None:
-    state = long_context(runs=5, steps_per_run=2, messages_per_run=40).state
-    readers = (
-        dashboard_endpoint_id(LONG_CONTEXT_ID),
-        state.record.responsible_endpoint_id,
-    )
-    assert readers[1] is not None
-    settled = frozenset(
-        (LONG_CONTEXT_ID, run.invocation.run_id)
-        for run in state.runs
-        if run.phase in (RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED)
-    )
-    together = attention_by_reader(
-        state.communication, readers, unanswerable_runs=settled
-    )
-    assert together == {
-        reader: attention_summary(
-            state.communication, reader, unanswerable_runs=settled
-        )
-        for reader in readers
     }
 
 

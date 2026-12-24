@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "workspaces-are-listed-after-a-restart"
+
+[change.source]
+kind = "human_direction"
+summary = "Follow-up member of the architecture consolidation plan approved 2026-12-23/24: after a Host restart, the Workspace directory answered not found when a Context's Inference had taken a settled Inbox input such as a timer firing, because a reader skipped the stored reads of a state that opened without its Inbox history."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized, as part of the approved architecture consolidation, fixing reads of a restarted Context that need history it has not loaded, with a regression test through a real Host that fails without the fix, keeping one unreadable row from taking down the Workspace directory, and fixing other readers with the same cause."
+
+[change.contract]
+version = 1
+approved_base = "45586c42ff6e6ce0e2eae3bb96bbb8a966db3797" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "After a Host restart the Workspace directory lists every Workspace, including one whose Inference took a settled Inbox input."
+acceptance = ["With a real Host and a scripted model, a native Context woken by a timer firing ends that Inference; after a restart /ui-api/v1/workspaces answers 200 and shows its row, and the test fails without the fix."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A Context whose row cannot be read because its state lacks needed history is listed as unavailable, and the rest of the directory still answers."
+acceptance = ["A row that raises a missing-history read is shown unavailable with a reason while the other rows are listed."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Other reads on a restarted Context that need settled Inbox entries or other history check that it is loaded or read it from the store."
+acceptance = ["The member report lists each reader checked across the Dashboard, Public API, CLI, me reads and receipts, for timer, event, delegation result and card answer inputs, and each one with the same cause is fixed with a test."]
+
+[change.contract.autonomy]
+allowed = ["Choose how a reader holds or reads the history it needs", "Add regression tests beside the existing directory and restart tests"]
+requires_confirmation = ["Any change to a public response shape"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Reproduce the restart failure through a real Host, hold the settled inputs a directory row reads, and list an unreadable row as unavailable."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-003"]
+action = "Survey readers of settled Inbox entries and other history on current state, and fix those with the same cause."

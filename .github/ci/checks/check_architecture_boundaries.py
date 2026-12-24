@@ -469,12 +469,8 @@ ANY_BOUNDARY_INVENTORY = {
         "external-protocol",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py": (
-        13,
+        10,
         "external-protocol",
-    ),
-    "packages/perdura/src/perdura/infra/runtime/sandbox/step_verdict.py": (
-        1,
-        "runtime-schema",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/syscall_bus.py": (
         10,

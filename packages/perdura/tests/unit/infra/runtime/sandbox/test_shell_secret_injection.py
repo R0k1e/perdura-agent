@@ -682,9 +682,7 @@ async def test_spawn_startup_failure_masks_used_credentials_without_losing_error
 
 async def _committed_shell_resolver(root: Path) -> SecretResolver:
     runtime = FakeInstanceActorRef(phase=SetupPhase.COMPLETE)
-    backend = SecretOperationBackend(
-        root / "operations.json", LocalSecretBackend(root / "secrets.json")
-    )
+    backend = SecretOperationBackend(LocalSecretBackend(root / "secrets.json"))
     config = build_test_config_service(
         root,
         secret_backend=backend,

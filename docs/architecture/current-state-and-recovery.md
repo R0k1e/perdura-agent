@@ -52,8 +52,10 @@ closed Contexts, workspace reclaim and Context filesystem projections decide fro
 current state; a Context loads its history only for a Command, a retained
 interrupted Step to settle, or input whose wake cannot be decided from bounded evidence.
 A loaded history is dropped again once its owner has served nothing for a minute
-and the Context holds no active Inference, no unsettled historical Run and no
-retained active Step.
+and the Context holds no active Inference, no running CodeRun, no executing
+Operation, no unsettled historical Run and no retained active Step. A call of
+running code, and one that outlived its code, reads the Operations it belongs
+to, which are history.
 Current partitions hold snapshots: each object's current
 state, the latest namespace commit, the unclaimed Inbox, subscriptions,
 WorkItems, running CodeRuns and routing counts. A snapshot holds current
@@ -284,14 +286,13 @@ not reopen that owner in a retry loop. `ContextScheduler` similarly
 retains a failed Context task's fault. Neither fault is a second persisted lifecycle
 or permission declaration.
 
-Opaque secret revisions reconcile against their actual owner's structural
-command receipt. Before execution opens, `SecretOperationRecovery.recover_instance`
-captures the pending-operation identities from the previous Host lifetime and
-handles Instance receipts. `recover_context` requires the Context directory
-entry and reads that Context's receipts. Later residency advances reconcile
-only that startup inventory: an operation prepared by this live Host is never
-classified as an interrupted write. Committed startup work is finalized and
-uncommitted startup work aborted.
+Opaque secret revisions need no recovery: a value is stored before the command
+that names its revision commits, so committed state always names a stored value.
+Once per Host start, `delete_unreferenced_secrets_once` reads the committed secret
+bindings of every Context, without opening its owner, and deletes the values that
+no committed state names, except those this Host wrote, whose command may still be
+committing. A Context that cannot be read keeps every
+value until the next start.
 No recovery path copies plaintext into Actor state or replays a Message payload.
 
 The Dashboard reads Context snapshots and the receipt and usage buckets, which

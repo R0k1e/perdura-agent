@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 
 from perdura.abi.execution.syscall import OperationRecord
 from perdura.abi.notice.message import Message
+from perdura.abi.observability import InterruptedCallReason
 from perdura.abi.plugin.provider import ModelCompletion, ProviderAttempt
 from perdura.app.inference_prompt_record import inference_prompt_message_id
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
@@ -187,6 +188,8 @@ class _ModelRequest:
             return "code"
         if isinstance(self.fact, InferenceEnded):
             return "ended"
+        if self.fact.interrupted is not None:
+            return "interrupted"
         return "failed" if self.completion is None else "rejected"
 
     @property
@@ -197,6 +200,13 @@ class _ModelRequest:
         if self.completion is not None:
             usage = self.completion.usage.model_dump(mode="json")
             calls.append({"code": None, "usage": usage})
+        if self.recorded is not None and self.recorded.interrupted is not None:
+            calls.append(
+                {
+                    "code": InterruptedCallReason.INTERRUPTED.value,
+                    **self.recorded.interrupted.model_dump(mode="json"),
+                }
+            )
         return calls
 
 

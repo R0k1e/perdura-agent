@@ -123,16 +123,6 @@ def current_code_runs(state: ContextState) -> tuple[CodeRunFact, ...]:
     return tuple(sorted(facts, key=lambda fact: fact.number))
 
 
-def latest_code_run(state: ContextState) -> CodeRunFact | None:
-    """The newest execution, read from current state alone."""
-
-    newest = [
-        *(step_fact(state, step) for step in legacy_steps.current_steps(state)[-1:]),
-        *(_recorded_fact(state, record) for record in state.code_runs.records[-1:]),
-    ]
-    return max(newest, key=lambda fact: fact.number) if newest else None
-
-
 def work_item_code_runs(
     state: ContextState,
 ) -> dict[WorkItemId, tuple[CodeRunFact, ...]]:
@@ -216,7 +206,6 @@ __all__ = [
     "current_code_runs",
     "find_code_run",
     "inference_code_runs",
-    "latest_code_run",
     "require_code_run",
     "source_number",
     "work_item_code_runs",

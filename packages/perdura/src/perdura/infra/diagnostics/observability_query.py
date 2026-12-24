@@ -21,6 +21,7 @@ from perdura.abi.observability import (
     InstanceUsageHourView,
     InstanceUsageReportView,
     InstanceUsageTotalsView,
+    MeasuredCostView,
     ObservedInferencePhase,
     OperationStatisticsRowView,
     OperationTotalsView,
@@ -291,6 +292,7 @@ def _summary_totals(summary: UsageSummaryView) -> InstanceUsageTotalsView:
         output_tokens=summary.total_output_tokens,
         total_cost=summary.total_cost if priced else None,
         cost_basis=summary.cost_basis,
+        measured_cost=summary.measured_cost,
     )
 
 
@@ -315,6 +317,22 @@ def _sum_failed_known(
     return sum_failed_calls(known) if len(known) == len(held) else None
 
 
+def _sum_measured_cost(costs: Iterable[MeasuredCostView]) -> MeasuredCostView:
+    """Add the costs of parts that each hold a measured call."""
+    held = tuple(costs)
+    known = tuple(cost for cost in held if cost.total_cost is not None)
+    if not known or len(known) != len(held):
+        return MeasuredCostView()
+    stated = tuple(cost.includes_subscription for cost in known)
+    return MeasuredCostView(
+        total_cost=sum(cost.total_cost or 0.0 for cost in known),
+        cost_basis=_basis(
+            True, any(cost.cost_basis is CostBasis.ESTIMATED for cost in known)
+        ),
+        includes_subscription=None if None in stated else any(stated),
+    )
+
+
 def _bucket_totals(buckets: list[UsageBucket]) -> InstanceUsageTotalsView:
     calls = sum(bucket.model_calls for bucket in buckets)
     priced = calls > 0 and not any(bucket.unpriced_calls for bucket in buckets)
@@ -330,6 +348,11 @@ def _bucket_totals(buckets: list[UsageBucket]) -> InstanceUsageTotalsView:
         output_tokens=sum(bucket.output_tokens for bucket in buckets),
         total_cost=sum(bucket.priced_cost for bucket in buckets) if priced else None,
         cost_basis=_basis(priced, any(bucket.estimated for bucket in buckets)),
+        measured_cost=_sum_measured_cost(
+            bucket.measured_cost
+            for bucket in buckets
+            if bucket.model_calls > (bucket.unmeasured_calls or 0)
+        ),
     )
 
 
@@ -350,6 +373,11 @@ def _sum_totals(
         total_cost=sum(item.total_cost or 0.0 for item in called) if priced else None,
         cost_basis=_basis(
             priced, any(item.cost_basis is CostBasis.ESTIMATED for item in called)
+        ),
+        measured_cost=_sum_measured_cost(
+            item.measured_cost
+            for item in totals
+            if item.model_call_count > (item.unmeasured_call_count or 0)
         ),
     )
 
@@ -623,6 +651,7 @@ def _usage_totals(spend: JobSpend) -> UsageTotalsView:
         cache_hit_rate=usage.cache_hit_rate or 0.0,
         total_cost=usage.total_cost,
         cost_basis=usage.cost_basis,
+        measured_cost=spend.measured_cost,
     )
 
 

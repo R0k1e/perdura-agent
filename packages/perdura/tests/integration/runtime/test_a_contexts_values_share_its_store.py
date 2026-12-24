@@ -64,7 +64,7 @@ _KEEP = (
 )
 _READ = (
     "agent = me.get(me.context_id)\n"
-    "mail = await agent.search('LLLLLLLL', plane='mailbox', limit=1)\n"
+    "mail = await agent.search('LLLLLLLL', plane='messages', limit=1)\n"
     "kept = await me.history(refs=[mail[0]['message_id']])\n"
     "report = {'rows': len(big_value['rows']), 'kept': kept}\n"
     + written_report_return()

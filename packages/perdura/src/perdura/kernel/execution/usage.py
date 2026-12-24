@@ -22,7 +22,12 @@ from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationRecord,
 )
-from perdura.abi.observability import FailedCallReasonView, FailedModelCallsView
+from perdura.abi.observability import (
+    FailedCallReason,
+    FailedCallReasonView,
+    FailedModelCallsView,
+    MeasuredCostView,
+)
 from perdura.abi.plugin.provider import (
     CostBasis,
     ModelCompletion,
@@ -77,7 +82,7 @@ class ModelCall(BaseModel):
     # None when the provider reported nothing.
     usage: UsageMetrics | None = None
     failed: bool = False
-    reason: ProviderErrorCode | None = None
+    reason: FailedCallReason | None = None
 
 
 @dataclass(frozen=True)
@@ -378,7 +383,7 @@ class UsageGroup(BaseModel):
     has_output: bool = False
     has_cached: bool = False
     failed: bool = False
-    reason: ProviderErrorCode | None = None
+    reason: FailedCallReason | None = None
 
     @classmethod
     def of(cls, call: ModelCall) -> UsageGroup:
@@ -463,6 +468,8 @@ class JobSpend:
     unmeasured_calls: int = 0
     cache_hits: int = 0
     failed: FailedModelCallsView = field(default_factory=FailedModelCallsView)
+    # The cost without the calls that reported no usage.
+    measured_cost: MeasuredCostView = field(default_factory=MeasuredCostView)
 
 
 @dataclass
@@ -562,6 +569,7 @@ class UsageTally:
             failed=_failed_calls(
                 tuple(entry for entry in priced if entry[0].group.failed)
             ),
+            measured_cost=_measured_cost(priced, prices),
         )
 
 
@@ -577,10 +585,23 @@ def _known_cost(usages: tuple[UsageMetrics, ...]) -> tuple[float | None, CostBas
     )
 
 
+def _measured_cost(
+    priced: tuple[tuple[UsageTotal, UsageMetrics], ...], prices: ModelPrices
+) -> MeasuredCostView:
+    measured = tuple(entry for entry in priced if entry[0].calls > entry[0].unmeasured)
+    total_cost, cost_basis = _known_cost(tuple(usage for _, usage in measured))
+    return MeasuredCostView(
+        total_cost=total_cost,
+        cost_basis=cost_basis,
+        includes_subscription=total_cost is not None
+        and any(total.group.model_id in prices.subscriptions for total, _ in measured),
+    )
+
+
 def _failed_calls(
     failed: tuple[tuple[UsageTotal, UsageMetrics], ...],
 ) -> FailedModelCallsView:
-    reasons: Counter[ProviderErrorCode | None] = Counter()
+    reasons: Counter[FailedCallReason | None] = Counter()
     for total, _ in failed:
         reasons[total.group.reason] += total.calls
     usage = total_usage(tuple(usage for _, usage in failed))
@@ -602,7 +623,7 @@ def _failed_calls(
 
 
 def _reason_rows(
-    reasons: Counter[ProviderErrorCode | None],
+    reasons: Counter[FailedCallReason | None],
 ) -> tuple[FailedCallReasonView, ...]:
     return tuple(
         FailedCallReasonView(reason=reason, call_count=count)
@@ -616,7 +637,7 @@ def sum_failed_calls(views: Iterable[FailedModelCallsView]) -> FailedModelCallsV
     """Add failed parts that were already summed, such as the hours of a file."""
 
     held = tuple(views)
-    reasons: Counter[ProviderErrorCode | None] = Counter()
+    reasons: Counter[FailedCallReason | None] = Counter()
     for view in held:
         for row in view.by_reason:
             reasons[row.reason] += row.call_count
@@ -685,20 +706,6 @@ def price_recorded_usage(
             "total_cost": estimate.total_cost,
             "cost_basis": estimate.cost_basis,
         }
-    )
-
-
-def summarize_spend(
-    requests: tuple[UsageMetrics, ...], *, includes_subscription: bool = False
-) -> JobSpend:
-    """Sum provider calls that were already priced."""
-
-    total_cost, cost_basis = _known_cost(requests)
-    return JobSpend(
-        usage=total_usage(requests),
-        total_cost=total_cost,
-        cost_basis=cost_basis,
-        includes_subscription=includes_subscription and total_cost is not None,
     )
 
 
@@ -795,7 +802,6 @@ __all__ = [
     "step_execution_ms",
     "step_inference_ms",
     "sum_failed_calls",
-    "summarize_spend",
     "total_usage",
     "turn_calls",
     "turn_duration_ms",

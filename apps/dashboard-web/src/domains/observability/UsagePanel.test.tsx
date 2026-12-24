@@ -80,6 +80,21 @@ describe("UsagePanel failed calls", () => {
     expect(section?.textContent).not.toContain(t("observability.usage.costUnknown"));
   });
 
+  it("shows the known cost with how many calls it leaves out", async () => {
+    const view = viewWith({ ...noFailure, call_count: 1, unmeasured_call_count: 1, by_reason: [{ reason: "interrupted", call_count: 1 }] });
+    const spent = { total_cost: 0, cost_basis: "none", measured_cost: { total_cost: 0.154, cost_basis: "estimated", includes_subscription: false } } as const;
+    await show({
+      ...view,
+      summary: { ...view.summary, ...spent },
+      by_model: [{ ...view.summary, ...spent, provider: "openai", model_name: "priced" }],
+    });
+    const excluded = t("observability.usage.costWithoutUnmeasured", { count: 1 });
+    // The summary line, the cost figure and the model row.
+    expect(container.textContent?.split("$0.1540")).toHaveLength(4);
+    expect(container.textContent?.split(excluded)).toHaveLength(4);
+    expect(container.textContent).not.toContain(t("observability.usage.costUnknown"));
+  });
+
   it("shows no failed part when every call answered", async () => {
     expect(await show(viewWith(noFailure))).toBeNull();
   });

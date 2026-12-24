@@ -110,6 +110,7 @@ from perdura.app.mcp_oauth_use_cases import (
 )
 from perdura.app.memory_queries import MemoryApplicationService
 from perdura.app.message_history import MessageHistoryUseCases
+from perdura.app.open_model_requests import OpenModelRequests
 from perdura.app.plugin.catalog import PluginLibraryRuntime
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_agent_use_cases import (
@@ -160,7 +161,6 @@ from perdura.bootstrap.host_runtime_services import (
 from perdura.bootstrap.instance_plugin_services import compose_instance_plugin_services
 from perdura.bootstrap.settings_command import (
     open_settings_command,
-    provider_app_config_registry,
 )
 from perdura.infra.coderun.code_residency import ContextCodeRuntimeFactory
 from perdura.infra.coderun.execution_authorities import ContextExecutionAuthorities
@@ -176,6 +176,7 @@ from perdura.infra.config.paths import (
     PerduraPaths,
     build_instance_paths,
     instance_mcp_oauth_state_path,
+    instance_secrets_operations_path,
 )
 from perdura.infra.config.sdk_environment import configure_host_sdk_environment
 from perdura.infra.config.store import ConfigStore
@@ -325,7 +326,6 @@ from perdura.infra.runtime.sandbox_mode import (
     record_host_sandbox_mode,
 )
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
-from perdura.infra.runtime.secret_operation_recovery import SecretOperationRecovery
 from perdura.infra.runtime.shutdown_debt import (
     ShutdownDebtPublication,
     ShutdownDebtRecord,
@@ -340,6 +340,7 @@ from perdura.infra.runtime.stop_budget import (
     HOST_STOP_ZMQ_CEILING_SECONDS,
 )
 from perdura.infra.runtime.tree_discard import TreeDiscard
+from perdura.infra.runtime.unreferenced_secrets import delete_unreferenced_secrets_once
 from perdura.infra.setup.playwright_runtime_probe import (
     PlaywrightProbeResult,
 )
@@ -703,7 +704,6 @@ async def _open_composed_application(
             bootstrap = resolve_final_bootstrap_config(
                 config,
                 paths=paths,
-                providers=provider_app_config_registry(),
             )
             otel, security = project_runtime_host_config(bootstrap)
             task_egress_proxy = resolve_task_egress_proxy(
@@ -1350,7 +1350,6 @@ class _LiveInstanceRuntimeCapabilities(InstanceRuntimeCapabilities):
     context_runtime: ContextHostRuntime
     scoped_im_runtime: ScopedIMRuntimeSupervisor
     context_observers: ContextObserverSupervisor
-    secret_operation_recovery: SecretOperationRecovery
 
 
 @dataclass(frozen=True)
@@ -1417,6 +1416,7 @@ async def _open_context_services(
             secret_backend=secret_backend,
             resident_state=lambda context_id: contexts.resident_state(context_id),
         )
+        open_requests = OpenModelRequests()
         (
             contexts,
             context_admission,
@@ -1424,6 +1424,7 @@ async def _open_context_services(
             context_transports,
             context_commands,
         ) = await compose_context_owners(
+            open_requests=open_requests,
             app_commands=app_commands,
             diagnostics=runtime_diagnostic_sink,
             package_roots=package_roots,
@@ -1564,6 +1565,7 @@ async def _open_context_services(
                 monotonic() - migration_started,
             )
             yield ContextServices(
+                open_requests=open_requests,
                 service=context_service,
                 configurations=context_configurations,
                 actors=contexts,
@@ -1753,10 +1755,6 @@ async def _open_instance_runtime_capabilities(
             residencies=lambda: residencies,
         )
         try:
-            secret_operation_recovery = SecretOperationRecovery(
-                secret_backend, instance=runtime, contexts=context.actors
-            )
-            await secret_operation_recovery.recover_instance()
             async with im_runtime:
                 for profile in runtime.state.gateways.profiles:
                     if (
@@ -1827,6 +1825,7 @@ async def _open_instance_runtime_capabilities(
                 execution = compose_context_scheduler(
                     context_actors=context.actors,
                     admission=context.runtime.conversations,
+                    open_requests=context.open_requests,
                     context_configurations=context.configurations,
                     python_runtime=python_runtime,
                     execution_authorities=context.execution_authorities,
@@ -1909,7 +1908,6 @@ async def _open_instance_runtime_capabilities(
                         context_observers=context_observers,
                         shutdown_deadline=shutdown_deadline,
                         shutdown_clock=shutdown_clock,
-                        secret_operation_recovery=secret_operation_recovery,
                         activity=activity,
                         runtime_diagnostic_sink=runtime_diagnostic_sink,
                         config=config,
@@ -1949,6 +1947,17 @@ async def _open_instance_runtime_capabilities(
                         context.actors.read_startup_lifecycle
                     )
                     context_tasks.start_soon(residencies.run)
+                    context_tasks.start_soon(
+                        partial(
+                            delete_unreferenced_secrets_once,
+                            secret_backend,
+                            instance=runtime,
+                            contexts=context.actors,
+                            retired_receipts=instance_secrets_operations_path(
+                                config.instance_dir
+                            ),
+                        )
+                    )
                     context_tasks.start_soon(webhook_deliveries.run)
                     context_tasks.start_soon(tree_discard.run)
                     context_tasks.start_soon(dependency_installation.run)
@@ -1985,7 +1994,6 @@ async def _open_instance_runtime_capabilities(
                             im_operations=coordinated_im_operations,
                             scoped_im_runtime=scoped_im_runtime,
                             context_observers=context_observers,
-                            secret_operation_recovery=secret_operation_recovery,
                         )
                     finally:
                         context_tasks.cancel_scope.cancel()

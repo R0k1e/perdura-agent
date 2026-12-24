@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
-from perdura.infra.runtime.registration import build_vfs_dispatcher
+from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.kernel.vfs.port import IVFSDispatcher
 from perdura.primitive.identities import ContextId, OperationId
 
@@ -40,7 +40,7 @@ class CodeRunDownloads:
         dispatcher = self._dispatchers.get(context_id)
         if dispatcher is None:
             # A call finds its driver under its own Context, never the Instance.
-            dispatcher = build_vfs_dispatcher(self._bootstrap)
+            dispatcher = VFSDispatcher()
             dispatcher.register_kernel_ops(
                 driver.ops(), owner=(OwnerScopeKind.CONTEXT, context_id)
             )

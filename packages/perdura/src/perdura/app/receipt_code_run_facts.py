@@ -2,13 +2,9 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
-from collections.abc import Iterable
-from dataclasses import dataclass, field
 from math import inf
 
 from perdura.abi.execution.syscall import OperationRecord
-from perdura.abi.plugin.provider import CostBasis, UsageMetrics
 from perdura.app.step_code_runs import step_number
 from perdura.kernel.context.code_run_definitions import served_work_item_ids
 from perdura.kernel.context.code_run_state import (
@@ -21,13 +17,10 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.operation_history_index import recorded_model_id
 from perdura.kernel.execution.usage import (
     ModelCall,
-    ModelPriceLookup,
     RecordedInferenceCompletionInvalid,
     inference_usage_record,
-    price_recorded_usage,
     step_execution_ms,
     step_inference_ms,
-    total_usage,
     turn_calls,
     turn_duration_ms,
 )
@@ -42,10 +35,6 @@ class ReceiptCharge(BaseModel):
 
     terminal_at: float
     calls: tuple[ModelCall, ...]
-
-    @property
-    def model_id(self) -> str | None:
-        return self.calls[0].model_id if self.calls else None
 
     @classmethod
     def from_operation(
@@ -223,43 +212,3 @@ def receipt_code_run_facts(state: ContextState) -> tuple[ReceiptCodeRunFact, ...
             ),
         )
     )
-
-
-@dataclass
-class ReceiptSpendInputs:
-    """Keep recorded costs and separately combine calls that use current prices."""
-
-    groups: defaultdict[
-        tuple[str | None, CostBasis, bool, bool, bool], list[UsageMetrics]
-    ] = field(default_factory=lambda: defaultdict(list))
-    models: set[str] = field(default_factory=set)
-
-    def add(
-        self, model_id: str | None, calls: Iterable[ModelCall | UsageMetrics]
-    ) -> None:
-        for call in calls:
-            usage = (
-                call.usage or UsageMetrics() if isinstance(call, ModelCall) else call
-            )
-            key = (
-                model_id,
-                usage.cost_basis,
-                usage.input_tokens is not None,
-                usage.output_tokens is not None,
-                usage.cached_input_tokens is not None,
-            )
-            self.groups[key].append(usage)
-            if model_id is not None:
-                self.models.add(model_id)
-
-    def totals(self) -> tuple[tuple[str | None, UsageMetrics], ...]:
-        return tuple(
-            (model_id, calls[0] if len(calls) == 1 else total_usage(tuple(calls)))
-            for (model_id, _, _, _, _), calls in self.groups.items()
-        )
-
-    def priced(self, resolve_price: ModelPriceLookup) -> tuple[UsageMetrics, ...]:
-        return tuple(
-            price_recorded_usage(usage, model_id, resolve_price)
-            for model_id, usage in self.totals()
-        )

@@ -1,6 +1,6 @@
-"""A Context with a thousand Messages opens holding only a bounded few.
+"""A Context with hundreds of Messages opens holding only a bounded few.
 
-Personal posts a thousand Messages to its person and delivers them. After a
+Personal posts hundreds of Messages to its person and delivers them. After a
 restart its current view holds each Channel's recent and unread Messages
 only, and no history is loaded. An old Message still reads back unchanged by id and from
 the Channel's history pages, and a person's reply to it still threads under it.
@@ -16,6 +16,8 @@ from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
+    WAIT_FOR_RESULT_SECONDS,
+    code_tool_turn,
     execute_python_turn,
     return_expression,
     scripted_inference,
@@ -35,13 +37,15 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
 
-_POSTED = 1000
-_POST_THE_LOG = execute_python_turn(
+# More than one history page of 200, and many times what a view may hold.
+_POSTED = 300
+_POST_THE_LOG = code_tool_turn(
     "Posting the whole log.",
     "import asyncio\n"
     f"for start in range(0, {_POSTED}, 50):\n"
     "    await asyncio.gather(*(me.dashboard.send(f'log entry {index}') "
     "for index in range(start, start + 50)))\n" + return_expression(),
+    wait=WAIT_FOR_RESULT_SECONDS,
 )
 _RETURN = execute_python_turn("Nothing more to do.", return_expression())
 
@@ -74,9 +78,7 @@ async def test_a_long_conversation_opens_bounded_and_reads_old_messages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "instance"
-    async with scripted_inference(
-        root, monkeypatch, (_POST_THE_LOG, _RETURN)
-    ) as inference:
+    async with scripted_inference(root, monkeypatch, (_POST_THE_LOG,)) as inference:
         async with open_lane_host(root) as host:
             personal_id = await permitted_personal_context(host)
             await converse(host, personal_id, "Post the log")

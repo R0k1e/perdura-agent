@@ -21,6 +21,7 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneHandleOperation,
     AgentDataPlaneNamespaceObservation,
 )
+from perdura.abi.tool.handle_status import ReferenceState
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.execution.observation_render import to_single_line
 from perdura.kernel.execution.variable_memory import is_oversized_resident_variable
@@ -252,7 +253,8 @@ def _handle_row_pairs(handle: AgentDataPlaneHandleObservation) -> list[str]:
         if key != "paused" or value is True
     )
     states = handle.state.states()
-    if states.reference.value != "live":
+    # A present reference is the usual case; only gone or unknown is stated.
+    if states.reference is not ReferenceState.PRESENT:
         pairs.append(f"reference={states.reference.value}")
     if states.session is not None:
         pairs.append(f"session={states.session.value}")
@@ -329,28 +331,6 @@ def handle_container_tallies(
     )
 
 
-def changed_handle_container_tallies(
-    previous: AgentDataPlaneNamespaceObservation,
-    current: AgentDataPlaneNamespaceObservation,
-) -> tuple[HandleContainerTally, ...]:
-    """The tallies of *current* that *previous* does not state.
-
-    A flat container is restated when the count of its elements per status
-    moved, not when a running element's elapsed time did.
-    """
-
-    stated = handle_container_tallies(
-        previous.handles, previous.flat_handle_container_public_paths
-    )
-    return tuple(
-        tally
-        for tally in handle_container_tallies(
-            current.handles, current.flat_handle_container_public_paths
-        )
-        if tally not in stated
-    )
-
-
 def render_handles_section(
     handles: tuple[AgentDataPlaneHandleObservation, ...],
     *,
@@ -411,7 +391,6 @@ def render_handles_section(
 __all__ = [
     "AgentDataPlaneNamespaceRenderedSections",
     "HandleContainerTally",
-    "changed_handle_container_tallies",
     "handle_container_tallies",
     "python_literal",
     "render_agent_data_plane_namespace_sections",

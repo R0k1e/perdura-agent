@@ -846,11 +846,9 @@ if report["registered"]:
         assert binding is not None
         assert secret_fact[2].data.binding.binding_identity == binding.binding_identity
         assert address.name == binding.name
-        backend_receipt = build_test_secret_backend(store_root).receipt(
-            secret_command_id
+        assert build_test_secret_backend(store_root).resolve(
+            address, secret_fact[2].data.binding.revision
         )
-        assert backend_receipt is not None
-        assert backend_receipt.revision == secret_fact[2].data.binding.revision
         snapshot = await runtime.context_snapshot(context_id)
         assert [
             item

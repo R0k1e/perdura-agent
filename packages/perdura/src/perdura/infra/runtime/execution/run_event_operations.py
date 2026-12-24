@@ -1308,7 +1308,9 @@ class ContextWebhookSecrets:
                     "Prepared webhook credential has a different domain fact"
                 )
             committed.append(item)
-        await self.settings.finalize_secret_batch(tuple(committed))
+        await self.settings.finalize_secret_batch(
+            tuple(committed), before=None, after=self.context.snapshot().record
+        )
 
     async def remove(self, binding: SecretBindingMetadata) -> None:
         self.require_current(binding)

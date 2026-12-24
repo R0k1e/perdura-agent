@@ -171,7 +171,7 @@ async def test_each_fired_timer_wakes_an_idle_agent(
             assert all(len(rows) == 1 for rows in live), live
             # Each wake shows the Handle with the firings it has counted so far.
             assert [rows[0].split("  # ", 1)[0] for rows in live] == [
-                "poll_timer: EventSubscriptionHandle"
+                "[handle:poll_timer] poll_timer: EventSubscriptionHandle"
             ] * (_TIMER_FIRES - 1), live
             assert [
                 f"status=active fire_count={ordinal} " in rows[0]

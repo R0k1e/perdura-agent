@@ -428,6 +428,8 @@ def receipt_period(
         if spend.cost_basis is CostBasis.ESTIMATED
         else DashboardJobCostBasis.BILLED,
         failed_calls=spend.failed,
+        measured_cost=spend.measured_cost,
+        unmeasured_call_count=spend.unmeasured_calls,
         received_count=sum(_range(source.received, since, until) for source in sources),
         answered_count=sum(_range(source.answered, since, until) for source in sources),
         recorded_days=tuple(

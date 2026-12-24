@@ -10,7 +10,6 @@ from perdura.app.config.derive import (
     project_inference_config,
     project_model_settings_view,
 )
-from perdura.app.config.provider_app_registry import ProviderAppConfigRegistry
 from perdura.app.config.service import ConfigService
 from perdura.app.provider_configuration_service import build_provider_list_result
 from perdura.cli.composition.state_snapshot import read_instance_state
@@ -20,7 +19,6 @@ from perdura.infra.config.paths import (
     PerduraPaths,
     default_base_config_path,
     instance_secrets_dir,
-    instance_secrets_operations_path,
 )
 from perdura.infra.config.sdk_environment import configure_host_sdk_environment
 from perdura.infra.config.store import ConfigStore
@@ -71,12 +69,9 @@ def build_cli_provider_dependencies(
     paths: PerduraPaths,
 ) -> Iterator[CliProviderDependencies]:
     configure_host_sdk_environment()
-    providers = ProviderAppConfigRegistry()
-    providers.close()
     bootstrap_config = read_merged_final_bootstrap_config(
         default_base_config_path(),
         paths.config_path,
-        providers=providers,
     )
     # Rebuild the committed instance state once, at composition, from the
     # durable log. ConfigService calls this source per secret read from inside
@@ -107,7 +102,6 @@ def build_cli_provider_dependencies(
     ):
         plugin_registry = build_builtin_plugin_registry(provider_packages)
         secret_backend = SecretOperationBackend(
-            instance_secrets_operations_path(paths.instance_dir),
             build_secret_backend(
                 bootstrap_config.runtime.security.secret_backend,
                 instance_secrets_dir(paths.instance_dir),

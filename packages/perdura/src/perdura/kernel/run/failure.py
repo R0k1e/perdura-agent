@@ -64,10 +64,6 @@ class InferenceRequestFailed(ValueError):
         self.limit = limit
 
 
-class RunPluginsUnavailable(RuntimeError):
-    """The Plugins a Run is pinned to cannot be loaded in this Host."""
-
-
 @unique
 class RunFailureClaimOrigin(StrEnum):
     """Who ended this Task as failed.
@@ -106,6 +102,5 @@ def require_limit_origin(error: RunFailure, origin: RunFailureClaimOrigin) -> No
 __all__ = [
     "RunFailure",
     "RunFailureClaimOrigin",
-    "RunPluginsUnavailable",
     "require_limit_origin",
 ]

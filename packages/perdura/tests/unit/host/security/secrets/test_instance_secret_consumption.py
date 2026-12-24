@@ -47,7 +47,6 @@ def _committed_instance_secret(
     secrets_dir = tmp_path / "instance" / "secrets"
     secrets_dir.mkdir(parents=True)
     backend = SecretOperationBackend(
-        secrets_dir / "operations.json",
         LocalSecretBackend(secrets_dir / "secrets.json"),
     )
     binding_key = SecretBindingKey(
@@ -55,9 +54,7 @@ def _committed_instance_secret(
         owner_id=str(LOCAL_INSTANCE_ID),
         name=name,
     )
-    receipt = backend.set(CommandId("cmd-instance-secret"), binding_key, value)
-    backend.mark_committed(CommandId("cmd-instance-secret"))
-    revision = receipt.revision
+    revision = backend.set(CommandId("cmd-instance-secret"), binding_key, value)
     if revision is None:
         raise AssertionError("SecretOperationBackend.set must return a revision")
     state = InstanceState(

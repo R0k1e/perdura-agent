@@ -43,11 +43,11 @@ from perdura.abi.plugin.provider import (
     fingerprint_prompt_cache_prefix,
     fingerprint_prompt_cache_retained_tail,
 )
+from perdura.abi.plugin.provider_finish_reason import normalize_finish_reason
 from perdura.abi.plugin.provider_search import ProviderSearchRequest
 from perdura.app.config.experiment import ExperimentConfig
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.infra.runtime.execution.output_limit_code import salvage_output_limit_code
-from perdura.infra.runtime.inference.output_processor import OutputProcessor
 from perdura.infra.runtime.inference.registry import (
     project_provider_config,
 )
@@ -417,6 +417,9 @@ async def test_a_picture_on_the_cache_boundary_reaches_anthropic(
             }
         )
         marked_message["tool_call_id"] = "call-chart"
+    if (provider, role) == ("claude-code", "assistant"):
+        # The Messages API takes pictures in user turns alone.
+        marked_message["content"] = [{"type": "text", "text": leading_text}]
     offset = len(leading_text) if role == "tool" else len("The")
     directive = PromptCacheDirective(
         message_index=len(messages),
@@ -707,10 +710,7 @@ async def test_output_limit_keeps_truncated_call_for_length_policy(
     )
     assert isinstance(result, Success)
     completion = result.unwrap()
-    decision = OutputProcessor().assess_success(
-        completion.content, completion.usage, completion.finish_reason
-    )
-    assert decision.finish_reason == "length"
+    assert normalize_finish_reason(completion.finish_reason) == "length"
     assert completion.tool_calls == ()
     assert salvage_output_limit_code(completion, tool_name="execute_python") == (
         'kept = 1\nbody = """\nfirst line\nsecond'
@@ -884,10 +884,7 @@ async def test_empty_output_limit_reaches_canonical_length_policy(
     )
     assert isinstance(result, Success)
     completion = result.unwrap()
-    decision = OutputProcessor().assess_success(
-        completion.content, completion.usage, completion.finish_reason
-    )
-    assert decision.finish_reason == "length"
+    assert normalize_finish_reason(completion.finish_reason) == "length"
 
 
 @pytest.mark.asyncio
@@ -1290,11 +1287,8 @@ async def test_a_call_withheld_at_the_output_limit_reaches_the_length_policy() -
     completion = result.unwrap()
     assert len(completion.tool_calls) == 1
     assert completion.tool_calls[0].arguments == {}
-    decision = OutputProcessor().assess_success(
-        completion.content, completion.usage, completion.finish_reason
-    )
-    assert decision.finish_reason == "length"
-    normalized = completion.model_copy(update={"finish_reason": decision.finish_reason})
+    assert normalize_finish_reason(completion.finish_reason) == "length"
+    normalized = completion.model_copy(update={"finish_reason": "length"})
     assert (
         classify_step_completion(normalized, mode=StepMode.NORMAL)
         is StepCompletionShape.CUT_AT_LIMIT

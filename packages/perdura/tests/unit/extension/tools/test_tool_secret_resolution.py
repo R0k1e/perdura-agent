@@ -4,20 +4,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.driver_spec import DriverKind, LlmDriverSpec
-from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.abi.plugin.security import OpaqueSecretRef
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.plugin_host.secret_resolver import SecretResolver
 from perdura.app.secret_operations import (
-    RunSecretNameResolver,
     SecretBindingKey,
     SecretBindingOwnerKind,
     effective_secret_bindings,
     resolve_context_secrets,
-    resolve_required_context_secret,
 )
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
 from perdura.infra.persistence.security.secrets.operation_backend import (
@@ -121,7 +117,6 @@ def _activation(configuration, lineage: ContextLineage) -> RunActivation:
 
 def _operation_backend(tmp_path: Path) -> SecretOperationBackend:
     return SecretOperationBackend(
-        tmp_path / "receipts" / "secret_operations.json",
         LocalSecretBackend(tmp_path / "secrets" / "secrets.json"),
     )
 
@@ -140,43 +135,19 @@ def _require_revision(revision: SecretRevision | None) -> SecretRevision:
     return revision
 
 
-def test_run_secret_names_come_from_the_frozen_effective_context_configuration() -> (
-    None
-):
-    configuration, lineage = _configuration(
-        root_bindings=(
-            _binding("root", "parent_key"),
-            _binding("root", "shared_key"),
-            _binding("root", "hidden_key"),
-        ),
-        leaf_bindings=(_binding("leaf", "shared_key"),),
-        leaf_disabled=("hidden_key",),
-    )
-
-    scopes = RunSecretNameResolver()(activation=_activation(configuration, lineage))
-
-    assert scopes == {
-        "parent_key": OwnerScopeKind.CONTEXT,
-        "shared_key": OwnerScopeKind.CONTEXT,
-    }
-    assert all("revision" not in name for name in scopes)
-
-
 def test_nearer_context_secret_binding_owns_the_exact_stored_revision(
     tmp_path: Path,
 ) -> None:
     backend = _operation_backend(tmp_path)
-    root_receipt = backend.set(
+    root_revision = backend.set(
         CommandId("cmd-root"), _context_binding("root"), "root-value"
     )
-    leaf_receipt = backend.set(
+    leaf_revision = backend.set(
         CommandId("cmd-leaf"), _context_binding("leaf"), "leaf-value"
     )
-    backend.mark_committed(CommandId("cmd-root"))
-    backend.mark_committed(CommandId("cmd-leaf"))
     configuration, lineage = _configuration(
-        root_bindings=(_binding("root", revision=str(root_receipt.revision)),),
-        leaf_bindings=(_binding("leaf", revision=str(leaf_receipt.revision)),),
+        root_bindings=(_binding("root", revision=str(root_revision)),),
+        leaf_bindings=(_binding("leaf", revision=str(leaf_revision)),),
     )
 
     selected = effective_secret_bindings(configuration)[_SECRET]
@@ -187,7 +158,7 @@ def test_nearer_context_secret_binding_owns_the_exact_stored_revision(
     )
 
     assert selected[0].owner_id == "leaf"
-    assert selected[1] == _require_revision(leaf_receipt.revision)
+    assert selected[1] == _require_revision(leaf_revision)
     assert resolved == {_SECRET: "leaf-value"}  # pragma: allowlist secret
 
 
@@ -195,12 +166,11 @@ def test_nearer_context_disablement_does_not_fall_through_to_an_ancestor(
     tmp_path: Path,
 ) -> None:
     backend = _operation_backend(tmp_path)
-    receipt = backend.set(
+    revision = backend.set(
         CommandId("cmd-disabled"), _context_binding("root"), "root-value"
     )
-    backend.mark_committed(CommandId("cmd-disabled"))
     configuration, lineage = _configuration(
-        root_bindings=(_binding("root", revision=str(receipt.revision)),),
+        root_bindings=(_binding("root", revision=str(revision)),),
         leaf_disabled=(_SECRET,),
     )
 
@@ -213,10 +183,6 @@ def test_nearer_context_disablement_does_not_fall_through_to_an_ancestor(
         )
         == {}
     )
-    with pytest.raises(ValueError, match="no effective Context binding"):
-        resolve_required_context_secret(
-            backend=backend, configuration=configuration, name=_SECRET
-        )
 
 
 def test_opaque_secret_reference_remains_serializable() -> None:
@@ -237,23 +203,18 @@ def test_opaque_secret_reference_remains_serializable() -> None:
 def test_secret_registration_persists_to_the_authorized_backend(
     tmp_path: Path,
 ) -> None:
-    receipt_path = tmp_path / "receipts" / "secret_operations.json"
     secrets_path = tmp_path / "secrets" / "secrets.json"
     binding = _context_binding("leaf")
-    backend = SecretOperationBackend(receipt_path, LocalSecretBackend(secrets_path))
-    receipt = backend.set(
+    backend = SecretOperationBackend(LocalSecretBackend(secrets_path))
+    revision = backend.set(
         CommandId("cmd-persist"),
         binding,
         "persisted-value",  # pragma: allowlist secret
     )
-    backend.mark_committed(CommandId("cmd-persist"))
 
-    reopened = SecretOperationBackend(receipt_path, LocalSecretBackend(secrets_path))
+    reopened = SecretOperationBackend(LocalSecretBackend(secrets_path))
 
-    assert (
-        reopened.resolve(binding, _require_revision(receipt.revision))
-        == "persisted-value"
-    )
+    assert reopened.resolve(binding, _require_revision(revision)) == "persisted-value"
 
 
 def test_committed_tool_results_contain_no_plaintext_secret() -> None:
@@ -271,18 +232,3 @@ def test_committed_tool_results_contain_no_plaintext_secret() -> None:
         "headers": {"Authorization": f"Bearer <secret:{_SECRET}>"},
         "trace": [f"<secret:{_SECRET}>"],
     }
-
-
-def test_runtime_records_contain_no_plaintext_secret(tmp_path: Path) -> None:
-    receipt_path = tmp_path / "receipts" / "secret_operations.json"
-    backend = SecretOperationBackend(
-        receipt_path, LocalSecretBackend(tmp_path / "secrets" / "secrets.json")
-    )
-    binding = _context_binding("leaf")
-
-    receipt = backend.set(CommandId("cmd-record"), binding, _SECRET_VALUE)
-    backend.mark_committed(CommandId("cmd-record"))
-
-    stored = receipt_path.read_text(encoding="utf-8")
-    assert _SECRET_VALUE not in stored
-    assert _SECRET_VALUE not in repr(receipt.model_dump(mode="json"))

@@ -28,32 +28,15 @@ from perdura.abi.plugin.ownership import (
 )
 from perdura.abi.plugin.resource_driver import ResourceDriver
 from perdura.abi.plugin.ui import PluginUiResolver
-from perdura.app.config.final_bootstrap import FinalBootstrapConfig
 from perdura.kernel.execution.handle_authorities import (
     HeldObjectAuthority,
     HeldSessionAuthority,
 )
-from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.kernel.vfs.port import IVFSDispatcher
-from perdura.kernel.vfs.rate_limits import OpRateLimit
 from perdura.primitive.identities import ContextId, RunId
 
 # Type-boundary rationale: ResourceDriver's schema parameter is supplied by external Plugins at
 # runtime, so the host registry must erase that one generic parameter.
-
-
-def build_vfs_dispatcher(bootstrap: FinalBootstrapConfig) -> VFSDispatcher:
-    """Build the concrete VFS dispatcher from validated runtime configuration."""
-
-    limits = {
-        entry.operation: OpRateLimit(
-            max_concurrent=entry.limit.max_concurrent,
-            rate=entry.limit.rate,
-            window_secs=entry.limit.window_secs,
-        )
-        for entry in bootstrap.runtime.syscall_limits
-    }
-    return VFSDispatcher(rate_limit_fn=limits.get)
 
 
 @runtime_checkable

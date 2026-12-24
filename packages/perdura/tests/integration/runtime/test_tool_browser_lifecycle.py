@@ -77,18 +77,12 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.execution.syscall_budget import MIN_SECONDS
 from perdura.abi.json import JsonObject, JsonValue
-from perdura.abi.plugin.channel import OperationCommunicationOrigin
 from perdura.abi.plugin.host_egress import NetworkEgressDenied
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
-from perdura.abi.plugin.permission import (
-    NetworkEndpointPermissionObject,
-    PermissionRequirement,
-)
 from perdura.abi.plugin.permission_refusal import DeniedPermissionRefusal
 from perdura.abi.tool.control_status import ControlState, control_status
 from perdura.api.http.deps import HostServerState
 from perdura.infra.config.paths import instance_config_path
-from perdura.infra.runtime.execution.run_network_admission import RunNetworkAdmission
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
@@ -3136,29 +3130,6 @@ async def _retained_browser_network_case(
     denied: list[NetworkEgressDenied] = []
     denied_event = anyio.Event()
     project = TaskEgressAuthority.for_host_browser
-    network_sources: list[OperationCommunicationOrigin | None] = []
-    require_network = RunNetworkAdmission.require_permissions
-
-    async def observed_admission(
-        admission: RunNetworkAdmission,
-        requirements: tuple[PermissionRequirement, ...],
-        *,
-        reason: str,
-        ownership: tuple[PermissionRequirement, ...] = (),
-    ) -> None:
-        if any(
-            isinstance(item.object, NetworkEndpointPermissionObject)
-            and item.object.namespace.value == "host"
-            and item.object.host == "0.0.0.0"
-            and item.object.port == origin.port
-            for item in requirements
-        ):
-            network_sources.append(admission.operation_origin)
-        await require_network(
-            admission, requirements, reason=reason, ownership=ownership
-        )
-
-    monkeypatch.setattr(RunNetworkAdmission, "require_permissions", observed_admission)
 
     def observed_projection(authority: TaskEgressAuthority) -> NetworkEgressPort:
         return _ObservedBrowserProjection(
@@ -3339,7 +3310,6 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                                 ContextId(context.context_id)
                             )
                         )
-                        source_before_probe = len(network_sources)
                         origin.release.set()
                         if current_none:
                             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -3381,10 +3351,6 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                                 if str(item.request.name) == "browser.page.evaluate"
                                 and expression_of(item) == scheduled
                             )
-                            # The page's own request after its call settled is the
-                            # session's, not that call's: no call's admission is
-                            # asked for it, yet the Context's permission decides it.
-                            assert network_sources[source_before_probe:] == []
                             actual_pinned = host.services.runtime.resident_state(
                                 ContextId(context.context_id)
                             ).operations.require(pinned.operation_id)

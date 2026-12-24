@@ -141,9 +141,7 @@ def canonical_source_executor(
     source = state.operations.operations[-1]
     coordinator = ContextAdmissionCoordinator()
     ports = CanonicalSourcePorts(state, coordinator)
-    backend = SecretOperationBackend(
-        root / "operations.json", LocalSecretBackend(root / "secrets.json")
-    )
+    backend = SecretOperationBackend(LocalSecretBackend(root / "secrets.json"))
     executor = RunOwnedOperationExecutor(
         contexts=ports,
         access=ports,

@@ -441,7 +441,6 @@ paths = [
   "packages/perdura-abi/src/perdura/abi/execution/tool_invocation.py",
   "packages/perdura-abi/src/perdura/abi/execution/tool_outcome.py",
   "packages/perdura-abi/src/perdura/abi/execution/value_preview.py",
-  "packages/perdura-abi/src/perdura/abi/execution/verification.py",
   "packages/perdura-abi/src/perdura/abi/execution/workdir.py",
   "packages/perdura-abi/src/perdura/abi/execution/workdir_snapshot.py",
   "packages/perdura/src/perdura/app/execution",
@@ -657,7 +656,7 @@ requirement = "supplemental"
 families = ["runtime.secrets"]
 paths = [
   "packages/perdura/src/perdura/infra/persistence/security",
-  "packages/perdura/src/perdura/infra/runtime/secret_operation_recovery.py",
+  "packages/perdura/src/perdura/infra/runtime/unreferenced_secrets.py",
 ]
 tests = []
 

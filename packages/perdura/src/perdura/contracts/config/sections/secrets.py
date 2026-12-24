@@ -21,15 +21,3 @@ class SecretsSettingsView(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     locators: tuple[SecretLocatorView, ...] = ()
-
-
-def read_secrets_settings(secrets: dict[str, str]) -> SecretsSettingsView:
-    locators = [
-        SecretLocatorView(
-            key=key,
-            configured=bool(value),
-            source=ConfigValueSource.INSTANCE,
-        )
-        for key, value in sorted(secrets.items())
-    ]
-    return SecretsSettingsView(locators=tuple(locators))

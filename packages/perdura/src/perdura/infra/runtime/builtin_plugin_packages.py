@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-import json
 import os
 from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -12,7 +11,6 @@ from pathlib import Path
 from threading import Lock
 
 from perdura.abi.notice.message_definition import MessageScope
-from perdura.abi.plugin.manifest import PluginManifest
 from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.abi.plugin.surfaces import RESERVED_SURFACE_BUCKET_NAMES
 from perdura.infra.plugin.manager import PluginPackage, PluginPackageLoadError
@@ -29,7 +27,6 @@ from perdura.infra.plugin.package_archive import (
 )
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.primitive.identities import PluginName, PluginVersion
-from pydantic import ValidationError
 
 
 def builtin_plugins_root() -> Path:
@@ -265,23 +262,6 @@ def builtin_plugin_package_members(
     )
 
 
-def read_plugin_manifest(path: Path) -> PluginManifest:
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        return PluginManifest.model_validate(raw)
-    except (
-        OSError,
-        TypeError,
-        ValueError,
-        ValidationError,
-        json.JSONDecodeError,
-    ) as error:
-        raise PluginPackageLoadError(
-            "read_plugin_manifest failed; "
-            f"path={path!s} reason={type(error).__name__}: {error}"
-        ) from error
-
-
 def _iter_manifest_paths(root: Path) -> tuple[Path, ...]:
     return tuple(
         sorted(
@@ -412,5 +392,4 @@ __all__ = [
     "canonical_builtin_plugin_packages",
     "load_builtin_plugin_message_artifacts",
     "open_builtin_plugin_package_snapshot",
-    "read_plugin_manifest",
 ]

@@ -10,6 +10,7 @@ from perdura.abi.plugin.ownership import ContributionOwnerChain
 if TYPE_CHECKING:
     from perdura.abi.execution.deadline import LocalDeadline
     from perdura.abi.plugin.provider import LLMMessage, ModelCompletion, ProviderError
+    from perdura.kernel.execution.provider_calls import ProviderCallLog
     from perdura.primitive.identities import ContextId, OperationId, RunId, StepId
     from returns.result import Result
 
@@ -30,6 +31,7 @@ class ModelInferenceService(Protocol):
         run_id: RunId | None = None,
         step_id: StepId | None = None,
         inference_id: OperationId | None = None,
+        calls: ProviderCallLog | None = None,
     ) -> Result[ModelCompletion, ProviderError]: ...
 
 

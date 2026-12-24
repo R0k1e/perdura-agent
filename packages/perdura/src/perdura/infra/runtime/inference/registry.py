@@ -273,8 +273,4 @@ def project_provider_config(
         seed=config.seed,
         models=models,
         max_output_tokens=config.runtime.execution.max_output_tokens,
-        provider_app_config={
-            provider: {str(key): value for key, value in settings.items()}
-            for provider, settings in config.provider_app_config.items()
-        },
     )
