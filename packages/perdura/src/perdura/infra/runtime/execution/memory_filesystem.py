@@ -9,7 +9,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from secrets import token_hex
-from threading import RLock
 
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.memory_provider import (
@@ -50,48 +49,24 @@ def _sync_directory(held: int) -> None:
         os.close(readable)
 
 
-class MemoryDirectoryMembershipCache:
-    """Host-scoped names only; every use requires a fresh held directory FD.
+def _names(held: int) -> tuple[str, ...]:
+    readable = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=held)
+    try:
+        return tuple(sorted(os.listdir(readable)))
+    finally:
+        os.close(readable)
 
-    Entries carry neither descriptors nor permission decisions. A new operation
-    must still capture and authorize every member and its current aliases.
-    """
 
-    def __init__(self) -> None:
-        self._entries: dict[Path, tuple[tuple[int, ...], tuple[str, ...]]] = {}
-        self._lock = RLock()
-
-    @staticmethod
-    def _fingerprint(descriptor: int) -> tuple[int, ...]:
+def _entry_identity(target: HeldPath) -> tuple[int, int, int]:
+    with target.borrow_descriptor() as descriptor:
         observed = os.fstat(descriptor)
-        return (
-            observed.st_dev,
-            observed.st_ino,
-            observed.st_mtime_ns,
-            observed.st_ctime_ns,
-            observed.st_size,
-        )
+    return observed.st_dev, observed.st_ino, stat.S_IFMT(observed.st_mode)
 
-    def names(self, target: HeldPath) -> tuple[str, ...]:
-        target.require_current()
-        with target.borrow_descriptor() as descriptor, self._lock:
-            before = self._fingerprint(descriptor)
-            path = Path(str(target.canonical_path))
-            cached = self._entries.get(path)
-            if cached is not None and cached[0] == before:
-                return cached[1]
-            readable = os.open(
-                ".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=descriptor
-            )
-            try:
-                names = tuple(sorted(os.listdir(readable)))
-            finally:
-                os.close(readable)
-            if self._fingerprint(descriptor) != before:
-                raise PermissionError("Memory directory changed during enumeration")
-            target.require_current()
-            self._entries[path] = (before, names)
-            return names
+
+def _named(
+    directory: FilesystemPermissionObject, name: str
+) -> FilesystemPermissionObject:
+    return directory.model_copy(update={"path": str(Path(directory.path) / name)})
 
 
 class UnadoptableMemoryDirectory(PermissionError):
@@ -122,18 +97,12 @@ class HostMemoryResource:
         sources: FilesystemSourceRegistry,
         instance_root: Path,
         ownership_object: FilesystemPermissionObject,
-        membership_cache: MemoryDirectoryMembershipCache | None = None,
     ) -> None:
         self.root = root
         self.owner = owner
         self.sources = sources
         self.instance_root = instance_root.resolve()
         self.ownership_object = ownership_object
-        self._membership_cache = (
-            MemoryDirectoryMembershipCache()
-            if membership_cache is None
-            else membership_cache
-        )
         descriptor = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
         try:
             self._host = HeldDirectoryAnchor(descriptor)
@@ -230,6 +199,14 @@ class HostMemoryResource:
             raise PermissionError("Memory cannot access protected Instance storage")
         return self.sources.object_at(path, extent=extent)
 
+    def _aliases(
+        self, target: HeldPath | HeldMissingPath
+    ) -> tuple[FilesystemPermissionObject, ...]:
+        return tuple(
+            self._object(Path(str(alias)), FilesystemObjectExtent.EXACT)
+            for alias in target.alias_paths
+        )
+
     def _requirement(
         self,
         path: Path,
@@ -302,7 +279,13 @@ class HostMemoryResource:
 
 
 class _HostMemoryFilesystem:
-    """An operation owns its metadata-selected routes until the capability closes."""
+    """An operation owns its metadata-selected routes until the capability closes.
+
+    A plain entry is observed inside its held directory, so a read costs one
+    step for each document and not a walk from the root of the Host. Links and
+    written files keep a full route of their own in `_targets`. Whoever ends
+    the operation checks the store's root before it uses the result.
+    """
 
     def __init__(
         self, resource: HostMemoryResource, authority: MemoryFilesystemAuthorization
@@ -310,6 +293,8 @@ class _HostMemoryFilesystem:
         self.resource = resource
         self.authority = authority
         self._targets: dict[tuple[Path, bool], HeldPath] = {}
+        self._held: dict[Path, HeldDirectoryAnchor] = {}
+        self._entries: dict[Path, tuple[int, int, int]] = {}
         self._directories: dict[Path, tuple[str, ...]] = {}
         self._planned: dict[Path, PermissionRequirement] = {}
         self._closed = False
@@ -325,6 +310,9 @@ class _HostMemoryFilesystem:
             for target in self._targets.values():
                 target.close()
             self._targets.clear()
+            for directory in self._held.values():
+                directory.close()
+            self._held.clear()
 
     def _capture(self, path: Path, *, follow: bool = True) -> HeldPath:
         self.resource._inside(path)
@@ -336,10 +324,7 @@ class _HostMemoryFilesystem:
             requirement = self.resource._requirement(
                 Path(str(target.canonical_path)), FileAccess.READ_ONLY
             )
-            aliases = tuple(
-                self.resource._object(Path(str(alias)), FilesystemObjectExtent.EXACT)
-                for alias in target.alias_paths
-            )
+            aliases = self.resource._aliases(target)
             self.authority.authorize(requirement, aliases)
             key = (path, follow)
             previous = self._targets.get(key)
@@ -356,8 +341,17 @@ class _HostMemoryFilesystem:
         if self._closed:
             raise PermissionError("Memory filesystem operation has ended")
         self.resource._inside(path)
-        self.resource.require_current()
         target = self._targets.get((path, follow))
+        if target is None and path in self._entries:
+            entry = self._entry(path)
+            try:
+                if _entry_identity(entry) != self._entries[path]:
+                    raise PermissionError("Memory entry was replaced after preparation")
+                yield entry
+            finally:
+                entry.close()
+            return
+        self.resource.require_current()
         if target is None:
             # Absence may be observed; a new object is never silently adopted.
             appeared = walk_anchored(
@@ -367,37 +361,73 @@ class _HostMemoryFilesystem:
             raise PermissionError("Memory route changed after preparation")
         target.require_current()
         yield target
-        target.require_current()
-        self.resource.require_current()
 
-    def _listing(self, target: HeldPath) -> tuple[str, ...]:
-        return self.resource._membership_cache.names(target)
+    def _entry(self, path: Path) -> HeldPath:
+        return walk_anchored(
+            self._held[path.parent], f"/{path.name}", follow_final_symlink=False
+        )
 
     def _prepare_reads(self) -> None:
+        root = self.resource.root
         try:
-            self._capture(self.resource.root)
+            target = self._capture(root)
         except FileNotFoundError:
             return
-        pending = [self.resource.root]
+        canonical = Path(str(target.canonical_path))
+        with target.borrow_descriptor() as descriptor:
+            self._held[root] = HeldDirectoryAnchor(descriptor)
+        pending = [(root, canonical)]
         while pending:
-            directory = pending.pop()
-            target = self._targets[(directory, True)]
-            names = self._listing(target)
-            self._directories[directory] = names
-            for name in names:
+            directory, canonical = pending.pop()
+            with self._held[directory].borrow_descriptor() as descriptor:
+                self._directories[directory] = _names(descriptor)
+            # A file has the source of its directory; only a directory can be
+            # the root of another source.
+            source = self.resource._object(canonical, FilesystemObjectExtent.EXACT)
+            spelled = self.resource._object(directory, FilesystemObjectExtent.EXACT)
+            for name in self._directories[directory]:
                 path = directory / name
-                child = self._capture(path, follow=False)
-                with child.borrow_descriptor() as descriptor:
-                    kind = os.fstat(descriptor).st_mode
-                if stat.S_ISDIR(kind):
-                    self._capture(path)
-                    pending.append(path)
-                elif name.endswith(".md"):
-                    self._capture(path)
+                entry = self._entry(path)
+                try:
+                    identity = _entry_identity(entry)
+                    if identity[2] == stat.S_IFLNK:
+                        self._capture(path, follow=False)
+                        if name.endswith(".md"):
+                            self._capture(path)
+                        continue
+                    inner = identity[2] == stat.S_IFDIR
+                    self.authority.authorize(
+                        PermissionRequirement(
+                            object=self.resource._object(
+                                canonical / name, FilesystemObjectExtent.EXACT
+                            )
+                            if inner
+                            else _named(source, name),
+                            level=PermissionLevel.READ,
+                        ),
+                        () if directory == canonical else (_named(spelled, name),),
+                    )
+                    self._entries[path] = identity
+                    if inner:
+                        with entry.borrow_descriptor() as descriptor:
+                            self._held[path] = HeldDirectoryAnchor(
+                                descriptor, route=entry
+                            )
+                        pending.append((path, canonical / name))
+                finally:
+                    if path not in self._held:
+                        entry.close()
+        self.resource.require_current()
 
     def read_text(self, path: Path) -> str:
         with self._target(path) as target:
-            return target.read_bytes(limit=sys.maxsize).decode("utf-8")
+            text = target.read_bytes(limit=sys.maxsize).decode("utf-8")
+            target.require_current()
+        for directory in path.parents:
+            if directory in self._held:
+                self._held[directory].require_current()
+        self.resource.require_current()
+        return text
 
     def status(self, path: Path, *, follow_symlinks: bool = True) -> MemoryFileStatus:
         with self._target(path, follow=follow_symlinks) as target:
@@ -446,12 +476,7 @@ class _HostMemoryFilesystem:
                 aliases = ()
             else:
                 canonical = Path(str(target.canonical_path))
-                aliases = tuple(
-                    self.resource._object(
-                        Path(str(alias)), FilesystemObjectExtent.EXACT
-                    )
-                    for alias in target.alias_paths
-                )
+                aliases = self.resource._aliases(target)
             requirement = self.resource._requirement(canonical, FileAccess.READ_WRITE)
             self.authority.authorize(requirement, aliases)
             self._planned[path] = requirement
@@ -465,10 +490,7 @@ class _HostMemoryFilesystem:
             )
             if self._planned.get(path) != requirement:
                 raise PermissionError("Prepared memory creation route changed")
-            aliases = tuple(
-                self.resource._object(Path(str(alias)), FilesystemObjectExtent.EXACT)
-                for alias in target.alias_paths
-            )
+            aliases = self.resource._aliases(target)
             self.authority.authorize(requirement, aliases)
             return target
         except BaseException:
@@ -476,17 +498,9 @@ class _HostMemoryFilesystem:
             raise
 
     def _published(self, path: Path, identity: tuple[int, int]) -> None:
-        observed = walk_anchored(
-            self.resource._host, str(path), follow_final_symlink=False
-        )
-        try:
-            with observed.borrow_descriptor() as descriptor:
-                status = os.fstat(descriptor)
-                if (status.st_dev, status.st_ino) != identity:
-                    raise PermissionError("Memory publication was replaced")
-        finally:
-            observed.close()
-        self._capture(path, follow=False)
+        published = self._capture(path, follow=False)
+        if _entry_identity(published)[:2] != identity:
+            raise PermissionError("Memory publication was replaced")
         self._capture(path)
         if path.parent in self._directories:
             self._directories[path.parent] = tuple(
@@ -545,10 +559,7 @@ class _HostMemoryFilesystem:
             )
             if actual != requirement:
                 raise PermissionError("Prepared memory write route changed")
-            aliases = tuple(
-                self.resource._object(Path(str(alias)), FilesystemObjectExtent.EXACT)
-                for alias in target.alias_paths
-            )
+            aliases = self.resource._aliases(target)
             self.authority.authorize(actual, aliases)
             with target.borrow_parent() as (parent, name):
                 temporary = f".{name}.{token_hex(12)}.tmp"
@@ -598,6 +609,7 @@ class _HostMemoryFilesystem:
             previous = self._targets.pop((path, follow), None)
             if previous is not None:
                 previous.close()
+        self._entries.pop(path, None)
         if path.parent in self._directories:
             self._directories[path.parent] = tuple(
                 name for name in self._directories[path.parent] if name != path.name

@@ -15,7 +15,7 @@ import stat
 import sys
 from collections import deque
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from threading import RLock
@@ -131,6 +131,9 @@ class HeldDirectoryAnchor:
         if self._held.identity.kind != stat.S_IFDIR:
             self._held.close()
             raise NotADirectoryError("Filesystem anchor must be a directory")
+
+    def borrow_descriptor(self) -> AbstractContextManager[int]:
+        return self._held.borrow()
 
     @property
     def host_origin_path(self) -> PurePosixPath | None:

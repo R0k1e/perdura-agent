@@ -156,7 +156,8 @@ async def test_an_unchanged_store_is_not_walked_by_a_read(
             await store.build_context_snapshot()
             store.indexed_records()
 
-        assert work.listings == 0, (concepts, work)
+        # Four reads list the root and the five areas once each.
+        assert work.listings == 4 * 6, (concepts, work)
         assert work.document_reads == 0, (concepts, work)
         assert work.index_writes == 0, (concepts, work)
         await store.shutdown()

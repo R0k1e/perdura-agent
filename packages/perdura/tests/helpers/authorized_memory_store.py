@@ -35,10 +35,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.context.layout import ContextDirectories
-from perdura.infra.runtime.execution.memory_filesystem import (
-    HostMemoryResource,
-    MemoryDirectoryMembershipCache,
-)
+from perdura.infra.runtime.execution.memory_filesystem import HostMemoryResource
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem_sources import (
@@ -137,14 +134,12 @@ class AuthorizedMemoryStore:
             )
         )
         self._owner = context_id or _OWNER
-        self._membership_cache = MemoryDirectoryMembershipCache()
 
     @classmethod
     def _bound(cls, store: LLMWikiStore, owner: ContextId) -> AuthorizedMemoryStore:
         result = object.__new__(cls)
         result._store = store
         result._owner = owner
-        result._membership_cache = MemoryDirectoryMembershipCache()
         return result
 
     @property
@@ -226,7 +221,6 @@ class AuthorizedMemoryStore:
             owner=self._owner,
             sources=sources,
             instance_root=workspace / "_instance_control",
-            membership_cache=self._membership_cache,
             ownership_object=sources.object_at(
                 workspace / root.name, extent=FilesystemObjectExtent.DIRECTORY
             ),

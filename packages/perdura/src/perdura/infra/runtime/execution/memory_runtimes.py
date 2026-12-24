@@ -390,6 +390,7 @@ class OperatorMemoryRuntime:
         filesystem = self.resource.filesystem(authority)
         try:
             yield self.runtime.with_filesystem(filesystem)
+            self.resource.require_current()
         finally:
             authority.active = False
             filesystem.close()
