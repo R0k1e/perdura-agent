@@ -890,7 +890,7 @@ class TestNoMemoryRuntimeBound:
 
 
 class TestADescriptionIsRequiredOfWhatPerduraWrites:
-    """REQUIRED-001/002: a write states its hook, and never writes without one."""
+    """A write's hook is stated or derived, and never blank."""
 
     async def test_a_write_without_a_scope_lands_in_the_workspace_store(
         self, tmp_path: Path
@@ -907,20 +907,17 @@ class TestADescriptionIsRequiredOfWhatPerduraWrites:
         assert (other_root / "notes" / "owner.md").is_file()
         assert not surface.file_for("notes/owner.md").exists()
 
-    async def test_a_write_that_omits_description_is_refused_by_its_binding(
+    async def test_a_write_that_states_only_content_derives_its_index_row(
         self, tmp_path: Path
     ) -> None:
         surface = _surface(tmp_path)
 
-        with pytest.raises(TypeError):
-            await surface.write_tool()(
-                path="notes/omitted.md",
-                type="insight",
-                title="Omitted",
-                content="Body.",
-            )
+        await surface.write_tool()(
+            "notes/omitted.md", "# Quorum\n\nFive nodes make a quorum."
+        )
 
-        assert not surface.file_for("notes/omitted").exists()
+        index = (surface.root / "notes" / "index.md").read_text(encoding="utf-8")
+        assert "* [Quorum](omitted.md) - Five nodes make a quorum." in index
 
     @pytest.mark.parametrize("blank", ["", "   ", "\n\t "])
     async def test_a_blank_description_writes_nothing_and_says_why(

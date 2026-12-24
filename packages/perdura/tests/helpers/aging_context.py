@@ -364,6 +364,7 @@ async def open_aging_context(
     reopen: bool = False,
     initial_state: ContextState | None = None,
     message_reads: list[MessageId] | None = None,
+    history_idle_seconds: float | None = None,
 ) -> AsyncIterator[AgingContext]:
     """A running Context owner on a new store, or on the one `root` holds.
 
@@ -439,6 +440,7 @@ async def open_aging_context(
         shutdown_timeout_seconds=30,
         read_run_configuration=read_configuration,
         read_message=read_message,
+        history_idle_seconds=history_idle_seconds,
     )
     async with actor.running():
         yield AgingContext(

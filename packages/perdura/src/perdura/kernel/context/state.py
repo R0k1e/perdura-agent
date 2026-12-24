@@ -409,9 +409,11 @@ class ContextState(BaseModel):
 
         A Context owner decides Commands on its history with only the held
         Messages; a reader that walks them all asks for the complete state.
+        Such a state stays a held one even while it holds every Message, so
+        the complete state a reader is given is the one the store recovers.
         """
 
-        return self.communication.is_complete
+        return self.communication.held is None
 
     def current_view(self) -> CurrentContextState:
         """This state without its history: what a Context opens with.

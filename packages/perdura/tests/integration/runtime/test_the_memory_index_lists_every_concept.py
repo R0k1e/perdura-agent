@@ -45,37 +45,37 @@ from returns.result import Success
 _WRITE_NOTES = execute_python_turn(
     "Recording what this Context has learned.",
     """deploy = await wiki.write(
-    "conversation/deploy-window.md", "insight", "Deploy window rule",
-    "# Deploy window rule\\n\\nReleases run Tuesday and Thursday 09:00-11:00 UTC only.",
+    "conversation/deploy-window.md", type="insight", title="Deploy window rule",
+    content="# Deploy window rule\\n\\nReleases run Tuesday and Thursday 09:00-11:00 UTC only.",
     description="Use when scheduling any release or migration for this Context",
 )
 limit = await wiki.write(
-    "conversation/api-rate-limit.md", "insight", "Vendor API rate limit",
-    "The catalog API allows 40 requests per minute per key.",
+    "conversation/api-rate-limit.md", type="insight", title="Vendor API rate limit",
+    content="The catalog API allows 40 requests per minute per key.",
     description="Use when calling the vendor catalog API in a loop", tags=["ops"],
 )
 northwind = await wiki.write(
-    "northwind.md", "insight", "Northwind launch", "Launch date 2026-04-14.",
+    "northwind.md", type="insight", title="Northwind launch", content="Launch date 2026-04-14.",
     description="Use when the Requester mentions Northwind",
 )
 plan = await wiki.write(
-    "projects/perdura/notes/plan.md", "insight", "Perdura plan",
-    "Ship the index change before the recall change.",
+    "projects/perdura/notes/plan.md", type="insight", title="Perdura plan",
+    content="Ship the index change before the recall change.",
     description="Use when planning perdura work",
 )
 stale = await wiki.write(
-    "notes/quorum-a-stale.md", "insight", "Quorum size old",
-    "Quorum size is five nodes.",
+    "notes/quorum-a-stale.md", type="insight", title="Quorum size old",
+    content="Quorum size is five nodes.",
     description="Use when sizing a quorum", stale_after="2020-01-01",
 )
 legacy = await wiki.write(
-    "notes/quorum-b-deprecated.md", "insight", "Quorum size legacy",
-    "Quorum size is three nodes.",
+    "notes/quorum-b-deprecated.md", type="insight", title="Quorum size legacy",
+    content="Quorum size is three nodes.",
     description="Use when sizing a quorum", status="deprecated",
 )
 current = await wiki.write(
-    "notes/quorum-c-plain.md", "insight", "Quorum size current",
-    "Quorum members vote by majority.",
+    "notes/quorum-c-plain.md", type="insight", title="Quorum size current",
+    content="Quorum members vote by majority.",
     description="Use when sizing a quorum",
 )""",
 )

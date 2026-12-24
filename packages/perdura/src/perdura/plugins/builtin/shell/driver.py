@@ -270,15 +270,6 @@ _OBSERVE_TAIL_CHARS = 4000
 # all read it.
 _HISTORY_DEFAULT_LIMIT = 50
 
-# What an Agent does about a command whose duration it may not know; one text
-# for the three Shell entries that take a timeout.
-SPAWN_TIMEOUT_GUIDANCE = (
-    "Give the command a finite timeout when you can estimate how long it takes; "
-    "when you cannot, bound your wait with asyncio.timeout around await handle, "
-    "which stops only the wait, and read await handle.observe() to judge whether "
-    "the command is making progress. "
-)
-
 # Replacement token substituted for any injected plaintext secret value that a
 # command echoes into stdout/stderr before the output returns to the agent.
 # Best-effort, not cryptographic: an agent that deliberately re-encodes the value
@@ -962,7 +953,6 @@ class ShellSessionHandle(SessionHandle):
     window: float = 60.0
     contract: ClassVar[HandleSpec] = HandleSpec(
         handle_type="ShellSessionHandle",
-        catalog_signed_methods=("spawn",),
         availability=WORKERS_ONLY,
         tier=HandleDisclosureTier.RESIDENT,
         description="Spawn commands and inspect history in one shell session.",
@@ -1015,37 +1005,8 @@ class ShellSessionHandle(SessionHandle):
         custom_methods=(
             handle_method_contract(
                 "spawn",
-                description="Start a background command that executes argv "
-                "literally, with no shell expansion, in this session's bash, "
-                "and return the invocation Handle immediately, "
-                "pending until the command ends: await it for the outcome, and an "
-                "outcome that nothing awaits arrives as a new input. An executable, and any command "
-                "given env or input, runs as a process group of its own: "
-                "timeout counts from when it starts running, and its expiry "
-                "ends only this invocation, leaving the session and the "
-                "commands queued behind it untouched, while timeout=None runs "
-                "it with no deadline. A builtin or shell function (cd, export, "
-                "source) given neither runs inside the session's own bash so "
-                "that it can change the session, and has no process group: "
-                "its timeout settles this Handle as timed out without stopping "
-                "the command or closing the session; the cancel method still refuses it; "
-                "it ends when it returns or when the session is closed. After "
-                "set -e or set -u, a failure inside a sourced script, eval or "
-                "function ends that bash and so the session; any other failing "
-                "command only reports its exit code. A "
-                "multi-line script is input='''...'''. Delimit an embedded "
-                "script with the triple quote its text does not contain.\n"
-                "\n"
-                "The returned handle can be awaited directly: await handle. "
-                f"{SPAWN_TIMEOUT_GUIDANCE}Use ['bash', '-lc', "
-                "'printf hello'] only when shell syntax is required. "
-                "env sets subprocess environment variables; each value is either a "
-                "plain string or an opaque secret reference. input feeds the "
-                "subprocess stdin the same way, as either a literal string (e.g. a "
-                "multi-line script body, delivered with zero shell quoting) or an "
-                "opaque secret reference. Perdura resolves any reference and "
-                "injects the value into the subprocess environment or stdin, never "
-                "onto argv, and masks the value if the command echoes it back.",
+                description="shell.spawn in this session: its cwd and "
+                "environment, one command at a time.",
                 signature=(
                     f"def spawn({SHELL_SPAWN_PARAMETERS}) -> ShellInvocationHandle"
                 ),
@@ -1262,21 +1223,11 @@ class ShellNewSessionTool(Tool):
             kernel_ops=frozenset({"shell.new_session"}),
         ),
         description=(
-            "Open a persistent bash session so related commands can share cwd, "
-            "environment, and installed packages; it is one persistent bash "
-            "process, so spawn() calls inside it run one at a time in "
-            "submission order -- open additional sessions to run commands "
-            "concurrently.\n"
-            "\n"
-            "The agent controls how many sessions "
-            "exist and when to close them. The returned session exposes spawn, "
-            "history and close methods. Separate sessions stay isolated. The system "
-            "terminal is not this session, and a nested ['bash', '-lc', ...] command "
-            "does not persist its child shell's cd/export state. If the persistent "
-            "bash process dies, the session is terminally failed; create a new "
-            "session rather than assuming the old state was restored. When this "
-            "Agent's code has been idle past its limit, its sessions close, and "
-            "with them every process started in them."
+            "Open a persistent bash session of your own: its cwd and "
+            "environment last as long as you keep the Handle, and it runs "
+            "beside other sessions. session.spawn takes shell.spawn's "
+            "arguments; session.close() ends it. It is also closed, with its "
+            "processes, when this Agent's code has been idle past its limit."
         ),
         signature="await shell.new_session() -> ShellSessionHandle",
         tier=ToolTier.SIGNED,
@@ -1314,6 +1265,73 @@ class ShellNewSessionTool(Tool):
         )
         handle.mark_session_live()
         return handle
+
+
+@builtin_tool(module="shell")
+class ShellSpawnTool(Tool):
+    """Run one command in this Agent's default session."""
+
+    contract = tool_contract(
+        name="spawn",
+        availability=WORKERS_ONLY,
+        execution=CallableExecutionSpec(
+            kind=CallableExecutionKind.KERNEL_CALL,
+            kernel_ops=frozenset({"shell.spawn"}),
+        ),
+        description=(
+            "Run argv as it is, with no shell expansion; use ['bash', '-lc', "
+            "...] for shell syntax. await the Handle for result['exit_code'], "
+            "['stdout'], ['stderr']; an outcome nothing awaits arrives as a "
+            "new input, and observe() shows output so far. Commands run one at "
+            "a time in a default session that ends with the CodeRun; keep a "
+            "new_session() Handle to carry cd or export further, or to run "
+            "commands concurrently. timeout is seconds and ends only this command, "
+            "None for no deadline. input feeds stdin (a multi-line script is "
+            "input='''...'''). env and input accept secret references, "
+            "masked in the output."
+        ),
+        signature=f"shell.spawn({SHELL_SPAWN_PARAMETERS}) -> ShellInvocationHandle",
+        tier=ToolTier.SIGNED,
+        call_kind=ToolCallKind.HANDLE_FACTORY,
+        return_kind=ToolReturnKind.ASYNC_HANDLE,
+        gist=ToolGist.VALUE,
+        handle_type="ShellInvocationHandle",
+        effect=ToolEffect.MUTATE,
+        result_authority=MessageAuthority.RUNTIME,
+        secret_inputs=SHELL_SPAWN_SECRET_INPUTS,
+    )
+
+    def setup(self, ctx: ISandboxCtx) -> None:
+        self._ctx = ctx
+
+    async def __call__(
+        self,
+        command: list[str],
+        timeout: int | None = DEFAULT_SHELL_TIMEOUT_SECONDS,
+        env: dict[str, str | OpaqueSecretRef] | None = None,
+        input: str | OpaqueSecretRef | None = None,
+    ) -> ShellInvocationHandle:
+        call = bind_shell_spawn(
+            {"command": command, "timeout": timeout, "env": env, "input": input}
+        )
+        result = _validated_json_object(
+            await self._ctx.sys_call(
+                "shell.spawn",
+                {
+                    "command": list(call.command),
+                    "timeout": call.timeout,
+                    "env": dict(call.env),
+                    "input": call.input,
+                },
+            ),
+            op_name="shell.spawn",
+        )
+        return ShellInvocationHandle(
+            operation_id=OperationId(str(result.get("operation_id") or "")),
+            invocation_id=str(result.get("invocation_id") or ""),
+            command=call.command,
+            session_id=str(result.get("session_id") or ""),
+        )
 
 
 def _normalize_justification(value: object, *, operation: str) -> str:
@@ -1408,19 +1426,10 @@ class ShellSudoTool(_OneShotShellTool):
             kernel_ops=frozenset({"shell.sudo"}),
         ),
         description=(
-            "Request ordinary Permission approval for one exact argv and run it "
-            "once in the sandbox with elevated "
-            "credentials; justification is required, the call is sessionless, "
-            "and timeout=None runs it without a deadline, leaving the "
-            "invocation durably pending until it completes, is cancelled, or "
-            "its owner is cleaned up, since otherwise timeout expiry kills the "
-            "process outright. A multi-line script is input='''...'''.\n"
-            "\n"
-            f"{SPAWN_TIMEOUT_GUIDANCE}"
-            "Sessionless means it never changes a persistent "
-            "Shell session. There is no interactive terminal. It returns a ShellInvocationHandle "
-            "at once: await it for the command's outcome; an outcome that "
-            "nothing awaits arrives as a new input."
+            "Run one exact argv in the sandbox with elevated credentials, "
+            "after Permission approval; justification is required. There is "
+            "no session and no interactive terminal. timeout is seconds, None "
+            "for no deadline."
         ),
         signature=(
             "shell.sudo(command: list[str], justification: str, "
@@ -1471,26 +1480,11 @@ class ShellExternalTool(_OneShotShellTool):
             kernel_ops=frozenset({"shell.external"}),
         ),
         description=(
-            "Use this only when the command itself must run outside the "
-            "Agent's sandbox -- a CLI that establishes its own nested "
-            "sandbox or namespace and would conflict running inside the "
-            "sandbox, or a system-level "
-            "operation. Reading or searching an authorized file's content is "
-            "not such a case; use shell.sudo, which stays inside the "
-            "sandbox, or an ordinary file operation instead. "
-            "Request ordinary Permission approval for one exact argv and run it "
-            "once outside the "
-            "bubblewrap boundary; justification is required, it is sessionless, "
-            "and it runs as the Host's own account without elevating it. "
-            "timeout=None "
-            "runs it without a deadline, pending until it completes, is "
-            "cancelled, since timeout expiry otherwise kills "
-            "the process. A multi-line script is input='''...'''.\n"
-            "\n"
-            f"{SPAWN_TIMEOUT_GUIDANCE}"
-            "There is no interactive terminal. It returns a ShellInvocationHandle "
-            "at once: await it for the command's outcome; an outcome that "
-            "nothing awaits arrives as a new input."
+            "Run one exact argv outside the sandbox, as the Host's own "
+            "account, after Permission approval; justification is required. "
+            "Only for a command that cannot run inside it, such as one that "
+            "builds its own sandbox, or a system-level operation. Otherwise "
+            "as shell.sudo."
         ),
         signature=(
             "shell.external(command: list[str], justification: str, "
@@ -1995,6 +1989,8 @@ class ShellDriver(ResourceDriver):
         # identity. Scoped to this driver instance, exactly like _sessions, so a
         # host restart still admits the reconnect path.
         self._released_sessions: dict[str, str] = {}
+        # Each Context's default session identity, for shell.spawn.
+        self._default_sessions: dict[str, str] = {}
         self._invocations: dict[str, _LiveShellInvocation] = {}
         self._completions = HandleCompletionTasks()
         self._sessions_lock = asyncio.Lock()
@@ -2002,6 +1998,18 @@ class ShellDriver(ResourceDriver):
     def _shell(self, session_id: str) -> PersistentShellPort | None:
         session = self._sessions.get(session_id)
         return session.shell if session is not None else None
+
+    def _default_session_id(self, context_id: str) -> str:
+        """The default session's identity; a closed or failed one is replaced."""
+        current = self._default_sessions.get(context_id)
+        live = None if current is None else self._sessions.get(current)
+        if (
+            current is None
+            or current in self._released_sessions
+            or (live is not None and live.shell.failed)
+        ):
+            current = self._default_sessions[context_id] = uuid.uuid4().hex
+        return current
 
     def _require_not_closed(self, session_id: str, ctx: ShellLaunchContext) -> None:
         """Refuse a session this Context held and has since closed, as closed."""
@@ -2478,6 +2486,8 @@ class ShellDriver(ResourceDriver):
             PreparedShellSpawn,
             {
                 **arguments,
+                "session_id": arguments.get("session_id")
+                or self._default_session_id(str(ctx.context_id)),
                 "command": call.command,
                 "timeout": call.timeout,
                 "env": call.env,
@@ -2563,6 +2573,7 @@ class ShellDriver(ResourceDriver):
                 return {
                     **_JSON_OBJECT_ADAPTER.validate_python(result),
                     "command": list(frozen.command),
+                    "session_id": frozen.session_id,
                 }
 
         return PreparedEffect(
@@ -2717,12 +2728,22 @@ class ShellDriver(ResourceDriver):
                 if task_environment is not None:
                     task_environment.require_current()
                 async with self._sessions_lock:
-                    if self._sessions.get(request.connect_id) is not session:
+                    opened = self._sessions.get(request.connect_id)
+                    # A concurrent first command of this Context opened it
+                    # while this one waited for the lock.
+                    joined = (
+                        session is None
+                        and opened is not None
+                        and isinstance(owner, AgentShellLaunchOwner)
+                        and opened.context_owner is None
+                        and opened.context_id == str(current.context_id)
+                    )
+                    if opened is not session and not joined:
                         raise PermissionError(
                             "Prepared Shell session has been replaced"
                         )
                     self._reject_released_session(request.connect_id, current)
-                    if session is not None:
+                    if opened is not None:
                         await self._reject_revoked_profile(
                             request.connect_id, filesystem_plan=plan
                         )

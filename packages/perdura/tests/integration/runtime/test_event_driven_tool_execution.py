@@ -157,9 +157,9 @@ def store_file(name):
 
 entry = await wiki.write(
     "memory/event-runtime-memory.md",
-    "insight",
-    "Event runtime memory",
-    "alpha body",
+    type="insight",
+    title="Event runtime memory",
+    content="alpha body",
     description="Use when checking the event runtime memory lifecycle.",
     tags=["runtime", "event"],
 )
@@ -168,9 +168,9 @@ initial = await wiki.read("memory/event-runtime-memory.md", context=own_context)
 path_read = await wiki.read("memory/event-runtime-memory.md", context=own_context)
 diary = await wiki.write(
     "memory/diary/event-runtime.md",
-    "diary",
-    "Event runtime diary",
-    "recorded from the executable Agent lifecycle",
+    type="diary",
+    title="Event runtime diary",
+    content="recorded from the executable Agent lifecycle",
     description="Use when reading the event runtime diary.",
     sources=[{"resource": "memory/event-runtime-memory.md"}],
 )
@@ -208,9 +208,9 @@ matches = await wiki.search("Event runtime memory", context=own_context, type="i
 match_count = len(matches)
 doomed = await wiki.write(
     "memory/doomed-target.md",
-    "insight",
-    "Doomed target",
-    "delete through ordinary file I/O on the returned Path",
+    type="insight",
+    title="Doomed target",
+    content="delete through ordinary file I/O on the returned Path",
     description="Use when a concept is deleted through its file.",
 )
 store_file(doomed).unlink()
@@ -270,9 +270,9 @@ under_the_diary_directory = [
 ]
 rewritten_diary = await wiki.write(
     diary_file,
-    "diary",
-    "Event runtime diary",
-    "rewritten through the Path a write returned",
+    type="diary",
+    title="Event runtime diary",
+    content="rewritten through the Path a write returned",
     description="Use when reading the event runtime diary.",
 )
 written_through_its_path = {
@@ -285,9 +285,9 @@ files_before_refused_write = sorted(
 try:
     await wiki.write(
         Path(me.agentdir) / "not-a-store" / "note.md",
-        "insight",
-        "Outside",
-        "never written",
+        type="insight",
+        title="Outside",
+        content="never written",
         description="Use never.",
     )
     write_outside_a_store = {"decision": "returned"}

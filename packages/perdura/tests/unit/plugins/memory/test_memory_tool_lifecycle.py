@@ -240,9 +240,9 @@ async def _write_concept(
     name = path if path.endswith(".md") else f"{path}.md"
     return await _write_tool(context)(
         name,
-        MemoryConceptType.INSIGHT,
-        title,
         content,
+        type=MemoryConceptType.INSIGHT,
+        title=title,
         description=description,
         tags=tags,
     )

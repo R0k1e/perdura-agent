@@ -74,8 +74,8 @@ async def test_the_first_requests_show_everyday_signatures(
                 ("web", "web.request", ("method", "url")),
                 ("web", "web.search", ("query",)),
                 ("web", "web.download", ("url",)),
+                ("shell", "shell.spawn", ("command",)),
                 ("shell", "shell.new_session", ()),
-                ("ShellSessionHandle", "spawn", ("command",)),
                 ("agents", "agents.create", ("instructions",)),
                 ("AgentHandle", "send", ("text",)),
             ):

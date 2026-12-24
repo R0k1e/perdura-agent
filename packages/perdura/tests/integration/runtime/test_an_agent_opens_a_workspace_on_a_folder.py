@@ -231,8 +231,8 @@ async def test_an_approved_folder_becomes_the_workspace_and_its_model_runs_it(
             execute_python_turn(
                 "Looking at the folder and remembering it.",
                 "import os\n"
-                'await wiki.write("folder.md", "insight", "Folder note", '
-                '"folder-marker", description="Folder memory")\n'
+                'await wiki.write("folder.md", type="insight", title="Folder note", '
+                'content="folder-marker", description="Folder memory")\n'
                 + "outcomes = {'workspace': str(me.workspace), 'cwd': os.getcwd(), "
                 "'notes': (me.workspace / 'notes.txt').read_text()}\n"
                 + _WRITE_OUTCOMES,
