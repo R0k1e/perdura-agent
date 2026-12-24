@@ -18,7 +18,8 @@ from perdura.app.plugin.catalog import PluginInstanceRuntime
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.kernel.context.filesystem import ContextFilesystemRoots
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.instance.webhooks import InstanceWebhookState
@@ -98,16 +99,21 @@ class ContextHostRuntime:
             if entry.phase is ContextProvisioningPhase.READY
         )
 
-    async def context_snapshot(self, context_id: ContextId) -> ContextState:
-        return await self.contexts.snapshot(context_id)
+    async def context_snapshot(self, context_id: ContextId) -> ContextNow:
+        return await self.contexts.now(context_id)
 
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        return await self.contexts.snapshot(context_id)
+    async def snapshot(self, context_id: ContextId) -> ContextNow:
+        return await self.contexts.now(context_id)
 
-    async def current(self, context_id: ContextId) -> ContextState:
-        return await self.contexts.current(context_id)
+    async def current(self, context_id: ContextId) -> ContextNow:
+        return await self.contexts.now(context_id)
 
-    def resident_state(self, context_id: ContextId) -> ContextState:
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        return await self.contexts.read(context_id, question)
+
+    def resident_state(self, context_id: ContextId) -> ContextNow:
         return self.contexts.resident_state(context_id)
 
     async def submit(

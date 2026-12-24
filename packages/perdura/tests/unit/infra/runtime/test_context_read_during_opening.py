@@ -35,16 +35,17 @@ class _Harness:
     def entry(self, _context_id: ContextId) -> SimpleNamespace:
         return SimpleNamespace(phase=self.phase)
 
-    async def current(self, context_id: ContextId) -> str:
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id: ContextId) -> str:
+    async def read(
+        self, context_id: ContextId, question: Callable[[object], str]
+    ) -> str:
         if self.phase is not ContextProvisioningPhase.READY:
             raise ContextRuntimeUnavailableError(context_id)
-        return "state"
+        return question("rows")
 
     async def read_into(self, answers: list[str]) -> None:
-        answers.append(await self.reads.snapshot(SimpleNamespace(), _OWNER))
+        answers.append(
+            await self.reads.read(SimpleNamespace(), _OWNER, lambda rows: f"of {rows}")
+        )
 
 
 @pytest.fixture(autouse=True)
@@ -65,7 +66,7 @@ async def test_a_read_during_opening_answers_once_the_opening_is_done() -> None:
             await anyio.wait_all_tasks_blocked()
             assert answers == []
             harness.phase = ContextProvisioningPhase.READY
-    assert answers == ["state"]
+    assert answers == ["of rows"]
 
 
 async def _finishes_without_blocking(work: Callable[[], Awaitable[None]]) -> bool:
@@ -122,4 +123,4 @@ async def test_a_ready_read_does_not_wait_on_admission() -> None:
     async with harness.coordinator.hold():
         async with anyio.create_task_group() as group:
             group.start_soon(harness.read_into, answers)
-    assert answers == ["state"]
+    assert answers == ["of rows"]

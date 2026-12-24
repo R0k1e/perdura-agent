@@ -18,11 +18,10 @@ from perdura.infra.runtime.context_reads import LocalOperatorContextReads
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.communication.read_cursor_commands import AdvanceChannelReadCursor
-from perdura.kernel.communication.stored_messages import StoredMessageReads
 from perdura.kernel.context.filesystem import ContextFilesystemRoots
 from perdura.kernel.context.lifecycle_commands import ReopenContext, RequestContextClose
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.legacy.steps import StepProjectionFacts
@@ -89,12 +88,12 @@ class LocalContextFileRuntime:
 
     async def snapshot(
         self, call_context: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState:
+    ) -> ContextNow:
         return await self._reads.snapshot(call_context, context_id)
 
     async def current(
         self, call_context: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState:
+    ) -> ContextNow:
         return await self._reads.current(call_context, context_id)
 
     async def read_replay_step(
@@ -140,17 +139,17 @@ class LocalContextFileRuntime:
         return await self._contexts.read_command_receipt(context_id, command_id)
 
     async def configuration_for(
-        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
+        self, state: ContextNow, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         return await self._configurations.configuration_for(state, run_id)
 
     async def read_configuration(
-        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
+        self, state: ContextNow, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         return await self._configurations.read_configuration(state, run_id)
 
     async def read_configuration_held(
-        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
+        self, state: ContextNow, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         return await self._configurations.read_configuration_held(state, run_id)
 
@@ -185,14 +184,9 @@ class LocalContextFileRuntime:
         return await self._contexts.get_message(context_id, message_id)
 
     async def pending_requests(
-        self, call: BoundaryCallContext, state: ContextState
+        self, call: BoundaryCallContext, state: ContextNow
     ) -> tuple[PostedCommunicationMessage, ...]:
         return await self._reads.pending_requests(call, state)
-
-    async def stored_messages(
-        self, call: BoundaryCallContext, state: ContextState
-    ) -> StoredMessageReads:
-        return await self._reads.stored_messages(call, state)
 
     async def read_by_name(
         self,
@@ -209,11 +203,11 @@ class LocalContextFileRuntime:
         )
 
     async def configuration_for_held(
-        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
+        self, state: ContextNow, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         return await self._configurations.configuration_for_held(state, run_id)
 
-    async def lineage_for_held(self, state: ContextState) -> ContextLineage:
+    async def lineage_for_held(self, state: ContextNow) -> ContextLineage:
         return await self._configurations.lineage_for_held(state)
 
     def filesystem_roots(

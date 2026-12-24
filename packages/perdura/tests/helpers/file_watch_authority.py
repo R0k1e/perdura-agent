@@ -15,7 +15,10 @@ from perdura.infra.plugin.context_package_materialization import (
     ContextPluginRuntimeView,
 )
 from perdura.infra.runtime.context_workspace import CurrentRunFilesystem
-from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
+from perdura.infra.runtime.file_watch_authority import (
+    FileWatchAuthority,
+    WatchedContexts,
+)
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.held_filesystem_view import (
     HostFilesystemResources,
@@ -25,27 +28,23 @@ from perdura.kernel.context.filesystem import (
     ContextFilesystemProjection,
     ContextFilesystemRoots,
 )
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import (
     ContextLineage,
     ResolvedContext,
     resolve_context,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSettingsState
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress, RunId
 
 from helpers.instance_rows import instance_rows
 from helpers.watch_storage_profile import watch_storage_profile
 
 
-class WatchRuntime(Protocol):
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id: ContextId) -> ContextState: ...
+class WatchRuntime(WatchedContexts, Protocol):
     def filesystem_roots(
         self, context_id: ContextId, run_id: RunId | None
     ) -> ContextFilesystemRoots: ...
@@ -83,7 +82,7 @@ class _CurrentPolicy(ContextRuntimeQueries):
             (),
         )
 
-    async def runtime_file_policy(self, state: ContextState) -> CurrentFilePolicy:
+    async def runtime_file_policy(self, state: ContextNow) -> CurrentFilePolicy:
         self.coordinator.require_held()
         return CurrentFilePolicy(
             instance_id=LOCAL_INSTANCE_ID,
@@ -93,12 +92,12 @@ class _CurrentPolicy(ContextRuntimeQueries):
         )
 
     async def configuration_for_held(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextNow, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         return await self.read_configuration_held(state, run_id)
 
     async def read_configuration_held(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextNow, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         self.coordinator.require_held()
         return resolve_context(

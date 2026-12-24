@@ -10,9 +10,9 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
 from perdura.infra.runtime.context_external_creation import creation_profile_binding
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
-from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.primitive.identities import ContextId, SecretRevision
 
 
@@ -21,19 +21,15 @@ class InstanceStatePort(Protocol):
     def state(self) -> InstanceRows: ...
 
 
-class ContextSecretBindingsPort(Protocol):
-    async def read_secret_bindings(
-        self, context_id: ContextId
-    ) -> tuple[InstanceSecretBinding, ...]:
-        """Committed bindings, read without opening the Context."""
-        ...
+class ContextDeclarationsPort(Protocol):
+    async def now(self, context_id: ContextId) -> ContextNow: ...
 
 
 async def delete_unreferenced_secrets_once(
     backend: SecretOperationBackend,
     *,
     instance: InstanceStatePort,
-    contexts: ContextSecretBindingsPort,
+    contexts: ContextDeclarationsPort,
     retired_receipts: Path,
 ) -> None:
     """Run the deletion beside a started Host, which its failure never stops."""
@@ -57,7 +53,7 @@ async def _delete_unreferenced_secrets(
     backend: SecretOperationBackend,
     *,
     instance: InstanceStatePort,
-    contexts: ContextSecretBindingsPort,
+    contexts: ContextDeclarationsPort,
     retired_receipts: Path,
 ) -> None:
     """Read every owner first: one that cannot be read keeps every value."""
@@ -76,7 +72,9 @@ async def _delete_unreferenced_secrets(
         bindings = (
             intent.initial_declarations.secret_bindings
             if entry.phase is ContextProvisioningPhase.INTENT
-            else await contexts.read_secret_bindings(intent.context_id)
+            else (
+                await contexts.now(intent.context_id)
+            ).record.declarations.secret_bindings
         )
         referenced.update(
             (

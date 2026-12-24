@@ -9,124 +9,53 @@ from helpers.file_watch_authority import (
     prepared_host_watch_source,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.filesystem_identity import FilesystemNamespace
-from perdura.abi.notice.message_name import MessageName
+from helpers.watched_context import WatchedContext, open_watched_context
 from perdura.abi.plugin.events import (
     EventSubscription,
     EventSubscriptionOrigin,
     FileEventSource,
     SubscriptionId,
 )
-from perdura.abi.tool.availability import AgentRole
 from perdura.infra.runtime.event_source_binding import EventSourceBindingRuntime
 from perdura.infra.runtime.native_notification import NativeNotifications
-from perdura.kernel.context.events.models import EventState
-from perdura.kernel.context.filesystem import ContextFilesystemRoots
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.instance.webhooks import InstanceWebhookState
-from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.message_log import MessageLogPage
-from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.primitive.identities import (
     ContextId,
-    LogPosition,
-    MessageId,
-    OccurredAt,
-    RunId,
 )
 
 _CONTEXT = ContextId("context-watch-lifecycle")
 
 
-class _Runtime:
-    def __init__(self, root: Path) -> None:
-        self.root = root
-        root.mkdir(parents=True, exist_ok=True)
-        record = ContextRecord(
-            context_id=_CONTEXT,
-            parent_context_id=None,
-            layer=AgentRole.PERSONAL,
-            title="Watch lifecycle",
-            instructions="Release native resources",
-        )
-        subscription = EventSubscription(
+async def _bindings(root: Path) -> tuple[EventSourceBindingRuntime, WatchedContext]:
+    watched = root / "watched"
+    watched.mkdir(parents=True, exist_ok=True)
+    runtime = await open_watched_context(root, _CONTEXT, workspace=watched)
+    await runtime.watches(
+        EventSubscription(
             subscription_id=SubscriptionId("watch-lifecycle"),
             owner_context_id=_CONTEXT,
             origin=EventSubscriptionOrigin.AGENT,
             source=FileEventSource(paths=("*.txt",)),
-            filesystem_source=prepared_host_watch_source(root),
+            filesystem_source=prepared_host_watch_source(watched),
         )
-        self.state = ContextState(
-            record=record,
-            events=EventState().register(subscription, MessageId("watch-registered")),
-        )
-
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        assert context_id == _CONTEXT
-        return self.state
-
-    def filesystem_roots(
-        self, context_id: ContextId, run_id: RunId | None
-    ) -> ContextFilesystemRoots:
-        assert context_id == _CONTEXT
-        return ContextFilesystemRoots(
-            workspace_namespace=FilesystemNamespace.HOST,
-            workspace=self.root,
-            shared=self.root / "shared",
-        )
-
-    def command_time(self) -> OccurredAt:
-        return OccurredAt(1)
-
-    def new_deadline(self) -> LocalDeadline:
-        return create_local_deadline(10)
-
-    async def read_by_name(
-        self,
-        context_id: ContextId,
-        name: MessageName,
-        *,
-        after: LogPosition,
-        limit: int,
-    ) -> MessageLogPage:
-        return ()
-
-    @property
-    def webhook_state(self) -> InstanceWebhookState:
-        return InstanceWebhookState()
-
-    async def submit_instance(self, command: Command) -> object:
-        raise AssertionError("Lifecycle-only source must not submit instance commands")
-
-    async def submit(
-        self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
-    ) -> object:
-        raise AssertionError("Lifecycle-only source must not submit Context commands")
-
-
-def _bindings(root: Path) -> EventSourceBindingRuntime:
-    runtime = _Runtime(root / "watched")
-    return EventSourceBindingRuntime(
+    )
+    bindings = EventSourceBindingRuntime(
         runtime=runtime,
         file_sources=file_watch_authority(runtime, root),
     )
+    return bindings, runtime
 
 
 @pytest.mark.anyio
 async def test_stop_immediately_after_start_joins_the_binding_task(
     tmp_path: Path,
 ) -> None:
-    runtime = _bindings(tmp_path)
+    runtime, context = await _bindings(tmp_path)
     async with anyio.create_task_group() as task_group:
         await runtime.start(_CONTEXT, task_group)
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             await runtime.stop(_CONTEXT)
     await runtime.stop(_CONTEXT)
+    await context.close()
 
 
 @pytest.mark.anyio
@@ -151,7 +80,7 @@ async def test_context_stop_waits_until_native_resources_have_closed(
         "perdura.infra.runtime.event_source_binding.NativeNotifications",
         HeldNotifications,
     )
-    runtime = _bindings(tmp_path)
+    runtime, context = await _bindings(tmp_path)
     async with anyio.create_task_group() as task_group:
         await runtime.start(_CONTEXT, task_group)
         await runtime.reconcile(_CONTEXT)
@@ -171,6 +100,7 @@ async def test_context_stop_waits_until_native_resources_have_closed(
             await finished.wait()
         assert closed.is_set()
         await runtime.stop(_CONTEXT)
+    await context.close()
 
 
 @pytest.mark.anyio
@@ -192,7 +122,7 @@ async def test_cancelling_an_armed_watcher_joins_without_a_notify_timeout(
         "perdura.infra.runtime.event_source_binding.NativeNotifications",
         ObservedNotifications,
     )
-    runtime = _bindings(tmp_path)
+    runtime, context = await _bindings(tmp_path)
     async with anyio.create_task_group() as task_group:
         await runtime.start(_CONTEXT, task_group)
         await runtime.reconcile(_CONTEXT)
@@ -201,3 +131,4 @@ async def test_cancelling_an_armed_watcher_joins_without_a_notify_timeout(
             await runtime.stop(_CONTEXT)
         assert closed.is_set()
     await runtime.stop(_CONTEXT)
+    await context.close()

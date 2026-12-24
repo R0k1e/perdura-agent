@@ -21,9 +21,9 @@ from perdura.app.context_provisioning import ContextProvisioningService
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.workspace_folder import WorkspaceFolderPolicy
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
-from perdura.kernel.communication.models import ContextEndpointDescriptor
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.workspace_grants import inherited_workspace_grants
+from perdura.kernel.communication.pending_requests import responsible_endpoint
+from perdura.kernel.context.inherited_grants import grants_for_child
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.primitive.identities import (
@@ -106,7 +106,7 @@ class ContextAgentCreation:
 
     async def create_from_code_held(
         self,
-        source: ContextState,
+        source: ContextNow,
         requested: ContextCreateOptions,
         operation: ContextHostOperation,
         *,
@@ -134,7 +134,7 @@ class ContextAgentCreation:
 
     async def _create_held(
         self,
-        source: ContextState,
+        source: ContextNow,
         requested: ContextCreateOptions,
         operation: ContextHostOperation,
         *,
@@ -164,12 +164,17 @@ class ContextAgentCreation:
                 operation_id=operation_id,
             )
         configuration = await self._configurations.configuration_for_held(source)
-        endpoint_id = source.record.responsible_endpoint_id
-        if endpoint_id is None:
-            raise ValueError("Context creation requires its responsible endpoint")
-        descriptor = source.communication.endpoint(endpoint_id).endpoint.descriptor
-        if not isinstance(descriptor, ContextEndpointDescriptor):
-            raise ValueError("Parent responsible endpoint is not a Context endpoint")
+        # A child Agent starts with its parent's workspace grants as they stand
+        # now, read under the creation hold; a workspace starts with none.
+        descriptor, inherited = await self._access.read(
+            source_id,
+            lambda rows: (
+                responsible_endpoint(rows),
+                ((), ())
+                if operation is ContextHostOperation.OPEN
+                else grants_for_child(rows, context_id),
+            ),
+        )
         if self.admit_options(requested, operation) != folder:
             raise ValueError("The approved folder changed before the workspace opened")
         if not (
@@ -197,11 +202,7 @@ class ContextAgentCreation:
                 else ExecutionSettings(
                     sandbox=child_flags.sandbox, approval=child_flags.approval
                 ),
-                # A child Agent starts with its parent's workspace grants
-                # as they stand now, read under the creation hold.
-                inherited=((), ())
-                if operation is ContextHostOperation.OPEN
-                else inherited_workspace_grants(source, context_id),
+                inherited=inherited,
             )
         )
         return ContextCreateReceipt(context_id=context_id, operation_id=operation_id)

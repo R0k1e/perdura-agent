@@ -2,26 +2,19 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from shutil import copytree
-from unittest.mock import MagicMock
 
 import pytest
-from helpers.builtin_plugins import builtin_plugin_package_snapshot
-from helpers.config_service import build_test_secret_backend
-from helpers.context_definitions import historical_context_commands as context_commands
-from helpers.context_execution import bind_responsible, read_responsible
-from helpers.declared_waker_fixtures import project_context_batch
-from helpers.historical_step_commands import (
-    RunOpeningFacts,
-    StartRun,
-    opening_brief_message_ids,
+from helpers.memory_authority import (
+    MEMORY_OWNER,
+    memory_contexts,
+    memory_registry,
+    memory_runtimes,
 )
-from helpers.instance_state import build_empty_instance_state
-from perdura.abi.context_resources import ContextResourceGrant
-from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -33,52 +26,14 @@ from perdura.abi.notice.message_transform import (
     AgentVisibleMessageMeta,
 )
 from perdura.abi.plugin.memory_records import MemoryConceptType, MemoryRecord
-from perdura.abi.plugin.ownership import PluginBinding
-from perdura.abi.tool.availability import AgentRole
-from perdura.app.context_admission import ContextAdmissionCoordinator
-from perdura.app.context_runtime_queries import (
-    ContextRuntimeMaterializer,
-    ContextRuntimeQueries,
-    ContextRuntimeView,
-)
-from perdura.app.plugin_host.context import PluginContext
-from perdura.app.plugin_host.registry import PluginRegistry
-from perdura.app.plugin_host.status import PluginLoadStatus
 from perdura.infra.persistence.context.layout import (
-    ContextDirectories,
     context_memory_root,
 )
-from perdura.infra.plugin.manager import PluginManager
-from perdura.infra.runtime.context_memory_access import LocalContextMemoryAccess
-from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
-from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.kernel.config import ExecutionConfig
-from perdura.kernel.context.admission import admit_run
-from perdura.kernel.context.models import (
-    ContextDeclarations,
-    ContextDefinitionPin,
-    ContextRecord,
-)
-from perdura.kernel.context.resolution import (
-    ContextLineage,
-    ResolvedContext,
-    resolve_context,
-)
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.instance.context_provisioning import ContextDirectory
-from perdura.kernel.legacy.runs import run_by_id
+from perdura.infra.runtime.execution.memory_runtimes import BoundMemory
 from perdura.kernel.memory.message_recall import recall_text_memory
-from perdura.kernel.run.models import RunInvocation
-from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.builtin.llm_wiki.format import serialize_document
 from perdura.primitive.identities import (
-    CommandId,
-    ContextId,
     MessageId,
-    OccurredAt,
-    OperationId,
-    PluginName,
-    RunId,
     RuntimeComponentId,
 )
 
@@ -118,160 +73,18 @@ def _seed_concept(
     )
 
 
-class _Snapshots:
-    def __init__(self, state: ContextState) -> None:
-        self.state = state
-
-    async def read_resource_grants(
-        self, context_id: ContextId
-    ) -> tuple[ContextResourceGrant, ...]:
-        state = await self.current(context_id)
-        return state.record.declarations.resource_grants
-
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        assert context_id == self.state.record.context_id
-        return self.state
-
-    def resident_state(self, context_id: ContextId) -> ContextState:
-        assert context_id == self.state.record.context_id
-        return self.state
-
-
-def _registry() -> PluginRegistry:
-    registry = PluginRegistry()
-    statuses = PluginManager(
-        PluginContext(
-            plugin_name="builtin",
-            registry=registry,
-            driver_registry=RuntimeDriverRegistry(VFSDispatcher(), browser_driver=None),
-        ),
-        package_loader=builtin_plugin_package_snapshot,
-    ).load_plugins(target_names=frozenset({"llm-wiki"}))
-    assert statuses and all(item.status is PluginLoadStatus.LOADED for item in statuses)
-    return registry
-
-
-def _active_state(registry: PluginRegistry, started_at: float) -> ContextState:
-    owner = ContextId("memory-owner")
-    run_id = RunId("recall-run")
-    bindings = tuple(
-        PluginBinding(
-            name=PluginName(item.manifest.name),
-            version=item.manifest.version,
-            content_digest=item.content_digest,
-            binding_message_id=MessageId("memory-binding"),
-        )
-        for item in registry.list_plugin_packages()
-    )
-    state = bind_responsible(
-        ContextState(
-            record=ContextRecord(
-                context_id=owner,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title="Recall",
-                instructions="",
-                opened_message_id=MessageId("memory-open"),
-                declarations=ContextDeclarations(plugin_bindings=bindings),
-            ),
-            definition_pins=tuple(
-                ContextDefinitionPin.from_binding(item) for item in bindings
-            ),
-        )
-    )
-    lineage = ContextLineage(nodes=(state.record,))
-    state = admit_run(
-        state,
-        RunInvocation(
-            context_id=owner, run_id=run_id, operation_id=OperationId("recall-invoke")
-        ),
-        lineage,
-        configuration=resolve_context(lineage),
-        responsible=read_responsible(state),
-        system_recovery_ceiling=3,
-    )
-    source = RuntimeMessageSource(
-        kind=MessageSourceKind.RUNTIME,
-        content_authority=MessageAuthority.RUNTIME,
-        component_id=RuntimeComponentId("test:recall"),
-    )
-    commands = {
-        str(item.name): item
-        for item in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=30)
-        )
-    }
-    start = StartRun(
-        context_id=owner,
-        run_id=run_id,
-        message_id=MessageId("recall-start"),
-        occurred_at=OccurredAt(started_at - 1),
-        source=source,
-        opening_facts=RunOpeningFacts(),
-        opening_brief_message_ids=opening_brief_message_ids(CommandId("recall-start")),
-    )
-    state = project_context_batch(state, commands["run.start"].decision(start, state))
-    return state
-
-
 @asynccontextmanager
-async def _reading(instance_root: Path, *, started_at: float = 5):
-    registry = _registry()
-    state = _active_state(registry, started_at)
-    owner = state.record.context_id
-    run = run_by_id(state, RunId("recall-run"))
-    memory_root = context_memory_root(instance_root, owner)
-    copytree(instance_root / "seed", memory_root, dirs_exist_ok=True)
-    snapshots = _Snapshots(state)
-    # This component starts after package selection. The provider and exact
-    # bytes are real; package materialization itself is not under test here.
-    materializer = MagicMock(spec=ContextRuntimeMaterializer)
-    view = MagicMock(spec=ContextRuntimeView)
-    view.registry = registry
-    materializer.runtime_for.return_value = view
-
-    async def ensure(configuration: ResolvedContext) -> None:
-        for selection in configuration.plugins:
-            binding = selection.binding
-            if binding is not None:
-                package = registry.plugin_package(binding.name, binding.version)
-                assert package is not None
-                assert package.content_digest == binding.content_digest
-
-    materializer.ensure.side_effect = ensure
-    coordinator = ContextAdmissionCoordinator()
-    queries = ContextRuntimeQueries(
-        snapshots,
-        coordinator=coordinator,
-        defaults=ExecutionSettings(),
-        materializer=materializer,
-    )
-    secrets = build_test_secret_backend(instance_root)
-    directories = ContextDirectories(
-        instance_root=instance_root, directory=ContextDirectory
-    )
-    directories.workspace(owner).mkdir(parents=True, exist_ok=True)
-    memory = MemoryRuntimes(
-        materializer=materializer,
-        access=LocalContextMemoryAccess(
-            contexts=snapshots,
-            instance_state=build_empty_instance_state,
-            configurations=queries,
-            coordinator=coordinator,
-            directories=directories,
-        ),
-        secret_backend=secrets,
-        directories=directories,
-        cleanup_timeout_seconds=5,
-    )
-    async with memory:
-        binding = await memory.binding(run)
-        assert binding is not None
-        assert binding.runtimes[owner].root == memory_root
-        yield binding
+async def _reading(instance_root: Path) -> AsyncIterator[BoundMemory]:
+    registry = memory_registry()
+    async with memory_contexts(registry) as snapshots:
+        memory, _queries = memory_runtimes(instance_root, registry, snapshots)
+        memory_root = context_memory_root(instance_root, MEMORY_OWNER)
+        copytree(instance_root / "seed", memory_root, dirs_exist_ok=True)
+        async with memory:
+            binding = await memory.native_binding(snapshots.caller(MEMORY_OWNER))
+            assert binding is not None
+            assert binding.runtimes[MEMORY_OWNER].root == memory_root
+            yield binding
 
 
 def _message(message_id: str, text: str) -> AgentVisibleMessage:
@@ -299,7 +112,7 @@ async def _recall(
 ) -> tuple[AgentVisibleMessage, ...]:
     selected_root = instance_root / f"step-at-{started_at}"
     copytree(instance_root / "seed", selected_root / "seed", dirs_exist_ok=True)
-    async with _reading(selected_root, started_at=started_at) as binding:
+    async with _reading(selected_root) as binding:
         recalled = []
         for message in messages:
             hits = await recall_text_memory(

@@ -31,18 +31,10 @@ from perdura.abi.plugin.permission import (
     PermissionDeniedError,
     PermissionUnavailableError,
 )
+from perdura.infra.runtime.source_questions import RestingSources, reads_of_call
 from perdura.kernel.context.code_run_state import CodeRunClaim
-from perdura.kernel.context.source_basis import (
-    SourceNotRecorded,
-    current_revision,
-    entry_reads,
-    is_path,
-    is_url,
-    maintained_entries,
-    reader_of,
-    required_reads,
-)
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.source_basis import SourceNotRecorded, is_path, is_url
 from perdura.kernel.execution.inference_prompt import ChangedSource
 from perdura.primitive.hash import sha256_hex_bytes
 
@@ -159,18 +151,12 @@ class SourceBasis:
 
     @classmethod
     def of(
-        cls, state: ContextState, references: tuple[str, ...], claim: CodeRunClaim
+        cls, rows: ContextRows, references: tuple[str, ...], claim: CodeRunClaim
     ) -> SourceBasis:
+        """The question: what a call that names these references rests on."""
+
         try:
-            return cls(
-                tuple(
-                    dict.fromkeys(
-                        (reference, read)
-                        for reference in references
-                        for read in required_reads(state, reference, claim)
-                    )
-                )
-            )
+            return cls(reads_of_call(rows, references, claim))
         except SourceNotRecorded as refusal:
             raise _unknown(refusal.reference, refusal.agent_sentence) from refusal
 
@@ -186,8 +172,8 @@ class SourceBasis:
             if read in answers:
                 self._require(reference, read, answers[read])
 
-    async def require_held(self, state: ContextState, read_file: ReadFile) -> None:
-        """Compare files and Runtime revisions; the caller holds the Context."""
+    async def require_held(self, instructions: SourceRead, read_file: ReadFile) -> None:
+        """Compare files and the instructions now; the caller holds the Context."""
 
         files = await file_versions(read_file, self.versions)
         for reference, read in self.reads:
@@ -197,7 +183,7 @@ class SourceBasis:
                     read,
                     files[read.source]
                     if read.source in files
-                    else current_revision(state, read.source),
+                    else _revision_now(instructions, read),
                 )
 
     @staticmethod
@@ -215,30 +201,32 @@ class SourceBasis:
             raise _stale(reference, read, read.version, current)
 
 
+def _revision_now(instructions: SourceRead, read: SourceRead) -> SourceVersion | None:
+    """The version now of a source the Runtime itself owns."""
+
+    return instructions.version if instructions.source == read.source else None
+
+
 async def changed_sources(
-    state: ContextState, read_files: ReadFile, read_page: ReadPage
+    resting: RestingSources, read_files: ReadFile, read_page: ReadPage
 ) -> tuple[ChangedSource, ...]:
     """The sources behind this Context's entries that are not what they read."""
 
-    resting: dict[SourceRead, list[str]] = {}
-    for entry in maintained_entries(state.context_sections):
-        for read in entry_reads(state, entry):
-            if read.version is not None:
-                resting.setdefault(read, []).append(entry.id)
-    pages = await page_versions(read_page, resting)
-    files = await file_versions(read_files, resting)
+    reads = tuple(item.read for item in resting.sources)
+    pages = await page_versions(read_page, reads)
+    files = await file_versions(read_files, reads)
     changed: list[ChangedSource] = []
-    for read, entries in resting.items():
+    for item in resting.sources:
+        read = item.read
         current: SourceVersion | None | SourceUnavailable
         if is_url(read.source):
             current = pages[read]
         elif read.source in files:
             current = files[read.source]
         else:
-            current = current_revision(state, read.source)
+            current = _revision_now(resting.instructions, read)
         if current == read.version:
             continue
-        reader = reader_of(state, read)
         changed.append(
             ChangedSource(
                 source=read.source,
@@ -248,8 +236,8 @@ async def changed_sources(
                 else "gone"
                 if current is None
                 else str(current),
-                entries=tuple(entries),
-                read_by=None if reader is None else str(reader),
+                entries=item.entries,
+                read_by=None if item.read_by is None else str(item.read_by),
             )
         )
     return tuple(changed)

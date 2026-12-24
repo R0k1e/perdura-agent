@@ -1,32 +1,30 @@
-"""Execution access follows the source that made a call, for a Step and for code.
+"""Execution access follows the live call that asks for it.
 
-The real access owner decides. Preparation may precede the effect barrier; a
-provider command may not.
+The real access owner decides, on the rows of a Context whose code ran by the
+Host's own Commands. Preparation may precede the effect barrier; a provider
+command may not.
 """
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from helpers.live_code_run import code_call, with_operation
-from helpers.native_run_operation_boundary import NativeRunOperationBoundary
+from helpers.context_store import CONTEXT
+from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.app.context_actor_access import ContextAccessDenied
+from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
-from perdura.kernel.context.code_run_state import CodeGoalRevision
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.code_run_state import CodeRunClaim
 from perdura.kernel.operation.deadline import LocalDeadline
-from perdura.primitive.identities import OccurredAt, OperationId
+from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.primitive.identities import MessageId, OccurredAt, OperationId, RunId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("permission.admission")]
-
-_CALL = OperationId("call")
-_ORIGINS = ("step", "code")
-
-type _Caller = ContextCaller
 
 
 class _OpenContexts:
@@ -34,122 +32,127 @@ class _OpenContexts:
         return None
 
 
-def _boundary(
-    tmp_path: Path, origin: str, phase: OperationPhase
-) -> tuple[NativeRunOperationBoundary, _Caller]:
-    boundary = NativeRunOperationBoundary(tmp_path)
-    name = "communication.channel.send"
-    if origin == "code":
-        code_call(boundary, name, operation_id=_CALL, phase=phase)
-        return boundary, ContextCaller(
-            context_id=boundary.state.record.context_id, run_id=None, operation_id=_CALL
-        )
-    executor = boundary.executor(name, {}, operation_id=_CALL)
-    boundary.state = with_operation(
-        boundary.state,
-        boundary.state.operations.require(_CALL).model_copy(update={"phase": phase}),
+@asynccontextmanager
+async def _calling(
+    tmp_path: Path, phase: OperationPhase
+) -> AsyncIterator[tuple[LivedContext, CodeRunClaim, NativeOperationRecord]]:
+    """Running code whose call has reached `phase`."""
+
+    context = await open_lived_context(tmp_path / "domain.db")
+    claim = await context.runs("code")
+    call = await context.calls(claim, "communication.channel.send", {}, phase=phase)
+    try:
+        yield context, claim, call
+    finally:
+        await context.close()
+
+
+def _caller(call: NativeOperationRecord) -> ContextCaller:
+    return ContextCaller(
+        context_id=CONTEXT, run_id=None, operation_id=call.operation_id
     )
-    return boundary, executor.caller
 
 
-def _access(boundary: NativeRunOperationBoundary, root: Path):
+def _access(
+    context: LivedContext, root: Path, coordinator: ContextAdmissionCoordinator
+) -> LocalContextExecutionAccess:
     return LocalContextExecutionAccess(
-        contexts=boundary,
+        contexts=context,
         commands=MagicMock(),
         configurations=_OpenContexts(),
-        coordinator=boundary.coordinator,
+        coordinator=coordinator,
         deadline=LocalDeadline.idle_only,
         instance_root=root,
     )
 
 
-@pytest.mark.parametrize("origin", _ORIGINS)
-async def test_a_provider_command_waits_for_the_effect_barrier(
-    tmp_path: Path, origin: str
+async def test_a_provider_command_waits_for_the_effect_barrier(tmp_path: Path) -> None:
+    async with _calling(tmp_path, OperationPhase.REQUEST_COMMITTED) as opened:
+        context, _claim, call = opened
+        coordinator = ContextAdmissionCoordinator()
+        access = _access(context, tmp_path, coordinator)
+        async with coordinator.hold():
+            prepared = await access.preparation_state(_caller(call))
+            assert prepared == await context.now()
+            with pytest.raises(ContextAccessDenied):
+                await access.snapshot(_caller(call))
+
+
+async def test_a_call_that_executes_reaches_its_provider(tmp_path: Path) -> None:
+    async with _calling(tmp_path, OperationPhase.EXECUTING) as (context, _claim, call):
+        coordinator = ContextAdmissionCoordinator()
+        access = _access(context, tmp_path, coordinator)
+        async with coordinator.hold():
+            assert await access.snapshot(_caller(call)) == await context.now()
+
+
+async def _settles(
+    context: LivedContext, claim: CodeRunClaim, call: NativeOperationRecord
 ) -> None:
-    boundary, caller = _boundary(tmp_path, origin, OperationPhase.REQUEST_COMMITTED)
-    access = _access(boundary, tmp_path)
-    async with boundary.coordinator.hold():
-        assert await access.preparation_state(caller) == boundary.state
-        with pytest.raises(ContextAccessDenied):
-            await access.snapshot(caller)
-
-
-@pytest.mark.parametrize("origin", _ORIGINS)
-async def test_a_call_that_executes_reaches_its_provider(
-    tmp_path: Path, origin: str
-) -> None:
-    boundary, caller = _boundary(tmp_path, origin, OperationPhase.EXECUTING)
-    async with boundary.coordinator.hold():
-        assert await _access(boundary, tmp_path).snapshot(caller) == boundary.state
-
-
-def _settled(state: ContextState) -> ContextState:
-    return with_operation(
-        state,
-        state.operations.require(_CALL).model_copy(
-            update={
-                "phase": OperationPhase.SETTLED,
-                "outcome": OperationOutcome.FAILED,
-                "terminal_at": OccurredAt(11),
-            }
-        ),
+    settled = call.model_copy(
+        update={
+            "phase": OperationPhase.SETTLED,
+            "outcome": OperationOutcome.FAILED,
+            "terminal_message_id": MessageId("call-ended"),
+            "terminal_at": OccurredAt(11),
+        }
     )
+    await context.store.step(lambda tx: tx.put(settled))
 
 
-def _code(**change: object) -> Callable[[ContextState], ContextState]:
-    return lambda state: state.model_copy(
-        update={"code_runs": state.code_runs.model_copy(update=change)}
+async def _code_ends(
+    context: LivedContext, claim: CodeRunClaim, call: NativeOperationRecord
+) -> None:
+    await _settles(context, claim, call)
+    await context.ends(claim)
+
+
+async def _instructions_change(
+    context: LivedContext, claim: CodeRunClaim, call: NativeOperationRecord
+) -> None:
+    await context.is_told("Do something else instead.")
+
+
+async def _closes(
+    context: LivedContext, claim: CodeRunClaim, call: NativeOperationRecord
+) -> None:
+    await context.store.step(
+        lambda tx: tx.put(
+            tx.context.model_copy(update={"lifecycle": ContextLifecycle.CLOSED})
+        )
     )
 
 
 @pytest.mark.parametrize(
-    "broken",
-    [
-        pytest.param(_settled, id="settled"),
-        pytest.param(_code(running=()), id="code-ended"),
-        pytest.param(
-            _code(goal_revision=CodeGoalRevision(value=1)), id="instructions-changed"
-        ),
-        pytest.param(
-            lambda state: state.model_copy(
-                update={
-                    "record": state.record.model_copy(
-                        update={"lifecycle": ContextLifecycle.CLOSED}
-                    )
-                }
-            ),
-            id="closed",
-        ),
-    ],
+    "happens", [_settles, _code_ends, _instructions_change, _closes]
 )
 async def test_code_without_a_live_source_reaches_nothing(
-    tmp_path: Path, broken: Callable[[ContextState], ContextState]
+    tmp_path: Path,
+    happens: Callable[
+        [LivedContext, CodeRunClaim, NativeOperationRecord], Awaitable[None]
+    ],
 ) -> None:
-    boundary, caller = _boundary(tmp_path, "code", OperationPhase.EXECUTING)
-    boundary.state = broken(boundary.state)
-    access = _access(boundary, tmp_path)
-    async with boundary.coordinator.hold():
-        with pytest.raises(ContextAccessDenied):
-            await access.snapshot(caller)
-        with pytest.raises(ContextAccessDenied):
-            await access.preparation_state(caller)
-
-
-async def test_one_origin_does_not_pass_for_the_other(tmp_path: Path) -> None:
-    """Code cannot act through a Step's call, nor a Run through the call of code."""
-
-    of_step, step = _boundary(tmp_path / "step", "step", OperationPhase.EXECUTING)
-    of_code, code = _boundary(tmp_path / "code", "code", OperationPhase.EXECUTING)
-    assert isinstance(step, ContextCaller)
-    attempts: tuple[tuple[NativeRunOperationBoundary, _Caller], ...] = (
-        (
-            of_step,
-            ContextCaller(context_id=step.context_id, run_id=None, operation_id=_CALL),
-        ),
-        (of_code, step.model_copy(update={"context_id": code.context_id})),
-    )
-    for boundary, caller in attempts:
-        async with boundary.coordinator.hold():
+    async with _calling(tmp_path, OperationPhase.EXECUTING) as (context, claim, call):
+        await happens(context, claim, call)
+        coordinator = ContextAdmissionCoordinator()
+        access = _access(context, tmp_path, coordinator)
+        async with coordinator.hold():
             with pytest.raises(ContextAccessDenied):
-                await _access(boundary, tmp_path).snapshot(caller)
+                await access.snapshot(_caller(call))
+            with pytest.raises(ContextAccessDenied):
+                await access.preparation_state(_caller(call))
+
+
+async def test_a_caller_is_only_the_code_that_made_the_call(tmp_path: Path) -> None:
+    """Neither another call nor a Run of a released build passes for the code."""
+
+    async with _calling(tmp_path, OperationPhase.EXECUTING) as (context, _claim, call):
+        coordinator = ContextAdmissionCoordinator()
+        access = _access(context, tmp_path, coordinator)
+        for another in (
+            {"run_id": RunId("run")},
+            {"operation_id": OperationId("another")},
+        ):
+            async with coordinator.hold():
+                with pytest.raises(ContextAccessDenied):
+                    await access.snapshot(_caller(call).model_copy(update=another))

@@ -52,8 +52,8 @@ from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.infra.runtime.execution.sandbox_launch import RunSandboxProfileResolver
 from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
 from perdura.kernel.config import ResidencyConfig
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.identities import OccurredAt, RunId
 
@@ -163,7 +163,7 @@ def compose_context_execution_authorities(
     )
 
     async def execution_secrets(
-        state: ContextState, run_id: RunId | None
+        state: ContextNow, run_id: RunId | None
     ) -> SecretResolverPort:
         return ConfiguredContextSecretResolvers(
             await configurations.read_configuration(state),

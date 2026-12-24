@@ -1,10 +1,10 @@
 """Resolve the current and admitted Context directory capabilities."""
 
 from pathlib import Path
+from typing import Protocol
 
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_runtime_queries import (
-    ContextCurrentPort,
     ContextRuntimeQueries,
 )
 from perdura.infra.persistence.context.layout import (
@@ -12,6 +12,7 @@ from perdura.infra.persistence.context.layout import (
     context_shared_root,
 )
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.workspace import workspace_of
 from perdura.kernel.execution.sandbox_errors import WorkspaceFolderMissing
@@ -19,11 +20,15 @@ from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import ContextId
 
 
+class ContextDeclarationsPort(Protocol):
+    async def now(self, context_id: ContextId) -> ContextNow: ...
+
+
 class CurrentRunFilesystem:
     def __init__(
         self,
         *,
-        contexts: ContextCurrentPort,
+        contexts: ContextDeclarationsPort,
         configurations: ContextRuntimeQueries,
         coordinator: ContextAdmissionCoordinator,
         directories: ContextDirectories,
@@ -71,7 +76,7 @@ class CurrentRunFilesystem:
     ) -> ContextFilesystemProjection:
         self._coordinator.require_held()
         context_id = configuration.lineage[-1].context_id
-        state = await self._contexts.current(context_id)
+        state = await self._contexts.now(context_id)
         await self._configurations.require_context_access_held(context_id)
         lineage = await self._configurations.lineage_for_held(state)
         current = self._projection(

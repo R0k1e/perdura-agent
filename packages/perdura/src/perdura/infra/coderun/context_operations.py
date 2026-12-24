@@ -59,8 +59,8 @@ from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.kernel.communication.context_opening import parent_context_channel_id
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkItemRecord
 from perdura.kernel.run.runtime_projection import (
     flags_for_a_child,
@@ -219,7 +219,7 @@ class CodeContextOperations:
 
     async def _current_held(
         self, operation: ContextHostOperation, request: ContextRequest
-    ) -> ContextState:
+    ) -> ContextNow:
         arguments = validate_json_object_projection(
             request.model_dump(mode="json", exclude_unset=True),
             location="Context call of code",
@@ -241,7 +241,7 @@ class CodeContextOperations:
         if target_id == source_id:
             return True
         try:
-            target = await self.runtime.contexts.current(target_id)
+            target = await self.runtime.contexts.now(target_id)
         except ContextNotFoundError:
             return False
         return target.record.parent_context_id == source_id
@@ -325,7 +325,7 @@ class CodeContextOperations:
             target = (
                 state
                 if request.context_id == operations.context_id
-                else await self.runtime.contexts.snapshot(request.context_id)
+                else await self.runtime.contexts.now(request.context_id)
             )
             require_context_control_access(
                 await configurations.lineage_for_held(target),

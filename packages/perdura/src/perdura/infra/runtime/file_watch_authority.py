@@ -31,7 +31,6 @@ from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.data_plane import DataPlaneContentRoot
 from perdura.abi.plugin.events import (
     EventSubscription,
-    EventSubscriptionStatus,
     FileEventSource,
     FilesystemWatchSource,
     FileWatchDirectoryMissing,
@@ -49,7 +48,6 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_runtime_queries import (
-    ContextCurrentPort,
     ContextRuntimeQueries,
 )
 from perdura.infra.persistence.context.layout import (
@@ -61,6 +59,7 @@ from perdura.infra.persistence.context.layout import (
 )
 from perdura.infra.runtime.context_workspace import CurrentRunFilesystem
 from perdura.infra.runtime.execution.sandbox_launch import RunSandboxProfileResolver
+from perdura.infra.runtime.file_event_questions import ActiveWatch, active_watches
 from perdura.infra.runtime.filesystem_grant import grant_filesystem_route
 from perdura.infra.runtime.native_notification import NativeNotificationRoot
 from perdura.infra.runtime.sandbox.held_filesystem_view import (
@@ -75,13 +74,13 @@ from perdura.kernel.context.filesystem_sources import (
     FilesystemSourceRegistry,
     source_binding,
 )
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.permissions import HostApprovalGrants
+from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.run.runtime_projection import (
     with_run_security,
-    work_flags,
 )
 from perdura.primitive.identities import ContextId
 from pydantic import BaseModel, ConfigDict
@@ -95,10 +94,10 @@ type _ProfileInputs = tuple[
 ]
 
 type _ObservationInputs = tuple[
-    ContextState,
+    ContextNow,
     ResolvedContext,
     CurrentFilePolicy,
-    tuple[EventSubscriptionRecord, ...],
+    tuple[ActiveWatch, ...],
 ]
 
 
@@ -702,9 +701,13 @@ class _PreparedWatch:
             self.resource.close()
 
 
+class WatchedContexts(ContextReads, Protocol):
+    async def now(self, context_id: ContextId) -> ContextNow: ...
+
+
 @dataclass
 class FileWatchAuthority:
-    contexts: ContextCurrentPort
+    contexts: WatchedContexts
     configurations: ContextRuntimeQueries
     coordinator: ContextAdmissionCoordinator
     filesystems: CurrentRunFilesystem
@@ -718,7 +721,7 @@ class FileWatchAuthority:
 
     async def _storage_profile(
         self,
-        state: ContextState,
+        state: ContextNow,
         configuration: ResolvedContext,
         projection: ContextFilesystemProjection,
         policy: CurrentFilePolicy,
@@ -760,28 +763,11 @@ class FileWatchAuthority:
             compiled.profiles.append((inputs, profile))
         return profile
 
-    @staticmethod
-    def _active_watch_records(
-        state: ContextState, records: tuple[EventSubscriptionRecord, ...]
-    ) -> tuple[EventSubscriptionRecord, ...]:
-        selected: list[EventSubscriptionRecord] = []
-        for record in records:
-            actual = state.events.get(record.subscription.subscription_id)
-            if (
-                actual is not None
-                and actual.status is EventSubscriptionStatus.ACTIVE
-                and actual.subscription.owner_context_id == state.record.context_id
-                and actual.subscription == record.subscription
-                and record.subscription.filesystem_source is not None
-            ):
-                selected.append(record)
-        return tuple(selected)
-
     @asynccontextmanager
     async def _observation_inputs(
         self,
         context_id: ContextId,
-        records: tuple[EventSubscriptionRecord, ...] | None = None,
+        records: tuple[EventSubscriptionRecord, ...],
     ) -> AsyncIterator[_ObservationInputs | None]:
         """Hold current watch authority, preparing missing Plugin views outside it.
 
@@ -794,16 +780,13 @@ class FileWatchAuthority:
         for attempt in range(3):
             async with self.coordinator.hold():
                 try:
-                    current = await self.contexts.current(context_id)
+                    current, active = await self.contexts.read(
+                        context_id, partial(active_watches, records=records)
+                    )
                 except (OSError, ValueError):
                     yield None
                     return
-                active = (
-                    ()
-                    if records is None
-                    else self._active_watch_records(current, records)
-                )
-                if records is not None and not active:
+                if not active:
                     yield None
                     return
                 try:
@@ -854,7 +837,7 @@ class FileWatchAuthority:
 
     async def _preparation_profile_held(self, ctx: StepKernelCtx) -> SandboxProfile:
         self.coordinator.require_held()
-        current = await self.contexts.current(ctx.context_id)
+        current = await self.contexts.now(ctx.context_id)
         configuration = await self.configurations.configuration_for_held(current)
         policy = await self.configurations.runtime_file_policy(current)
         return await self._storage_profile(
@@ -1044,7 +1027,7 @@ class FileWatchAuthority:
 
     def _authorized_resource_held(
         self,
-        current: ContextState,
+        current: ContextNow,
         record: EventSubscriptionRecord,
         projection: ContextFilesystemProjection,
         policy: CurrentFilePolicy,
@@ -1106,7 +1089,7 @@ class FileWatchAuthority:
 
     @asynccontextmanager
     async def hold_many(
-        self, state: ContextState, records: tuple[EventSubscriptionRecord, ...]
+        self, state: ContextNow, records: tuple[EventSubscriptionRecord, ...]
     ) -> AsyncIterator[dict[SubscriptionId, AuthorizedFileWatchSource]]:
         async with self._observation_inputs(
             state.record.context_id, records
@@ -1119,12 +1102,11 @@ class FileWatchAuthority:
             projection = self.filesystems.context_projection_held(configuration)
             selected: dict[SubscriptionId, _AuthorizedWatch] = {}
             try:
-                for record in active:
+                for watch in active:
+                    record = watch.record
                     subscription_id = record.subscription.subscription_id
                     try:
-                        flagged = with_run_security(
-                            policy, work_flags(current, None, subscription_id)
-                        )
+                        flagged = with_run_security(policy, watch.flags)
                         source = self._authorized_resource_held(
                             current,
                             record,
@@ -1147,7 +1129,7 @@ class FileWatchAuthority:
 
     def _subscription_policy(
         self,
-        state: ContextState,
+        state: ContextNow,
         policy: CurrentFilePolicy,
         subscription: EventSubscription,
     ) -> CurrentFilePolicy:
@@ -1192,12 +1174,12 @@ class FileWatchAuthority:
 
     @asynccontextmanager
     async def hold(
-        self, state: ContextState, record: EventSubscriptionRecord
+        self, state: ContextNow, record: EventSubscriptionRecord
     ) -> AsyncIterator[AuthorizedFileWatchSource | None]:
         async with self.hold_many(state, (record,)) as selected:
             yield selected.get(record.subscription.subscription_id)
 
-    async def current_policy(self, state: ContextState) -> CurrentFilePolicy:
+    async def current_policy(self, state: ContextNow) -> CurrentFilePolicy:
         """The current file policy of this Context and every ancestor, as one value.
 
         Every grant, rule and goal epoch in the lineage is part of it, so two
@@ -1205,11 +1187,11 @@ class FileWatchAuthority:
         """
         if self.coordinator.held_by_current_task():
             return await self.configurations.runtime_file_policy(
-                await self.contexts.current(state.record.context_id)
+                await self.contexts.now(state.record.context_id)
             )
         async with self.coordinator.hold():
             return await self.configurations.runtime_file_policy(
-                await self.contexts.current(state.record.context_id)
+                await self.contexts.now(state.record.context_id)
             )
 
     def release(self, context_id: ContextId, subscription_id: SubscriptionId) -> None:

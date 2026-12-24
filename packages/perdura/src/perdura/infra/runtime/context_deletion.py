@@ -34,7 +34,7 @@ from perdura.infra.runtime.execution.task_environment_registry import (
     TaskEnvironmentRegistry,
 )
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
@@ -73,8 +73,8 @@ class LocalContextDeletion:
     def directory(self) -> ContextDirectory:
         return self._instance.state.contexts
 
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        return await self._contexts.snapshot(context_id)
+    async def snapshot(self, context_id: ContextId) -> ContextNow:
+        return await self._contexts.now(context_id)
 
     async def submit_instance(self, command: Command) -> AppendReceipt:
         return await self._instance.submit_instance(command)

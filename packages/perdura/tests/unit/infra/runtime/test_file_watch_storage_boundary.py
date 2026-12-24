@@ -9,6 +9,7 @@ from helpers.file_watch_authority import (
     prepared_host_watch_source,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.watched_context import open_watched_context
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.plugin.events import (
     EventSubscription,
@@ -21,50 +22,18 @@ from perdura.abi.plugin.permission import (
     FilesystemObjectExtent,
     FilesystemPermissionObject,
     ObjectPermissionRule,
-    PermissionConfiguration,
     PermissionLevel,
     PermissionRuleLifetime,
     PermissionRuleProvenance,
 )
-from perdura.abi.tool.availability import AgentRole
 from perdura.infra.config.paths import instance_secrets_dir
-from perdura.kernel.context.events.models import EventState
-from perdura.kernel.context.filesystem import ContextFilesystemRoots
-from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import (
     ResolvedContext,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.primitive.identities import ContextId, MessageId, RunId
+from perdura.primitive.identities import ContextId
 
 _OWNER = ContextId("watch-storage")
-
-
-class _Runtime:
-    def __init__(self, state: ContextState, workspace: Path):
-        self.state = state
-        self.workspace = workspace
-        self.shared = workspace.parent / "shared"
-        self.shared.mkdir()
-
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        assert context_id == _OWNER
-        return self.state
-
-    def filesystem_roots(
-        self, context_id: ContextId, run_id: RunId | None
-    ) -> ContextFilesystemRoots:
-        assert context_id == _OWNER
-        return ContextFilesystemRoots(
-            workspace=self.workspace,
-            shared=self.shared,
-            workspace_namespace=FilesystemNamespace.HOST,
-            workspace_owner_context_id=None,
-        )
 
 
 @pytest.mark.anyio
@@ -87,15 +56,6 @@ async def test_all_rw_watch_keeps_private_metadata_out_and_published_siblings_vi
         owner_context_id=_OWNER,
         provenance=PermissionRuleProvenance.OPERATOR_EDIT,
     )
-    record = ContextRecord(
-        context_id=_OWNER,
-        parent_context_id=None,
-        layer=AgentRole.PERSONAL,
-        instructions="Watch published files",
-        declarations=ContextDeclarations(
-            permissions=PermissionConfiguration(rules=(rule,))
-        ),
-    )
     subscription = EventSubscription(
         subscription_id=SubscriptionId("watch:ancestor"),
         owner_context_id=_OWNER,
@@ -105,13 +65,12 @@ async def test_all_rw_watch_keeps_private_metadata_out_and_published_siblings_vi
             directory=str(tmp_path), paths=("**/*",), recursive=True
         ),
     )
-    events = EventState().register(subscription, MessageId("registered"))
-    state = ContextState(record=record, events=events)
-    runtime = _Runtime(state, workspace)
+    runtime = await open_watched_context(instance, _OWNER, workspace=workspace)
+    await runtime.permits(rule)
+    registered = await runtime.watches(subscription)
+    state = await runtime.now(_OWNER)
     authority = file_watch_authority(runtime, instance)
     try:
-        registered = state.events.get(subscription.subscription_id)
-        assert registered is not None
         # No process/old resource exists: this exercises real source recovery.
         async with authority.hold(state, registered) as source:
             assert source is not None
@@ -174,17 +133,12 @@ async def test_all_rw_watch_keeps_private_metadata_out_and_published_siblings_vi
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     await entered.wait()
                     async with authority.coordinator.hold():
-                        runtime.state = state.model_copy(
-                            update={
-                                "events": events.cancel(
-                                    frozenset({subscription.subscription_id})
-                                )
-                            }
-                        )
+                        await runtime.stops_watching(subscription.subscription_id)
             finally:
                 release.set()
     finally:
         authority.close_context(_OWNER)
+        await runtime.close()
 
 
 @pytest.mark.anyio
@@ -193,13 +147,9 @@ async def test_registered_watch_sources_keep_their_approved_identity(
 ) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    record = ContextRecord(
-        context_id=_OWNER,
-        parent_context_id=None,
-        layer=AgentRole.PERSONAL,
-        instructions="Observe",
+    runtime = await open_watched_context(
+        tmp_path / "instance", _OWNER, workspace=workspace
     )
-    runtime = _Runtime(ContextState(record=record), workspace)
     authority = file_watch_authority(runtime, tmp_path / "instance")
     try:
         refusal = ObjectPermissionRule(
@@ -233,39 +183,29 @@ async def test_registered_watch_sources_keep_their_approved_identity(
                     source=FileEventSource(directory=str(directory), paths=("**/*",)),
                 )
             )
-        events = EventState()
-        for index, subscription in enumerate(subscriptions):
-            events = events.register(subscription, MessageId(f"registered:{index}"))
-        runtime.state = runtime.state.model_copy(update={"events": events})
-        records = tuple(events.subscriptions)
-        async with authority.hold_many(runtime.state, records) as held:
+        records = tuple([await runtime.watches(item) for item in subscriptions])
+        state = await runtime.now(_OWNER)
+        async with authority.hold_many(state, records) as held:
             assert set(held) == {item.subscription_id for item in subscriptions}
             for source in held.values():
                 assert source.observe("entry.txt") is not None
-        denied_record = record.model_copy(
-            update={
-                "declarations": ContextDeclarations(
-                    permissions=PermissionConfiguration(
-                        rules=(
-                            refusal.model_copy(
-                                update={
-                                    "object": refusal.object.model_copy(
-                                        update={"path": str(replacement / "first")}
-                                    )
-                                }
-                            ),
-                        )
+        await runtime.permits(
+            refusal.model_copy(
+                update={
+                    "object": refusal.object.model_copy(
+                        update={"path": str(replacement / "first")}
                     )
-                )
-            }
+                }
+            )
         )
-        runtime.state = runtime.state.model_copy(update={"record": denied_record})
-        async with authority.hold_many(runtime.state, records) as held:
+        state = await runtime.now(_OWNER)
+        async with authority.hold_many(state, records) as held:
             assert set(held) == {item.subscription_id for item in subscriptions}
         (replacement / "second").rename(replacement / "old-second")
         (replacement / "second").mkdir()
         (replacement / "second" / "entry.txt").write_text("substituted")
-        async with authority.hold_many(runtime.state, records) as held:
+        async with authority.hold_many(state, records) as held:
             assert subscriptions[1].subscription_id not in held
     finally:
         authority.close_context(_OWNER)
+        await runtime.close()

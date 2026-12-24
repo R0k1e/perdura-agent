@@ -14,8 +14,8 @@ import pytest
 from helpers.memory_authority import (
     MEMORY_OWNER,
     MEMORY_SHARED,
-    MemorySnapshots,
     bound_memory,
+    memory_contexts,
     memory_registry,
     memory_runtimes,
 )
@@ -31,7 +31,6 @@ from perdura.abi.plugin.memory_records import (
 )
 from perdura.abi.plugin.permission import (
     ObjectPermissionRule,
-    PermissionConfiguration,
     PermissionDeniedError,
     PermissionLevel,
     PermissionRuleLifetime,
@@ -66,17 +65,7 @@ async def test_a_stored_rule_does_not_revoke_memory_and_read_only_never_does(
             owner_context_id=MEMORY_SHARED,
             provenance=PermissionRuleProvenance.OPERATOR_EDIT,
         )
-        source = snapshots.states[MEMORY_SHARED]
-        declarations = source.record.declarations.model_copy(
-            update={"permissions": PermissionConfiguration(rules=(prohibition,))}
-        )
-        snapshots.states[MEMORY_SHARED] = source.model_copy(
-            update={
-                "record": source.record.model_copy(
-                    update={"declarations": declarations}
-                )
-            }
-        )
+        await snapshots.contexts[MEMORY_SHARED].permits(prohibition)
         revised = original.model_copy(update={"content": "Rules are not the sandbox"})
         await runtime.upsert(revised)
         assert (await runtime.get(original.path)).content == revised.content
@@ -212,45 +201,50 @@ async def test_read_capability_refuses_provider_mutation_without_creating_tempor
     registry = memory_registry()
     for name, provider in registry.memory_providers.items():
         registry.memory_providers[name] = _WritingReadProvider(provider, phase)
-    snapshots = MemorySnapshots(registry)
-    manager, _queries = memory_runtimes(tmp_path, registry, snapshots)
-    directories = ContextDirectories(
-        instance_root=tmp_path, directory=lambda: snapshots.instance.contexts
-    )
-    store = directories.memory(MEMORY_OWNER)
-    store.mkdir(parents=True)
-    sentinel = store / "sentinel.md"
-    original = serialize_document(
-        MemoryRecord(
-            path="sentinel.md",
-            type="insight",
-            title="Sentinel",
-            content="Original bytes",
+    async with memory_contexts(registry) as snapshots:
+        manager, _queries = memory_runtimes(tmp_path, registry, snapshots)
+        directories = ContextDirectories(
+            instance_root=tmp_path, directory=lambda: snapshots.instance.contexts
         )
-    )
-    sentinel.write_text(original, encoding="utf-8")
-    run = snapshots.caller(MEMORY_OWNER)
-    async with manager:
-        binding = await manager.native_binding(run)
-        if binding is None:
-            raise RuntimeError("The actual memory provider did not bind")
-        agent_runtime = binding.runtimes[MEMORY_OWNER]
-        runtime = (
-            manager.operator_runtime_for(
-                run.configuration, PrincipalId("fixture-operator")
+        store = directories.memory(MEMORY_OWNER)
+        store.mkdir(parents=True)
+        sentinel = store / "sentinel.md"
+        original = serialize_document(
+            MemoryRecord(
+                path="sentinel.md",
+                type="insight",
+                title="Sentinel",
+                content="Original bytes",
             )
-            if operator
-            else agent_runtime
         )
-        if runtime is None:
-            raise RuntimeError("The actual memory read capability did not bind")
-        before = _disk_contents(tmp_path)
-        with pytest.raises(PermissionError):
-            await runtime.get("sentinel.md")
-        assert sentinel.read_text(encoding="utf-8") == original
-        assert _disk_contents(tmp_path) == before
-        normal = MemoryRecord(
-            path="normal.md", type="insight", title="Normal", content="Authorized write"
-        )
-        assert await agent_runtime.upsert(normal) == normal.path
-        assert "Authorized write" in (store / normal.path).read_text(encoding="utf-8")
+        sentinel.write_text(original, encoding="utf-8")
+        run = snapshots.caller(MEMORY_OWNER)
+        async with manager:
+            binding = await manager.native_binding(run)
+            if binding is None:
+                raise RuntimeError("The actual memory provider did not bind")
+            agent_runtime = binding.runtimes[MEMORY_OWNER]
+            runtime = (
+                manager.operator_runtime_for(
+                    run.configuration, PrincipalId("fixture-operator")
+                )
+                if operator
+                else agent_runtime
+            )
+            if runtime is None:
+                raise RuntimeError("The actual memory read capability did not bind")
+            before = _disk_contents(tmp_path)
+            with pytest.raises(PermissionError):
+                await runtime.get("sentinel.md")
+            assert sentinel.read_text(encoding="utf-8") == original
+            assert _disk_contents(tmp_path) == before
+            normal = MemoryRecord(
+                path="normal.md",
+                type="insight",
+                title="Normal",
+                content="Authorized write",
+            )
+            assert await agent_runtime.upsert(normal) == normal.path
+            assert "Authorized write" in (store / normal.path).read_text(
+                encoding="utf-8"
+            )

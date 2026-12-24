@@ -44,14 +44,14 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_boundary_for_mode,
 )
 from perdura.infra.runtime.sandbox.process_env import build_task_process_environment
+from perdura.infra.runtime.source_questions import resting_sources
 from perdura.infra.runtime.source_reconciliation import (
     changed_sources,
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.context.source_basis import entry_reads, maintained_entries
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.inference_prompt import ChangedSource
 from perdura.kernel.run.runtime_projection import (
     with_run_security,
@@ -138,7 +138,7 @@ class HostFileAuthority:
 
 async def host_file_authority_held(
     runtime: CodeHostServices,
-    state: ContextState,
+    state: ContextNow,
     *,
     security: RequestFlags = NO_REQUEST_FLAGS,
 ) -> HostFileAuthority:
@@ -252,7 +252,7 @@ async def host_context_files(
 
     async with runtime.coordinator.hold():
         authority = await host_file_authority_held(
-            runtime, await runtime.contexts.current(context_id)
+            runtime, await runtime.contexts.now(context_id)
         )
         policy, filesystem = authority.policy, authority.filesystem
         compiled = authority.compiled
@@ -276,19 +276,17 @@ async def host_context_files(
 
 
 async def changed_context_sources(
-    runtime: CodeHostServices, state: ContextState
+    runtime: CodeHostServices, state: ContextNow
 ) -> tuple[ChangedSource, ...]:
     """The sources behind this Context's entries that changed since."""
 
-    if not any(
-        entry_reads(state, entry)
-        for entry in maintained_entries(state.context_sections)
-    ):
+    context_id = state.record.context_id
+    resting = await runtime.contexts.read(context_id, resting_sources)
+    if not resting.sources:
         return ()
-    owner = state.record.context_id
-    files = await host_context_files(runtime, owner)
+    files = await host_context_files(runtime, context_id)
     return await changed_sources(
-        state, files.read_source, runtime.page_reader(files.network)
+        resting, files.read_source, runtime.page_reader(files.network)
     )
 
 

@@ -81,13 +81,14 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     TextMessageContent,
 )
+from perdura.kernel.communication.pending_requests import responsible_endpoint
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.creation import (
     ACTIVATE_CONTEXT_CREATION,
     ActivateContextCreation,
 )
 from perdura.kernel.context.initial_skill import InitialRunSkill
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.execution.python_value import (
     PythonValueProducer,
     PythonValueProducerId,
@@ -197,17 +198,9 @@ class LocalExternalContextCreation:
                         raise ContextCommandRefused(
                             "Personal Context has not been provisioned"
                         )
-                    personal = await self.reads.snapshot(call.call, personal_id)
-                    endpoint_id = personal.record.responsible_endpoint_id
-                    if endpoint_id is None:
-                        raise ValueError("Personal Context has no responsible endpoint")
-                    responsible = personal.communication.endpoint(
-                        endpoint_id
-                    ).endpoint.descriptor
-                    if not isinstance(responsible, ContextEndpointDescriptor):
-                        raise ValueError(
-                            "Personal Context responsibility has another endpoint kind"
-                        )
+                    responsible = await self.reads.read(
+                        call.call, personal_id, responsible_endpoint
+                    )
                     intent = self._workspace_intent(
                         call,
                         request,
@@ -427,7 +420,7 @@ class LocalExternalContextCreation:
                 deadline=self.deadline(),
             )
             return Success(
-                await self._created(await self.contexts.snapshot(intent.context_id))
+                await self._created(await self.contexts.now(intent.context_id))
             )
 
     async def reconcile(self) -> None:
@@ -455,10 +448,8 @@ class LocalExternalContextCreation:
                     await self.provisioning.create_held(entry.intent)
                     # Whether creation completed is committed metadata: start
                     # opens no Context to answer it.
-                    metadata = await self.contexts.read_routing_metadata(
-                        entry.intent.context_id
-                    )
-                    if metadata.creation_message_id is not None:
+                    created = await self.contexts.now(entry.intent.context_id)
+                    if created.record.creation_message_id is not None:
                         continue
             except ContextRuntimeUnavailableError:
                 logger.warning(
@@ -516,7 +507,7 @@ class LocalExternalContextCreation:
             )
         )
 
-    async def _created(self, state: ContextState) -> ContextCreated:
+    async def _created(self, state: ContextNow) -> ContextCreated:
         context_id = state.record.context_id
         message_id = state.record.creation_message_id
         if message_id is None:
