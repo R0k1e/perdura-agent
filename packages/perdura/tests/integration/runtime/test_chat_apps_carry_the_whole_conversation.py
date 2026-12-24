@@ -1,0 +1,264 @@
+"""A person connects Telegram or WeChat and does everything there from then on.
+
+The Host, its sandbox and the vendor's own client run; the vendor answers at
+its own address on this machine. The person sets the account up on the Plugins
+page, writes on the phone and reads the Agent's answers there.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+from helpers.http_sdk_lane_app import open_lane_host
+from helpers.person_at_the_host import AgentScript, Json, Person
+from helpers.queued_inference import configure_local_provider
+from helpers.scripted_chat_vendors import Phone, TelegramPhone, WeChatPhone
+from helpers.scripted_vendors import ScriptedVendors
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
+pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.gateway")]
+
+_GREETING = "You can write to me here."
+
+# One program for the whole request, so that no notice of an earlier reply
+# reaches the Agent beside the request it answers.
+_WORK_IN_THE_CHAT = """from pathlib import Path
+
+message = me.get(message_id)
+page = await message.messages()
+[mine] = [row for row in page["messages"] if row["message_id"] == message_id]
+[file] = mine["attachments"]
+Path("answer.txt").write_text(Path(file["path"]).read_text().upper())
+await message.reply("Here it is.", files=["answer.txt"])
+choice = await message.request_choice(
+    "Which color?",
+    options=[{"value": "red", "label": "Red"}, {"value": "blue", "label": "Blue"}],
+)
+await message.reply(f"Chosen: {choice['value']}")
+sure = await message.request_confirmation("Go ahead?", body="The wall turns blue.")
+await message.reply(f"Confirmed: {sure['confirmed']}")
+for word in ("one", "two"):
+    try:
+        ran = await shell.external(["/bin/echo", word], justification=f"Say {word}.")
+        await message.reply(f"It said {ran['stdout'].strip()}.")
+    except (OperationFailed, PermissionError):
+        await message.reply(f"I did not say {word}.")"""
+
+_RUN_AND_ASK = """message = me.get(message_id)
+ran = await shell.external(["/bin/echo", "one"], justification="Say one.")
+await message.reply(f"It said {ran['stdout'].strip()}. Red or blue?")"""
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="A fixed program over one configured account; only the platform name and a fixed body are inserted.",
+)
+def _with_the_account(platform: str, body: str) -> str:
+    return (
+        "[profile] = [p for p in await comms.list_configured()"
+        f" if p.platform == {platform!r}]\n{body}"
+    )
+
+
+_ACTIVATE = f"""[session] = await profile.sessions()
+await profile.activate_for_context(chat_id=session.session_id, greeting={_GREETING!r})"""
+
+
+@dataclass(frozen=True)
+class _Chat:
+    person: Person
+    script: AgentScript
+    vendors: ScriptedVendors
+    context: str
+
+    async def setup(self, platform: str, fields: Json) -> Json:
+        """Start the setup of an account on the Plugins page."""
+
+        return await self.person.change(
+            "POST",
+            f"/ui-api/v1/plugins/{platform}/im/sessions",
+            {
+                "platform": platform,
+                "name": "main",
+                "owner": {"scope": "context", "owner_id": self.context},
+                "fields": fields,
+            },
+        )
+
+    async def ask(self, text: str, program: str) -> None:
+        """Write to the Agent on the Dashboard; it answers with `program`."""
+
+        self.script.when(text, program)
+        await self.person.write(self.context, text)
+
+    async def activate(self, platform: str, phone: Phone) -> None:
+        """Ask the Agent to use the chat that wrote, and allow it for good."""
+
+        await self.ask(f"Use my {platform}", _with_the_account(platform, _ACTIVATE))
+
+        async def greeted() -> bool | None:
+            for card in await self.person.cards(self.context):
+                await self.person.approve(self.context, card, "always")
+            return any(row["text"] == _GREETING for row in phone.received) or None
+
+        await self.person.until(greeted, "the greeting", context=self.context)
+        # A request that the Agent reads together with the notice of an earlier
+        # delivery has its approval shown on the Dashboard alone.
+        await self.person.rests(self.context)
+
+
+@asynccontextmanager
+async def _chat(
+    root: Path, monkeypatch: pytest.MonkeyPatch, phone: Phone
+) -> AsyncIterator[_Chat]:
+    store = root / "instance"
+    with (
+        ScriptedVendors(root / "vendors", {phone.host: phone.answer}) as vendors,
+        AgentScript() as script,
+    ):
+        await configure_local_provider(store, script.port, monkeypatch)
+        vendors.route(monkeypatch)
+        async with open_lane_host(store) as host:
+            person = Person(host)
+            context = await person.personal()
+            phone.belongs_to(person, context)
+            yield _Chat(person, script, vendors, context)
+
+
+async def test_a_telegram_chat_carries_files_questions_and_approvals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    phone = TelegramPhone()
+    async with _chat(tmp_path, monkeypatch, phone) as chat:
+        connected = await chat.setup("telegram", {"token": phone.token})
+        assert connected["state"] == "completed", connected
+        phone.writes("Hello bot")
+        await chat.activate("telegram", phone)
+
+        phone.refuse_next_send()
+        chat.script.when("Shout this", _WORK_IN_THE_CHAT)
+        phone.writes("Shout this", file=("notes.txt", b"three open points"))
+        sent = await phone.reads(lambda item: "file" in item, "a file")
+        carried = sent["file"]
+        assert isinstance(carried, bytes)
+        assert b"Here it is." in carried
+        assert b"THREE OPEN POINTS" in carried
+
+        phone.presses(await phone.reads_text("Which color?"), "Blue")
+        await phone.reads_text("Chosen: blue")
+        phone.presses(await phone.reads_text("The wall turns blue."), "Yes")
+        await phone.reads_text("Confirmed: True")
+
+        first = await phone.reads_text("Say one.")
+        assert "/bin/echo one" in str(first["text"])
+        phone.presses(first, "Allow once")
+        await phone.reads_text("It said one.")
+        phone.presses(await phone.reads_text("Say two."), "Deny")
+        await phone.reads_text("I did not say two.")
+
+        assert not chat.vendors.refused
+
+
+async def test_a_wechat_chat_carries_questions_and_keeps_its_reply_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    phone = WeChatPhone()
+    async with _chat(tmp_path, monkeypatch, phone) as chat:
+        person = chat.person
+        started = await chat.setup("weixin", {})
+        path = f"/ui-api/v1/plugins/weixin/im/sessions/{started['session_id']}"
+
+        async def reaches(state: str) -> Json:
+            async def read() -> Json | None:
+                view = await person.view(path)
+                return view if view["state"] == state else None
+
+            return await person.until(read, f"the sign-in to be {state}")
+
+        phone.lets_expire(str((await reaches("waiting_for_scan"))["qr_content"]))
+        await reaches("expired")
+        await person.change("POST", f"{path}/refresh")
+        phone.scans(str((await reaches("waiting_for_scan"))["qr_content"]))
+        await reaches("completed")
+        phone.writes("Hello bot")
+        await chat.activate("weixin", phone)
+
+        # WeChat has no buttons: the chat names the request, the person
+        # answers it on the Dashboard and the work goes on in the chat.
+        chat.script.when("Paint the wall", _RUN_AND_ASK)
+        token = phone.writes("Paint the wall")
+        [card] = await person.asked(chat.context)
+        await phone.reads(
+            lambda item: "/bin/echo one" in str(item["text"]), "the command"
+        )
+        await person.approve(chat.context, card)
+        question = await phone.reads_text("It said one. Red or blue?")
+        assert question["context_token"] == token
+
+        chat.script.when(
+            "Make it blue", "await me.get(message_id).reply('Painting it blue.')"
+        )
+        token = phone.writes("Make it blue")
+        answer = await phone.reads_text("Painting it blue.")
+        assert answer["context_token"] == token
+        assert not phone.unauthorized
+        assert not chat.vendors.refused
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="Three defects: a confirmation shows no question, detach() raises after "
+    "it detached, and testing an account always fails.",
+)
+async def test_telegram_states_its_question_and_lets_the_chat_go(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    phone = TelegramPhone()
+    async with _chat(tmp_path, monkeypatch, phone) as chat:
+        await chat.setup("telegram", {"token": phone.token})
+        phone.writes("Hello bot")
+        await chat.activate("telegram", phone)
+
+        chat.script.when(
+            "Paint it",
+            "sure = await me.get(message_id).request_confirmation('Paint the wall?')",
+        )
+        phone.writes("Paint it")
+        card = await phone.reads(lambda item: "reply_markup" in item, "a request")
+        phone.presses(card, "Yes")
+        await chat.ask(
+            "Leave this chat",
+            _with_the_account(
+                "telegram",
+                """[session] = await profile.sessions()
+try:
+    left = await session.detach()
+    await me.dashboard.send(f"Left: {left['attached']}")
+except RuntimeError as error:
+    await me.dashboard.send(f"Left: {error}")""",
+            ),
+        )
+        left = await chat.person.told(chat.context, "Left: ")
+        tested = await chat.person.change(
+            "POST",
+            "/ui-api/v1/plugins/telegram/im/test",
+            {
+                "platform": "telegram",
+                "name": "main",
+                "enabled": True,
+                "fields": {"token": phone.token},
+            },
+        )
+        assert ("Paint the wall?" in str(card["text"]), left, tested["ok"]) == (
+            True,
+            "Left: False",
+            True,
+        )
