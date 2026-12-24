@@ -55,6 +55,7 @@ async function openAgent(facts: { layer: "child" | "workspace"; lifecycle: "open
   const menu = [...document.querySelectorAll('[role="menu"] [role="menuitem"]')].map(item => item.textContent);
   return {
     status: container.querySelector(".page-head")!.textContent,
+    menu,
     edits: menu.filter(item => item === t("personal.renameWork") || item === t("personal.editInstructions")).length,
     writable: !container.querySelector("textarea")!.disabled,
     close: async () => { await act(async () => root.unmount()); client.clear(); },
@@ -83,5 +84,20 @@ it.each([
   expect(agent.status).not.toContain(t("personal.closedStatus"));
   expect(agent.status?.includes(t("personal.archivedStatus"))).toBe(facts.lifecycle === "closed");
   expect([agent.edits, agent.writable]).toEqual([0, false]);
+  await agent.close();
+});
+
+const WORKSPACE_ACTIONS = [t("personal.archiveWorkspace"), t("personal.restoreWorkspace"), t("personal.deleteWorkspace")];
+
+it.each([
+  { layer: "child", lifecycle: "open", offered: [] },
+  { layer: "child", lifecycle: "closed", reopens_on_message: true, offered: [] },
+  { layer: "child", lifecycle: "closed", offered: [] },
+  { layer: "workspace", lifecycle: "open", offered: [WORKSPACE_ACTIONS[0]] },
+  { layer: "workspace", lifecycle: "closed", offered: WORKSPACE_ACTIONS.slice(1) },
+] as const)("offers a $lifecycle $layer only the workspace actions the Host accepts", async ({ offered, ...facts }) => {
+  const agent = await openAgent(facts);
+  expect(agent.menu.filter(item => WORKSPACE_ACTIONS.some(action => action === item))).toEqual(offered);
+  expect(agent.menu).not.toEqual([]);
   await agent.close();
 });

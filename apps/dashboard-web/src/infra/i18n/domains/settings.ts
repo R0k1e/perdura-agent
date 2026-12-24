@@ -350,6 +350,7 @@ export const settings = {
   scopedSection: {
     retrySave: "Retry save",
     reloadSettings: "Reload settings and discard draft",
+    reloadStoredSettings: "Reload settings",
     restartRequired: "New values take effect the next time Perdura starts.",
     restartTag: "After restart",
     saveFailed: "{label} could not be saved.",

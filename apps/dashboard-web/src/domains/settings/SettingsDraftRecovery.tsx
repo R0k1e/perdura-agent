@@ -13,7 +13,7 @@ export const SettingsDraftRecoveryContext = createContext<{
 
 export function useSettingsDraftRecovery() { return useContext(SettingsDraftRecoveryContext); }
 
-export function SettingsDraftRecovery({ failure, onRetry, onReload }: { failure: unknown; onRetry: () => Promise<void>; onReload: () => Promise<void> }) {
+export function SettingsDraftRecovery({ failure, holdsDraft = true, onRetry, onReload }: { failure: unknown; holdsDraft?: boolean; onRetry: () => Promise<void>; onReload: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   if (failure === null) return null;
   async function recover(action: () => Promise<void>) {
@@ -22,7 +22,7 @@ export function SettingsDraftRecovery({ failure, onRetry, onReload }: { failure:
   }
   return <div role="alert"><FailureNote failure={failure} /><Row align="center" gap="normal" className="settings-actions settings-actions-start">
     <Button disabled={busy} onClick={() => { void recover(onRetry); }}>{t("settings.scopedSection.retrySave")}</Button>
-    <Button disabled={busy} onClick={() => { void recover(onReload); }}>{t("settings.scopedSection.reloadSettings")}</Button>
+    <Button disabled={busy} onClick={() => { void recover(onReload); }}>{t(holdsDraft ? "settings.scopedSection.reloadSettings" : "settings.scopedSection.reloadStoredSettings")}</Button>
   </Row></div>;
 }
 
@@ -54,6 +54,6 @@ export function useImmediateSettingsSave(onSave: (patch: ScopedSettingsPatch) =>
   }
   return {
     save: (patch) => { void attempt(patch); },
-    note: failed === null ? null : <SettingsDraftRecovery failure={failed.failure} onRetry={() => attempt(failed.patch)} onReload={reload} />,
+    note: failed === null ? null : <SettingsDraftRecovery failure={failed.failure} holdsDraft={false} onRetry={() => attempt(failed.patch)} onReload={reload} />,
   };
 }
