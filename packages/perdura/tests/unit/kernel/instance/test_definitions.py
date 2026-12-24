@@ -22,9 +22,13 @@ from perdura.kernel.instance.context_provisioning_definitions import (
     AcknowledgeContext,
     ProvisionContext,
 )
+from perdura.kernel.instance.definition_state import (
+    refuse_instance_object_fact_reducer,
+)
 from perdura.kernel.instance.definitions import (
     build_instance_command_definitions,
     build_instance_message_definitions,
+    instance_message_definitions,
 )
 from perdura.kernel.instance.gateways import (
     EMAIL_BINDING_REMOVED,
@@ -57,7 +61,10 @@ from perdura.kernel.instance.setup import (
     SETUP_PHASE_CHANGED_NAME,
     ChangeSetupPhase,
 )
-from perdura.kernel.instance.transitions import apply_instance_fact
+from perdura.kernel.instance.transitions import (
+    INSTANCE_TRANSITIONS,
+    apply_instance_fact,
+)
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
     compose_effective_message_definition_registry,
@@ -229,7 +236,6 @@ def test_setup_provisioning_and_readiness_update_only_their_owned_slice() -> Non
         message_definitions=_effective_message_definitions(),
         resource_integrity_validator=_resource_invalid,
     )
-    build_instance_message_definitions()
     initial = InstanceState(
         log_position=LogPosition(41), settings=build_empty_instance_settings()
     )
@@ -274,7 +280,6 @@ def test_settings_and_secret_commands_update_only_the_settings_slice() -> None:
         message_definitions=_effective_message_definitions(),
         resource_integrity_validator=_resource_invalid,
     )
-    build_instance_message_definitions()
     initial = InstanceState(
         log_position=LogPosition(41),
         settings=build_empty_instance_settings(),
@@ -310,7 +315,6 @@ def test_context_admission_reads_the_current_directory_and_requires_receipt_repl
         message_definitions=_effective_message_definitions(),
         resource_integrity_validator=_resource_invalid,
     )
-    build_instance_message_definitions()
     command = _provision_command("personal")
     initial = build_empty_instance_state()
     assert commands.authorize(command, initial)
@@ -366,3 +370,22 @@ def test_instance_mutation_fingerprints_ignore_message_envelope_identity() -> No
     )
     assert commands.fingerprint(settings) == commands.fingerprint(settings_retry)
     assert commands.fingerprint(secret) == commands.fingerprint(secret_retry)
+
+
+def test_a_core_fact_that_changes_an_object_refuses_its_definition_reducer() -> None:
+    """Folding an object fact through its definition must not look like success."""
+
+    state = build_empty_instance_state()
+    commands = build_instance_command_definitions(
+        message_definitions=_effective_message_definitions(),
+        resource_integrity_validator=_resource_invalid,
+    )
+    (fact,) = commands.decide(_settings_command(7), state)
+    definition = build_instance_message_definitions().resolve_current(fact.meta.name)
+
+    with pytest.raises(RuntimeError, match="apply_instance_fact"):
+        definition.reducer(state, fact)
+    assert apply_instance_fact(state, fact).settings.seed == 7
+    for item in instance_message_definitions():
+        refuses = item.reducer is refuse_instance_object_fact_reducer
+        assert refuses == (item.name in INSTANCE_TRANSITIONS), item.name

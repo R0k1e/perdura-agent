@@ -60,11 +60,9 @@ from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.commands import (
     CREATE_WORK,
-    START_WORK,
 )
 from perdura.kernel.context.work.models import (
     CreateWorkItem,
-    StartWorkItem,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.execution.models import ErrorCategory
@@ -374,18 +372,6 @@ async def _open_diagnostic_work(
                 origin=WorkItemOrigin.AGENT,
                 message_id=MessageId(f"work-created-{run_id}"),
                 occurred_at=OccurredAt(4),
-            ),
-        ),
-        deadline=actor_test_deadline(),
-    )
-    await actor.ref.ask(
-        Command(
-            command_id=CommandId(f"start-work-{run_id}"),
-            name=START_WORK,
-            data=StartWorkItem(
-                work_item_id=work_item_id,
-                message_id=MessageId(f"work-started-{run_id}"),
-                occurred_at=OccurredAt(5),
             ),
         ),
         deadline=actor_test_deadline(),

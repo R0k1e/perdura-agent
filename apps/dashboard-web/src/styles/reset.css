@@ -80,8 +80,7 @@ table { border-collapse: collapse; }
 .workspace-overview-start > h3,
 .workspace-overview-start > p,
 .activity-recorded-details dd,
-.app-page-crumb h1,
-.open-request-list > ol {
+.app-page-crumb h1 {
   margin: 0;
 }
 
@@ -93,11 +92,9 @@ table { border-collapse: collapse; }
 .environment-status-list,
 .permission-allow-list,
 .subject-rows,
-.personal-submission-resources,
 .trigger-rules,
 .records-feed,
 .chat-starters > ul,
-.open-request-list > ol,
 .briefing-rows {
   list-style: none;
 }
@@ -220,7 +217,6 @@ table { border-collapse: collapse; }
 .personal-work-card-title > h2,
 .personal-work-card p,
 .product-section-title > :is(h2, h3),
-.product-subsection-heading,
 .personal-directory-help > p,
 .personal-search-result-meta,
 .page-head-title > h2,
@@ -234,8 +230,6 @@ table { border-collapse: collapse; }
 .subject-row-copy > span,
 .personal-submission-title.btn,
 .personal-submission-title > strong,
-.personal-submission-resources .btn,
-.personal-submission-when,
 .activity-line-text,
 .trigger-rule-facts,
 .recorded-work-note,
@@ -251,10 +245,7 @@ table { border-collapse: collapse; }
 .personal-work-goal-text,
 .run-failure-reason,
 .activity-recorded-details dd,
-.personal-agent-menu [role="menuitemradio"],
-.open-request-title,
-.briefing-row-title,
-.briefing-row-detail {
+.personal-agent-menu [role="menuitemradio"] {
   overflow-wrap: anywhere;
 }
 
@@ -330,7 +321,6 @@ table { border-collapse: collapse; }
 .page-head-meta,
 .subject-rows,
 .subject-bullets,
-.personal-submission-resources,
 .triggers-note,
 .trigger-rules,
 .records-feed,
@@ -342,7 +332,6 @@ table { border-collapse: collapse; }
 .conversation-run-failure > .run-failure-cause,
 .run-failure-reason,
 .context-unavailable-cause,
-.open-request-list .open-request-head,
 .briefing-rows {
   margin: 0;
 }

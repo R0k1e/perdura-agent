@@ -66,8 +66,7 @@ ledger = await alpha_ws.state()
 [results, item.get("waiting_for"), "current" in item, "current" in ledger, len(ledger["plan"])]"""
 
 _WAIT_FOR_A_CHOICE = """card = me.dashboard.request_choice(
-    "Choose", "Pick one.", question="Which?",
-    options=[{"value": "main", "label": "Main"}, {"value": "side", "label": "Side"}],
+    "Choose", body="Pick one.", options=[{"value": "main", "label": "Main"}, {"value": "side", "label": "Side"}],
 )
 await item.update(waiting_for=card)
 await item.complete(result=(await card)["value"])"""

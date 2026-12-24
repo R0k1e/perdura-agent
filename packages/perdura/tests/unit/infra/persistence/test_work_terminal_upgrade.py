@@ -51,15 +51,6 @@ async def test_work_terminal_versions_survive_reopen(
                 occurred_at=context.tick(),
             ),
         )
-        await context.ask(
-            "start",
-            START_WORK,
-            StartWorkItem(
-                work_item_id=item_id,
-                message_id=MessageId("first-start"),
-                occurred_at=context.tick(),
-            ),
-        )
         wait_position = context.state.log_position
         await context.ask(
             "complete-first",

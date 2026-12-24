@@ -76,7 +76,7 @@ describe("CodeRunDetailBody", () => {
   });
 
   it("counts the tokens of a model request with and without cached input", async () => {
-    const usage = { model_id: "model", input_tokens: 10, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 5 };
+    const usage = { model_call_count: 1, model_id: "model", input_tokens: 10, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 5 };
     await render({ detail: recordedCodeRunDetail({ usage }) });
     expect(host.textContent).toContain(t("workbench.codeRun.tokensInOut", { input: "10", output: "5" }));
     await render({ detail: recordedCodeRunDetail({ usage: { ...usage, cached_input_tokens: 4 } }) });

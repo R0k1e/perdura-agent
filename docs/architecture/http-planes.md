@@ -384,7 +384,8 @@ time of each settled Inference and CodeRun, plus the time so far of running
 ones, as a union never above `elapsed_seconds`), `input_tokens` (cached
 included), `output_tokens`, and the cost as `cost_basis` with `cost`. Tokens and
 cost sum every request that reached a provider, Maintenance inferences
-included, from the usage buckets.
+included, from the usage buckets. `failed_calls` states apart the provider
+calls among them that gave no answer.
 `cost_basis` is `billed` when every cost is a price-table charge and `estimated`
 when any cost is a local estimate. The receipt and the usage panel keep recorded
 costs and estimate unpriced usage from the current settings for the recorded

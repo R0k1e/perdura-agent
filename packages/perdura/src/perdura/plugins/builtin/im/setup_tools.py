@@ -65,7 +65,7 @@ def setup_begin_contract(platform: str, *, secret_fields: tuple[str, ...]) -> To
             "or a link) or the final state."
         ),
         signature=(
-            f"{gateway_setup_tool(platform, GatewaySetupMember.BEGIN)}(name: str, *, scope: {RENDERED_OWNER_SCOPES}, force_new_login: bool = False, **fields: object) -> IMSetupHandle"
+            f"{gateway_setup_tool(platform, GatewaySetupMember.BEGIN)}(name: str, *, scope: {RENDERED_OWNER_SCOPES} = 'context', force_new_login: bool = False, **fields: object) -> IMSetupHandle"
         ),
         tier=ToolTier.NAMED,
         call_kind=ToolCallKind.HANDLE_FACTORY,
@@ -145,7 +145,7 @@ class IMSetupBeginTool(IMToolBase):
         self,
         name: str = "",
         *,
-        scope: str,
+        scope: str = "context",
         force_new_login: bool = False,
         **fields: object,
     ) -> IMSetupHandle:

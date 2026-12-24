@@ -106,11 +106,10 @@ async def test_wait_takes_first_terminal_after_request_even_when_owner_reopens(
     )
     complete = execute_python_turn(
         "Complete, reopen, and complete again.",
-        "await item.start()\n"
         "path = me.agentdir / 'version.txt'\n"
         "path.write_text('first')\n"
         "await item.complete(result='first', files=[str(path)], title='First')\n"
-        "await item.start()\n"
+        "await item.reopen()\n"
         "path.write_text('second')\n"
         "await item.complete(result='second', files=[str(path)], title='Second')\n"
         + return_expression(),

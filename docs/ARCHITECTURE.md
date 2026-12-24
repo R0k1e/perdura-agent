@@ -269,7 +269,7 @@ delegation with `parent=W` hangs the receiver's item under W, forming a tree
 across Agents; a parent never completes because its children did, and
 cancelling it sends a cancellation request to each open child. Completion with
 files records immutable result versions atomically with the phase change;
-reopening through `start` keeps earlier versions. When an Agent is idle with
+reopening through `reopen` keeps earlier versions. When an Agent is idle with
 no running code, no pending input and no declared wait while its own WorkItems
 are open, the Runtime reminds it once, listing them. WorkItem completion
 records the Agent's claim that the acceptance conditions are met without
@@ -281,7 +281,7 @@ The model-side `code` tool submits one CodeRun and behaves like a shell tool:
 it waits for settlement and returns it as the tool result, and past the wait
 window (30 seconds by default, `wait=` adjusts it), or once a message from
 someone else arrives, it returns "still running" while the code
-continues; `background=True` returns at once. It also takes
+continues; `wait=0` returns at once. It also takes `cancel`, and
 `title`, `notify` and `progress_reminder`. A settlement returned as a tool
 result is claimed and wakes nothing; code that moved to the background wakes
 the model by its `notify` when it settles. Code compiles as a module with
@@ -362,7 +362,7 @@ The prompt has five sections, rendered from their snapshots:
 | Standing context | The instructions (read-only, revised by the creator), then lasting facts, decisions and conventions | The Agent, in Maintenance | When Maintenance publishes |
 | Work history | History the Agent wrote | The Agent, in Maintenance | When Maintenance publishes |
 | Tail | Raw messages, code and settlements since the last Maintenance, in arrival order | The Agent, at any time | Next inference |
-| Current state | Inbox, WorkItems, running code (id, title, running time, what it awaits, names it writes), the namespace observation, Personal's Workspace directory (name, status, delegations with their progress) | The Agent, at any time | Next inference |
+| Current state | Inbox, WorkItems, running code (id, title, running time, what it awaits, names it writes), the namespace observation, Personal's Workspace directory (each Workspace's name, the one title the prompt shows; status; delegations with their progress) | The Agent, at any time | Next inference |
 
 `me.context` exposes `standing`, `history`, `tail` and `state` as plain
 lists of `{"id", "kind", "text", "sources"}` entries, a per-CodeRun copy that
@@ -380,9 +380,10 @@ Maintenance is a maintenance-mode inference on the inference lane. It receives
 a frozen revision, the first page and the list of entries whose sources
 changed; its code runs at once beside other code, reads further pages and
 edits standing, history and tail, which are staged and published atomically
-when the inference ends, or discarded if it fails. It runs when the Agent is idle,
-under context budget pressure (it must run over budget), at WorkItem
-milestones, when sources change, and on `await me.maintain(reason)`. If the
+when the inference ends, or discarded if it fails. It runs when the Agent is idle
+with a tail of at least `maintenance_idle_min_tail_chars` characters, under
+context budget pressure (it must run over budget), when sources change, and on
+`await me.maintain(reason)`. If the
 context still exceeds the budget afterwards, rendering omits the oldest tail
 entries, names their ids and requests Maintenance again. Memory means only the
 LLM Wiki documents, outside these sections.
@@ -515,7 +516,7 @@ its production and test implementations.
 | Diagnostics, telemetry and health | [Diagnostics, telemetry and health](architecture/diagnostics-telemetry-and-health.md) |
 | Retention, archive and restore | [Archive, retention and restore](architecture/archive-retention-and-restore.md) |
 | Installation, release and rollback | [Installation, release, upgrade and rollback](architecture/installation-release-upgrade-and-rollback.md) |
-| Selection, validation and receipt reuse | [Validation and receipts](architecture/validation-and-receipts.md) |
+| Test selection and validation | [Validation](architecture/validation-and-receipts.md) |
 | Public contributions and integration | [Contribution workflow](architecture/delivery-protocol.md) |
 
 ## Repository and contribution authorities

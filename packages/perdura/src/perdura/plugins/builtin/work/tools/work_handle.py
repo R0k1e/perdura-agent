@@ -97,61 +97,53 @@ class WorkItemHandle(BaseHandle):
     contract: ClassVar[HandleSpec] = HandleSpec(
         handle_type="WorkItemHandle",
         tier=HandleDisclosureTier.RESIDENT,
-        description=(
-            "Durable control surface for one WorkItem. Phase ready means created "
-            "and not yet started."
-        ),
+        description="Durable control surface for one WorkItem.",
         visible_prefix="work.item",
         resource_type="work_item",
         identity_fields=("context_id", "work_item_id"),
         custom_methods=(
             _method(
-                "start",
-                description=(
-                    "Start this ready WorkItem, or reopen a completed one for more work. A cancelled WorkItem cannot be started. "
-                    "To revise a deliverable you already completed, start this item again and complete with the revised file at the same path."
-                ),
-                signature="async def start() -> WorkItemHandleStateDict",
-                kernel_operation="work.start",
-            ),
-            _method(
                 "complete",
                 description=(
-                    "Complete this active WorkItem; the returned phase confirms it. "
-                    "result= is the value whoever delegated the item receives: a JSON value, a pydantic "
-                    "model or a dataclass, checked against the returns= the delegator declared; a "
-                    "mismatch raises and the item stays active. Perdura does not judge the content: "
-                    "when one part cannot be produced, deliver the finished parts and say what is missing. "
-                    "files= delivers Work results, one history per path. Changed bytes make the next version. "
-                    "To announce the delivery, pass the returned result['attachments'] to files= on the outgoing message. "
-                    "title= names what the result is and defaults to the goal; Perdura numbers its versions, "
-                    "so the title carries no version number; with no files there is no result. "
-                    "Completing states that done_when is now true and runs no check, so call it in the "
-                    "block that did the work. If done_when cannot be met, cancel instead of producing "
-                    "something only so completion can fire."
+                    "Complete this WorkItem. result= is the value its delegator "
+                    "receives (JSON, a pydantic model or a dataclass), checked "
+                    "against the returns= they declared; a mismatch raises and "
+                    "the item stays open. files= delivers result files, one "
+                    "version history per path; title= names the result and "
+                    "defaults to the goal. Attach the returned "
+                    "result['attachments'] to a message to send the exact files."
                 ),
                 signature="async def complete(*, result: object = <none>, files: list[str] = [], title: str | None = None) -> WorkItemTerminalResultDict",
                 kernel_operation="work.complete",
             ),
             _method(
+                "reopen",
+                description=(
+                    "Reopen this completed WorkItem for more work, such as a "
+                    "revised result at the same path. A cancelled item cannot "
+                    "be reopened."
+                ),
+                signature="async def reopen() -> WorkItemHandleStateDict",
+                kernel_operation="work.start",
+            ),
+            _method(
                 "update",
                 description=(
-                    "Change the goal or the done_when sentence of this ready or active WorkItem "
-                    "when an observation shows it was wrong; done_when "
-                    "follows work.create's rule. waiting_for= declares what the item now waits "
-                    "for: a card, a sent message, an Operation's Handle, another WorkItem or "
-                    "its id; the wait shows on the item and clears when that thing ends. "
-                    "progress= is one line the delegator and the Dashboard show. "
-                    "A change that drops a path or file-name token (such as ~/x, ./x, /x or name.ext) from the prior done_when while that token is still in the goal is refused. Start a completed item before updating it."
+                    "Change this open WorkItem. waiting_for= names what it now "
+                    "waits for (a card, a sent message, an Operation Handle, "
+                    "another WorkItem or its id) and clears when that ends; "
+                    "progress= is one line its delegator and the Dashboard show."
                 ),
-                signature="async def update(*, goal: str | None = None, done_when: str | list[str] | None = None, waiting_for: object | None = None, progress: str | None = None) -> WorkItemHandleStateDict",
+                signature="async def update(*, goal: str | None = None, done_when: str | None = None, waiting_for: object | None = None, progress: str | None = None) -> WorkItemHandleStateDict",
                 kernel_operation="work.update",
             ),
             _method(
                 "cancel",
                 description=(
-                    "On a WorkItem you delegated, cancel asks its owner to stop; the owner settles it. "
-                    "On your own ready or active WorkItem: result='abandoned' means it is no longer wanted; result='failed' means every available route was tried without meeting the goal and requires note= describing what you tried and where you got stuck. A completed or cancelled item is returned unchanged. The returned phase confirms this item is terminal; Cancellation reports nothing to the person; send them a message when needed."
+                    "Cancel this open WorkItem: 'abandoned' when it is no longer "
+                    "wanted, 'failed' when the goal could not be met; note= is an "
+                    "optional account. On an item you delegated, this asks its "
+                    "owner to stop. An ended item is returned unchanged."
                 ),
                 signature=(
                     "async def cancel(result: Literal['abandoned', 'failed'] = 'abandoned', "
@@ -161,8 +153,8 @@ class WorkItemHandle(BaseHandle):
             ),
         ),
         catalog_signed_methods=(
-            "start",
             "complete",
+            "reopen",
             "update",
             "cancel",
         ),
@@ -203,7 +195,7 @@ class WorkItemHandle(BaseHandle):
     context_id: str = Field(frozen=True)
     goal: str = ""
     done_when: tuple[str, ...] = ()
-    phase: str = "ready"
+    phase: str = "active"
 
     @field_validator("done_when", mode="before")
     @classmethod
@@ -324,8 +316,8 @@ class WorkItemHandle(BaseHandle):
             else None
         )
 
-    start: ClassVar[type[HandleTool]] = _work_tools.start
     complete: ClassVar[type[HandleTool]] = _work_tools.complete
+    reopen: ClassVar[type[HandleTool]] = _work_tools.reopen
     update: ClassVar[type[HandleTool]] = _work_tools.update
     cancel: ClassVar[type[HandleTool]] = _work_tools.cancel
 

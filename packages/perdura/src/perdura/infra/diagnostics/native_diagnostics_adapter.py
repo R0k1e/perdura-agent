@@ -99,8 +99,7 @@ class LocalObservabilityReadAdapter(ObservabilityReadPort):
         return await build_usage_view(
             self.runtime,
             self.model_identity,
-            resolve_price=prices.by_id.get,
-            subscriptions=prices.subscriptions,
+            prices=prices,
             context_id=context_id,
             inference_id=inference_id,
         )

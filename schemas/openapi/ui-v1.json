@@ -6641,6 +6641,9 @@
             ],
             "title": "Elapsed Seconds"
           },
+          "failed_calls": {
+            "$ref": "#/components/schemas/FailedModelCallsView"
+          },
           "input_tokens": {
             "minimum": 0.0,
             "title": "Input Tokens",
@@ -12523,6 +12526,9 @@
           "cost_basis": {
             "$ref": "#/components/schemas/DashboardJobCostBasis"
           },
+          "failed_calls": {
+            "$ref": "#/components/schemas/FailedModelCallsView"
+          },
           "incomplete": {
             "default": false,
             "title": "Incomplete",
@@ -13726,10 +13732,19 @@
             "title": "Cached Input Tokens",
             "type": "integer"
           },
+          "failed_calls": {
+            "$ref": "#/components/schemas/FailedModelCallsView"
+          },
           "input_tokens": {
             "default": 0,
             "minimum": 0.0,
             "title": "Input Tokens",
+            "type": "integer"
+          },
+          "model_call_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Model Call Count",
             "type": "integer"
           },
           "model_id": {
@@ -16810,6 +16825,99 @@
         "title": "ExportedResource",
         "type": "object"
       },
+      "FailedCallReasonView": {
+        "additionalProperties": false,
+        "properties": {
+          "call_count": {
+            "minimum": 1.0,
+            "title": "Call Count",
+            "type": "integer"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProviderErrorCode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "call_count"
+        ],
+        "title": "FailedCallReasonView",
+        "type": "object"
+      },
+      "FailedModelCallsView": {
+        "additionalProperties": false,
+        "description": "The provider calls that did not give their request its answer.\n\nA total beside this view already includes these calls. The reason is the\ncode the call was recorded with; not every one is a provider error.",
+        "properties": {
+          "by_reason": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/FailedCallReasonView"
+            },
+            "title": "By Reason",
+            "type": "array"
+          },
+          "cache_write_input_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Cache Write Input Tokens",
+            "type": "integer"
+          },
+          "cached_input_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Cached Input Tokens",
+            "type": "integer"
+          },
+          "call_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Call Count",
+            "type": "integer"
+          },
+          "cost_basis": {
+            "$ref": "#/components/schemas/CostBasis",
+            "default": "none"
+          },
+          "input_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "output_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Output Tokens",
+            "type": "integer"
+          },
+          "total_cost": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Cost"
+          },
+          "unmeasured_call_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Unmeasured Call Count",
+            "type": "integer"
+          }
+        },
+        "title": "FailedModelCallsView",
+        "type": "object"
+      },
       "FileAccess": {
         "description": "The explicit filesystem authority for a filesystem path.",
         "enum": [
@@ -18348,6 +18456,16 @@
             "$ref": "#/components/schemas/CostBasis",
             "default": "none"
           },
+          "failed_calls": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FailedModelCallsView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "input_tokens": {
             "default": 0,
             "minimum": 0.0,
@@ -18376,6 +18494,18 @@
               }
             ],
             "title": "Total Cost"
+          },
+          "unmeasured_call_count": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unmeasured Call Count"
           }
         },
         "title": "InstanceUsageTotalsView",
@@ -24423,9 +24553,16 @@
             "type": "string"
           },
           "max_fires": {
-            "minimum": 1.0,
-            "title": "Max Fires",
-            "type": "integer"
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Fires"
           },
           "schedule": {
             "const": "cron",
@@ -24446,8 +24583,7 @@
           }
         },
         "required": [
-          "cron_expr",
-          "max_fires"
+          "cron_expr"
         ],
         "title": "TimerCronSource",
         "type": "object"
@@ -24487,7 +24623,7 @@
       },
       "TimerEverySource": {
         "additionalProperties": false,
-        "description": "Re-arm one interval after each scheduled instant, for a positive fire bound.",
+        "description": "Re-arm one interval after each scheduled instant, up to an optional fire bound.",
         "properties": {
           "kind": {
             "const": "timer",
@@ -24496,9 +24632,16 @@
             "type": "string"
           },
           "max_fires": {
-            "minimum": 1.0,
-            "title": "Max Fires",
-            "type": "integer"
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Fires"
           },
           "schedule": {
             "const": "every",
@@ -24512,8 +24655,7 @@
           }
         },
         "required": [
-          "seconds",
-          "max_fires"
+          "seconds"
         ],
         "title": "TimerEverySource",
         "type": "object"
@@ -24893,6 +25035,11 @@
             "title": "Cached Input Tokens",
             "type": "integer"
           },
+          "failed_call_count": {
+            "default": 0,
+            "title": "Failed Call Count",
+            "type": "integer"
+          },
           "input_tokens": {
             "default": 0,
             "title": "Input Tokens",
@@ -24936,6 +25083,9 @@
             "$ref": "#/components/schemas/CostBasis",
             "default": "none"
           },
+          "failed_calls": {
+            "$ref": "#/components/schemas/FailedModelCallsView"
+          },
           "includes_subscription": {
             "default": false,
             "title": "Includes Subscription",
@@ -24975,6 +25125,11 @@
             "default": 0,
             "title": "Total Input Tokens",
             "type": "integer"
+          },
+          "unmeasured_call_count": {
+            "default": 0,
+            "title": "Unmeasured Call Count",
+            "type": "integer"
           }
         },
         "title": "UsageModelRowView",
@@ -24995,6 +25150,9 @@
           "cost_basis": {
             "$ref": "#/components/schemas/CostBasis",
             "default": "none"
+          },
+          "failed_calls": {
+            "$ref": "#/components/schemas/FailedModelCallsView"
           },
           "includes_subscription": {
             "default": false,
@@ -25035,6 +25193,11 @@
             "default": 0,
             "title": "Total Uncached Input Tokens",
             "type": "integer"
+          },
+          "unmeasured_call_count": {
+            "default": 0,
+            "title": "Unmeasured Call Count",
+            "type": "integer"
           }
         },
         "title": "UsageSummaryView",
@@ -25068,9 +25231,18 @@
           "cost_basis": {
             "$ref": "#/components/schemas/CostBasis"
           },
+          "failed_calls": {
+            "$ref": "#/components/schemas/FailedModelCallsView"
+          },
           "input_tokens": {
             "minimum": 0.0,
             "title": "Input Tokens",
+            "type": "integer"
+          },
+          "model_call_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Model Call Count",
             "type": "integer"
           },
           "output_tokens": {
@@ -25086,6 +25258,12 @@
           "uncached_input_tokens": {
             "minimum": 0.0,
             "title": "Uncached Input Tokens",
+            "type": "integer"
+          },
+          "unmeasured_call_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Unmeasured Call Count",
             "type": "integer"
           }
         },

@@ -13,7 +13,7 @@ goes on with.
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -24,9 +24,10 @@ from perdura.abi.execution.run_owned_operations import WorkOperation
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
+from perdura.abi.observability import FailedModelCallsView
 from perdura.abi.plugin.channel import ChannelOperation
 from perdura.abi.plugin.endpoint import context_endpoint_id
-from perdura.abi.plugin.provider import CostBasis, UsageMetrics
+from perdura.abi.plugin.provider import CostBasis
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
@@ -43,13 +44,14 @@ from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.messages import DELIVERY_ABANDONED, DELIVERY_SUCCEEDED
-from perdura.kernel.execution.usage import iter_inference_usage, total_usage
+from perdura.kernel.execution.usage import UsageTally, recorded_requests
 from perdura.kernel.inbox.input_kinds import logged_input_kind
 from perdura.kernel.inbox.inputs import conversation_input, inbox_id, is_opening_input
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
     OperationId,
@@ -128,7 +130,9 @@ class WakeRow(BaseModel):
     context_edits: int
     # Succeeded without submitting code, sending, changing work or editing.
     empty: bool
+    # Every provider call, failed ones included, and so in the sums below.
     model_calls: int
+    failed_calls: FailedModelCallsView
     input_tokens: int
     output_tokens: int
     total_cost: float | None
@@ -154,6 +158,7 @@ class WakeSummary(BaseModel):
     empty: int
     empty_share: float | None
     model_calls: int
+    failed_model_calls: int
     events: int
     events_by_category: dict[EventCategory, int]
     model_calls_per_event: float | None
@@ -304,27 +309,6 @@ def _predecessors(
                 yield record.inference_id
 
 
-def _spend(
-    state: ContextState, admission: InferenceAdmission
-) -> tuple[int, UsageMetrics]:
-    turns = state.code_runs.turns_for_inference(admission.origin.operation_id)
-    if turns or admission.origin.run_id is None:
-        usages = tuple(usage for turn in turns for usage in turn.usages)
-        return len(usages), total_usage(
-            tuple(usage for usage in usages if usage is not None)
-        )
-    # A request recorded before Inferences kept turns is its model.infer Operation.
-    requests = tuple(
-        iter_inference_usage(
-            state, state.record.context_id, run_id=admission.origin.run_id
-        )
-    )
-    return (
-        sum(item.provider_calls for item in requests),
-        total_usage(tuple(item.usage for item in requests)),
-    )
-
-
 def wake_ledger(
     state: ContextState,
     messages: Mapping[MessageId, LoggedMessage],
@@ -348,6 +332,9 @@ def wake_ledger(
         for item in state.communication.all_messages()
         if item.code_run_id is not None
     )
+    spent: defaultdict[InferenceAddress, UsageTally] = defaultdict(UsageTally)
+    for request in recorded_requests(state):
+        spent[request.inference_id].add_calls(request.calls)
     causes: dict[OperationId, tuple[MessageId, ...]] = {}
     categories: dict[MessageId, EventCategory] = {}
     events: dict[MessageId, float] = {}
@@ -381,7 +368,8 @@ def wake_ledger(
         )
         if since is not None and float(admission.admitted_at) < since:
             continue
-        calls, usage = _spend(state, admission)
+        spend = spent[inference_public_id(admission.origin)].spend()
+        calls, usage = spend.model_calls, spend.usage
         for message_id in direct:
             events.setdefault(message_id, 0.0)
         if not causes[identity]:
@@ -436,6 +424,7 @@ def wake_ledger(
                 and lifecycle.phase is InferencePhase.SUCCEEDED
                 and not (records or sent or changed or edits),
                 model_calls=calls,
+                failed_calls=spend.failed,
                 input_tokens=usage.input_tokens or 0,
                 output_tokens=usage.output_tokens or 0,
                 total_cost=None
@@ -466,6 +455,7 @@ def summarize_wakes(ledgers: Iterable[WakeLedger]) -> WakeSummary:
         empty=empty,
         empty_share=empty / succeeded if succeeded else None,
         model_calls=sum(row.model_calls for row in rows),
+        failed_model_calls=sum(row.failed_calls.call_count for row in rows),
         events=len(events),
         events_by_category=dict(Counter(category for category, _ in events)),
         model_calls_per_event=sum(per_event) / len(per_event) if per_event else None,

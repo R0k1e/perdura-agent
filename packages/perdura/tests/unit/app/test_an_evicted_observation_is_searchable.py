@@ -226,7 +226,7 @@ async def test_found_after_restart_equals_the_search_before_it(tmp_path: Path) -
             caller=caller,
             context_id=caller.context_id,
             query=phrase,
-            plane=SearchPlane.OBSERVATION,
+            plane=SearchPlane.RESULTS,
             limit=10,
         )
     assert faults == []
@@ -244,7 +244,7 @@ async def test_found_after_restart_equals_the_search_before_it(tmp_path: Path) -
         caller=caller,
         context_id=caller.context_id,
         query=phrase,
-        plane=SearchPlane.OBSERVATION,
+        plane=SearchPlane.RESULTS,
         limit=10,
     )
     assert live["n"] == 1

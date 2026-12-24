@@ -78,7 +78,8 @@ _BUCKET_DIGEST = structure_digest(ReceiptBucket)
 # so a store kept under the earlier rule rebuilds them from history.
 # 2: a Step that served several Work items counts toward each of them.
 # 3: CodeRuns and the model calls behind them count beside Steps.
-_COUNTING_REVISION = 3
+# 4: the failed calls among them are also summed apart, by reason.
+_COUNTING_REVISION = 4
 
 
 @dataclass(frozen=True)

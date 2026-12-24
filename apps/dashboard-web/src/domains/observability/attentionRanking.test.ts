@@ -46,6 +46,8 @@ function runSummary(
     input_tokens: 0,
     cached_input_tokens: 0,
     cache_write_input_tokens: 0,
+    model_call_count: 0,
+    unmeasured_call_count: 0,
     uncached_input_tokens: 0,
       output_tokens: 0,
       cache_hit_count: 0,

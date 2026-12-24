@@ -1,12 +1,10 @@
 import { Fragment, useEffect, useId, useRef, useState, type ComponentProps, type FormEventHandler, type ReactNode } from "react";
 import { ArrowRight } from "@phosphor-icons/react";
-import { DisclosureCaret } from "./DisclosureCaret";
 import { Button } from "./Button";
 import { Cluster, Grid, Inline, Row, Split, Stack, Text } from "@/primitives/StyleUtilities";
 import { StatusDot, type StatusTone } from "./StatusDot";
 import { LoadingIndicator } from "./LoadingIndicator";
 import { whenTruncated } from "./tooltip";
-import { formatAbsoluteInstant } from "./timeFormat";
 
 export type PageHeadStatus = Readonly<{ tone: StatusTone; word: string; reason?: ReactNode }>;
 
@@ -65,48 +63,6 @@ export function DetailActionRow({ title, detail, meta, onOpen }: {
   </Button></li>;
 }
 
-/**
- * The one row shape of the briefing: a marker cell, a title line with an
- * optional badge, the time, and one detail line. Every date section uses it.
- */
-export function ListRow({ mark, title, badge, detail, detailLines, at, unread, tone, label, className, onOpen }: {
-  mark?: ReactNode;
-  title: ReactNode;
-  badge?: ReactNode;
-  detail?: ReactNode;
-  detailLines?: 1 | 2;
-  at: number;
-  unread?: boolean;
-  tone?: "danger" | "done" | "neutral";
-  label?: string;
-  className?: string;
-  onOpen: () => void;
-}) {
-  return <li>
-    <Button variant="row" className={className === undefined ? "briefing-row" : `briefing-row ${className}`} data-unread={unread} data-tone={tone} aria-label={label} onClick={event => { event.currentTarget.focus({ preventScroll: true }); onOpen(); }}>
-      <Grid as="span" columns="implicit" className="briefing-row-mark">{mark}</Grid>
-      <Row as="span" align="center" gap="tight-normal" wrap="wrap" className="briefing-row-title"><strong>{title}</strong>{badge === undefined ? null : <Text role="metadata" weight="regular" className="briefing-row-badge">{badge}</Text>}</Row>
-      <time className="briefing-row-time" dateTime={new Date(at * 1000).toISOString()}>{formatAbsoluteInstant(at)}</time>
-      {detail === undefined || detail === null || detail === "" ? null : <span className="briefing-row-detail" data-lines={detailLines}>{detail}</span>}
-    </Button>
-  </li>;
-}
-
-export function ResultListRow({ title, version, summary, resources, source, meta, onOpen }: {
-  title: string; version?: ReactNode; summary?: ReactNode; resources?: ReactNode;
-  source?: ReactNode; meta: ReactNode; onOpen: () => void;
-}) {
-  return <Row as="article" align="center" gap="loose" className="personal-submission-row"><Grid columns="implicit" gap="tight" className="personal-submission-content">
-    <Button variant="row" className="personal-submission-title" onClick={event => { event.currentTarget.focus(); onOpen(); }}>
-      <strong>{title}</strong>{version == null ? null : <Text role="metadata" weight="regular">{version}</Text>}
-    </Button>
-    {summary}
-    {resources == null ? null : <Text as="ul" role="metadata" className="personal-submission-resources">{resources}</Text>}
-    {source == null ? null : <Text role="metadata" truncate className="personal-submission-source">{source}</Text>}
-    <Text role="metadata" className="personal-submission-when">{meta}</Text>
-  </Grid></Row>;
-}
-
 export function LayoutCard({ title, description, status, recordId, preview, statistics, activity, actions, openLabel, onOpen }: {
   title: string; description?: ReactNode; status?: ReactNode; recordId?: string;
   preview?: ReactNode; statistics?: ReactNode; activity?: ReactNode;
@@ -119,29 +75,6 @@ export function LayoutCard({ title, description, status, recordId, preview, stat
     <div className="personal-work-card-observations">{statistics}</div>
     <footer>{activity}<Cluster className="personal-work-card-actions">{actions}</Cluster><Button variant="link" size="sm" aria-label={`${openLabel} ${title}`} onClick={onOpen}>{openLabel}<ArrowRight aria-hidden="true" size={15} /></Button></footer>
   </Stack>;
-}
-
-export function RequestList({ children }: { children: ReactNode }) {
-  return <Grid columns="implicit" gap="normal" className="open-request-list"><ol>{children}</ol></Grid>;
-}
-
-type RequestCardState =
-  | { expanded: boolean; children?: ReactNode; onOpen: () => void }
-  | { answered: ReactNode };
-
-export function RequestCard({ title, meta, marker, ...state }: {
-  title: string; meta: ReactNode; marker: ReactNode;
-} & RequestCardState) {
-  const answered = "answered" in state;
-  const content = <>{marker}<Grid as="span" columns="implicit" gap="tight" className="open-request-title">
-    {answered ? <span className="open-request-answered">{state.answered}</span> : null}
-    {title}
-  </Grid><Text role="metadata" weight="regular" className="open-request-meta">{meta}</Text></>;
-  if (answered) return <li className="open-request-row" data-state="answered" role="status"><div className="open-request-head">{content}</div></li>;
-  return <li className="open-request-row" data-state={state.expanded ? "open" : "closed"}>
-    <Button variant="row" className="open-request-head perdura-disclosure-control" aria-expanded={state.expanded} onClick={state.onOpen}>{content}<DisclosureCaret chevron open={state.expanded} /></Button>
-    {state.expanded ? <div className="open-request-body">{state.children}</div> : null}
-  </li>;
 }
 
 export function StatStrip({ children }: { children: ReactNode }) {
@@ -171,25 +104,10 @@ export function FeedRow({ time, owner, children, ending, endingClassName, ending
   </Grid>;
 }
 
-export function FeedItem({ onOpen, ...row }: Omit<FeedRowProps, "onClick"> & { onOpen: () => void }) {
-  return <li><FeedRow {...row} onClick={onOpen} /></li>;
-}
-
 export function LoadingState({ title, label }: { title: string; label: string }) {
   return <Stack as="section" gap="0" className="personal-work-loading" aria-label={title} aria-busy="true">
     <h2>{title}</h2><Cluster wrap="nowrap" justify="center" gap="normal" className="perdura-text-tertiary perdura-text-prose personal-work-loading-state"><LoadingIndicator label={label} /><p>{label}</p></Cluster>
   </Stack>;
-}
-
-export function ErrorState({ statement, context, action, evidence }: {
-  statement: string; context?: ReactNode; action?: ReactNode; evidence?: ReactNode;
-}) {
-  return <Grid columns="implicit" gap="tight" className="failure-note failure-note--scoped" role="alert">
-    <p className="failure-note__statement">{statement}</p>
-    {context == null ? null : <p className="failure-note__context">{context}</p>}
-    {action == null ? null : <div className="failure-note__action">{action}</div>}
-    {evidence}
-  </Grid>;
 }
 
 export function LayoutBadge({ children, tone = "neutral" }: { children: ReactNode; tone?: "neutral" | "waiting" | "solid" }) {

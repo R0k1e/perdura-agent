@@ -32,13 +32,28 @@ def select_resources(state: BaseModel, scope: ResourceScope) -> ResourceState:
     return instance_state(state, location="Resource state selector").resources
 
 
-def reduce_instance_observation_only(state: BaseModel, message: Message) -> BaseModel:
-    """The `MessageDefinition` reducer every core Instance fact declares.
+def refuse_instance_object_fact_reducer(
+    state: BaseModel, message: Message
+) -> BaseModel:
+    """The `MessageDefinition` reducer of a core fact that changes an object.
 
-    The Instance writer never reduces a core fact through its definition: it
-    applies the fact's object transition (`perdura.kernel.instance.transitions`)
-    and writes that object's rows.
+    Such a fact changes its Instance object only through its declared object
+    transition (`perdura.kernel.instance.transitions.apply_instance_fact`),
+    which the Instance writer applies before writing that object's rows.
+    Folding it through its definition would change nothing and look like
+    success, so this refuses.
     """
+
+    del state
+    raise RuntimeError(
+        "A core Instance fact changes its object through its declared "
+        "transition, not its MessageDefinition reducer; use apply_instance_fact; "
+        f"message_name={message.meta.name!r}"
+    )
+
+
+def reduce_instance_observation_only(state: BaseModel, message: Message) -> BaseModel:
+    """The `MessageDefinition` reducer of a core fact that changes no object."""
 
     del message
     return instance_state(state, location="instance observation-only reducer state")
@@ -47,6 +62,7 @@ def reduce_instance_observation_only(state: BaseModel, message: Message) -> Base
 __all__ = [
     "instance_state",
     "reduce_instance_observation_only",
+    "refuse_instance_object_fact_reducer",
     "select_plugins",
     "select_resources",
 ]

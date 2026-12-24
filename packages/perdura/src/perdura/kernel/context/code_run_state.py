@@ -26,7 +26,11 @@ from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
 from perdura.abi.notice.message import ExternalProtocolData
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import MediaRefBlock
-from perdura.abi.plugin.provider import ModelCompletion, UsageMetrics
+from perdura.abi.plugin.provider import (
+    ModelCompletion,
+    ProviderErrorCode,
+    UsageMetrics,
+)
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
 from perdura.kernel.context.context_sections import ContextEdit
 from perdura.kernel.context.conversation import RunCommunicationOrigin
@@ -656,8 +660,12 @@ def code_run_public_execution_id(record: CodeRunRecord) -> InferenceAddress | No
     )
 
 
+# How a turn whose request failed in every call finished.
+FAILED_REQUEST_FINISH_REASON = "error"
+
+
 class InferenceTurnRecord(BaseModel):
-    """One model call of an Inference: what it cost and what it submitted."""
+    """One model request of an Inference: what it cost and what it submitted."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -672,6 +680,12 @@ class InferenceTurnRecord(BaseModel):
     finish_reason: str = Field(min_length=1)
     # The spend of each provider call this turn made, its own call last.
     usages: tuple[UsageMetrics | None, ...]
+    # Why each call that did not complete the turn ended, in call order. Such
+    # calls come first in `usages`; a failed request has no other. Empty when
+    # there was none, and on a record written before the codes were kept.
+    failure_codes: tuple[ProviderErrorCode, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
     code_run_id: CodeRunId | None = None
     # For a turn without a CodeRun, the WorkItems its Inference served.
     work_item_ids: tuple[WorkItemId, ...] = ()
@@ -685,10 +699,13 @@ class InferenceTurnRecord(BaseModel):
     )
 
     @property
-    def usage(self) -> UsageMetrics | None:
-        """The measured usage of the call that completed the turn."""
+    def failed_call_count(self) -> int:
+        """How many of its calls, the first ones, did not complete the turn."""
 
-        return self.usages[-1]
+        if self.failure_codes:
+            return len(self.failure_codes)
+        completed = self.finish_reason != FAILED_REQUEST_FINISH_REASON
+        return len(self.usages) - int(completed)
 
 
 def inference_turn_public_id(turn: InferenceTurnRecord) -> InferenceAddress:
@@ -698,11 +715,22 @@ def inference_turn_public_id(turn: InferenceTurnRecord) -> InferenceAddress:
     )
 
 
-def completion_usages(completion: ModelCompletion) -> tuple[UsageMetrics | None, ...]:
-    return (
-        *(attempt.usage for attempt in completion.prior_attempts),
-        completion.usage,
-    )
+@dataclass(frozen=True)
+class RequestFinish:
+    """How a model request finished and what each of its provider calls spent."""
+
+    reason: str
+    usages: tuple[UsageMetrics | None, ...]
+    failure_codes: tuple[ProviderErrorCode, ...] = ()
+
+    @classmethod
+    def of_completion(cls, completion: ModelCompletion) -> RequestFinish:
+        earlier = completion.prior_attempts
+        return cls(
+            completion.finish_reason,
+            (*(attempt.usage for attempt in earlier), completion.usage),
+            tuple(attempt.code for attempt in earlier),
+        )
 
 
 class NamespaceWriter(BaseModel):

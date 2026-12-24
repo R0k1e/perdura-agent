@@ -1,5 +1,10 @@
 """The model-facing request contract for one native CodeRun submission."""
 
+from perdura.abi.plugin.provider import (
+    NATIVE_TOOL_CHOICE_POLICY_KEY,
+    NativeToolChoicePolicy,
+)
+
 CODE_TOOL_NAME = "code"
 
 
@@ -13,28 +18,31 @@ def _code_tool() -> dict[str, object]:
             "Run Python in this Agent's resident interpreter. CodeRuns run "
             "concurrently and share one global namespace; top-level await "
             "works and the last expression is the result. The call waits up "
-            "to `wait` seconds (default 30) for the result; a CodeRun still "
-            "running then continues in the background, uninterrupted, and "
-            "its result arrives later as a new input."
+            "to `wait` seconds for the result; a CodeRun still running then "
+            "continues uninterrupted, and its result arrives later as a new "
+            "input."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "code": {
                     "type": "string",
-                    "description": "The complete executable Python body.",
+                    "description": (
+                        "The complete executable Python body; may be omitted "
+                        "when cancel is given."
+                    ),
                 },
                 "title": {
                     "type": "string",
-                    "description": "A short name for this CodeRun.",
+                    "description": (
+                        "A short name for this CodeRun, in the person's language."
+                    ),
                 },
                 "wait": {
                     "type": "number",
-                    "description": "Seconds to wait for the result inline (0-600).",
-                },
-                "background": {
-                    "type": "boolean",
-                    "description": "Return at once and run in the background.",
+                    "description": (
+                        "Seconds to wait inline (0-600, default 30); 0 returns at once."
+                    ),
                 },
                 "notify": {
                     "type": "string",
@@ -45,9 +53,8 @@ def _code_tool() -> dict[str, object]:
                     "type": "array",
                     "items": {"type": "string"},
                     "description": (
-                        "CodeRun ids (r_...) of this Agent to cancel before this "
-                        "code runs. Each gets CancelledError; the others keep "
-                        "running. When you only cancel, the code can be `None`."
+                        "CodeRun ids (r_...) to cancel before this code runs; "
+                        "each gets CancelledError."
                     ),
                 },
                 "progress_reminder": {
@@ -58,15 +65,23 @@ def _code_tool() -> dict[str, object]:
                     ),
                 },
             },
-            "required": ["code"],
+            "required": [],
             "additionalProperties": False,
         },
     }
 
 
-def code_tool_request_kwargs() -> dict[str, list[dict[str, object]]]:
-    """Offer the native code tool with ordinary provider tool selection."""
-    return {"tools": [_code_tool()]}
+def code_tools() -> list[dict[str, object]]:
+    """The tools an inference offers: the code tool alone."""
+    return [_code_tool()]
 
 
-__all__ = ["CODE_TOOL_NAME", "code_tool_request_kwargs"]
+def code_tool_request_kwargs() -> dict[str, object]:
+    """Offer the native code tool, one call per answer."""
+    return {
+        "tools": code_tools(),
+        NATIVE_TOOL_CHOICE_POLICY_KEY: NativeToolChoicePolicy.SINGLE,
+    }
+
+
+__all__ = ["CODE_TOOL_NAME", "code_tool_request_kwargs", "code_tools"]

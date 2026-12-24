@@ -43,11 +43,10 @@ from perdura.app.receipt_work_history import ReceiptWorkHistory
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.context.current_state import assemble_context_state
-from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK, START_WORK
+from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK
 from perdura.kernel.context.work.models import (
     CompleteWorkItem,
     CreateWorkItem,
-    StartWorkItem,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
@@ -75,15 +74,6 @@ async def test_aged_native_receipts_survive_rebuilding(
                 origin=WorkItemOrigin.RUNTIME,
                 initial_refs=(),
                 message_id=MessageId("work-created"),
-                occurred_at=context.tick(),
-            ),
-        )
-        await context.ask(
-            "work-start",
-            START_WORK,
-            StartWorkItem(
-                work_item_id=item_id,
-                message_id=MessageId("work-started"),
                 occurred_at=context.tick(),
             ),
         )
@@ -231,7 +221,7 @@ def _crash_between_fact_and_receipt(
             monkeypatch.setattr(sqlite_adapter, "write_receipt_work_on", write_at_cut)
             program = (
                 'item = await work.create("Atomic receipt", done_when="The item is completed.")\n'
-                "await item.start()\nawait item.complete()\n"
+                "await item.complete()\n"
             )
             turn = code_tool_turn("Complete the receipt exercise.", program + "True")
             await run_and_record(
@@ -419,9 +409,10 @@ def _bucket_sum(
             for charge in part.charges:
                 if since <= charge.terminal_at < until:
                     for call in charge.calls:
-                        key = (charge.model_id, call.cost_basis.value)
+                        assert call.usage is not None
+                        key = (call.model_id, call.usage.cost_basis.value)
                         cost[key] = cost.get(key, Fraction(0)) + Fraction(
-                            call.total_cost
+                            call.usage.total_cost
                         )
     return steps, fsum(active), fsum(elapsed), cost
 
@@ -483,7 +474,7 @@ async def test_every_range_reads_what_its_buckets_sum_to(
                 assert measures.seconds(since, until) == active
                 assert measures.elapsed(since, until) == elapsed
                 assert {
-                    (total.model_id, total.cost_basis.value): total.cost
+                    (total.group.model_id, total.group.cost_basis.value): total.cost
                     for total in measures.usage(since, until).totals()
                 } == {key: value for key, value in cost.items()}
         # Each item counts a shared Step; the Context counts it once.

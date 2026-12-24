@@ -36,8 +36,7 @@ _OPEN_ON_PRIVATE = execute_python_turn(
     goal="Alpha task.",
     refs=[opening_request],
     done_when=["the alpha task is done"],
-)
-await _work.start()""",
+)""",
     opening_reference=True,
 )
 

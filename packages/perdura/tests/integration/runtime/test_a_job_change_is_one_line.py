@@ -213,17 +213,17 @@ async def test_inference_reads_only_its_own_current_work_items(tmp_path: Path) -
         assert _GOAL not in await path.model_state(bystander=True)
         assert _wake_ids(path.state) == actor_before
         assert _wake_ids(path.bystander_state) == bystander_before
-        start, started_id = _start_work_item()
-        await path.commit(start)
-        assert (await path.model_state()).count(_GOAL) == 1
-        assert _GOAL not in await path.model_state(bystander=True)
         complete, completed_id = _complete_work_item()
         await path.commit(complete)
         assert _GOAL not in await path.model_state()
         assert _GOAL not in await path.model_state(bystander=True)
+        reopen, reopened_id = _start_work_item()
+        await path.commit(reopen)
+        assert (await path.model_state()).count(_GOAL) == 1
+        assert _GOAL not in await path.model_state(bystander=True)
 
         canonical = await path.read_by_name(CONTEXT_CHANGED)
-        for cause in (created_id, started_id, completed_id):
+        for cause in (created_id, completed_id, reopened_id):
             change = _change_for_cause(canonical, cause)
             assert len(ContextChanged.model_validate(change.data).lines) == 1
         assert not path.state.runs
@@ -271,7 +271,7 @@ async def test_a_runtime_created_work_line_reaches_only_its_context_without_waki
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("transition", ["start", "complete"])
+@pytest.mark.parametrize("transition", ["reopen", "complete"])
 async def test_an_owner_caused_work_line_is_committed_but_reaches_no_run(
     tmp_path: Path,
     transition: str,
@@ -281,9 +281,9 @@ async def test_an_owner_caused_work_line_is_committed_but_reaches_no_run(
     async with _two_contexts(tmp_path) as path:
         create, _created_id = _create_work_item(path.context_id)
         await path.commit(create)
-        if transition == "complete":
-            prior_start, _prior_started_id = _start_work_item()
-            await path.commit(prior_start)
+        if transition == "reopen":
+            prior_complete, _prior_completed_id = _complete_work_item()
+            await path.commit(prior_complete)
 
         actor_before = _delivery_ids(path.state)
         bystander_before = _delivery_ids(path.bystander_state)
@@ -291,7 +291,7 @@ async def test_an_owner_caused_work_line_is_committed_but_reaches_no_run(
         bystander_wake_before = _wake_ids(path.bystander_state)
 
         command, command_message_id = (
-            _start_work_item() if transition == "start" else _complete_work_item()
+            _start_work_item() if transition == "reopen" else _complete_work_item()
         )
         await path.commit(command)
 
@@ -323,10 +323,11 @@ async def test_canonical_work_facts_reach_no_run_without_their_change_line(
     async with _two_contexts(tmp_path) as path:
         create, created_id = _create_work_item(path.context_id)
         await path.commit(create)
-        start, started_id = _start_work_item()
-        await path.commit(start)
         complete, completed_id = _complete_work_item()
         await path.commit(complete)
+        # A WorkItem is active once created; a start fact is now a reopen.
+        start, started_id = _start_work_item()
+        await path.commit(start)
 
         actor_inbox = _delivery_ids(path.state)
         bystander_inbox = _delivery_ids(path.bystander_state)
@@ -367,10 +368,11 @@ async def test_the_dashboard_milestone_reads_still_yield_the_canonical_facts(
     async with _two_contexts(tmp_path) as path:
         create, created_id = _create_work_item(path.context_id)
         await path.commit(create)
-        start, started_id = _start_work_item()
-        await path.commit(start)
         complete, completed_id = _complete_work_item()
         await path.commit(complete)
+        # A WorkItem is active once created; a start fact is now a reopen.
+        start, started_id = _start_work_item()
+        await path.commit(start)
 
         read_created = await path.read_by_name(WORK_CREATED)
         read_started = await path.read_by_name(WORK_STARTED)
@@ -385,7 +387,7 @@ async def test_the_dashboard_milestone_reads_still_yield_the_canonical_facts(
         WorkCompleted.model_validate(read_completed[0][2].data).work_item_id
         == _WORK_ITEM_ID
     )
-    assert item.phase is WorkPhase.COMPLETED
+    assert item.phase is WorkPhase.ACTIVE
     assert item.goal == _GOAL
 
 
