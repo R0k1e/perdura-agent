@@ -108,10 +108,17 @@ def _dump(
     context: SandboxProcessContext,
     channel: _RecordingChannel,
     namespace: TaskExecutionNamespace,
+    *,
+    attached_limit: int = 1 << 30,
 ) -> NamespaceGenerationPayload:
     channel.messages.clear()
     dispatch_command(
-        {"type": "dump_current_task_namespace", "_seq": "dump", "held_buffers": []},
+        {
+            "type": "dump_current_task_namespace",
+            "_seq": "dump",
+            "held_buffers": [],
+            "attached_limit": attached_limit,
+        },
         context,
         namespace,
         asyncio.new_event_loop(),
@@ -369,3 +376,23 @@ async def test_a_lost_value_graph_makes_a_redefined_function_newly_created(
 
 
 pytestmark = pytest.mark.contract_family("runtime.namespace")
+
+
+def test_a_dump_over_what_the_host_accepts_names_its_largest_values(
+    tmp_path: Path,
+) -> None:
+    context, channel, namespace = _runtime(tmp_path / "large", step_id=StepId("s"))
+    namespace["small"] = "small"
+    namespace["large"] = bytes(1 << 20)
+
+    refused = _dump(context, channel, namespace, attached_limit=1 << 18)
+    accepted = _dump(context, channel, namespace)
+
+    assert refused.availability is NamespaceGenerationAvailability.UNAVAILABLE
+    assert refused.unavailable is not None
+    assert (
+        refused.unavailable.reason
+        is NamespaceValueGraphUnavailableReason.TRANSPORT_FAILED
+    )
+    assert [item.public_path for item in refused.unavailable.contributors] == ["large"]
+    assert accepted.availability is NamespaceGenerationAvailability.AVAILABLE

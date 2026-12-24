@@ -201,9 +201,8 @@ handover frames a validated JSON metadata document beside opaque Python graph
 bytes and buffers; the Host checks their sizes and checksums without
 reconstructing objects. It reads Handle bindings and observations from that
 metadata to release unreferenced resources and publish generations. Only the
-receiving execution subprocess decodes the graph during restore. Shared-memory
-Host consumption admits raw data explicitly and never selects an executable
-decoder from a subprocess-authored encoding label.
+receiving execution subprocess decodes the graph during restore. The channel
+carries no label that could choose a decoder: an attachment is bytes to the Host.
 
 WorkItem inputs and results, ordinary returned values and subscription action
 inputs follow the same boundary through persistence and later invocations.
@@ -800,13 +799,18 @@ connect to it, and holding the endpoint is the only credential. It first
 carries the bootstrap view and its acknowledgement; the same connection then
 carries length-prefixed JSON messages both ways, each followed by the raw bytes
 of its attachments. The sandbox keeps its end out of every program it starts.
-The Host queues a command without waiting for the sandbox to read it, and the
-sandbox sends from a thread of its own, so neither side's work holds the
-other's.
+The Host queues a command for the sandbox, and a sender waits only while about
+a mebibyte is still unread there; the sandbox sends from a thread of its own.
+Neither side's work holds the other's event loop.
 
 A namespace, CodeRun arguments, a returned value and an Operation's Python
 result cross as such attachments. The message lists their sizes, and the Host
-ends a sandbox whose sizes do not name exactly the bytes it sent. Host and
+ends a sandbox whose sizes do not name exactly the bytes it sent. Code in the
+sandbox can write to this endpoint itself, so the Host also bounds what it
+keeps: the text of a message has a fixed ceiling, only a CodeRun result and a
+namespace dump attach bytes, each attachment is at most the sandbox's file-size
+limit and a dump at most half of the machine's memory. A message above that
+ends that sandbox alone, and its CodeRuns fail with the reason. Host and
 sandbox share no memory: the macOS boundary grants no POSIX segment beyond the
 system libraries' own, and a Linux sandbox has a private `/dev/shm`. A dump
 attaches views of the live values and lets no code of that event loop run until
@@ -817,6 +821,10 @@ persistence.
 Every `exec` produces one `exec_result`, including a message that fails
 runtime preparation: that fault is `exit=failure` rather than a missing
 result the Host would wait out.
+
+A start that fails is logged by the Host at error level with its reason, the
+child's exit status and the end of its stderr; the `sandbox.boot` span carries
+the same for a Host that exports spans.
 
 An exited subprocess is a terminal lifecycle state rather than a peer that has
 stopped answering. The exit watcher transitions the process lifecycle to

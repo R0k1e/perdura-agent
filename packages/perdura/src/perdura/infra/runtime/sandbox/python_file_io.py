@@ -10,7 +10,7 @@ import os
 import shutil
 import stat as stat_mode
 import sys
-from collections.abc import Buffer
+from collections.abc import Buffer, Callable
 from typing import Protocol
 
 import greenback
@@ -455,31 +455,75 @@ def metadata(value: JsonValue) -> os.stat_result:
     )
 
 
-def _check_the_c_module_of_io() -> None:
-    """Give the C module behind `io` the functions `io` has now.
+# These read modules through the C module behind `io`, and its `open_code` opens
+# a file through its `open` once a check here has passed. Neither is a new
+# request of the Agent, so both stay native.
+_NATIVE_IO_CALLERS = (
+    "<frozen importlib",
+    "<frozen zipimport",
+    os.path.dirname(__file__) + os.sep,
+)
 
-    The import system reads modules through that module, and `open_code` opens
-    its file through `_io.open` once a check here has passed. Neither is a new
-    request of the Agent, so both stay native.
+
+def _checked_file_type(public: Callable[..., io.RawIOBase]) -> type[_io.FileIO]:
+    """The class code finds as `FileIO`, which opens its file as `public` does.
+
+    Calling it returns what `public` returns; a file opened by its native class
+    is an instance of it, and a subclass opens its file through `os.open`.
     """
 
-    native_callers = (
-        "<frozen importlib",
-        "<frozen zipimport",
-        os.path.dirname(__file__) + os.sep,
-    )
+    native = _io.FileIO
+
+    class FileType(type(native)):
+        def __call__(cls, *args, **kwargs):
+            if cls is not FileIO:
+                return super().__call__(*args, **kwargs)
+            caller = sys._getframe(1).f_code.co_filename
+            chosen = native if caller.startswith(_NATIVE_IO_CALLERS) else public
+            return chosen(*args, **kwargs)
+
+        def __instancecheck__(cls, instance):
+            return super().__instancecheck__(instance) or (
+                cls is FileIO and isinstance(instance, (native, RemoteFile))
+            )
+
+        def __subclasscheck__(cls, subclass):
+            return super().__subclasscheck__(subclass) or (
+                cls is FileIO and issubclass(subclass, (native, RemoteFile))
+            )
+
+    def open_descriptor(path: str, flags: int) -> int:
+        descriptor = os.open(path, flags, 0o666)
+        if descriptor < 0:
+            # The Host opened it for an approved path outside the profile.
+            os.close(descriptor)
+            raise PermissionError(
+                f"a FileIO subclass opens only paths this code may use itself: {path!r}"
+            )
+        return descriptor
+
+    class FileIO(native, metaclass=FileType):
+        def __init__(self, file, mode="r", closefd=True, opener=None):
+            super().__init__(file, mode, closefd, opener or open_descriptor)
+
+    return FileIO
+
+
+def _check_the_c_module_of_io() -> None:
+    """Give the C module behind `io` the functions `io` has now."""
 
     def checked(name: str):
         native, public = _io.__dict__[name], io.__dict__[name]
 
         def call(*args, **kwargs):
             caller = sys._getframe(1).f_code.co_filename
-            chosen = native if caller.startswith(native_callers) else public
+            chosen = native if caller.startswith(_NATIVE_IO_CALLERS) else public
             return chosen(*args, **kwargs)
 
         return call
 
-    for name in ("open", "FileIO", "open_code"):
+    _io.__dict__["FileIO"] = io.__dict__["FileIO"]
+    for name in ("open", "open_code"):
         _io.__dict__[name] = checked(name)
 
 
@@ -903,7 +947,7 @@ def install_python_file_io(ctx: SandboxProcessContext, check: ProfileCheck) -> N
             owner.call(FileIOAction.CLOSE, path, descriptor=ticket)
 
     shutil.__dict__["rmtree"] = rmtree
-    io.__dict__["FileIO"] = fileio
+    io.__dict__["FileIO"] = _checked_file_type(fileio)
     os.__dict__.update(
         stat=stat,
         lstat=lstat,

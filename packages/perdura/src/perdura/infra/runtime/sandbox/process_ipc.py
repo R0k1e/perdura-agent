@@ -226,8 +226,11 @@ def _handle_code_run_result(proc: SandboxProcess, msg: dict[str, Any]) -> None:
 
     token = str(msg.get("submission_token"))
     ended = proc._code_run_ends.get(token)
-    if ended is not None:
-        ended.set()
+    if ended is None or ended.is_set():
+        # No CodeRun waits for this one, so nothing keeps what it attaches.
+        logger.debug("[sandbox.ipc] dropping a result nobody awaits | token={}", token)
+        return
+    ended.set()
 
     async def _resolve() -> None:
         preceding = tuple(proc._code_run_syscalls.get(token, ()))
@@ -416,8 +419,10 @@ async def exit_watcher(
         returncode = None
         crash = crash_type(f"Sandbox process broker stopped: {error}")
     else:
-        crash = proc.cpu_ceiling_crash(returncode) or crash_type(
-            "Sandbox subprocess stopped", returncode=returncode
+        crash = (
+            proc.cpu_ceiling_crash(returncode)
+            or proc.refused_message_crash(returncode)
+            or crash_type("Sandbox subprocess stopped", returncode=returncode)
         )
     if proc._exit_watcher_task is None:
         return
@@ -675,14 +680,21 @@ async def handle_syscall(proc: SandboxProcess, msg: dict[str, Any]) -> None:
                             )
                         ),
                     )
-        projected_reply, attachments = await proc.project_syscall_reply(request, reply)
-        result_msg = _normalize_syscall_result_message(
-            projected_reply.model_dump(mode="json")
-        )
-        result_msg["type"] = "syscall_result"
-        if attachments:
-            result_msg["attachments"] = attachments
-        send(proc, result_msg)
+        async with (
+            proc._value_reply
+            if request.name == "operation.result.read"
+            else nullcontext()
+        ):
+            projected_reply, attachments = await proc.project_syscall_reply(
+                request, reply
+            )
+            result_msg = _normalize_syscall_result_message(
+                projected_reply.model_dump(mode="json")
+            )
+            result_msg["type"] = "syscall_result"
+            if attachments:
+                result_msg["attachments"] = attachments
+            await send(proc, result_msg)
         logger.debug(
             "[sandbox.syscall] operation_id={} result sent", request.operation_id
         )
@@ -736,7 +748,7 @@ def _syscall_boundary_error(
     )
 
 
-def send(proc: SandboxProcess, msg: dict[str, Any]) -> None:
+async def send(proc: SandboxProcess, msg: dict[str, Any]) -> None:
     channel = proc._channel
     if msg.get("type") == "syscall_result" and (proc._closing or channel is None):
         logger.debug(
@@ -747,4 +759,4 @@ def send(proc: SandboxProcess, msg: dict[str, Any]) -> None:
         return
     if channel is None:
         raise SandboxChannelClosed("the sandbox has no open channel")
-    channel.send(msg)
+    await channel.send(msg)

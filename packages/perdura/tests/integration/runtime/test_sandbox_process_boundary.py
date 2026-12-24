@@ -2043,3 +2043,88 @@ value
     finally:
         release.set()
         await sandbox.aclose()
+
+
+async def _run_plain_code(sandbox: SandboxProcess, root: Path, code: str) -> object:
+    ended = await sandbox.run_code(
+        submission=SandboxSubmission(
+            kind=SandboxSubmissionKind.CODE_RESOURCE,
+            token=SubmissionToken("plain"),
+            ordinal=0,
+        ),
+        canonical_code=code,
+        code_preparation=CodeRuntimePreparation(args=encoded_python_value({})),
+        context=await _code_run_context(_CONTEXT_ID, root)(),
+    )
+    assert ended.exit is CodeRunExit.SUCCEEDED, ended.detail
+    return None if ended.value is None else materialize_python_value(ended.value)
+
+
+async def test_a_closed_sandbox_starts_again_as_a_fresh_process(
+    tmp_path: Path, process_registry: ProcessRegistry
+) -> None:
+    sandbox = await _live_sandbox(tmp_path / "live", process_registry)
+    sandbox.set_syscall_handler(_PlainSandboxSyscalls())
+    pids: list[object] = []
+    for _ in range(2):
+        await sandbox.start()
+        try:
+            pids.append(
+                await _run_plain_code(
+                    sandbox,
+                    tmp_path,
+                    "assert 'kept' not in globals()\n"
+                    "import os\nkept = os.getpid()\nkept\n",
+                )
+            )
+        finally:
+            await sandbox.aclose()
+
+    assert None not in pids
+    assert pids[0] != pids[1]
+    assert process_registry.live_count == 0
+
+
+# Agent code finds the endpoint its process inherited and writes to it itself.
+_WRITES_ITS_OWN_FRAME = """
+import os, stat, struct
+frame = {frame}
+for descriptor in range(256):
+    try:
+        if stat.S_ISSOCK(os.fstat(descriptor).st_mode):
+            os.write(descriptor, frame)
+    except OSError:
+        pass
+while True:
+    pass
+"""
+
+
+@pytest.mark.parametrize(
+    "frame",
+    (
+        "struct.pack('>QQ', 1 << 63, 0)",
+        "struct.pack('>QQ', 2, 1 << 63) + b'{}'",
+        'struct.pack(\'>QQ\', 37, 1) + b\'{"type": "other", "attachments": [1]}\'',
+    ),
+    ids=("text", "attachment", "kind"),
+)
+async def test_a_frame_the_host_never_asked_for_ends_only_its_sandbox(
+    tmp_path: Path, process_registry: ProcessRegistry, frame: str
+) -> None:
+    hostile = await _live_sandbox(tmp_path / "hostile", process_registry)
+    other = await _live_sandbox(tmp_path / "other", process_registry)
+    try:
+        for sandbox in (hostile, other):
+            sandbox.set_syscall_handler(_PlainSandboxSyscalls())
+            await sandbox.start()
+
+        with pytest.raises(SandboxCrashError, match="cannot accept what it sent"):
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await _run_plain_code(
+                    hostile, tmp_path, _WRITES_ITS_OWN_FRAME.format(frame=frame)
+                )
+        assert await _run_plain_code(other, tmp_path, "6 * 7\n") == 42
+    finally:
+        await hostile.aclose()
+        await other.aclose()

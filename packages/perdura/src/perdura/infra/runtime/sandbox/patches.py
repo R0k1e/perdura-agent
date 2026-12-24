@@ -1876,8 +1876,7 @@ def resolve_compute_ceilings(
     Sole authority for the difference between a requested and an effective
     ceiling, and the only place this decision is made: the host calls this
     once and carries the result to the sandbox subprocess on patch_config,
-    which the subprocess applies without recomputing it. The host also
-    reports exactly what this returns in the sandbox boot record.
+    which the subprocess applies without recomputing it.
     """
     if _platform.system() == "Darwin":
         # Darwin's kernel rejects RLIMIT_AS at any ceiling small

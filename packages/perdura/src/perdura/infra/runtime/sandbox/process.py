@@ -8,6 +8,7 @@ syscall_request from the subprocess goes through the on_syscall callback.
 import asyncio
 import contextvars
 import math
+import os
 import selectors
 import socket
 import sys
@@ -119,6 +120,7 @@ from perdura.infra.runtime.sandbox.bootstrap_view import (
 )
 from perdura.infra.runtime.sandbox.code_run_protocol import (
     CODE_RUN_CANCEL,
+    CODE_RUN_RESULT,
     CODE_RUN_START,
     CodeRunExit,
     CodeRunFileLimit,
@@ -181,6 +183,8 @@ from perdura.infra.runtime.sandbox.process_launch import (
     isolated_bootstrap_script,
 )
 from perdura.infra.runtime.sandbox.sandbox_channel import (
+    LARGE_ATTACHMENT_BYTES,
+    AttachmentLimit,
     SandboxChannel,
     SandboxChannelClosed,
 )
@@ -495,6 +499,25 @@ def _dumped_generation(
     return envelope, tuple(buffers)
 
 
+def _with_its_buffers(
+    envelope: bytes, buffers: tuple[NamespaceGraphBuffer, ...]
+) -> bytes:
+    generation = decode_generation(envelope)
+    return encode_generation(
+        generation.model_copy(update={"value_graph_buffers": buffers})
+    )
+
+
+def _namespace_dump_limit() -> int:
+    """The most new bytes one namespace dump may bring: half of this memory.
+
+    The sandbox holds the values while the Host holds what it sends, so a
+    larger dump has no room on this machine.
+    """
+
+    return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 2
+
+
 def _control_failure(
     *,
     task_id: str,
@@ -774,6 +797,19 @@ class SandboxProcess:
         self._python_runtime_source = launch.python_runtime_source
         self._silence_timeout = launch.silence_timeout
         self._channel: SandboxChannel | None = None
+        # Why this Host ended the sandbox, when what it sent was refused.
+        self._channel_failure: Exception | None = None
+        self._dump_limit = _namespace_dump_limit()
+        file_size_mb = launch.security_config.rlimit_fsize_mb
+        # The largest object the sandbox can make, which bounds each attachment.
+        self._object_limit = (
+            min(int(file_size_mb * 1024 * 1024), self._dump_limit)
+            if file_size_mb
+            else self._dump_limit
+        )
+        # Held from reading a stored value to queueing it, so a sandbox that
+        # asks for many values has the Host load them one after another.
+        self._value_reply = asyncio.Lock()
         self._builtin_module_specs: tuple[BuiltinModuleSpec, ...] = (
             parse_builtin_module_specs(launch.builtin_module_specs)
         )
@@ -1086,6 +1122,7 @@ class SandboxProcess:
 
     async def _start_fresh_lifecycle(self, boot_started_at_ns: int) -> None:
         self._closing = False
+        self._channel_failure = None
         self._close_finished = asyncio.Event()
         self._boot_attributes = {}
         self._lifecycle.begin()
@@ -1635,6 +1672,14 @@ class SandboxProcess:
                     receiver,
                     on_message=self._dispatch_message,
                     on_end=self._end_unreachable_process,
+                    attachment_limits={
+                        CODE_RUN_RESULT: AttachmentLimit(
+                            each=self._object_limit, total=self._object_limit
+                        ),
+                        "dump_current_task_namespace_ok": AttachmentLimit(
+                            each=self._object_limit, total=self._dump_limit
+                        ),
+                    },
                 )
             except BaseException:
                 await view.aclose()
@@ -1777,6 +1822,12 @@ class SandboxProcess:
                 f"task_id={self._runtime_identity}: {cleanup_exc}"
             )
         self._emit_boot_span(boot_started_at_ns, exc)
+        if isinstance(exc, Exception):
+            # The span needs an exporter; the Host's own log needs none.
+            logger.error(
+                f"[sandbox] start failed task_id={self._runtime_identity} "
+                f"type={type(exc).__name__}: {exc}"
+            )
 
     async def _stop_stderr_logger_and_read(self) -> str:
         if self._stderr_logger_task is not None:
@@ -1796,8 +1847,10 @@ class SandboxProcess:
             self._expected_process_exit_reason = reason
             self._bootstrap.kill()
 
-    def _end_unreachable_process(self) -> None:
+    def _end_unreachable_process(self, refused: Exception | None = None) -> None:
         """End a process whose channel closed, keeping its own exit status.
+
+        `refused` is what this Host could not accept from it, if that is why.
 
         The kernel closes the channel when the process dies, after the death
         handler wrote its core dump; the signal then changes nothing. A
@@ -1807,6 +1860,7 @@ class SandboxProcess:
         The signal goes to the sandbox's Python, not to a launcher around it:
         bubblewrap reports that exit status only after the channel has ended.
         """
+        self._channel_failure = self._channel_failure or refused
         view = self._bootstrap_view
         if view is not None and view.sender != view.spawn:
             kill_process_identity(view.sender)
@@ -2154,6 +2208,17 @@ class SandboxProcess:
         detail = f"{result.detail}\n{attribution}" if result.detail else attribution
         return replace(result, detail=detail)
 
+    def refused_message_crash(self, returncode: int | None) -> SandboxCrashError | None:
+        """Name what the sandbox sent when this Host ended it for that."""
+
+        if self._channel_failure is None:
+            return None
+        return SandboxCrashError(
+            "The sandbox process was stopped because the Host cannot accept what "
+            f"it sent: {self._channel_failure}",
+            returncode=returncode,
+        )
+
     def cpu_ceiling_crash(
         self, returncode: int | None
     ) -> SandboxComputeCeilingExceeded | None:
@@ -2300,7 +2365,12 @@ class SandboxProcess:
 
         operation = "dump_current_task_namespace"
         msg = await self._send_and_wait(
-            operation, {"type": operation, "held_buffers": sorted(held_buffers)}
+            operation,
+            {
+                "type": operation,
+                "held_buffers": sorted(held_buffers),
+                "attached_limit": self._dump_limit,
+            },
         )
         normalized = _unwrap_control_response(
             task_id=self._runtime_identity,
@@ -2325,10 +2395,11 @@ class SandboxProcess:
         envelope, buffers = dumped
         if not buffers:
             return envelope
-        generation = decode_generation(envelope)
-        return encode_generation(
-            generation.model_copy(update={"value_graph_buffers": buffers})
-        )
+        attached = sum(len(buffer) for buffer in buffers if isinstance(buffer, bytes))
+        if len(envelope) + attached < LARGE_ATTACHMENT_BYTES:
+            return _with_its_buffers(envelope, buffers)
+        # Every byte is hashed and copied once.
+        return await to_thread.run_sync(_with_its_buffers, envelope, buffers)
 
     async def restore_current_task_namespace(self, payload: bytes) -> None:
         """Restore one complete namespace generation."""
@@ -2556,16 +2627,37 @@ class SandboxProcess:
             )
         await self._require_running_process(str(msg.get("type")))
         try:
-            send(self, msg)
+            await self._send_while_reachable(msg)
         except SandboxChannelClosed as closed:
             self._end_unreachable_process()
             returncode = await self._confirmed_returncode()
-            raise self.cpu_ceiling_crash(returncode) or SandboxCrashError(
-                "SandboxProcess._send: the sandbox subprocess ended before it "
-                f"could accept work; task_id={self._runtime_identity!r} "
-                f"message_type={msg.get('type')!r} returncode={returncode!r}",
-                returncode=returncode,
+            raise (
+                self.cpu_ceiling_crash(returncode)
+                or self.refused_message_crash(returncode)
+                or SandboxCrashError(
+                    "SandboxProcess._send: the sandbox subprocess ended before it "
+                    f"could accept work; task_id={self._runtime_identity!r} "
+                    f"message_type={msg.get('type')!r} returncode={returncode!r}",
+                    returncode=returncode,
+                )
             ) from closed
+
+    async def _send_while_reachable(self, msg: dict[str, Any]) -> None:
+        """Queue one command, asking about a sandbox that leaves the queue full."""
+
+        sending = asyncio.ensure_future(send(self, msg))
+        waiting_since = anyio.current_time()
+        try:
+            while not sending.done():
+                await asyncio.wait({sending}, timeout=self._silence_timeout or None)
+                if not sending.done():
+                    self._require_sandbox_reachable(
+                        prefix=str(msg.get("type")),
+                        silent_for_s=anyio.current_time() - waiting_since,
+                    )
+            sending.result()
+        finally:
+            sending.cancel()
 
     async def _confirmed_returncode(self) -> int | None:
         if self._bootstrap is None:

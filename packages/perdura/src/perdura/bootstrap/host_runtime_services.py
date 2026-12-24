@@ -328,15 +328,10 @@ async def prepare_host_process_services(
     driver_registry = RuntimeDriverRegistry(dispatcher, browser_driver=None)
     process_home_registry = ProcessHomeRegistry(process_registry)
     await reclaim_shutdown_debt(paths.instance_dir, reclaim_timeout=shutdown_deadline)
-    retained_blob_names = await to_thread.run_sync(
+    await to_thread.run_sync(
         reclaim_shared_blob_journals,
         instance_shared_blob_owners_root(paths.instance_dir),
     )
-    if retained_blob_names:
-        raise RuntimeError(
-            "Shared-memory ownership reclaim failed before Host startup; "
-            f"retained_names={retained_blob_names!r}"
-        )
 
     host_cli_executor = HostCliExecutor(
         host_environment=host_environment,
