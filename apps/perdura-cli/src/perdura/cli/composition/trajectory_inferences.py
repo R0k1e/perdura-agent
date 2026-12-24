@@ -36,8 +36,6 @@ from perdura.kernel.context.inference_prompt_record import (
     InferencePromptRecorded,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.legacy.runs import run_by_id
-from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.primitive.identities import LogPosition, MessageId, OperationId
 from pydantic import JsonValue
 
@@ -248,14 +246,8 @@ def _prompt_id(state: ContextState, turn: InferenceTurnRecord) -> str | None:
 
 
 def _maintenance(state: ContextState, turn: InferenceTurnRecord) -> bool:
-    """An admitted Inference states it; a retained Run turn reads its Run."""
-
     admission = state.code_runs.inference_admission(turn.inference_id)
-    if admission is not None:
-        return admission.maintenance
-    return turn.run_id is not None and is_idle_maintenance(
-        run_by_id(state, turn.run_id).invocation
-    )
+    return admission is not None and admission.maintenance
 
 
 def _released(messages: NativeMessages, turn: InferenceTurnRecord) -> bool:
