@@ -12,13 +12,13 @@ recorded_at = 2026-12-25
 statement = "Authorized having the permission in force at the moment of an access decide it, as part of the approved architecture consolidation plan."
 
 [change.contract]
-version = 2
+version = 3
 approved_base = "fc922798ddb6ff3b7682dff10de475c1fef6a9dd" # pragma: allowlist secret
 
 [[change.contract.requirements]]
 id = "REQ-001"
 outcome = "A call that waited reads its files and starts its process under the permissions in force at that moment."
-acceptance = ["A file blocked while a send waits for its card is not read or sent, and the call says why.", "A file blocked while the sources of Context entries are compared is not read.", "A command approved after the sandbox was turned on does not run outside it.", "A permission widened during the wait does not make the call fail.", "The card settles once and does not stay open."]
+acceptance = ["A protected file is not read or sent when full access was turned off while the send waited for its card, and the call says why.", "A command approved after full access was turned off runs once, inside the sandbox then in force.", "A permission widened during the wait does not make the call fail.", "The card settles once and does not stay open."]
 
 [[change.contract.requirements]]
 id = "REQ-002"
