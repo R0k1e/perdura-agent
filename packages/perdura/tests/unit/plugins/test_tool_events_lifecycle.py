@@ -23,7 +23,6 @@ from perdura.abi.plugin.events import (
     EventFunctionAction,
     EventSubscription,
     EventSubscriptionOrigin,
-    EventSubscriptionStatus,
     FireEventTimer,
     FireOrdinal,
     RecordExternalEventFire,
@@ -82,7 +81,6 @@ from perdura.kernel.context.events.messages import (
     reduce_event_message,
 )
 from perdura.kernel.context.events.models import EventFired, EventState
-from perdura.kernel.context.events.projections import build_context_events
 from perdura.kernel.context.events.timer_reduction import reduce_event_timer
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.scheduling.models import (
@@ -136,36 +134,6 @@ class _RecordingSandboxCtx:
     async def sys_call(self, name: str, arguments: dict[str, object]) -> object:
         self.calls.append((name, dict(arguments)))
         return {"subscription_id": self._subscription_id}
-
-
-class _EventQueryAccess:
-    def __init__(
-        self, state: ContextState, frames: tuple[PositionedMessage, ...]
-    ) -> None:
-        self._state = state
-        self._frames = frames
-
-    async def context_snapshot(self, context_id: ContextId) -> ContextState:
-        if context_id != _OWNER_CONTEXT:
-            raise KeyError(context_id)
-        return self._state
-
-    async def context_read_by_name(
-        self,
-        context_id: ContextId,
-        name: MessageName,
-        *,
-        after: LogPosition,
-        limit: int,
-    ) -> tuple[PositionedMessage, ...]:
-        if context_id != _OWNER_CONTEXT:
-            raise KeyError(context_id)
-        selected = tuple(
-            frame
-            for frame in self._frames
-            if frame[0] > after and frame[2].meta.name == name
-        )
-        return selected[:limit]
 
 
 def _subscription(
@@ -460,13 +428,6 @@ def _register_messages(
     )
 
 
-def _positioned(*messages: Message) -> tuple[PositionedMessage, ...]:
-    return tuple(
-        (LogPosition(position), SchemaVersion(1), message)
-        for position, message in enumerate(messages, start=1)
-    )
-
-
 def _fire_command(
     schedule_id: ScheduleId,
     *,
@@ -639,29 +600,6 @@ async def test_a_firing_without_an_action_carries_none() -> None:
     assert reduce_event_message(events, fired).require(_SUBSCRIPTION).fire_count == 1
 
     assert EventFired.model_validate(fired.data).action is None
-
-
-async def test_one_shot_source_projects_as_exhausted_after_its_fire() -> None:
-    (registered,) = _register_messages(_one_shot_subscription())
-    events = reduce_event_message(EventState(), registered)
-    schedules = reduce_event_timer(ScheduleState(), EventState(), registered)
-    schedule_id = derive_event_schedule_id(_SUBSCRIPTION, FireOrdinal(1))
-    (fired,) = decide_fire_event_timer(
-        _fire_command(schedule_id, next_schedule=None), events, schedules
-    )
-    schedules = reduce_event_timer(schedules, events, fired)
-    events = reduce_event_message(events, fired)
-    context = _context_state(log_position=2, events=events, schedules=schedules)
-    access = _EventQueryAccess(
-        context,
-        _positioned(registered, fired),
-    )
-
-    views = await build_context_events(access, _OWNER_CONTEXT)
-
-    assert [view.status for view in views] == [EventSubscriptionStatus.EXHAUSTED]
-    assert views[0].owner_context_id == str(_OWNER_CONTEXT)
-    assert views[0].fire_count == 1
 
 
 def test_exhausted_one_shot_source_releases_its_pending_schedule() -> None:

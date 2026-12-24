@@ -1,25 +1,16 @@
-"""Result reads use canonical immutable publication messages and resource access."""
+"""A result recorded before files had versions is read from its completion."""
 
-from __future__ import annotations
-
-from mimetypes import guess_type
+from pathlib import Path
 
 import pytest
-from perdura.abi.notice.message import (
-    Message,
-    MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
-from perdura.abi.notice.message_name import parse_message_name
-from perdura.abi.plugin.resource import MediaType, ResourceDigest
+from helpers.context_store import CONTEXT, SOURCE, ContextStore, open_context_store
+from helpers.stored_context import StoredContext
+from helpers.work_rows import resource, work_item
 from perdura.abi.resource_attachment import (
     ResourceLocation,
     ResourceLocationRoot,
     SubmittedResource,
 )
-from perdura.abi.tool.availability import AgentRole
 from perdura.app.application_boundary import (
     BoundaryCallContext,
     BoundarySourcePlane,
@@ -29,167 +20,89 @@ from perdura.app.context_result_queries import (
     ContextResultQueries,
     primary_resource_id,
 )
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.rows import ContextTransaction
 from perdura.kernel.context.work.models import WorkCompleted, WorkResultVersion
-from perdura.kernel.context.work.records import (
-    WorkItemRecord,
-    WorkResultHead,
-    WorkState,
-)
-from perdura.kernel.resource.models import (
-    ByteCount,
-    ResourceRecord,
-    canonical_resource_locator,
-)
+from perdura.kernel.context.work.records import WorkResultHead
+from perdura.kernel.context.work.runtime_message import WORK_COMPLETED
+from perdura.kernel.resource.errors import ResourceNotRegistered
 from perdura.primitive.identities import (
-    ContextId,
-    LogPosition,
     MessageId,
     OccurredAt,
     PrincipalId,
     RequestId,
     ResourceId,
-    RuntimeComponentId,
     WorkItemId,
 )
 
+_CALL = BoundaryCallContext(
+    request_id=RequestId("read-results"),
+    principal_id=PrincipalId("reader"),
+    capabilities=frozenset(),
+    source_plane=BoundarySourcePlane.DASHBOARD,
+    trace_context=BoundaryTraceContext(),
+)
+_CONTENT = resource("frozen-content", body="A brief.")
 
-class ReadPort:
-    def __init__(self) -> None:
-        self.context_id = ContextId("research")
-        self.principal = PrincipalId("reader")
-        self.call = BoundaryCallContext(
-            request_id=RequestId("read-results"),
-            principal_id=self.principal,
-            capabilities=frozenset(),
-            source_plane=BoundarySourcePlane.DASHBOARD,
-            trace_context=BoundaryTraceContext(),
-        )
-        self.messages: dict[MessageId, Message] = {}
-        self.work = WorkState()
-        self.media_types: dict[ResourceId, str] = {}
-        self.denied = False
-        self.missing_resource = False
 
-    def append(
-        self,
-        ident: str,
-        text: str,
-        replaces: str | None = None,
-        *,
-        filename: str = "brief.md",
-        resources: tuple[SubmittedResource, ...] | None = None,
-    ) -> MessageId:
-        message_id = MessageId(ident)
-        previous = self.messages[MessageId(replaces)].data if replaces else None
-        item_id = (
-            previous.work_item_id
-            if isinstance(previous, WorkCompleted)
-            else WorkItemId(ident)
-        )
-        item = self.work.get(item_id)
-        payload = WorkCompleted(
-            work_item_id=item_id,
+async def _completes(
+    store: ContextStore,
+    item: str,
+    *messages: str,
+    resources: tuple[SubmittedResource, ...] = (),
+    filenames: tuple[str, ...] = (),
+    told_of: str | None = None,
+) -> None:
+    """A WorkItem completed by these Messages, as a store before file versions."""
+
+    completions = tuple(
+        WorkCompleted(
+            work_item_id=WorkItemId(told_of or item),
             result=WorkResultVersion(
-                version=len(item.results) + 1 if item else 1,
+                version=version,
                 goal="Publish a brief",
                 done_when=("The brief exists.",),
                 title="Brief",
                 resources=resources
                 or (
                     SubmittedResource(
-                        resource_id=ResourceId("frozen-content"), name=filename
+                        resource_id=_CONTENT.resource_id,
+                        name=filenames[version - 1] if filenames else "brief.md",
                     ),
                 ),
             ),
         )
-        if payload.result is None:
-            raise ValueError("Test completion requires files")
-        for resource in payload.result.resources:
-            self.media_types[resource.resource_id] = (
-                guess_type(resource.name)[0] or "application/octet-stream"
+        for version, _message in enumerate(messages, start=1)
+    )
+    heads = tuple(
+        WorkResultHead(
+            version=result.version,
+            message_id=MessageId(message),
+            title=result.title,
+            completed_at=OccurredAt(float(result.version)),
+            file_count=len(result.resources),
+            files=tuple(file.name for file in result.resources),
+        )
+        for message, completed in zip(messages, completions, strict=True)
+        if (result := completed.result) is not None
+    )
+
+    def write(tx: ContextTransaction) -> None:
+        tx.put(work_item(item, results=heads))
+        for message, completed in zip(messages, completions, strict=True):
+            assert completed.result is not None
+            tx.fact(
+                MessageId(message),
+                WORK_COMPLETED,
+                completed,
+                at=OccurredAt(float(completed.result.version)),
+                source=SOURCE,
             )
-        head = WorkResultHead(
-            version=payload.result.version,
-            message_id=message_id,
-            title=payload.result.title,
-            completed_at=OccurredAt(len(self.messages) + 1),
-            file_count=len(payload.result.resources),
-            files=tuple(resource.name for resource in payload.result.resources),
-        )
-        updated = (
-            item
-            or WorkItemRecord(
-                work_item_id=item_id, context_id=self.context_id, goal="Publish a brief"
-            )
-        ).model_copy(update={"results": (*(item.results if item else ()), head)})
-        self.work = WorkState(
-            items=(
-                *(entry for entry in self.work.items if entry.work_item_id != item_id),
-                updated,
-            )
-        )
-        self.messages[message_id] = Message(
-            meta=MessageMeta(
-                id=message_id,
-                name=parse_message_name("work.completed"),
-                source=RuntimeMessageSource(
-                    kind=MessageSourceKind.RUNTIME,
-                    content_authority=MessageAuthority.RUNTIME,
-                    component_id=RuntimeComponentId("context"),
-                ),
-                at=OccurredAt(len(self.messages) + 1),
-            ),
-            data=payload,
-        )
-        return message_id
 
-    async def snapshot(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState:
-        if self.denied:
-            raise PermissionError("Read denied")
-        assert context_id == self.context_id
-        assert call is self.call
-        return ContextState(
-            log_position=LogPosition(len(self.messages)),
-            record=ContextRecord(
-                context_id=context_id,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title="Research",
-                instructions="Read",
-            ),
-            work=self.work,
-        )
-
-    async def message(
-        self, call: BoundaryCallContext, context_id: ContextId, message_id: MessageId
-    ) -> Message:
-        assert context_id == self.context_id
-        assert call is self.call
-        return self.messages[message_id]
-
-    async def resource(
-        self, call: BoundaryCallContext, context_id: ContextId, resource_id: ResourceId
-    ) -> ResourceRecord:
-        assert context_id == self.context_id
-        assert call is self.call
-        if self.missing_resource:
-            raise FileNotFoundError(resource_id)
-        digest = ResourceDigest("a" * 64)
-        return ResourceRecord(
-            resource_id=resource_id,
-            digest=digest,
-            size=ByteCount(12),
-            media_type=MediaType(self.media_types.get(resource_id, "text/markdown")),
-            locator=canonical_resource_locator(digest),
-        )
+    await store.step(write)
 
 
-def queries(port: ReadPort) -> ContextResultQueries:
-    return ContextResultQueries(port, clock=lambda: OccurredAt(10))
+def _queries(store: ContextStore) -> ContextResultQueries:
+    return ContextResultQueries(StoredContext(store), clock=lambda: OccurredAt(10))
 
 
 def test_the_primary_resource_is_the_first_markdown_else_plain_text_file() -> None:
@@ -201,109 +114,99 @@ def test_the_primary_resource_is_the_first_markdown_else_plain_text_file() -> No
     assert primary_resource_id((table,)) is None
 
 
-@pytest.mark.asyncio
-async def test_each_version_retains_its_submitted_filename_for_the_same_content() -> (
-    None
-):
-    port = ReadPort()
-    first = port.append("first", "First", filename="draft.md")
-    second = port.append("second", "Second", "first", filename="final.md")
-    detail = await queries(port).detail(port.call, port.context_id, second)
-    assert tuple(version.resources[0].name for version in detail.versions) == (
-        "draft.md",
-        "final.md",
+async def test_each_version_keeps_its_filename_for_the_same_content(
+    tmp_path: Path,
+) -> None:
+    store = await open_context_store(tmp_path / "domain.db", _CONTENT)
+    await _completes(
+        store, "brief", "first", "second", filenames=("draft.md", "final.md")
     )
-    assert tuple(version.result_id for version in detail.versions) == (
-        first,
-        second,
-    )
-    assert len({version.resources[0].resource_id for version in detail.versions}) == 1
+    detail = await _queries(store).detail(_CALL, CONTEXT, MessageId("second"))
+    assert [
+        (item.result_id, item.version, item.resources[0].name)
+        for item in detail.versions
+    ] == [("first", 1, "draft.md"), ("second", 2, "final.md")]
+    assert {item.resources[0].resource_id for item in detail.versions} == {
+        _CONTENT.resource_id
+    }
+    earlier = await _queries(store).detail(_CALL, CONTEXT, MessageId("first"))
+    assert earlier.submission.version == 1
+    assert earlier.versions == detail.versions
+    await store.log.close()
 
 
-@pytest.mark.asyncio
-async def test_current_result_heads_come_from_messages_not_run_returns() -> None:
-    port = ReadPort()
-    port.append("first", "First version")
-    second = port.append("second", "Second version", "first")
-    view = await queries(port).list(port.call, port.context_id)
-    assert tuple(item.result_id for item in view.items) == (second,)
-    assert view.items[0].version == 2
-    assert view.items[0].primary_resource_id == ResourceId("frozen-content")
-    assert view.items[0].resources[0].name == "brief.md"
+async def test_the_list_shows_the_last_version_of_a_result(tmp_path: Path) -> None:
+    store = await open_context_store(tmp_path / "domain.db", _CONTENT)
+    await _completes(store, "brief", "first", "second")
+    view = await _queries(store).list(_CALL, CONTEXT)
+    (item,) = view.items
+    assert (item.result_id, item.version) == ("second", 2)
+    assert item.primary_resource_id == _CONTENT.resource_id
+    assert item.resources[0].name == "brief.md"
     assert view.observed_at == OccurredAt(10)
+    await store.log.close()
 
 
-@pytest.mark.asyncio
-async def test_historical_version_stays_immutable_and_chain_is_explicit() -> None:
-    port = ReadPort()
-    port.append("first", "First version")
-    port.append("second", "Second version", "first")
-    view = await queries(port).detail(port.call, port.context_id, MessageId("first"))
-    assert view.submission.version == 1
-    assert view.submission.primary_resource_id == ResourceId("frozen-content")
-    assert tuple(item.version for item in view.versions) == (1, 2)
-
-
-@pytest.mark.asyncio
-async def test_empty_results_are_success_but_denied_or_missing_data_fail() -> None:
-    port = ReadPort()
-    assert (await queries(port).list(port.call, port.context_id)).items == ()
-    port.denied = True
-    with pytest.raises(PermissionError):
-        await queries(port).list(port.call, port.context_id)
-    port.denied = False
-    port.append("first", "Content")
-    port.missing_resource = True
-    with pytest.raises(FileNotFoundError):
-        await queries(port).list(port.call, port.context_id)
-
-
-@pytest.mark.asyncio
-async def test_unknown_submission_is_absent_not_an_empty_detail() -> None:
-    port = ReadPort()
+async def test_no_result_is_an_answer_but_a_missing_file_is_not(
+    tmp_path: Path,
+) -> None:
+    store = await open_context_store(tmp_path / "domain.db")
+    assert (await _queries(store).list(_CALL, CONTEXT)).items == ()
     with pytest.raises(LookupError):
-        await queries(port).detail(port.call, port.context_id, MessageId("missing"))
+        await _queries(store).detail(_CALL, CONTEXT, MessageId("missing"))
+    await _completes(store, "brief", "first")
+    with pytest.raises(ResourceNotRegistered):
+        await _queries(store).list(_CALL, CONTEXT)
+    await store.log.close()
 
 
-@pytest.mark.asyncio
-async def test_a_located_resource_states_where_it_was_submitted_from() -> None:
-    port = ReadPort()
-    message_id = port.append(
+async def test_a_refused_read_is_not_an_empty_list(tmp_path: Path) -> None:
+    class Denied(StoredContext):
+        async def read[AnswerT](self, *asked: object) -> AnswerT:
+            raise PermissionError("Read denied")
+
+    store = await open_context_store(tmp_path / "domain.db")
+    queries = ContextResultQueries(Denied(store), clock=lambda: OccurredAt(10))
+    with pytest.raises(PermissionError):
+        await queries.list(_CALL, CONTEXT)
+    await store.log.close()
+
+
+async def test_a_located_file_states_where_it_was_submitted_from(
+    tmp_path: Path,
+) -> None:
+    loose_file = resource("elsewhere", body="Loose.")
+    store = await open_context_store(tmp_path / "domain.db", _CONTENT, loose_file)
+    await _completes(
+        store,
         "located",
-        "Body",
+        "done",
         resources=(
             SubmittedResource(
-                resource_id=ResourceId("frozen-content"),
+                resource_id=_CONTENT.resource_id,
                 name="report.md",
                 location=ResourceLocation(
-                    context_id=port.context_id,
+                    context_id=CONTEXT,
                     root=ResourceLocationRoot.WORKSPACE,
                     path="out/report.md",
                 ),
             ),
-            SubmittedResource(resource_id=ResourceId("elsewhere"), name="loose.md"),
+            SubmittedResource(resource_id=loose_file.resource_id, name="loose.md"),
         ),
     )
-    detail = await queries(port).detail(port.call, port.context_id, message_id)
+    detail = await _queries(store).detail(_CALL, CONTEXT, MessageId("done"))
     located, loose = detail.submission.resources
     assert located.location is not None
     assert located.location.root.value == "workspace"
     assert located.location.relative_path == "out/report.md"
-    assert located.location.source_context_id == port.context_id
+    assert located.location.source_context_id == CONTEXT
     assert loose.location is None
+    await store.log.close()
 
 
-@pytest.mark.asyncio
-async def test_result_read_refuses_a_fact_from_another_work_item() -> None:
-    port = ReadPort()
-    identity = port.append("report", "Report")
-    message = port.messages[identity]
-    payload = message.data
-    assert isinstance(payload, WorkCompleted)
-    port.messages[identity] = message.model_copy(
-        update={
-            "data": payload.model_copy(update={"work_item_id": WorkItemId("foreign")})
-        }
-    )
-    with pytest.raises(ValueError):
-        await queries(port).detail(port.call, port.context_id, identity)
+async def test_a_fact_of_another_work_item_is_refused(tmp_path: Path) -> None:
+    store = await open_context_store(tmp_path / "domain.db", _CONTENT)
+    await _completes(store, "report", "done", told_of="foreign")
+    with pytest.raises(ValueError, match="disagrees"):
+        await _queries(store).detail(_CALL, CONTEXT, MessageId("done"))
+    await store.log.close()

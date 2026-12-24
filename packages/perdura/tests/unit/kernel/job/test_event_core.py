@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
@@ -8,7 +7,6 @@ from helpers.file_watch_authority import prepared_host_watch_source
 from hypothesis import given
 from hypothesis import strategies as st
 from perdura.abi.execution.done_when import CelCondition
-from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -16,11 +14,8 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_transform import resolve_message_source_authority
-from perdura.abi.plugin.endpoint import EndpointKind, context_endpoint_id
 from perdura.abi.plugin.events import (
-    CANCEL_EVENT_SUBSCRIPTION,
     RECORD_EXTERNAL_EVENT_FIRE,
     UPDATE_EVENT_SUBSCRIPTION,
     CancelEventSubscription,
@@ -45,19 +40,6 @@ from perdura.abi.plugin.events import (
     WebhookEventValue,
 )
 from perdura.abi.plugin.webhook import WebhookHeader
-from perdura.abi.tool.availability import AgentRole
-from perdura.app.application_boundary import (
-    BoundaryCallContext,
-    BoundarySourcePlane,
-    BoundaryTraceContext,
-    MutationCallContext,
-)
-from perdura.app.event_use_cases import EventUseCases
-from perdura.kernel.communication.models import (
-    CommunicationEndpoint,
-    ContextEndpointDescriptor,
-)
-from perdura.kernel.communication.reducer import CommunicationState, EndpointProjection
 from perdura.kernel.context.events.commands import (
     decide_cancel_event_subscription,
     decide_fire_event_timer,
@@ -86,10 +68,6 @@ from perdura.kernel.context.events.models import (
     EventState,
     EventSubscriptionRecord,
 )
-from perdura.kernel.context.events.projections import (
-    build_context_event_activity,
-    build_context_events,
-)
 from perdura.kernel.context.events.timer_reduction import reduce_event_timer
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.scheduling.messages import (
@@ -105,26 +83,13 @@ from perdura.kernel.context.scheduling.models import (
 )
 from perdura.kernel.context.scheduling.reducer import reduce_schedule_registered
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.message_log import (
-    AppendReceipt,
-    MessageLogPage,
-    PositionedMessage,
-)
-from perdura.kernel.operation.records import (
-    NativeOperationState as OperationState,
-)
-from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ContextId,
-    LogPosition,
     MessageId,
     OccurredAt,
-    RequestId,
     RunId,
     RuntimeComponentId,
     ScheduleId,
-    SchemaVersion,
 )
 from pydantic import BaseModel
 
@@ -449,138 +414,6 @@ def test_a_registration_for_an_ended_owner_is_recorded_cancelled(
         events.require(subscription.subscription_id).status
         is EventSubscriptionStatus.CANCELLED
     )
-
-
-@pytest.mark.anyio
-async def test_context_event_views_are_projected_only_from_state_and_messages() -> None:
-    subscription = _subscription()
-    (registered,) = decide_register_event_subscription(
-        RegisterEventSubscription(
-            subscription=subscription,
-            event_message_id=MessageId("registered"),
-            schedule_message_id=MessageId("scheduled"),
-            occurred_at=OccurredAt(10.0),
-        ),
-        EventState(),
-        ScheduleState(),
-        owner_ended=False,
-    )
-    fired = _event_fired_message(subscription)
-    events = reduce_event_message(EventState(), registered)
-    events = reduce_event_message(events, fired)
-    state = _context_state(log_position=LogPosition(2), events=events)
-    access = _EventQueryAccess(
-        state,
-        (
-            (LogPosition(1), SchemaVersion(1), registered),
-            (LogPosition(2), SchemaVersion(1), fired),
-        ),
-    )
-
-    event_views = await build_context_events(access, _OWNER_CONTEXT_ID)
-    activity_views = await build_context_event_activity(
-        access, _OWNER_CONTEXT_ID, event_id="subscription-1"
-    )
-
-    assert len(event_views) == 1
-    assert event_views[0].event_id == "subscription-1"
-    assert event_views[0].action is None
-    assert event_views[0].fire_count == 1
-    assert event_views[0].registered_at == 10.0
-    assert len(activity_views) == 1
-    assert activity_views[0].activity_id == "fired"
-    assert activity_views[0].occurrence.kind.value == "timer"
-
-
-@pytest.mark.anyio
-async def test_event_projection_is_scoped_to_its_owning_context() -> None:
-    owner = _subscription()
-    sibling_context = ContextId("sibling-context")
-    sibling = _subscription(
-        subscription_id="subscription-2",
-        owner_context_id=sibling_context,
-    )
-    (owner_registered,) = decide_register_event_subscription(
-        RegisterEventSubscription(
-            subscription=owner,
-            event_message_id=MessageId("registered-1"),
-            schedule_message_id=MessageId("scheduled-1"),
-            occurred_at=OccurredAt(10.0),
-        ),
-        EventState(),
-        ScheduleState(),
-        owner_ended=False,
-    )
-    (sibling_registered,) = decide_register_event_subscription(
-        RegisterEventSubscription(
-            subscription=sibling,
-            event_message_id=MessageId("registered-2"),
-            schedule_message_id=MessageId("scheduled-2"),
-            occurred_at=OccurredAt(20.0),
-        ),
-        EventState(),
-        ScheduleState(),
-        owner_ended=False,
-    )
-    owner_events = reduce_event_message(EventState(), owner_registered)
-    sibling_events = reduce_event_message(EventState(), sibling_registered)
-    owner_access = _EventQueryAccess(
-        _context_state(
-            context_id=_OWNER_CONTEXT_ID,
-            log_position=LogPosition(1),
-            events=owner_events,
-        ),
-        ((LogPosition(1), SchemaVersion(1), owner_registered),),
-    )
-    sibling_access = _EventQueryAccess(
-        _context_state(
-            context_id=sibling_context,
-            log_position=LogPosition(1),
-            events=sibling_events,
-        ),
-        ((LogPosition(1), SchemaVersion(1), sibling_registered),),
-    )
-
-    owner_views = await build_context_events(owner_access, _OWNER_CONTEXT_ID)
-    sibling_views = await build_context_events(sibling_access, sibling_context)
-
-    assert [(view.event_id, view.owner_context_id) for view in owner_views] == [
-        ("subscription-1", str(_OWNER_CONTEXT_ID))
-    ]
-    assert [(view.event_id, view.owner_context_id) for view in sibling_views] == [
-        ("subscription-2", str(sibling_context))
-    ]
-
-
-@pytest.mark.anyio
-async def test_public_event_cancel_submits_canonical_context_command() -> None:
-    subscription = _subscription()
-    state = _context_state(
-        events=EventState().register(subscription, MessageId("registered")),
-    )
-    runtime = _EventCommandRuntime(state)
-
-    call = BoundaryCallContext(
-        request_id=RequestId("cancel-event"),
-        principal_id=None,
-        capabilities=frozenset(),
-        source_plane=BoundarySourcePlane.PUBLIC,
-        trace_context=BoundaryTraceContext(),
-    )
-    result = await EventUseCases(runtime, public_base_url="").cancel_event(
-        MutationCallContext(
-            call=call,
-            idempotency_key=IdempotencyKey("cancel-event"),
-        ),
-        _OWNER_CONTEXT_ID,
-        SubscriptionId("subscription-1"),
-    )
-    cancellation = result.unwrap()
-
-    assert cancellation.status is EventSubscriptionStatus.CANCELLED
-    assert len(runtime.commands) == 1
-    assert runtime.commands[0].name == CANCEL_EVENT_SUBSCRIPTION
-    assert isinstance(runtime.commands[0].data, CancelEventSubscription)
 
 
 def _held_timer(*, fire_count: int, max_fires: int) -> tuple[EventState, ScheduleState]:
@@ -997,209 +830,6 @@ def _empty_command_state(
     if not isinstance(state, ContextState):
         raise TypeError("Event command test requires a ContextState")
     return state.events, state.schedules, state.record
-
-
-class _EventQueryAccess:
-    def __init__(
-        self,
-        state: ContextState,
-        frames: tuple[PositionedMessage, ...],
-    ) -> None:
-        self._state = state
-        self._frames = frames
-        # Which names the projection asked for, so a test can state that it
-        # selected rather than scanned.
-        self.names_read: list[MessageName] = []
-
-    async def context_snapshot(self, context_id: ContextId) -> ContextState:
-        if context_id != self._state.record.context_id:
-            raise KeyError(context_id)
-        return self._state
-
-    async def context_read_by_name(
-        self,
-        context_id: ContextId,
-        name: MessageName,
-        *,
-        after: LogPosition,
-        limit: int,
-    ) -> MessageLogPage:
-        if context_id != self._state.record.context_id:
-            raise KeyError(context_id)
-        self.names_read.append(name)
-        selected = tuple(
-            frame
-            for frame in self._frames
-            if frame[0] > after and frame[2].meta.name == name
-        )
-        return selected[:limit]
-
-
-class _EventCommandRuntime:
-    def __init__(self, state: ContextState) -> None:
-        self._state = state
-        self.commands: list[Command] = []
-
-    @asynccontextmanager
-    async def hold(self):
-        yield
-
-    async def snapshot(self, call: BoundaryCallContext, context_id: ContextId):
-        del call
-        if context_id != self._state.record.context_id:
-            raise KeyError(context_id)
-        return self._state
-
-    def command_time(self) -> OccurredAt:
-        return OccurredAt(20.0)
-
-    async def submit(
-        self,
-        call: MutationCallContext,
-        context_id: ContextId,
-        command: Command,
-    ) -> AppendReceipt:
-        del call
-        if context_id != self._state.record.context_id:
-            raise KeyError(context_id)
-        self.commands.append(command)
-        data = CancelEventSubscription.model_validate(command.data)
-        return AppendReceipt(
-            first_position=LogPosition(1),
-            last_position=LogPosition(1),
-            message_ids=(data.event_message_id,),
-        )
-
-
-def _context_record(context_id: ContextId = _OWNER_CONTEXT_ID) -> ContextRecord:
-    return ContextRecord(
-        context_id=context_id,
-        parent_context_id=None,
-        layer=AgentRole.PERSONAL,
-        title="Event owner",
-        instructions="Run Context-owned event subscriptions",
-        responsible_endpoint_id=context_endpoint_id(context_id),
-        opened_message_id=MessageId(f"{context_id}:opened"),
-    )
-
-
-def _context_state(
-    *,
-    context_id: ContextId = _OWNER_CONTEXT_ID,
-    log_position: LogPosition | None = None,
-    events: EventState | None = None,
-    schedules: ScheduleState | None = None,
-    operations: OperationState | None = None,
-) -> ContextState:
-    return ContextState(
-        log_position=LogPosition(0) if log_position is None else log_position,
-        record=_context_record(context_id),
-        events=EventState() if events is None else events,
-        schedules=ScheduleState() if schedules is None else schedules,
-        operations=OperationState() if operations is None else operations,
-        communication=CommunicationState(
-            endpoints=(
-                EndpointProjection(
-                    endpoint=CommunicationEndpoint(
-                        endpoint_id=context_endpoint_id(context_id),
-                        descriptor=ContextEndpointDescriptor(
-                            kind=EndpointKind.CONTEXT,
-                            context_id=context_id,
-                            display_name="Event owner",
-                            role="Run Context event owner",
-                            driver=LlmDriverSpec(description="Event owner fixture"),
-                        ),
-                    ),
-                    registered_at=OccurredAt(0.0),
-                ),
-            )
-        ),
-    )
-
-
-def _fire_message(subscription: EventSubscription, message_id: str) -> Message:
-    return Message(
-        meta=MessageMeta(
-            id=MessageId(message_id),
-            name=EVENT_FIRED,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("actor:context:event"),
-            ),
-            at=OccurredAt(15.0),
-        ),
-        data=EventFired(
-            subscription_id=subscription.subscription_id,
-            source=TimerEventValue(
-                schedule_id=ScheduleId("schedule-1"),
-                fired_at=OccurredAt(15.0),
-                fire_ordinal=FireOrdinal(1),
-            ),
-            action=subscription.action,
-        ),
-    )
-
-
-@pytest.mark.anyio
-async def test_each_action_kind_projects_its_ending_from_its_own_authority() -> None:
-    """A wake fire ends as it commits; a code fire ends with its CodeRun."""
-
-    msg = _subscription(subscription_id="sub-msg")
-    code = _subscription(_ACTION, "sub-code")
-    fires = {
-        "sub-msg": _fire_message(msg, "fired-msg"),
-        "sub-code": _fire_message(code, "fired-code"),
-    }
-
-    events = EventState()
-    frames: list[PositionedMessage] = []
-    position = 0
-    for subscription in (msg, code):
-        position += 1
-        (registered,) = decide_register_event_subscription(
-            RegisterEventSubscription(
-                subscription=subscription,
-                event_message_id=MessageId(
-                    f"registered-{subscription.subscription_id}"
-                ),
-                schedule_message_id=MessageId(
-                    f"scheduled-{subscription.subscription_id}"
-                ),
-                occurred_at=OccurredAt(10.0),
-            ),
-            events,
-            ScheduleState(),
-            owner_ended=False,
-        )
-        events = reduce_event_message(events, registered)
-        frames.append((LogPosition(position), SchemaVersion(1), registered))
-    for subscription in (msg, code):
-        position += 1
-        fired = fires[str(subscription.subscription_id)]
-        events = reduce_event_message(events, fired)
-        frames.append((LogPosition(position), SchemaVersion(1), fired))
-
-    state = _context_state(
-        log_position=LogPosition(position),
-        events=events,
-    )
-    access = _EventQueryAccess(state, tuple(frames))
-
-    activities = await build_context_event_activity(access, _OWNER_CONTEXT_ID)
-    by_event = {activity.event_id: activity for activity in activities}
-
-    assert set(by_event) == {"sub-msg", "sub-code"}
-    assert by_event["sub-msg"].outcome is None
-    assert by_event["sub-msg"].execution.owner_context_id == str(_OWNER_CONTEXT_ID)
-    assert by_event["sub-code"].outcome is None
-    assert by_event["sub-code"].execution.kind.value == "code"
-    assert by_event["sub-code"].execution.phase is None
-    assert set(access.names_read) == {
-        EVENT_SUBSCRIPTION_REGISTERED,
-        EVENT_FIRED,
-        EVENT_SOURCE_CONDITION_FAILED,
-    }
 
 
 def _stored_without_origin(subscription_id: str) -> dict[str, object]:

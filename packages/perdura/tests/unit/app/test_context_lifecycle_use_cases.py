@@ -44,6 +44,7 @@ from perdura.kernel.context.lifecycle_commands import (
     lifecycle_message_definitions,
 )
 from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
@@ -130,7 +131,7 @@ class Runtime:
             yield
         self.events.append("hold-exit")
 
-    async def lineage_for_held(self, state: ContextState) -> ContextLineage:
+    async def lineage_for_held(self, state: ContextNow) -> ContextLineage:
         personal = ContextRecord(
             context_id=PERSONAL,
             parent_context_id=None,
@@ -152,13 +153,13 @@ class Runtime:
 
     async def snapshot(
         self, call_context: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState:
+    ) -> ContextNow:
         self.planes.append(call_context.source_plane)
         LocalOperatorContextReads.authorize_operator_call(call_context)
         state = self.states.get(context_id)
         if state is None:
             raise LookupError("Unknown Context")
-        return state
+        return ContextNow(position=state.log_position, record=state.record)
 
     async def snapshot_directory(
         self, call_context: BoundaryCallContext

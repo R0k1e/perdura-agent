@@ -1,12 +1,11 @@
 """What a Context's work delivered is asked of its rows, one line per file."""
 
-from collections.abc import Callable
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 from helpers.context_store import CONTEXT, ContextStore, open_context_store
+from helpers.stored_context import StoredContext
 from helpers.work_rows import (
     completes,
     delivered,
@@ -16,12 +15,14 @@ from helpers.work_rows import (
 )
 from perdura.abi.execution.context_operations import ContextCaller, ContextFetchRequest
 from perdura.abi.result_reference import ResultVersionRef
+from perdura.abi.tool.availability import AgentRole
+from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_agent_deliveries import ContextAgentDeliveries
 from perdura.app.context_result_queries import ContextResultQueries
 from perdura.kernel.context.code_run_state import ContextInferenceOrigin
-from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.rows import RESULT_VERSION
+from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.rows import RESULT_VERSION, ContextTransaction
 from perdura.kernel.context.work.commands import COMPLETE_WORK, START_WORK
 from perdura.kernel.context.work.item_rows import WORK_COMMANDS
 from perdura.kernel.context.work.models import StartWorkItem
@@ -44,25 +45,46 @@ OPENER = ContextId("opener")
 _CALL = cast("Any", None)
 
 
-class _Reads:
-    """One real store behind the port that also authorizes the caller."""
+class _Child(StoredContext):
+    """A Context another Agent asks, which that Agent may do."""
 
-    def __init__(self, store: ContextStore) -> None:
-        self._store = store
-
-    async def read[AnswerT](
-        self, *asked: ContextId | Callable[[ContextRows], AnswerT]
-    ) -> AnswerT:
-        return await self._store.read(
-            cast("Callable[[ContextRows], AnswerT]", asked[-1])
-        )
-
-
-class _Child(_Reads):
     async def validate_call(self, *_call: object) -> None: ...
 
-    async def target(self, *_call: object) -> SimpleNamespace:
-        return SimpleNamespace(record=SimpleNamespace(parent_context_id=OPENER))
+    async def validate_preparation(self, *_call: object) -> None: ...
+
+    async def target(self, _caller: object, *asked: object) -> ContextNow:
+        return await self.now(asked[0])
+
+    preparation_target = target
+
+
+def _deliveries(store: ContextStore, **bodies: bytes) -> ContextAgentDeliveries:
+    class Bytes:
+        def read(self, resource_id: str) -> bytes:
+            return bodies[resource_id]
+
+    return ContextAgentDeliveries(
+        access=cast("Any", _Child(store)),
+        coordinator=ContextAdmissionCoordinator(),
+        resources=lambda _context_id: Bytes(),
+    )
+
+
+def _calls(context_id: ContextId) -> ContextCaller:
+    return ContextCaller(
+        context_id=context_id, run_id=None, operation_id=OperationId("call")
+    )
+
+
+async def _opened_by(store: ContextStore, opener: ContextId) -> None:
+    def write(tx: ContextTransaction) -> None:
+        tx.put(
+            tx.context.model_copy(
+                update={"parent_context_id": opener, "layer": AgentRole.WORKSPACE}
+            )
+        )
+
+    await store.step(write)
 
 
 async def _complete(
@@ -105,9 +127,7 @@ async def _delivers(tmp_path: Path) -> ContextStore:
 
 async def test_a_file_is_listed_once_under_its_last_title(tmp_path: Path) -> None:
     store = await _delivers(tmp_path)
-    queries = ContextResultQueries(
-        cast("Any", _Reads(store)), clock=lambda: OccurredAt(9.0)
-    )
+    queries = ContextResultQueries(StoredContext(store), clock=lambda: OccurredAt(9.0))
 
     listed = await queries.list(_CALL, CONTEXT)
     assert [(item.title, item.version) for item in listed.items] == [
@@ -127,20 +147,8 @@ async def test_a_file_is_listed_once_under_its_last_title(tmp_path: Path) -> Non
 
 async def test_an_opener_fetches_a_delivery_after_a_newer_one(tmp_path: Path) -> None:
     store = await _delivers(tmp_path)
-    bodies = {"r1": b"one", "r2": b"two"}
-
-    class Bytes:
-        def read(self, resource_id: str) -> bytes:
-            return bodies[resource_id]
-
-    deliveries = ContextAgentDeliveries(
-        access=cast("Any", _Child(store)),
-        coordinator=ContextAdmissionCoordinator(),
-        resources=lambda _context_id: Bytes(),
-    )
-    caller = ContextCaller(
-        context_id=OPENER, run_id=None, operation_id=OperationId("call")
-    )
+    await _opened_by(store, OPENER)
+    deliveries, caller = _deliveries(store, r1=b"one", r2=b"two"), _calls(OPENER)
 
     answer = cast(
         "Any", await deliveries.deliveries(caller, context_id=CONTEXT, arguments={})
@@ -165,6 +173,43 @@ async def test_an_opener_fetches_a_delivery_after_a_newer_one(tmp_path: Path) ->
             caller,
             ContextFetchRequest(context_id=CONTEXT, delivery=str(superseded)),
             preparation=False,
+        )
+    await store.log.close()
+
+
+@pytest.mark.parametrize("opener", (None, ContextId("somebody-else")))
+async def test_only_the_opener_reads_what_was_delivered(
+    tmp_path: Path, opener: ContextId | None
+) -> None:
+    store = await _delivers(tmp_path)
+    if opener is not None:
+        await _opened_by(store, opener)
+    deliveries, caller = _deliveries(store), _calls(OPENER)
+
+    with pytest.raises(ContextAccessDenied):
+        await deliveries.deliveries(caller, context_id=CONTEXT, arguments={})
+    for preparation in (True, False):
+        with pytest.raises(ContextAccessDenied):
+            await deliveries.file(
+                caller,
+                ContextFetchRequest(context_id=CONTEXT, delivery="result:three"),
+                preparation=preparation,
+            )
+    await store.log.close()
+
+
+async def test_an_opener_finds_no_delivery_that_was_never_made(tmp_path: Path) -> None:
+    store = await open_context_store(tmp_path / "domain.db")
+    await _opened_by(store, OPENER)
+    deliveries, caller = _deliveries(store), _calls(OPENER)
+
+    listed = await deliveries.deliveries(caller, context_id=CONTEXT, arguments={})
+    assert listed == {"items": []}
+    with pytest.raises(LookupError, match="no such delivery"):
+        await deliveries.file(
+            caller,
+            ContextFetchRequest(context_id=CONTEXT, delivery="result:missing"),
+            preparation=True,
         )
     await store.log.close()
 
