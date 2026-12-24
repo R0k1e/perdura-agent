@@ -51,7 +51,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
 )
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, LogPosition
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 RESOURCE_FILE_NAME = "resources.jsonl"
@@ -192,7 +192,9 @@ def _directory_bytes(path: str) -> int:
 
 
 class ResidentContexts(ContextReads, Protocol):
-    def is_open(self, context_id: ContextId) -> bool: ...
+    def open_position(self, context_id: ContextId) -> LogPosition | None:
+        """Up to where an open Context has committed; None when it is not open."""
+        ...
 
     def subscribe_changes(self) -> ContextChangeSubscription: ...
 
@@ -223,18 +225,11 @@ class _Measured:
     records: int | None
 
 
-def _opened(rows: ContextRows, known: _Measured | None) -> _Open:
-    """What an open Context holds now; its sections are read if it committed."""
-
-    position = int(rows.position)
+def _opened(rows: ContextRows) -> _Open:
     return _Open(
         context_id=context_of(rows).context_id,
-        position=position,
-        context_tokens=(
-            known.context_tokens
-            if known is not None and known.position == position
-            else context_tokens(read_sections(rows))
-        ),
+        position=int(rows.position),
+        context_tokens=context_tokens(read_sections(rows)),
     )
 
 
@@ -277,15 +272,15 @@ class ResourceSampler:
     async def _measured_open(self, context_id: ContextId, opened: list[_Open]) -> bool:
         """Read what an open Context holds; say whether there was one to read."""
 
-        if not self._contexts.is_open(context_id):
+        position = self._contexts.open_position(context_id)
+        if position is None:
             return False
+        known = self._measured.get(context_id)
+        if known is not None and known.position == position:
+            opened.append(_Open(context_id, known.position, known.context_tokens))
+            return True
         try:
-            opened.append(
-                await self._contexts.read(
-                    context_id,
-                    partial(_opened, known=self._measured.get(context_id)),
-                )
-            )
+            opened.append(await self._contexts.read(context_id, _opened))
         except ContextRuntimeUnavailableError:
             # Its size is all that is left to measure.
             return False
@@ -367,6 +362,7 @@ class HostObservation:
         # Refuses once the Instance root this Host owns is gone.
         self._storage_guard = storage_guard
         self._interval = interval_seconds
+        self._visited: dict[ContextId, LogPosition] = {}
 
     async def run(self) -> None:
         subscription = self._contexts.subscribe_changes()
@@ -423,13 +419,17 @@ class HostObservation:
 
     async def _visit(self, context_id: ContextId) -> None:
         try:
-            if self._contexts.is_open(context_id):
-                gained = await self._contexts.read(
-                    context_id, self._ledger.gained_since(context_id)
-                )
-                await to_thread.run_sync(
-                    self._ledger.visit, context_id, gained, self._prices
-                )
+            position = self._contexts.open_position(context_id)
+            if position is None or position == self._visited.get(context_id):
+                return
+            gained = await self._contexts.read(
+                context_id, self._ledger.gained_since(context_id)
+            )
+            await to_thread.run_sync(
+                self._ledger.visit, context_id, gained, self._prices
+            )
+            # Read before the question was asked, so nothing later is missed.
+            self._visited[context_id] = position
         except Exception:
             logger.exception("Usage of Context {} was not read", context_id)
 

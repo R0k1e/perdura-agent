@@ -31,7 +31,12 @@ from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import ContextTransaction
 from perdura.kernel.execution.usage import ModelPrices
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
-from perdura.primitive.identities import ContextId, MessageId, OperationId
+from perdura.primitive.identities import (
+    ContextId,
+    LogPosition,
+    MessageId,
+    OperationId,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -114,13 +119,16 @@ class _Contexts:
     def __init__(self, opened: dict[ContextId, LivedContext]) -> None:
         self.opened = opened
         self.unreadable: set[ContextId] = set()
+        self.asked: list[ContextId] = []
 
-    def is_open(self, context_id: ContextId) -> bool:
-        return context_id in self.opened
+    def open_position(self, context_id: ContextId) -> LogPosition | None:
+        context = self.opened.get(context_id)
+        return None if context is None else context.store.position
 
     async def read[AnswerT](
         self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
     ) -> AnswerT:
+        self.asked.append(context_id)
         if context_id in self.unreadable:
             raise ContextRuntimeUnavailableError(context_id)
         return await self.opened[context_id].read(question)
@@ -160,7 +168,13 @@ async def test_a_context_that_does_not_answer_costs_no_other_its_sample(
     assert sample.contexts[bad].context_tokens is None
     assert sample.contexts[bad].db_bytes > 0
     assert closed in sample.contexts
+    contexts.asked.clear()
     assert (await sampler.sample(include_closed=False)).contexts.keys() == {good}
+    # Nothing was committed in the good one, so only the other is asked again.
+    assert contexts.asked == [bad]
+    await contexts.opened[good].hears("One more thing")
+    await sampler.sample(include_closed=False)
+    assert contexts.asked == [bad, bad, good]
     for context in contexts.opened.values():
         await context.close()
 
@@ -188,13 +202,15 @@ async def test_observing_100_contexts_costs_less_than_a_cpu_second_an_hour(
     spent = 0.0
     for minute in range(60):
         # A busy Instance: a tenth of its Contexts commit between samples.
-        for context_id in ids[minute % 10 :: 10]:
+        busy = ids[minute % 10 :: 10]
+        for context_id in busy:
             await contexts[context_id].is_told(f"What to do in minute {minute}")
             turn = _turn(minute, now[0] + 1)
             used[context_id].write(partial(_ends, turn))
         now[0] += 60
         started = process_time()
-        for context_id in ids:
+        # Usage is asked of a Context that committed, as the Host does.
+        for context_id in busy:
             gained = used[context_id].ask(ledger.gained_since(context_id))
             ledger.visit(context_id, gained, ModelPrices())
         ledger.flush()

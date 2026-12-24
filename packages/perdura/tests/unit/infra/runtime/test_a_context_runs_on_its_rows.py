@@ -161,11 +161,11 @@ async def test_a_released_context_answers_and_opens_for_the_next_command(
         paused = await _send(contexts, _control(ContextControlAction.PAUSE, "pause"))
         assert await heard.receive() == paused.last_position
 
-        assert contexts.is_open(CONTEXT)
+        assert contexts.open_position(CONTEXT) == paused.last_position
         assert await contexts.release(CONTEXT)
-        assert not contexts.is_open(CONTEXT)
+        assert contexts.open_position(CONTEXT) is None
         assert (await contexts.now(CONTEXT)).record.paused
-        assert not contexts.is_open(CONTEXT)
+        assert contexts.open_position(CONTEXT) is None
 
         # The same Command again acts once, and answers as it did.
         assert (
@@ -173,7 +173,7 @@ async def test_a_released_context_answers_and_opens_for_the_next_command(
             == paused
         )
         resumed = await _send(contexts, _control(ContextControlAction.RESUME, "resume"))
-        assert contexts.is_open(CONTEXT)
+        assert contexts.open_position(CONTEXT) == resumed.last_position
         assert await heard.receive() == resumed.last_position
         assert not (await contexts.now(CONTEXT)).record.paused
 
@@ -251,7 +251,7 @@ async def test_a_failed_owner_is_told_and_ends_its_listeners_while_its_rows_answ
             while True:
                 await listener.receive()
         assert not (await contexts.now(CONTEXT)).record.paused
-        assert not contexts.is_open(CONTEXT)
+        assert contexts.open_position(CONTEXT) is None
         with pytest.raises(ContextRuntimeUnavailableError) as refused:
             contexts.require_available(CONTEXT)
         assert refused.value.failure is ContextOwnerFailure.STORE_FAILED

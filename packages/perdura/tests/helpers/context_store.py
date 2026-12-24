@@ -61,6 +61,7 @@ class ContextStore:
     def __init__(self, log: SQLiteMessageLog, context_id: ContextId = CONTEXT) -> None:
         self.log = log
         self.context_id = context_id
+        self.position = LogPosition(0)
         self._steps = 0
 
     async def run(
@@ -72,7 +73,7 @@ class ContextStore:
         command_id: str,
         open_request: OpenModelRequest | None = None,
     ) -> CommittedCommand[ContextTransaction]:
-        return await execute_command(
+        committed = await execute_command(
             self.log,
             commands,
             Command(command_id=CommandId(command_id), name=name, data=data),
@@ -80,6 +81,8 @@ class ContextStore:
                 rows, position, open_request=open_request
             ),
         )
+        self.position = committed.receipt.last_position
+        return committed
 
     async def step(self, write: Callable[[ContextTransaction], None]) -> None:
         """Commit what `write` does, beside one fact that says nothing of it."""

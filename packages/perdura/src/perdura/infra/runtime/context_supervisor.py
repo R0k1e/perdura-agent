@@ -401,10 +401,16 @@ class ContextSupervisor:
             await self._close_owner_held(context_id)
             return True
 
-    def is_open(self, context_id: ContextId) -> bool:
-        """Whether an owner holds the Context's store open now."""
+    def open_position(self, context_id: ContextId) -> LogPosition | None:
+        """Up to where an open Context has committed; None when it is not open.
 
-        return context_id in self._owners and context_id not in self._unavailable
+        It reads no store, so whoever saw this position already is done.
+        """
+
+        owner = self._owners.get(context_id)
+        if owner is None or context_id in self._unavailable:
+            return None
+        return owner.actor.position
 
     def _open_lock(self, context_id: ContextId) -> anyio.Lock:
         return self._open_locks.setdefault(context_id, anyio.Lock())
