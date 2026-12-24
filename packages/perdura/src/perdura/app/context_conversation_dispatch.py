@@ -661,6 +661,11 @@ class ContextConversationDispatcher:
                         current, input_message_id=origin.message_id
                     )
                 )
+                # The Runs it was given to before native execution: an input a
+                # paused Run never read is answered under another identity.
+                previous_runs = tuple(
+                    str(delivery.run_id) for delivery in actual.run_deliveries
+                )
                 identity = sha256(
                     json.dumps(
                         (
@@ -668,8 +673,7 @@ class ContextConversationDispatcher:
                             context_id,
                             actual.channel_id,
                             actual.message_id,
-                            # The Runs it was given to before native execution.
-                            (),
+                            previous_runs,
                         ),
                         ensure_ascii=False,
                         separators=(",", ":"),
@@ -684,6 +688,14 @@ class ContextConversationDispatcher:
                 command_id = derive_downstream_command_id(
                     actual.message_id, ADMIT_CONVERSATION_INFERENCE
                 )
+                if previous_runs:
+                    command_id = CommandId(
+                        derive_intent_digest(
+                            "conversation-admission",
+                            str(actual.message_id),
+                            *previous_runs,
+                        )
+                    )
                 # The message's inference also reads every other input
                 # pending now, so none of them wakes another inference.
                 claimed = _claimed_beside(
