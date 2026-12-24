@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import socket
 import threading
 import time
@@ -650,14 +651,42 @@ def _describe_last_message(payload: object) -> str:
 
 
 def _input_text(payload: object) -> str:
-    """The `[Input]` a new inference's request works on, as JSON text."""
+    """What a new inference's request works on, as JSON text.
 
-    messages = payload.get("messages") if isinstance(payload, dict) else None
+    The `[Input]` carries what another Agent sent. A person's Message it only
+    names: the text is the `[Tail]` entry of that Message.
+    """
+
+    messages = (
+        payload.get("messages") or payload.get("input")
+        if isinstance(payload, dict)
+        else None
+    )
     last = messages[-1] if isinstance(messages, list) and messages else None
     if not isinstance(last, dict) or last.get("role") != "user":
         return ""
-    text = json.dumps(last.get("content"), ensure_ascii=False)
-    return text.rpartition("[Input]")[2]
+    content = last.get("content")
+    text = (
+        content
+        if isinstance(content, str)
+        else "\n\n".join(
+            part["text"]
+            for part in content or ()
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
+        )
+    )
+    before, marker, given = text.rpartition("[Input]\n")
+    if not marker:
+        return ""
+    named = set(re.findall(r'"message_id": "([^"]+)"', given))
+    # `[Tail]` lists each Message as "[<entry id> message]", then its id and text.
+    entries = re.split(r"\n(?=\[(?:e_[0-9a-z]+ |[A-Z]))", before)
+    said = [
+        entry
+        for entry in entries
+        if (body := entry.partition("]\n")[2]) and body.split(" ", 1)[0] in named
+    ]
+    return json.dumps("\n\n".join((*said, given)), ensure_ascii=False)
 
 
 def is_setup_provider_test_request(payload: object) -> bool:
