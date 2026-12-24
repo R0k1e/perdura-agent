@@ -17,7 +17,7 @@ from perdura.abi.notice.message_transform import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.step_prompt_state import StepPromptState
-from perdura.kernel.run.inbox_models import RunInboxFrame
+from perdura.kernel.inbox.frame import RunInboxFrame
 from perdura.primitive.identities import (
     MessageId,
     OccurredAt,

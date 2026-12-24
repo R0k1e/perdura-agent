@@ -14,13 +14,7 @@ from fastapi import FastAPI, Request
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
 from helpers.context_execution import responsible_descriptor
 from helpers.historical_step_commands import (
-    START_RUN,
-    START_STEP,
-    RunOpeningFacts,
-    StartRun,
-    StartStep,
     historical_context_command_definitions,
-    opening_brief_message_ids,
 )
 from helpers.instance_state import build_empty_instance_state
 from helpers.long_context_reads import call_context
@@ -29,19 +23,12 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.driver_spec import LlmDriverSpec
-from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.plugin.channel import CommunicationOrigin
 from perdura.abi.plugin.endpoint import EndpointKind, context_endpoint_id
-from perdura.abi.plugin.interaction_protocol import (
-    CollectSecretRequest,
-    InteractionIntent,
-    SecretField,
-)
 from perdura.abi.plugin.resource import MediaType
 from perdura.abi.tool.availability import AgentRole
 from perdura.api.http.deps import get_application_services
@@ -59,19 +46,12 @@ from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_close_completion import ContextCloseCompletion
 from perdura.app.context_lifecycle_use_cases import ContextLifecycleUseCases
 from perdura.app.context_run_closing import ContextRunClosing
-from perdura.app.interaction_use_cases import SecretInteractionUseCases
-from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.contracts.dashboard.projection import DashboardProjectionEventKind
 from perdura.contracts.messaging.cursor import (
     MessageLogCursor,
     encode_message_log_cursor,
 )
-from perdura.contracts.public.interaction.responses import SecretInteractionReply
 from perdura.infra.persistence.context.layout import context_resources_root
-from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
-from perdura.infra.persistence.security.secrets.operation_backend import (
-    SecretOperationBackend,
-)
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.context_artifacts import build_context_message_artifacts
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
@@ -85,28 +65,15 @@ from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.communication.attention_queries import pending_requests_for_reader
 from perdura.kernel.communication.context_opening import (
     operator_channel_id,
-    parent_context_channel_id,
-)
-from perdura.kernel.communication.message_commands import (
-    POST_MESSAGE,
-    PostCommunicationMessage,
 )
 from perdura.kernel.communication.models import (
     ContextEndpointDescriptor,
-    InteractionRequestContent,
-    MessageAddressing,
-    MessageContentKind,
-    TextMessageContent,
 )
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import (
-    AdmitConversationRun,
     AdmitRun,
-    ContextCommandRefused,
 )
-from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.context.definitions import (
-    ADMIT_CONVERSATION_RUN,
     ADMIT_RUN,
     context_command_definitions,
     select_context_resources,
@@ -120,7 +87,6 @@ from perdura.kernel.instance.context_provisioning import (
     acknowledge_context_ready,
     admit_context_intent,
 )
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.resource.definitions import (
@@ -128,11 +94,6 @@ from perdura.kernel.resource.definitions import (
     resource_command_definitions,
 )
 from perdura.kernel.resource.models import ResourceRecord, ResourceScope
-from perdura.kernel.run.inbox_lane import (
-    next_step_wake_message_ids,
-    pending_inbox_ids_for_mode,
-    pending_lane_from,
-)
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunInvocation
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
@@ -146,8 +107,6 @@ from perdura.primitive.identities import (
     ResourceId,
     RunId,
     RuntimeComponentId,
-    StepId,
-    StepSeq,
 )
 from pydantic import BaseModel
 from starlette.types import Message as ASGIMessage
@@ -447,11 +406,8 @@ async def test_native_http_send_reply_seen_rename_resume_and_restart(tmp_path: P
             )
             assert replay.json() == first.json()
             pending = await contexts.snapshot(context_id)
-            assert len(pending.conversation_inputs) == 1
-            assert pending.conversation_inputs[0].message_id == message_id
-            assert pending.conversation_inputs[0].assigned_run_id is None
-            assert len(pending.inbox.frames) == 1
-            assert pending.inbox.deliveries == ()
+            assert len(pending.inbox.all_entries()) == 1
+            assert pending.inbox.all_entries()[0].message_id == message_id
             before_reply = (await client.get(path + "/messages")).json()["messages"][0]
             assert before_reply["message_id"] == message_id
             assert before_reply["meta"]["reply_summary"] is None
@@ -532,8 +488,7 @@ async def test_native_http_send_reply_seen_rename_resume_and_restart(tmp_path: P
             assert wrong_scope.failure().kind.value == "not_found"
     async with supervisor().running() as recovered:
         recovered_state = await recovered.snapshot(context_id)
-        assert len(recovered_state.conversation_inputs) == 2
-        assert len(recovered_state.inbox.frames) == 2
+        assert len(recovered_state.inbox.all_entries()) == 2
         assert (
             ContextResourceServices(
                 tmp_path, recovered, partial(create_local_deadline, 5)
@@ -544,245 +499,12 @@ async def test_native_http_send_reply_seen_rename_resume_and_restart(tmp_path: P
             recovered_state.communication.all_messages()[0].attachments[0].resource_id
             == resource_id
         )
-        assert all(
-            item.assigned_run_id is None for item in recovered_state.conversation_inputs
-        )
         history = recovered_state.communication
         assert tuple(message.content.text for message in history.all_messages()) == (
             "Question",
             "Answer",
         )
         assert history.channels[0].definition.name == "Research notes"
-
-        source_input = recovered_state.conversation_inputs[0]
-        command = Command(
-            command_id=CommandId("admit-conversation"),
-            name=ADMIT_CONVERSATION_RUN,
-            data=AdmitConversationRun(
-                invocation=RunInvocation(
-                    context_id=context_id,
-                    run_id=RunId("conversation-run"),
-                    operation_id=OperationId("conversation-operation"),
-                    communication_origin=RunCommunicationOrigin(
-                        channel_id=source_input.channel_id,
-                        source_context_id=source_input.source_context_id,
-                        message_id=source_input.source_message_id,
-                    ),
-                ),
-                configuration=resolve_context(
-                    ContextLineage(nodes=(recovered_state.record,))
-                ),
-                responsible=intent.initial_responsible,
-                message_id=MessageId("conversation-admitted"),
-                occurred_at=OccurredAt(20),
-                source=RuntimeMessageSource(
-                    kind=MessageSourceKind.RUNTIME,
-                    content_authority=MessageAuthority.RUNTIME,
-                    component_id=RuntimeComponentId("conversation-test"),
-                ),
-                system_recovery_ceiling=3,
-            ),
-        )
-        receipt = await recovered.submit(
-            context_id, command, deadline=create_local_deadline(5)
-        )
-        assert (
-            await recovered.submit(
-                context_id, command, deadline=create_local_deadline(5)
-            )
-            == receipt
-        )
-        assigned = await recovered.snapshot(context_id)
-        assert all(
-            item.assigned_run_id == RunId("conversation-run")
-            for item in assigned.conversation_inputs
-        )
-        assert len(assigned.runs) == 1
-        assert [delivery.message_id for delivery in assigned.inbox.deliveries] == [
-            item.message_id for item in assigned.conversation_inputs
-        ]
-        channels = ChannelUseCases(
-            _ConversationRuntime(recovered, tmp_path, activity, lambda: directory)
-        )
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=_app(channels)), base_url="http://test"
-        ) as client:
-            response = await client.post(
-                path + "/messages",
-                json={"message": "Follow up"},
-                headers={"Idempotency-Key": "follow-up"},
-            )
-            assert response.status_code == 200, response.text
-            assigned = await recovered.snapshot(context_id)
-            assert assigned.conversation_inputs[-1].assigned_run_id == RunId(
-                "conversation-run"
-            )
-            assert len(assigned.runs) == 1
-            assert len(assigned.inbox.deliveries) == 3
-            pending = assigned.conversation_inputs[1]
-            conflicting = Command(
-                command_id=CommandId("second-conversation"),
-                name=ADMIT_CONVERSATION_RUN,
-                data=AdmitConversationRun(
-                    invocation=RunInvocation(
-                        context_id=context_id,
-                        run_id=RunId("second-run"),
-                        operation_id=OperationId("second-operation"),
-                        communication_origin=RunCommunicationOrigin(
-                            channel_id=pending.channel_id,
-                            source_context_id=pending.source_context_id,
-                            message_id=pending.source_message_id,
-                        ),
-                    ),
-                    configuration=resolve_context(
-                        ContextLineage(nodes=(assigned.record,))
-                    ),
-                    responsible=intent.initial_responsible,
-                    message_id=MessageId("second-admitted"),
-                    occurred_at=OccurredAt(21),
-                    source=RuntimeMessageSource(
-                        kind=MessageSourceKind.RUNTIME,
-                        content_authority=MessageAuthority.RUNTIME,
-                        component_id=RuntimeComponentId("conversation-test"),
-                    ),
-                    system_recovery_ceiling=3,
-                ),
-            )
-            with pytest.raises(ContextCommandRefused, match="already assigned"):
-                await recovered.submit(
-                    context_id, conflicting, deadline=create_local_deadline(5)
-                )
-            assert await recovered.snapshot(context_id) == assigned
-            assert all(
-                item.assigned_run_id == RunId("conversation-run")
-                for item in assigned.conversation_inputs
-            )
-    # Only a seed Host knows the retired Run and Step start writers; the
-    # native lifetimes before and after it never register them.
-    async with supervisor(historical=True).running() as recovered:
-        source = RuntimeMessageSource(
-            kind=MessageSourceKind.RUNTIME,
-            content_authority=MessageAuthority.RUNTIME,
-            component_id=RuntimeComponentId("conversation-test"),
-        )
-        start_id = CommandId("start-conversation")
-        await recovered.submit(
-            context_id,
-            Command(
-                command_id=start_id,
-                name=START_RUN,
-                data=StartRun(
-                    context_id=context_id,
-                    run_id=RunId("conversation-run"),
-                    message_id=MessageId("conversation-started"),
-                    occurred_at=OccurredAt(22),
-                    source=source,
-                    opening_facts=RunOpeningFacts(),
-                    opening_brief_message_ids=opening_brief_message_ids(start_id),
-                ),
-            ),
-            deadline=create_local_deadline(5),
-        )
-        executing = await recovered.snapshot(context_id)
-        executing_run = run_by_id(executing, RunId("conversation-run"))
-        definitions = (await _Artifacts(tmp_path).build()).message_definitions
-        lane = pending_lane_from(definitions)
-        await recovered.submit(
-            context_id,
-            Command(
-                command_id=CommandId("start-conversation-step"),
-                name=START_STEP,
-                data=StartStep(
-                    context_id=context_id,
-                    run_id=RunId("conversation-run"),
-                    step_id=StepId("conversation-step"),
-                    seq=StepSeq(0),
-                    attempt=1,
-                    inbox_message_ids=pending_inbox_ids_for_mode(
-                        executing, executing_run, StepMode.NORMAL, lane
-                    ),
-                    wake_message_ids=next_step_wake_message_ids(
-                        executing, executing_run, lane, definitions
-                    ),
-                    message_id=MessageId("conversation-step-started"),
-                    occurred_at=OccurredAt(23),
-                    source=source,
-                ),
-            ),
-            deadline=create_local_deadline(5),
-        )
-        await recovered.submit(
-            context_id,
-            Command(
-                command_id=CommandId("secret-request"),
-                name=POST_MESSAGE,
-                data=PostCommunicationMessage(
-                    channel_id=operator_channel_id(context_id),
-                    sender_endpoint_id=context_endpoint_id(context_id),
-                    content=InteractionRequestContent(
-                        kind=MessageContentKind.INTERACTION_REQUEST,
-                        context_id=context_id,
-                        run_id=RunId("conversation-run"),
-                        request=CollectSecretRequest(
-                            intent=InteractionIntent.COLLECT_SECRET,
-                            title="Optional credential",
-                            body="Provide or reject",
-                            fields=(SecretField(key="token", label="Token"),),
-                        ),
-                    ),
-                    attachments=(),
-                    message_id=MessageId("secret-request-message"),
-                    occurred_at=OccurredAt(24),
-                    reply_to=None,
-                    origin=CommunicationOrigin(
-                        context_id=context_id,
-                        run_id=RunId("conversation-run"),
-                        step_id=StepId("conversation-step"),
-                    ),
-                ),
-            ),
-            deadline=create_local_deadline(5),
-        )
-        secrets = SecretInteractionUseCases(
-            _ConversationRuntime(recovered, tmp_path, activity, lambda: directory),
-            SettingsUseCases(
-                SecretOperationBackend(
-                    tmp_path / "secret-operations.json",
-                    LocalSecretBackend(tmp_path / "secrets.json"),
-                ),
-                _UnusedSettingsConfig(),
-            ),
-        )
-        reply = SecretInteractionReply(
-            channel_id=operator_channel_id(context_id),
-            reply_to_message_id=MessageId("secret-request-message"),
-            rejected=True,
-        )
-        secret_call = MutationCallContext(
-            call=call, idempotency_key=IdempotencyKey("reject-secret")
-        )
-        rejected = (
-            await secrets.respond(context_id, reply, call_context=secret_call)
-        ).unwrap()
-        assert (
-            await secrets.respond(context_id, reply, call_context=secret_call)
-        ).unwrap() == rejected
-    async with supervisor().running() as restored_assignment:
-        assigned = await restored_assignment.snapshot(context_id)
-        assert assigned.conversation_inputs[0].assigned_run_id == RunId(
-            "conversation-run"
-        )
-        assert (
-            sum(
-                delivery.message_id == source_input.message_id
-                for delivery in assigned.inbox.deliveries
-            )
-            == 1
-        )
-        assert all(
-            item.assigned_run_id == RunId("conversation-run")
-            for item in assigned.conversation_inputs
-        )
 
 
 @pytest.mark.anyio
@@ -1075,185 +797,3 @@ async def test_context_close_is_durable_and_original_receipt_replays(
         assert state.record.lifecycle is ContextLifecycle.CLOSED
         assert state.log_position == closed_position
         assert state.communication == initial.communication
-
-
-@pytest.mark.anyio
-async def test_parent_channel_multiple_candidates_leave_input_unassigned_after_restart(
-    tmp_path: Path,
-):
-    parent, child = ContextId("parent"), ContextId("child")
-    directory = ContextDirectory()
-    activity = LogAdvanceHub(location="parent-conversation-test")
-
-    def supervisor(*, historical: bool = False):
-        return ContextSupervisor(
-            diagnostics=BindableRuntimeDiagnosticSink(),
-            instance_root=tmp_path,
-            directory=lambda: directory,
-            artifacts=_Artifacts(tmp_path, historical=historical),
-            activity=activity,
-            clock=lambda: OccurredAt(1),
-            mailbox_capacity=8,
-            command_timeout_seconds=5,
-            shutdown_timeout_seconds=5,
-        )
-
-    source = RuntimeMessageSource(
-        kind=MessageSourceKind.RUNTIME,
-        content_authority=MessageAuthority.RUNTIME,
-        component_id=RuntimeComponentId("parent-conversation-test"),
-    )
-    async with supervisor(historical=True).running() as contexts:
-        for owner, ancestor in ((parent, None), (child, parent)):
-            intent = ContextProvisioningIntent(
-                context_id=owner,
-                parent_context_id=ancestor,
-                layer=AgentRole.PERSONAL if ancestor is None else AgentRole.WORKSPACE,
-                operation_id=OperationId(f"provision-{owner}"),
-                title=str(owner),
-                instructions="Test actual parent channel routing",
-                initial_responsible=responsible_descriptor(owner),
-                initial_declarations=ContextDeclarations(),
-                parent_endpoint=None
-                if ancestor is None
-                else responsible_descriptor(ancestor),
-            )
-            directory = admit_context_intent(
-                directory, intent, MessageId(f"intent-{owner}")
-            )
-            entry = directory.entries[-1]
-            opened = await contexts.ensure_context(entry)
-            directory = acknowledge_context_ready(
-                directory, owner, entry.provisioning_message_id, opened
-            )
-
-        async def admit(owner: ContextId, run_id: RunId, *, from_parent: bool):
-            state = await contexts.snapshot(owner)
-            root = await contexts.snapshot(parent)
-            lineage = ContextLineage(
-                nodes=(root.record, state.record) if from_parent else (state.record,)
-            )
-            command = Command(
-                command_id=CommandId(f"admit-{run_id}"),
-                name=ADMIT_RUN,
-                data=AdmitRun(
-                    invocation=RunInvocation(
-                        context_id=owner,
-                        run_id=run_id,
-                        operation_id=OperationId(f"invoke-{run_id}"),
-                    ),
-                    lineage=lineage,
-                    configuration=resolve_context(lineage),
-                    responsible=responsible_descriptor(owner),
-                    message_id=MessageId(f"admitted-{run_id}"),
-                    occurred_at=OccurredAt(2),
-                    source=source,
-                    system_recovery_ceiling=3,
-                ),
-            )
-            receipt = await contexts.submit(
-                owner, command, deadline=create_local_deadline(5)
-            )
-            assert (
-                await contexts.submit(owner, command, deadline=create_local_deadline(5))
-                == receipt
-            )
-
-        await admit(parent, RunId("parent-run"), from_parent=False)
-        start_id = CommandId("start-parent-run")
-        await contexts.submit(
-            parent,
-            Command(
-                command_id=start_id,
-                name=START_RUN,
-                data=StartRun(
-                    context_id=parent,
-                    run_id=RunId("parent-run"),
-                    message_id=MessageId("parent-run-started"),
-                    occurred_at=OccurredAt(2),
-                    source=source,
-                    opening_facts=RunOpeningFacts(),
-                    opening_brief_message_ids=opening_brief_message_ids(start_id),
-                ),
-            ),
-            deadline=create_local_deadline(5),
-        )
-        parent_state = await contexts.snapshot(parent)
-        parent_run = run_by_id(parent_state, RunId("parent-run"))
-        lane = pending_lane_from(contexts.artifacts_for(parent).message_definitions)
-        await contexts.submit(
-            parent,
-            Command(
-                command_id=CommandId("start-parent-step"),
-                name=START_STEP,
-                data=StartStep(
-                    context_id=parent,
-                    run_id=RunId("parent-run"),
-                    step_id=StepId("parent-step"),
-                    seq=StepSeq(0),
-                    attempt=parent_run.attempt,
-                    inbox_message_ids=pending_inbox_ids_for_mode(
-                        parent_state, parent_run, StepMode.NORMAL, lane
-                    ),
-                    wake_message_ids=next_step_wake_message_ids(
-                        parent_state,
-                        parent_run,
-                        lane,
-                        contexts.artifacts_for(parent).message_definitions,
-                    ),
-                    message_id=MessageId("parent-step-started"),
-                    occurred_at=OccurredAt(2),
-                    source=source,
-                ),
-            ),
-            deadline=create_local_deadline(5),
-        )
-        await admit(child, RunId("child-one"), from_parent=True)
-        await admit(child, RunId("child-two"), from_parent=True)
-        before = await contexts.snapshot(child)
-        channel_id = parent_context_channel_id(child, parent)
-        assert before.communication.is_member(channel_id, context_endpoint_id(parent))
-        assert before.communication.is_member(channel_id, context_endpoint_id(child))
-        posted = Command(
-            command_id=CommandId("ambiguous-parent-message"),
-            name=POST_MESSAGE,
-            data=PostCommunicationMessage(
-                channel_id=channel_id,
-                sender_endpoint_id=context_endpoint_id(parent),
-                content=TextMessageContent(
-                    kind=MessageContentKind.TEXT, text="Which invocation should answer?"
-                ),
-                addressing=MessageAddressing.DIRECTED,
-                attachments=(),
-                message_id=MessageId("ambiguous-parent-input"),
-                occurred_at=OccurredAt(3),
-                reply_to=None,
-                origin=CommunicationOrigin(
-                    context_id=parent,
-                    run_id=RunId("parent-run"),
-                    step_id=StepId("parent-step"),
-                ),
-            ),
-        )
-        receipt = await contexts.submit(
-            child, posted, deadline=create_local_deadline(5)
-        )
-        committed = await contexts.snapshot(child)
-        assert len(committed.runs) == 2
-        assert len(committed.conversation_inputs) == 1
-        assert committed.conversation_inputs[0].assigned_run_id is None
-        assert committed.inbox.deliveries == before.inbox.deliveries
-        assert len(committed.inbox.frames) == 1
-        assert committed.log_position == receipt.last_position
-        assert (
-            await contexts.submit(child, posted, deadline=create_local_deadline(5))
-            == receipt
-        )
-        assert await contexts.snapshot(child) == committed
-    async with supervisor().running() as recovered:
-        assert await recovered.snapshot(child) == committed
-        parent_state = await recovered.snapshot(parent)
-        assert (
-            run_by_id(parent_state, RunId("parent-run")).invocation.context_id == parent
-        )
-    await activity.aclose()

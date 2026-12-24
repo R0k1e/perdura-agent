@@ -37,7 +37,6 @@ from perdura.abi.execution.context_operations import (
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOutcome,
@@ -200,11 +199,6 @@ from perdura.kernel.run.commands import (
     RunWait,
 )
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
-from perdura.kernel.run.inbox_lane import (
-    next_step_wake_message_ids,
-    pending_inbox_ids_for_mode,
-    pending_lane_from,
-)
 from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_EXECUTION_STARTED,
@@ -741,8 +735,7 @@ async def test_current_state_prunes_real_generations_after_coalesced_step_histor
         references = []
         for index in range(5):
             state = await contexts.snapshot(_OWNER)
-            run = run_by_id(state, RunId("run"))
-            lane = pending_lane_from(contexts.artifacts_for(_OWNER).message_definitions)
+            run_by_id(state, RunId("run"))
             started = MessageId(f"generation-step-{index}-started")
             step_id = StepId(f"generation-step-{index}")
             await contexts.submit(
@@ -756,15 +749,8 @@ async def test_current_state_prunes_real_generations_after_coalesced_step_histor
                         step_id=step_id,
                         seq=StepSeq(index),
                         attempt=1,
-                        inbox_message_ids=pending_inbox_ids_for_mode(
-                            state, run, StepMode.NORMAL, lane
-                        ),
-                        wake_message_ids=next_step_wake_message_ids(
-                            state,
-                            run,
-                            lane,
-                            contexts.artifacts_for(_OWNER).message_definitions,
-                        ),
+                        inbox_message_ids=(),
+                        wake_message_ids=(),
                         retained_turn_window=RetainedTurnWindow(
                             mode=RetainedTurnWindowMode.JUMPING,
                             bound=2,
@@ -1370,7 +1356,7 @@ async def test_code_judgment_is_a_durable_context_input(
         definitions = contexts.artifacts_for(_OWNER).message_definitions
         items = pending_context_event_origins(state, definitions)
         assert len(items) == 1
-        frame = state.inbox.frame(items[0].message_id)
+        frame = state.inbox.get(items[0].message_id)
         assert frame.meta.name == CODE_RUN_SETTLED
         assert len(state.code_runs.settled) == 1
 
@@ -1786,7 +1772,7 @@ async def _delegate_two_requests(
                         _OWNER
                     )
                     current = await opened.contexts.current(_OWNER)
-                    inputs = current.conversation_inputs
+                    inputs = current.inbox.all_entries()
                     if (
                         len(current.code_runs.settled) == len(routes)
                         and len(inputs) == 2 * len(routes)
@@ -1883,14 +1869,14 @@ async def test_a_follow_up_under_a_delegated_request_reaches_its_workspace(
         assert len(personal.code_runs.admissions) == admitted_before
         (pending,) = (
             item
-            for item in personal.conversation_inputs
+            for item in personal.inbox.all_entries()
             if item.source_message_id == follow_up
         )
-        assert pending.claimed and pending.assigned_run_id is None
+        assert pending.claimed
         workspace = await opened.contexts.current(first)
         (routed,) = (
             item
-            for item in workspace.conversation_inputs
+            for item in workspace.inbox.all_entries()
             if item.source_message_id == follow_up
         )
         copy = workspace.communication.posted_message(routed.source_message_id)
@@ -1915,7 +1901,7 @@ async def test_a_follow_up_under_a_delegated_request_reaches_its_workspace(
         )
         assert not any(
             received.source_message_id == follow_up
-            for received in (await opened.contexts.current(second)).conversation_inputs
+            for received in (await opened.contexts.current(second)).inbox.all_entries()
         )
 
         # The Workspace's answer shows under the person's follow-up.
@@ -1964,14 +1950,13 @@ async def test_a_follow_up_under_a_request_nobody_delegated_wakes_personal(
         personal = await opened.contexts.current(_OWNER)
         (pending,) = (
             item
-            for item in personal.conversation_inputs
+            for item in personal.inbox.all_entries()
             if item.source_message_id == follow_up
         )
         # Personal keeps the follow-up as its own input: no Workspace gets it,
         # and the Inference Personal admits claims it beside the request.
         active = personal.code_runs.active_inference()
         assert active is not None
-        assert pending.assigned_run_id is None
         assert pending.claimed_by == InputClaim(
             kind=InputClaimKind.INFERENCE, consumer_id=str(active.origin.operation_id)
         )

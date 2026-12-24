@@ -657,10 +657,7 @@ async def test_the_person_who_asked_in_the_chat_is_asked_there(
             lambda state: all(
                 fact.phase in SETTLED_RUN_PHASES for fact in inference_read_facts(state)
             )
-            and all(
-                item.assigned_run_id is not None or item.claimed_by is not None
-                for item in state.conversation_inputs
-            ),
+            and all(item.claimed_by is not None for item in state.inbox.all_entries()),
             "the operator's own message to be answered",
         )
         await chat.transport.message("ask-from-the-chat", "send-it")

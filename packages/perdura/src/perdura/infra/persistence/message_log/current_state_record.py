@@ -11,11 +11,9 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Iterable, Mapping
-from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 
-from perdura.abi.execution.run_owned_operations import OperationOperation
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.kernel.context.configurations_in_use import configurations_in_use
 from perdura.kernel.context.current_state import message_pin_sources
@@ -62,7 +60,7 @@ from perdura.kernel.messaging.actor_state_partitions import (
 )
 from perdura.kernel.operation.result_storage import HistoryBlob
 from perdura.kernel.run.configuration_parts import StoredRunConfiguration
-from perdura.primitive.identities import LogPosition, OperationId
+from perdura.primitive.identities import LogPosition
 from perdura.primitive.json import canonical_json
 
 from .held_messages import MESSAGE_PARTITION, StoreMessageCatalog
@@ -701,51 +699,6 @@ def read_current_state_record(
     return record
 
 
-def read_result_read_records(
-    path: Path,
-    *,
-    owner_id: ActorStateOwnerId,
-    through: LogPosition,
-    operation_ids: frozenset[OperationId],
-) -> tuple[ActorStateStoredRecord, ...]:
-    """Select only recorded result reads that can prove an observed result."""
-    with closing(sqlite3.connect(readonly_uri(path), uri=True)) as connection:
-        wanted = {str(identity) for identity in operation_ids}
-        rows = []
-        for key, stored in connection.execute(
-            """
-            SELECT record_key, payload_json FROM actor_state_record
-            WHERE partition = ? AND last_changed_position <= ?
-            ORDER BY ordinal
-            """,
-            (ActorStatePartition.CONTEXT_OPERATION_HISTORY.value, through),
-        ):
-            payload = unpack_record_payload(stored)
-            if "operation_id" not in payload:
-                continue
-            request = json.loads(payload).get("request")
-            if (
-                isinstance(request, dict)
-                and request.get("name") == OperationOperation.RESULT_READ.value
-                and isinstance(request.get("arguments"), dict)
-                and request["arguments"].get("operation_id") in wanted
-            ):
-                rows.append((key,))
-    records = tuple(
-        read_current_state_record(
-            path,
-            scope=MessageScope.CONTEXT,
-            owner_id=owner_id,
-            partition=ActorStatePartition.CONTEXT_OPERATION_HISTORY,
-            record_key=ActorStateRecordKey(row[0]),
-        )
-        for row in rows
-    )
-    return tuple(
-        record for record in records if record.last_changed_position <= through
-    )
-
-
 __all__ = [
     "CURRENT_STATE_DESCRIPTOR_QUERY",
     "CURRENT_STATE_RECORDS_QUERY",
@@ -755,6 +708,5 @@ __all__ = [
     "current_state_root",
     "read_current_state_on",
     "read_current_state_record",
-    "read_result_read_records",
     "stored_record",
 ]

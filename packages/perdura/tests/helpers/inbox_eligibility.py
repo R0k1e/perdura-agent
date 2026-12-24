@@ -1,15 +1,15 @@
-"""Whether one canonical Message would enter a Run's inbox, for audience tests."""
+"""Whether one canonical Message would enter its Context's Inbox."""
 
 from __future__ import annotations
 
 from perdura.abi.notice.message import Message
+from perdura.kernel.context.conversation_projection import project_conversation_input
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
-from perdura.kernel.run.inbox_projection import resolve_run_delivery
 from perdura.kernel.run.models import RunRecord
-from perdura.primitive.identities import SchemaVersion
+from perdura.primitive.identities import LogPosition, SchemaVersion
 
 
 def message_is_inbox_eligible(
@@ -19,7 +19,14 @@ def message_is_inbox_eligible(
     message: Message,
     definitions: EffectiveMessageDefinitionRegistry,
 ) -> bool:
-    return (
-        resolve_run_delivery(state, run, schema_version, message, definitions)
-        is not None
+    """Whether the Message becomes an Inbox input; no Run receives one any more."""
+
+    del run
+    projected = project_conversation_input(
+        state,
+        position=LogPosition(state.log_position + 1),
+        message=message,
+        definitions=definitions,
+        schema_version=schema_version,
     )
+    return projected.inbox.live(message.meta.id) is not None

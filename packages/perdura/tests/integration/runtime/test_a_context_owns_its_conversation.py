@@ -420,7 +420,7 @@ async def test_an_event_input_continues_its_context_conversation(
             assert event.fire_count == 1
             # The second inference reads the event firing as its own input.
             woken = state.code_runs.admissions[1].origin.input_message_id
-            assert str(state.inbox.frame(woken).meta.name) == "event.fired"
+            assert str(state.inbox.get(woken).meta.name) == "event.fired"
     first_request, event_request = (
         _messages(payload) for payload in inference.received_payloads[::2]
     )

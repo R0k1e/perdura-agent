@@ -1,62 +1,63 @@
 """Failed sends no execution has read.
 
 A failed send is its Context's notice, read by the Context's next execution,
-which the notice itself admits. While no live execution holds it to read, the
+which the notice itself admits. While no execution has taken it in, the
 failure is the person's to see: the Dashboard lists it among its attention
 alerts and the workspace is not reclaimed from under it.
+
+The delivery record keeps both: when the send was abandoned, and whether a
+consumer has taken its notice as an input since. A notice that is no input
+of the Context is read by nobody, so its failure stays the person's.
 """
 
 from __future__ import annotations
 
-from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.messages import DELIVERY_ABANDONED, DeliveryAbandoned
 from perdura.kernel.delivery.models import DeliveryRecord
-from perdura.kernel.inbox.inputs import conversation_input
-from perdura.kernel.legacy.runs import run_by_id, run_position
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import OccurredAt
 
 
 def unread_failed_sends(
     state: ContextState,
 ) -> tuple[tuple[DeliveryRecord, OccurredAt], ...]:
-    """Each abandoned send of a workspace or child whose notice no Run will read.
-
-    A notice delivered to a Run that has not ended is that Run's to read; a
-    notice a native Context received as an input is read once it is claimed.
+    """Each abandoned send of a workspace or child whose notice no consumer read.
 
     Paired with when the failure was recorded, oldest first.
     """
 
-    record = state.record
-    if record.layer is AgentRole.PERSONAL:
+    if state.record.layer is AgentRole.PERSONAL:
         return ()
-    unread: list[tuple[DeliveryRecord, OccurredAt]] = []
-    for frame in state.inbox.frames_named(DELIVERY_ABANDONED):
-        deliveries = state.inbox.deliveries_of_message(frame.message_id)
-        if deliveries:
-            if any(
-                item.phase is RunInboxDeliveryPhase.CONSUMED
-                or (
-                    run_position(state, item.run_id) is not None
-                    and run_by_id(state, item.run_id).phase not in SETTLED_RUN_PHASES
-                )
-                for item in deliveries
-            ):
-                continue
-        else:
-            # A native Context reads the notice as an Inbox input: it is read
-            # once a consumer claimed that input.
-            notice_input = conversation_input(state, frame.message_id)
-            if notice_input is not None and notice_input.claimed:
-                continue
-        notice = DeliveryAbandoned.model_validate(frame.payload)
-        delivery = state.delivery.get(notice.delivery_id)
-        if delivery is not None:
-            unread.append((delivery, frame.meta.at))
-    return tuple(unread)
+    unread = [
+        (record, record.abandoned_at)
+        for record in state.delivery.deliveries
+        if record.abandoned_at is not None and not record.failure_read
+    ]
+    return tuple(sorted(unread, key=lambda item: float(item[1])))
 
 
-__all__ = ["unread_failed_sends"]
+def mark_failed_send_notices(state: ContextState) -> ContextState:
+    """This state with each claimed failed-send notice marked read on its delivery.
+
+    Only live inputs change, so only they are read.
+    """
+
+    delivery = state.delivery
+    for entry in state.inbox.entries:
+        if entry.name != DELIVERY_ABANDONED or not entry.claimed:
+            continue
+        notice = DeliveryAbandoned.model_validate(entry.body)
+        record = delivery.get(notice.delivery_id)
+        if record is None:
+            continue
+        if not record.failure_read:
+            delivery = delivery.with_replaced(
+                record.model_copy(update={"failure_read": True})
+            )
+    if delivery is state.delivery:
+        return state
+    return state.model_copy(update={"delivery": delivery})
+
+
+__all__ = ["mark_failed_send_notices", "unread_failed_sends"]

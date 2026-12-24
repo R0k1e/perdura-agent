@@ -14,7 +14,6 @@ from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.run.commands import RecordStepExit
-from perdura.kernel.run.inbox_lane import next_step_wake_message_ids, pending_lane_from
 from perdura.kernel.run.messages import RUN_IDLE, RunIdle, StepExitRecorded
 from perdura.primitive.identities import LogPosition
 from pydantic import BaseModel
@@ -44,9 +43,8 @@ def step_idle_reason(
         return RunIdleReason.COMPLETED
     if run.phase is RunPhase.PAUSED:
         return RunIdleReason.PAUSED
-    if run.phase is RunPhase.WAITING and not next_step_wake_message_ids(
-        projected, run, pending_lane_from(definitions), definitions
-    ):
+    # A Run recorded before native execution is given no input to wake for.
+    if run.phase is RunPhase.WAITING:
         return RunIdleReason.WAITING
     return None
 

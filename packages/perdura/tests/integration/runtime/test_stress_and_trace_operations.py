@@ -629,7 +629,7 @@ async def test_concurrent_public_delivery_and_resumable_sse_produce_stress_repor
 
         def settled(snapshot: ContextState) -> bool:
             inputs = {
-                str(item.message_id): item for item in snapshot.conversation_inputs
+                str(item.message_id): item for item in snapshot.inbox.all_entries()
             }
             return (
                 expected <= inputs.keys()
@@ -688,7 +688,7 @@ async def test_concurrent_public_delivery_and_resumable_sse_produce_stress_repor
                                 )
                             ],
                         }
-                        for item in snapshot.conversation_inputs
+                        for item in snapshot.inbox.all_entries()
                     ],
                 }
             )

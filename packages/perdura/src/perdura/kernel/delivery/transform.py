@@ -11,11 +11,9 @@ from perdura.abi.notice.message_transform import (
     normalize_agent_visible_data,
 )
 from perdura.abi.notice.message_visibility import (
-    DeliveryOriginRunAudience,
     MessageVisibility,
     MessageVisibilityCondition,
     MessageVisibilityContext,
-    NoRunAudience,
     WakeAlways,
     WakeNever,
 )
@@ -291,10 +289,9 @@ def _delivery_is_abandoned(
 
 
 _DELIVERY_ABANDONED_ADMIT_RULE = (
-    "Admits the delivery's originating Task once the delivery has reached "
-    "ABANDONED. DeliveryOriginTaskAudience already resolves that Task; every "
-    "abandoned delivery of its own now reaches it, not only one carrying an "
-    "interaction request."
+    "Admits the notice once the delivery has reached ABANDONED: every "
+    "abandoned delivery of the Context's own reaches it, not only one "
+    "carrying an interaction request."
 )
 
 _DELIVERY_FAILED_NO_TASK_REASON = (
@@ -306,12 +303,12 @@ _DELIVERY_FAILED_NO_TASK_REASON = (
 )
 
 DELIVERY_FAILED_VISIBILITY = MessageVisibility(
-    audience=NoRunAudience(reason=_DELIVERY_FAILED_NO_TASK_REASON),
+    inbox=False,
     wake=WakeNever(),
 )
 
 DELIVERY_ABANDONED_VISIBILITY = MessageVisibility(
-    audience=DeliveryOriginRunAudience(delivery_field="delivery_id"),
+    inbox=True,
     wake=WakeAlways(),
     admit=MessageVisibilityCondition(
         predicate=_delivery_is_abandoned,
@@ -321,7 +318,7 @@ DELIVERY_ABANDONED_VISIBILITY = MessageVisibility(
 
 
 DELIVERY_SUCCEEDED_VISIBILITY = MessageVisibility(
-    audience=DeliveryOriginRunAudience(delivery_field="delivery_id"),
+    inbox=True,
     wake=WakeAlways(),
     admit=MessageVisibilityCondition(
         predicate=_send_delivery_succeeded,

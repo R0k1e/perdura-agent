@@ -34,7 +34,13 @@ from perdura.kernel.communication.stored_messages import (
 )
 from perdura.kernel.context.history_not_loaded import MessageNotLoaded
 from perdura.kernel.context.state import ContextState
-from perdura.primitive.identities import ChannelId, ContextId, EndpointId, RunId
+from perdura.primitive.identities import (
+    ChannelId,
+    ContextId,
+    EndpointId,
+    MessageId,
+    RunId,
+)
 
 
 @runtime_checkable
@@ -52,6 +58,22 @@ def stored_messages_source(port: object) -> StoredMessagesSource | None:
     return port if isinstance(port, StoredMessagesSource) else None
 
 
+async def holding_settled_inputs(
+    reads: StoredMessageReads, state: ContextState, message_ids: frozenset[MessageId]
+) -> ContextState:
+    """The state also holding the settled inputs these Messages were received as.
+
+    A view of a Message reads who took it in, and that input has often ended.
+    """
+
+    keys = state.inbox.settled_keys_of(message_ids)
+    if not keys:
+        return state
+    return state.model_copy(
+        update={"inbox": state.inbox.holding_settled(await reads.settled_inputs(keys))}
+    )
+
+
 async def holding(
     reads: StoredMessageReads,
     state: ContextState,
@@ -63,9 +85,12 @@ async def holding(
     each request among them. A complete state already holds all of them.
     """
 
+    pending = list(messages)
+    state = await holding_settled_inputs(
+        reads, state, frozenset(stored.message.message_id for stored in pending)
+    )
     if state.communication.held is None:
         return state
-    pending = list(messages)
     done: set[str] = set()
     while pending:
         parents = set()

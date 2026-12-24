@@ -354,7 +354,8 @@ def _settled_input(
 ) -> tuple[DelegationOutcome | None, JsonObject]:
     """The exact terminal this live wait claimed, or the source's recorded end."""
     fallback: JsonObject = {}
-    for item in state.conversation_inputs:
+    # A claim of a wait that has not ended is live.
+    for item in state.inbox.entries:
         claim = item.claimed_by
         if (
             item.channel_id is not None

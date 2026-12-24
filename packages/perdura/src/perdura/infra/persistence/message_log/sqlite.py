@@ -60,7 +60,7 @@ from perdura.kernel.context.change_views import (
     context_change_views,
 )
 from perdura.kernel.context.current_state import (
-    CONTEXT_HISTORY_LEGACY_KINDS,
+    CONTEXT_HISTORY_KINDS,
     CONTEXT_HISTORY_PARTITIONS,
     assemble_context_state,
 )
@@ -2220,11 +2220,7 @@ class SQLiteMessageLog:
             omitted_partitions=CONTEXT_HISTORY_PARTITIONS
             if self._scope is MessageScope.CONTEXT
             else (),
-            unread_kinds={
-                ActorStatePartition.CONTEXT_LEGACY_EXECUTION: (
-                    CONTEXT_HISTORY_LEGACY_KINDS
-                )
-            }
+            unread_kinds=CONTEXT_HISTORY_KINDS
             if self._scope is MessageScope.CONTEXT
             else None,
             held_messages=True,

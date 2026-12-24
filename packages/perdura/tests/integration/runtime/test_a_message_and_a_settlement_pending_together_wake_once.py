@@ -80,7 +80,7 @@ class _HoldsTheCutShortTurn(QueuedInferenceServer):
 def _settlement_frames(state: ContextState) -> tuple[str, ...]:
     return tuple(
         str(frame.message_id)
-        for frame in state.inbox.frames
+        for frame in state.inbox.all_entries()
         if frame.meta.name == CODE_RUN_SETTLED
     )
 

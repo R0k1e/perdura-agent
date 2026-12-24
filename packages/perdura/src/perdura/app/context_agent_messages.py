@@ -301,7 +301,8 @@ class ContextAgentMessages:
         source = await self._access.validate_channel_send_preparation(caller, intent)
         owners = {
             item.source_context_id
-            for item in source.conversation_inputs
+            # An owner that posted only inputs that ended still owns it.
+            for item in source.inbox.all_entries()
             if item.channel_id == intent.channel_id
             and item.source_context_id != caller.context_id
         }
@@ -377,7 +378,8 @@ class ContextAgentMessages:
         source = await self._access.validate_channel_send(caller, intent)
         owners = {
             item.source_context_id
-            for item in source.conversation_inputs
+            # An owner that posted only inputs that ended still owns it.
+            for item in source.inbox.all_entries()
             if item.channel_id == intent.channel_id
             and item.source_context_id != caller.context_id
         }

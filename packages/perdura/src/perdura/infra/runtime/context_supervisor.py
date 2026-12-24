@@ -53,7 +53,6 @@ from perdura.infra.persistence.message_log.current_state_record import (
     CurrentStateRecordMissing,
     read_current_state_partitions,
     read_current_state_record,
-    read_result_read_records,
 )
 from perdura.infra.persistence.message_log.held_messages import read_held_message
 from perdura.infra.persistence.message_log.run_configuration import (
@@ -159,7 +158,7 @@ from perdura.kernel.messaging.message_log import (
     PositionedMessage,
 )
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
-from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.resource.models import ResourceScope, ResourceState
 from perdura.kernel.run.configuration_parts import restored_configurations
@@ -597,63 +596,6 @@ class ContextSupervisor:
         if step.context_id != context_id:
             raise ValueError("Replay Step belongs to another Context")
         return step
-
-    async def read_result_read_evidence(
-        self,
-        context_id: ContextId,
-        through: LogPosition,
-        operation_ids: frozenset[OperationId],
-    ) -> NativeOperationState:
-        await self._owner(self._entry(context_id))
-        records = await to_thread.run_sync(
-            partial(
-                read_result_read_records,
-                context_store_path(self._instance_root, context_id),
-                owner_id=ActorStateOwnerId(str(context_id)),
-                through=through,
-                operation_ids=operation_ids,
-            )
-        )
-        operations = tuple(
-            CONTEXT_OPERATION.decode_record(record) for record in records
-        )
-        if any(operation.context_id != context_id for operation in operations):
-            raise ValueError("Result read evidence belongs to another Context")
-        return NativeOperationState(operations=operations)
-
-    async def read_child_readiness_operations(
-        self,
-        context_id: ContextId,
-        through: LogPosition,
-        operation_ids: frozenset[OperationId],
-    ) -> NativeOperationState:
-        await self._owner(self._entry(context_id))
-        path = context_store_path(self._instance_root, context_id)
-
-        def read() -> NativeOperationState:
-            operations = []
-            for operation_id in sorted(operation_ids):
-                try:
-                    record = read_current_state_record(
-                        path,
-                        scope=MessageScope.CONTEXT,
-                        owner_id=ActorStateOwnerId(str(context_id)),
-                        partition=CONTEXT_OPERATION.partition,
-                        record_key=actor_state_record_key(str(operation_id)),
-                    )
-                    operation = CONTEXT_OPERATION.decode_record(record)
-                except ValueError:
-                    # Let the canonical complete-state path handle unavailable evidence.
-                    return NativeOperationState()
-                if (
-                    record.last_changed_position > through
-                    or operation.context_id != context_id
-                ):
-                    return NativeOperationState()
-                operations.append(operation)
-            return NativeOperationState(operations=tuple(operations))
-
-        return await to_thread.run_sync(read)
 
     def history_loads(self, context_id: ContextId) -> int:
         """How many times this Host loaded the Context's history.

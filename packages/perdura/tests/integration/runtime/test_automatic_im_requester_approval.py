@@ -257,7 +257,7 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                             and current.code_runs.active_inference() is None
                             and all(
                                 item.claimed_by is not None
-                                for item in current.conversation_inputs
+                                for item in current.inbox.all_entries()
                             ),
                             what="the discovered message's inference to end",
                         )

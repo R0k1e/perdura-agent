@@ -44,7 +44,6 @@ from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.definitions import (
     context_message_definitions,
 )
-from perdura.kernel.context.execution_input import carry_pending_input
 from perdura.kernel.context.lifecycle_commands import RequestContextClose
 from perdura.kernel.context.models import (
     ContextDeclarations,
@@ -416,12 +415,6 @@ def test_step_read_capture_commits_to_the_same_context_operation_authority() -> 
     assert settled.step(StepId("step")).terminal is not None
     assert operation.request.arguments["content_hash"] == "recorded-content-hash"
     assert settled.grounded_write_versions == ()
-
-
-def test_carrying_pending_input_does_not_advance_control_revision() -> None:
-    opened = _running()
-    carried = carry_pending_input(opened, RunId("first"))
-    assert carried.record.control_revision == opened.record.control_revision
 
 
 def test_runtime_replacement_requires_closed_step_and_commits_a_new_attempt() -> None:

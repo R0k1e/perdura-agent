@@ -378,6 +378,8 @@ _MESSAGE_LOG_CONTRACT_PATTERNS = (
     "packages/perdura/src/perdura/kernel/execution/step_prompt_record.py",
     "packages/perdura/src/perdura/kernel/execution/step_report.py",
     "packages/perdura/src/perdura/kernel/execution/step_write_receipt.py",
+    "packages/perdura/src/perdura/kernel/inbox/frame.py",
+    "packages/perdura/src/perdura/kernel/inbox/models.py",
     "packages/perdura/src/perdura/kernel/instance/context_provisioning.py",
     "packages/perdura/src/perdura/kernel/instance/context_provisioning_definitions.py",
     "packages/perdura/src/perdura/kernel/instance/dashboard_seen.py",
@@ -411,7 +413,6 @@ _MESSAGE_LOG_CONTRACT_PATTERNS = (
     "packages/perdura/src/perdura/kernel/run/configuration_storage.py",
     "packages/perdura/src/perdura/kernel/run/context_budget_unrelievable.py",
     "packages/perdura/src/perdura/kernel/run/failure.py",
-    "packages/perdura/src/perdura/kernel/run/inbox_models.py",
     "packages/perdura/src/perdura/kernel/run/messages.py",
     "packages/perdura/src/perdura/kernel/run/models.py",
     "packages/perdura/src/perdura/kernel/run/projections.py",
@@ -558,7 +559,8 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 "packages/perdura/tests/unit/kernel/communication/"
                 "test_communication_definitions.py",
                 "packages/perdura/tests/unit/infra/persistence/test_packed_history_upgrade.py",
-                "packages/perdura/tests/unit/infra/persistence/test_settled_input_upgrade.py",
+                "packages/perdura/tests/unit/infra/persistence/"
+                "test_one_partition_per_context_object.py",
             ),
         ),
         PersistedContractOwner(

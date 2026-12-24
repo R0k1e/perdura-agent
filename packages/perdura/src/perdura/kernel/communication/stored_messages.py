@@ -14,7 +14,7 @@ caller asks for one more to learn whether more exist.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from typing import NamedTuple, Protocol
+from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 from perdura.kernel.communication.models import (
     MessageContentKind,
@@ -28,6 +28,9 @@ from perdura.primitive.identities import (
     OccurredAt,
     RunId,
 )
+
+if TYPE_CHECKING:
+    from perdura.kernel.inbox.models import InboxEntry, SettledKey
 
 
 class StoredMessage(NamedTuple):
@@ -94,6 +97,12 @@ class StoredMessageReads(Protocol):
         self, message_ids: Iterable[MessageId]
     ) -> Mapping[MessageId, StoredMessage]:
         """The Messages with these identities; an absent one is left out."""
+        ...
+
+    async def settled_inputs(
+        self, keys: Iterable[SettledKey]
+    ) -> tuple[InboxEntry, ...]:
+        """The settled Inbox entries these keys name; an absent one is left out."""
         ...
 
     async def channel_page(

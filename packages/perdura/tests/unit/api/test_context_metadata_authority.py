@@ -916,9 +916,7 @@ async def test_title_edit_commits_one_fact_without_inbox_delivery_after_first_co
         assert after.record.instructions == before.record.instructions
         assert after.record.title == "Updated title"
         assert after.inbox == before.inbox
-        assert all(
-            item.message_id != canonical.meta.id for item in after.inbox.deliveries
-        )
+        assert after.inbox.get(canonical.meta.id) is None
 
 
 @pytest.mark.anyio
@@ -944,8 +942,8 @@ async def test_revised_instructions_after_first_code_are_an_input_of_the_agent(
         assert after.record.instructions == "Revised instructions"
         (revision,) = (
             item
-            for item in after.conversation_inputs
-            if item not in before.conversation_inputs
+            for item in after.inbox.all_entries()
+            if item not in before.inbox.all_entries()
         )
         assert revision.channel_id is None
         assert revision.source_context_id == context_id

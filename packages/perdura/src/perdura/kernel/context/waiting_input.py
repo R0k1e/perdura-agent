@@ -44,9 +44,8 @@ def messages_waiting_for_inference(
         )
     own = context_endpoint_id(state.record.context_id)
     waiting: list[MessageId] = []
-    for item in sorted(
-        state.conversation_inputs, key=lambda entry: int(entry.position)
-    ):
+    # A waiting message is unclaimed, and so live.
+    for item in sorted(state.inbox.entries, key=lambda entry: int(entry.position)):
         if (
             item.channel_id is None
             or not item.unowned

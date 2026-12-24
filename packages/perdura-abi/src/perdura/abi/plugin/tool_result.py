@@ -25,7 +25,6 @@ from perdura.abi.notice.message_visibility import (
     MessageVisibility,
     MessageVisibilityCondition,
     MessageVisibilityContext,
-    OperationOriginRunAudience,
     WakeNever,
 )
 from perdura.abi.tool.documentation_snapshot import (
@@ -293,7 +292,7 @@ class _BothAdmit:
 # OperationRecord already holds. It is the Task's own Step reporting what that
 # Step just did, never an arrival from outside it, so it never wakes.
 PLUGIN_TOOL_RESULT_VISIBILITY = MessageVisibility(
-    audience=OperationOriginRunAudience(operation_field="operation_id"),
+    inbox=False,
     admit=TOOL_RESULT_ADMIT,
     wake=WakeNever(),
 )

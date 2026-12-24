@@ -1,27 +1,20 @@
-"""Visibility declarations for Context/Run test fixtures that do not test audience.
+"""Visibility declarations for Context test fixtures that do not test visibility.
 
 A presentation cannot be registered without a declaration, so a fixture whose
 subject is projection, rendering, or history has to state one anyway. These
-two constants say "every Context" or "this Run, and it wakes". A test whose
-subject *is* the audience declares the real value instead.
+two constants say "an Inbox input that wakes" and "not an input". A test whose
+subject *is* visibility declares the real value instead.
 """
 
 from perdura.abi.notice.message_visibility import (
-    ContextBroadcastAudience,
     MessageVisibility,
-    OwnRunAudience,
     WakeAlways,
+    WakeNever,
 )
 
-CONTEXT_BROADCAST_TEST_VISIBILITY = MessageVisibility(
-    audience=ContextBroadcastAudience(),
-    wake=WakeAlways(),
-)
+CONTEXT_BROADCAST_TEST_VISIBILITY = MessageVisibility(inbox=True, wake=WakeAlways())
 
-OWN_RUN_TEST_VISIBILITY = MessageVisibility(
-    audience=OwnRunAudience(field="run_id"),
-    wake=WakeAlways(),
-)
+OWN_RUN_TEST_VISIBILITY = MessageVisibility(inbox=False, wake=WakeNever())
 
 __all__ = [
     "CONTEXT_BROADCAST_TEST_VISIBILITY",

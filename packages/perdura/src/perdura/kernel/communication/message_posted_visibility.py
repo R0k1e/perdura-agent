@@ -7,7 +7,6 @@ from perdura.abi.notice.message import (
     require_closed_frozen_model_instance,
 )
 from perdura.abi.notice.message_visibility import (
-    ChannelMemberAudience,
     MessageVisibility,
     MessageVisibilityCondition,
     MessageVisibilityContext,
@@ -59,14 +58,13 @@ def _wakes_non_sender(
             payload.sender_endpoint_id == context_endpoint_id(context.context_id)
             and message.meta.reply_to is not None
         )
-    return (origin.context_id, origin.run_id) != (
-        context.context_id,
-        context.run_id,
-    )
+    # Native execution posts with no Run; a post of a Run recorded before it
+    # still wakes the Context.
+    return (origin.context_id, origin.run_id) != (context.context_id, None)
 
 
 MESSAGE_POSTED_VISIBILITY = MessageVisibility(
-    audience=ChannelMemberAudience(channel_field="channel_id"),
+    inbox=True,
     wake=WakeWhen(
         condition=MessageVisibilityCondition(
             predicate=_wakes_non_sender,

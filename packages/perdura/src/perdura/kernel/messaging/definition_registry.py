@@ -8,7 +8,6 @@ from perdura.abi.notice.message_definition import (
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_visibility import (
     MessageVisibility,
-    declared_payload_fields,
 )
 from perdura.kernel.messaging.presentation_registry import (
     MessageVisibilityRegistry,
@@ -86,46 +85,9 @@ class MessageDefinitionRegistry:
                     f"definition name; name={definition.name!r}"
                 )
             definitions[definition.name] = definition
-        self._validate_declared_payload_fields(definitions)
         self._definitions = definitions
         self._pending = []
         self._closed = True
-
-    def _validate_declared_payload_fields(
-        self,
-        definitions: dict[MessageName, MessageDefinition],
-    ) -> None:
-        """Refuse a visibility declaration naming a field its payload lacks.
-
-        A declared audience or lane reads a payload attribute by name, and a
-        name is a string. Checking it here is what keeps a misspelled
-        declaration from becoming a `ValueError` inside a Job command
-        transaction the first time such a Message is committed.
-        """
-
-        for registered in self._visibilities.registrations():
-            definition = definitions.get(registered.target)
-            if definition is None:
-                # This registry holds no payload model for that name, so there
-                # is nothing to check the declared field names against. The
-                # target itself is not this check's subject: plugin-package
-                # admission already requires every visibility target to be a
-                # definition the same package publishes.
-                continue
-            available = definition.payload_field_names()
-            missing = tuple(
-                field
-                for field in declared_payload_fields(registered.visibility)
-                if field not in available
-            )
-            if missing:
-                raise DefinitionRegistryError(
-                    "MessageDefinitionRegistry.close: a visibility declaration "
-                    "names payload fields its Message does not have; "
-                    f"target={registered.target!r} owner={registered.owner!r} "
-                    f"missing={missing!r} "
-                    f"payload={definition.name!r}"
-                )
 
     def _require_closed(self) -> None:
         if not self._closed:

@@ -114,7 +114,7 @@ async def test_twenty_messages_claimed_by_a_subscription_wake_personal_once_for_
             assert inference.request_count == requests
             claimed = [
                 item
-                for item in filed.conversation_inputs
+                for item in filed.inbox.all_entries()
                 if item.claimed_by is not None
                 and item.claimed_by.kind.value == "subscription"
             ]

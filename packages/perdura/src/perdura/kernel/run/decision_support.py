@@ -16,7 +16,6 @@ from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.run.commands import RunCommand
-from perdura.kernel.run.inbox_lane import PendingLaneClassifier
 from perdura.kernel.run.reducer import reduce_run_message
 from pydantic import BaseModel
 
@@ -24,7 +23,6 @@ from pydantic import BaseModel
 @dataclass(frozen=True)
 class RunDecisionServices:
     execution_config: ExecutionConfig
-    pending_lane: PendingLaneClassifier
     message_definitions: EffectiveMessageDefinitionRegistry
 
 

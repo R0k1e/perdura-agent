@@ -33,8 +33,8 @@ def _loop_reminders(state: ContextState) -> list[CodeRunStillRunning]:
     """The still-running reminders that name a blocked event loop."""
 
     reminders = (
-        CodeRunStillRunning.model_validate(frame.payload)
-        for frame in state.inbox.frames
+        CodeRunStillRunning.model_validate(frame.body)
+        for frame in state.inbox.all_entries()
         if frame.meta.name == CODE_RUN_STILL_RUNNING
     )
     return [item for item in reminders if item.blocked_loop_seconds is not None]

@@ -3,7 +3,17 @@
 from __future__ import annotations
 
 from perdura.kernel.context.conversation_lineage import ConversationLineage
+from perdura.kernel.context.partitions.results import (
+    publication_key,
+    publication_segment,
+    version_key,
+    version_segment,
+)
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.work.publications import (
+    StoredResultPublication,
+    StoredResultVersion,
+)
 from perdura.kernel.execution.prompt_definition_state import PromptDefinitionRecord
 from perdura.kernel.execution.step_prompt_record import StepPromptRecord
 from perdura.kernel.messaging.actor_current_state import actor_state_record_key
@@ -87,6 +97,23 @@ CONTEXT_MAINTAINED_HISTORY = singleton_partition_contract(
     retired="context.maintained_history",
 )
 
+# The goal results of Runs, recorded before results belonged to a WorkItem.
+CONTEXT_GOAL_RESULT_VERSION = keyed_partition_contract(
+    ActorStatePartition.CONTEXT_LEGACY_EXECUTION,
+    StoredResultVersion,
+    version_key,
+    kind="goal_result_version",
+    retired="context.goal_result_version",
+)
+
+CONTEXT_GOAL_RESULT_PUBLICATION = keyed_partition_contract(
+    ActorStatePartition.CONTEXT_LEGACY_EXECUTION,
+    StoredResultPublication,
+    publication_key,
+    kind="goal_result_publication",
+    retired="context.goal_result_publication",
+)
+
 
 CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = (
     KindedPartitionDeclaration(
@@ -100,6 +127,8 @@ CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = (
             CONTEXT_RUN_NAME,
             CONTEXT_CONVERSATION,
             CONTEXT_MAINTAINED_HISTORY,
+            CONTEXT_GOAL_RESULT_VERSION,
+            CONTEXT_GOAL_RESULT_PUBLICATION,
         ),
     ),
 )
@@ -163,6 +192,15 @@ _KIND_PROJECTIONS: tuple[ActorStatePartitionProjection[ContextState], ...] = (
         read_segments=lambda state: (
             CONTEXT_MAINTAINED_HISTORY.segment(
                 () if state.maintained_history is None else (state.maintained_history,)
+            ),
+        ),
+    ),
+    ActorStatePartitionProjection[ContextState](
+        partition=CONTEXT_GOAL_RESULT_VERSION.partition,
+        read_segments=lambda state: (
+            version_segment(CONTEXT_GOAL_RESULT_VERSION, state, with_work_item=False),
+            publication_segment(
+                CONTEXT_GOAL_RESULT_PUBLICATION, state, with_work_item=False
             ),
         ),
     ),

@@ -9,7 +9,6 @@ from itertools import pairwise
 from typing import Self
 
 from perdura.abi.context_reference import ReferenceRecord
-from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.execution.step_mode import StepMode
@@ -39,7 +38,6 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.context_sections import ContextSections
 from perdura.kernel.context.conversation import (
-    ContextConversationInput,
     RunCommunicationOrigin,
 )
 from perdura.kernel.context.conversation_lineage import ConversationLineage
@@ -90,6 +88,7 @@ from perdura.kernel.execution.run_operation_facts import (
     run_operation_facts,
 )
 from perdura.kernel.execution.step_prompt_state import StepPromptState
+from perdura.kernel.inbox.models import InboxEntry, InboxState
 from perdura.kernel.legacy.runs import (
     open_runs,
     run_by_id,
@@ -99,7 +98,6 @@ from perdura.kernel.legacy.runs import (
 from perdura.kernel.messaging.actor_state_planning import KeptRecord
 from perdura.kernel.operation.records import NativeOperationState
 from perdura.kernel.resource.models import ResourceScope, ResourceState
-from perdura.kernel.run.inbox_models import RunInboxState
 from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.kernel.run.models import (
     MUTATING_RUN_PHASES,
@@ -164,7 +162,6 @@ class ContextState(BaseModel):
     workspace_grants: tuple[AlwaysAllowEntry, ...] = ()
     communication: CommunicationState = CommunicationState()
     delivery: DeliveryState = DeliveryState()
-    conversation_inputs: tuple[ContextConversationInput, ...] = ()
     runs: tuple[RunRecord, ...] = ()
     # How the store holds them, not a fact of the Context: a dump leaves it out.
     stored_configurations: StoredConfigurations = Field(
@@ -178,7 +175,8 @@ class ContextState(BaseModel):
     # The name people see for a Run, when one was recorded; display metadata
     # kept out of the Run's execution record.
     run_names: tuple[RunNameEntry, ...] = ()
-    inbox: RunInboxState = RunInboxState()
+    # The inputs of this Context: live ones, and those whose consumer ended.
+    inbox: InboxState = InboxState()
     references: tuple[ReferenceRecord, ...] = ()
     definition_pins: tuple[ContextDefinitionPin, ...] = ()
     code_runs: CodeRunState = CodeRunState()
@@ -417,7 +415,7 @@ class ContextState(BaseModel):
         """The current partitions that name the Messages a current view holds."""
 
         return MessagePinSources(
-            conversation_inputs=self.conversation_inputs,
+            inbox_entries=self.inbox.entries,
             deliveries=self.delivery.deliveries,
             current_operations=self.current_operations.operations,
             permission_rules=self.record.declarations.permissions.rules,
@@ -459,6 +457,7 @@ class ContextState(BaseModel):
                 counted_messages(self.code_runs.namespace_view),
                 self.record.permission_goal_epoch,
             ),
+            inbox=self.inbox.without_history(),
             steps=self.current_steps,
             operations=self.current_operations,
             step_prompts=StepPromptState(),
@@ -635,7 +634,6 @@ class ContextState(BaseModel):
             "namespace_head",
             "value_index",
             "work",
-            "conversation_inputs",
             "schedules",
             "events",
             # Messages are only appended and delivery records only advance,
@@ -786,29 +784,22 @@ class ContextState(BaseModel):
                     new.origin,
                 ):
                     return None
-        frame_span = identity_span(previous.inbox.frames, admitted.inbox.frames)
-        if frame_span is not None and not frame_span.appends_only:
-            return None
-        delivery_span = identity_span(
-            previous.inbox.deliveries, admitted.inbox.deliveries
+        entry_span = (
+            None
+            if previous.inbox.entries is admitted.inbox.entries
+            else identity_span(previous.inbox.entries, admitted.inbox.entries)
         )
-        # A shrunk inbox released deliveries and moved the rest up; each
-        # delivery in its span is checked again below.
-        if delivery_span is not None and len(admitted.inbox.deliveries) >= len(
-            previous.inbox.deliveries
-        ):
-            for position in range(
-                delivery_span.start,
-                min(delivery_span.previous_stop, delivery_span.resulting_stop),
-            ):
-                old, new = (
-                    previous.inbox.deliveries[position],
-                    admitted.inbox.deliveries[position],
+        if previous.inbox.settled is not admitted.inbox.settled:
+            settled_span = identity_span(previous.inbox.settled, admitted.inbox.settled)
+            # Entries only join the settled ones, each from the live ones.
+            if settled_span is not None and (
+                not settled_span.appends_only
+                or any(
+                    previous.inbox.live(entry.message_id) is None
+                    for entry in admitted.inbox.settled[len(previous.inbox.settled) :]
                 )
-                # A delivery handed to another Run keeps its Message and its
-                # place; the Run it names is checked below like any arrival.
-                if old.message_id != new.message_id:
-                    return None
+            ):
+                return None
         index = _carry_execution_index(previous, admitted)
         if index is None:
             return None
@@ -905,49 +896,12 @@ class ContextState(BaseModel):
                 operation_span.start : operation_span.resulting_stop
             ]:
                 _require_operation_owner(admitted, operation, index.runs)
-        changed_deliveries = (
-            ()
-            if delivery_span is None
-            else admitted.inbox.deliveries[
-                delivery_span.start : delivery_span.resulting_stop
-            ]
-        )
-        for delivery in changed_deliveries:
-            if delivery.run_id not in index.runs:
-                raise ValueError("Inbox delivery belongs to an absent Context Run")
-            if delivery.reserved_by_step_id is not None:
-                step = admitted.find_step(delivery.reserved_by_step_id)
-                if step is None or step.run_id != delivery.run_id:
-                    raise ValueError(
-                        "Reserved inbox delivery must name its actual Run Step"
-                    )
-        input_span = spans.get("conversation_inputs")
-        if input_span is not None:
-            if len(admitted.conversation_inputs) < len(previous.conversation_inputs):
-                return None
-            for position in range(input_span.start, input_span.resulting_stop):
-                item = admitted.conversation_inputs[position]
-                if (
-                    position < input_span.previous_stop
-                    and item.message_id
-                    != previous.conversation_inputs[position].message_id
-                ):
-                    return None
-                if index.conversation_inputs.get(item.message_id) != position:
-                    raise ValueError("Conversation input identities must be unique")
-                admitted._require_conversation_input(item, index.runs)
-        if frame_span is not None:
-            delivered = {entry.message_id for entry in changed_deliveries}
-            if any(
-                frame.message_id not in delivered
-                and frame.message_id not in index.conversation_inputs
-                for frame in admitted.inbox.frames[
-                    frame_span.start : frame_span.resulting_stop
-                ]
-            ):
-                raise ValueError(
-                    "Inbox frames require a delivery or durable pending input"
-                )
+        if entry_span is not None:
+            admitted.inbox.prepare_index()
+            for entry in admitted.inbox.entries[
+                entry_span.start : entry_span.resulting_stop
+            ]:
+                admitted._require_conversation_input(entry)
         carry_run_operation_facts(previous.operations, admitted.operations)
         return admitted
 
@@ -1006,18 +960,7 @@ class ContextState(BaseModel):
         named = tuple(entry.run_id for entry in self.run_names)
         if len(named) != len(set(named)) or not set(named) <= known_runs:
             raise ValueError("A recorded Run name belongs to one known Run")
-        input_ids = tuple(item.message_id for item in self.conversation_inputs)
-        if len(input_ids) != len(set(input_ids)):
-            raise ValueError("Conversation input identities must be unique")
-        frame_ids = {frame.message_id for frame in self.inbox.frames}
-        referenced_frames = {entry.message_id for entry in self.inbox.deliveries} | set(
-            input_ids
-        )
-        if frame_ids != referenced_frames:
-            raise ValueError("Inbox frames require a delivery or durable pending input")
-        for delivery in self.inbox.deliveries:
-            if delivery.run_id not in known_runs:
-                raise ValueError("Inbox delivery belongs to an absent Context Run")
+        self.inbox.prepare_index()
         if any(
             item.subscription.registered_by_run_id is not None
             and item.subscription.registered_by_run_id not in known_runs
@@ -1043,15 +986,8 @@ class ContextState(BaseModel):
             _require_namespace_producer(
                 indexed_steps.get, self.code_runs, self.namespace_head
             )
-        for item in self.conversation_inputs:
-            self._require_conversation_input(item, known_runs)
-        for delivery in self.inbox.deliveries:
-            if delivery.reserved_by_step_id is not None:
-                reserved = indexed_steps.get(delivery.reserved_by_step_id)
-                if reserved is None or reserved.run_id != delivery.run_id:
-                    raise ValueError(
-                        "Reserved inbox delivery must name its actual Run Step"
-                    )
+        for entry in self.inbox.entries:
+            self._require_conversation_input(entry)
         for operation in self.operations.operations:
             _require_operation_owner(self, operation, known_runs)
         self._require_owned_work(self.work.items, indexed_steps.get)
@@ -1087,10 +1023,8 @@ class ContextState(BaseModel):
             ):
                 raise ValueError("An active Step requires its exact running attempt")
 
-    def _require_conversation_input(
-        self, item: ContextConversationInput, known_runs: Container[RunId]
-    ) -> None:
-        frame = self.inbox.frame(item.message_id)
+    def _require_conversation_input(self, item: InboxEntry) -> None:
+        frame = item.frame
         posted = message_by_id(self.communication, item.source_message_id)
         if item.source_context_id != self.record.context_id:
             if (
@@ -1193,8 +1127,6 @@ class ContextState(BaseModel):
             raise ValueError(
                 "Conversation input requires its exact canonical Channel message"
             )
-        if item.assigned_run_id is not None and item.assigned_run_id not in known_runs:
-            raise ValueError("Conversation input names an absent Run")
 
     def _require_responsible_endpoint(self) -> None:
         responsible_id = self.record.responsible_endpoint_id
@@ -1262,9 +1194,6 @@ class ExecutionIndex:
     run_operations: Mapping[OperationId, int]
     run_origins: Mapping[RunCommunicationOrigin, int]
     open_runs: Mapping[RunId, int]
-    conversation_inputs: Mapping[MessageId, int]
-    # Each conversation input whose assigned Run still holds it pending.
-    pending_assignments: Mapping[MessageId, RunId]
     configurations: tuple[ResolvedContext, ...]
     steps: Mapping[StepId, int]
     active_steps: Mapping[RunId, frozenset[StepId]]
@@ -1333,9 +1262,6 @@ def _index(state: ContextState) -> ExecutionIndex:
     for step in held_steps:
         if step.terminal is None:
             active[step.run_id] = active.get(step.run_id, frozenset()) | {step.step_id}
-    inputs = {
-        item.message_id: index for index, item in enumerate(state.conversation_inputs)
-    }
     return ExecutionIndex(
         runs={run.invocation.run_id: index for index, run in enumerate(state.runs)},
         run_operations={
@@ -1351,8 +1277,6 @@ def _index(state: ContextState) -> ExecutionIndex:
             for index, run in enumerate(state.runs)
             if run.phase not in SETTLED_RUN_PHASES
         },
-        conversation_inputs=inputs,
-        pending_assignments=_pending_assignments(state, inputs, {}, positions=inputs),
         configurations=_distinct_configurations(state.runs),
         steps={step.step_id: index for index, step in enumerate(held_steps)},
         active_steps=active,
@@ -1391,46 +1315,6 @@ def _registered_subscriptions(
     return resulting[span.start : span.start + added]
 
 
-def _pending_assignments(
-    state: ContextState,
-    message_ids: Iterable[MessageId],
-    previous: Mapping[MessageId, RunId],
-    *,
-    positions: Mapping[MessageId, int],
-) -> Mapping[MessageId, RunId]:
-    """`previous` with each named input's assignment read again from `state`.
-
-    An input belongs when its assigned Run still holds its delivery pending;
-    only an input whose assignment or delivery changed can have moved in or
-    out, so only those are read.
-    """
-
-    changed: dict[MessageId, RunId | None] = {}
-    inbox = state.inbox
-    for message_id in message_ids:
-        position = positions.get(message_id)
-        item = None if position is None else state.conversation_inputs[position]
-        assigned = None if item is None else item.assigned_run_id
-        at = None if assigned is None else inbox.delivery_position(assigned, message_id)
-        held = (
-            assigned
-            if at is not None
-            and inbox.deliveries[at].phase is RunInboxDeliveryPhase.PENDING
-            else None
-        )
-        if previous.get(message_id) != held:
-            changed[message_id] = held
-    if not changed:
-        return previous
-    carried = dict(previous)
-    for message_id, run_id in changed.items():
-        if run_id is None:
-            del carried[message_id]
-        else:
-            carried[message_id] = run_id
-    return carried
-
-
 _INDEXES: DerivedIndex[ContextState, ExecutionIndex] = DerivedIndex()
 _CONFIGURATIONS_BY_DIGEST: DerivedIndex[ContextState, dict[str, ResolvedContext]] = (
     DerivedIndex()
@@ -1448,7 +1332,6 @@ def _carry_execution_index(
     runs, steps = held.runs, held.steps
     run_operations, run_origins = held.run_operations, held.run_origins
     open_runs = held.open_runs
-    conversation_inputs = held.conversation_inputs
     active = dict(held.active_steps)
     configurations = held.configurations
     progress = held.progress
@@ -1591,67 +1474,6 @@ def _carry_execution_index(
             start=step_span.start,
             resulting_steps=resulting.steps,
         )
-    input_span = identity_span(
-        previous.conversation_inputs, resulting.conversation_inputs
-    )
-    if input_span is not None:
-        conversation_inputs = carried_positions(
-            conversation_inputs,
-            {
-                item.message_id: position
-                for position, item in enumerate(
-                    previous.conversation_inputs[
-                        input_span.start : input_span.previous_stop
-                    ],
-                    input_span.start,
-                )
-            },
-            {
-                item.message_id: position
-                for position, item in enumerate(
-                    resulting.conversation_inputs[
-                        input_span.start : input_span.resulting_stop
-                    ],
-                    input_span.start,
-                )
-            },
-        )
-    touched_inputs: set[MessageId] = set()
-    if input_span is not None:
-        touched_inputs.update(
-            item.message_id
-            for item in (
-                *previous.conversation_inputs[
-                    input_span.start : input_span.previous_stop
-                ],
-                *resulting.conversation_inputs[
-                    input_span.start : input_span.resulting_stop
-                ],
-            )
-        )
-    delivery_span = (
-        None
-        if previous.inbox.deliveries is resulting.inbox.deliveries
-        else identity_span(previous.inbox.deliveries, resulting.inbox.deliveries)
-    )
-    if delivery_span is not None:
-        touched_inputs.update(
-            delivery.message_id
-            for delivery in (
-                *previous.inbox.deliveries[
-                    delivery_span.start : delivery_span.previous_stop
-                ],
-                *resulting.inbox.deliveries[
-                    delivery_span.start : delivery_span.resulting_stop
-                ],
-            )
-        )
-    pending_assignments = _pending_assignments(
-        resulting,
-        touched_inputs,
-        held.pending_assignments,
-        positions=conversation_inputs,
-    )
     unsettled = held.unsettled_operations
     operation_span = identity_span(
         previous.operations.operations, resulting.operations.operations
@@ -1677,8 +1499,6 @@ def _carry_execution_index(
         run_operations=run_operations,
         run_origins=run_origins,
         open_runs=open_runs,
-        conversation_inputs=conversation_inputs,
-        pending_assignments=pending_assignments,
         configurations=configurations,
         steps=steps,
         active_steps=active,

@@ -2,8 +2,8 @@
 
 Each case commits `communication.delivery_abandoned` for a send an earlier,
 already ended execution made, through the real Context projection, and reads
-what the dispatcher reads to start the next execution and what the Dashboard
-lists for the person.
+what the Dashboard lists for the person: the failure until an Inference or
+CodeRun of the Context claims the notice.
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ from helpers.declared_waker_fixtures import (
     CONTEXT_ID,
     OTHER_RUN_ID,
     OTHER_STEP_ID,
-    RUN_ID,
     SOURCE,
     project_context_batch,
     state_with_prior_run,
@@ -41,8 +40,8 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.context.execution_input import pending_context_deliveries
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.delivery.attention import mark_failed_send_notices
 from perdura.kernel.delivery.messages import DELIVERY_ABANDONED, DeliveryAbandoned
 from perdura.kernel.delivery.models import (
     DeliveryAbandonReason,
@@ -51,16 +50,12 @@ from perdura.kernel.delivery.models import (
     DeliveryRecord,
     DeliveryState,
 )
-from perdura.kernel.inbox.wakes import context_input_wakes
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
-from perdura.kernel.legacy.runs import run_by_id
-from perdura.kernel.run.models import RunPhase
 from perdura.primitive.identities import (
     ChannelId,
     DeliveryId,
     MessageId,
     OccurredAt,
-    RunId,
 )
 
 _SENT = MessageId("weekly-report")
@@ -152,18 +147,6 @@ def _abandon(state: ContextState) -> ContextState:
     )
 
 
-def _notice_deliveries(state: ContextState) -> tuple[tuple[RunId, bool], ...]:
-    return tuple(
-        (
-            item.run_id,
-            context_input_wakes(
-                state, item.message_id, context_message_registry(), run_id=item.run_id
-            ),
-        )
-        for item in state.inbox.deliveries_of_message(_NOTICE)
-    )
-
-
 async def _alerts(state):
     class Reads:
         async def directory(self, call):
@@ -196,58 +179,49 @@ async def _alerts(state):
 
 
 @pytest.mark.anyio
-async def test_a_failed_send_of_an_ended_execution_reaches_and_wakes_the_current_one() -> (
-    None
-):
+async def test_a_failed_send_of_a_recorded_run_is_shown_to_the_person() -> None:
+    """A send a Run recorded before native execution made is no input of the
+    Context, so nothing reads its failure: the person sees it."""
+
     failed = _abandon(_sent_by_ended_execution())
-
-    assert _notice_deliveries(failed) == ((RUN_ID, True),)
-    assert _NOTICE in {item.message_id for item in pending_context_deliveries(failed)}
-    assert await _alerts(failed) == ()
-
-
-@pytest.mark.anyio
-async def test_a_failed_send_no_live_run_will_read_is_shown_to_the_person() -> None:
-    delivered = _abandon(_sent_by_ended_execution())
-    current = run_by_id(delivered, RUN_ID)
-    failed = delivered.with_execution(
-        current.model_copy(
-            update={"phase": RunPhase.SUCCEEDED, "settled_at": OccurredAt(8)}
-        )
-    )
+    assert state_inputs(failed) == ()
 
     (alert,) = await _alerts(failed)
     assert (alert.message_id, alert.delivery_failed) == (_SENT, True)
 
-    # It stays pending for the Context, so the next execution is given it.
-    assert _NOTICE in {item.message_id for item in pending_context_deliveries(failed)}
-
 
 @pytest.mark.anyio
 async def test_a_native_failed_send_is_shown_until_a_consumer_claims_it() -> None:
+    """The notice of code's send is the Context's input until it is read."""
+
     failed = _abandon(_sent_by_ended_execution(native=True))
     assert state_inputs(failed) == ((_NOTICE, False),)
 
     (alert,) = await _alerts(failed)
     assert (alert.message_id, alert.delivery_failed) == (_SENT, True)
 
-    claimed = failed.model_copy(
-        update={
-            "conversation_inputs": tuple(
-                item.model_copy(
-                    update={
-                        "claimed_by": InputClaim(
-                            kind=InputClaimKind.INFERENCE,
-                            consumer_id="inference-reading-the-notice",
+    notice = failed.inbox.live(_NOTICE)
+    assert notice is not None
+    claimed = mark_failed_send_notices(
+        failed.model_copy(
+            update={
+                "inbox": failed.inbox.replaced(
+                    {
+                        _NOTICE: notice.model_copy(
+                            update={
+                                "claimed_by": InputClaim(
+                                    kind=InputClaimKind.INFERENCE,
+                                    consumer_id="inference-reading-the-notice",
+                                )
+                            }
                         )
                     }
                 )
-                for item in failed.conversation_inputs
-            )
-        }
+            }
+        )
     )
     assert await _alerts(claimed) == ()
 
 
 def state_inputs(state: ContextState) -> tuple[tuple[MessageId, bool], ...]:
-    return tuple((item.message_id, item.claimed) for item in state.conversation_inputs)
+    return tuple((item.message_id, item.claimed) for item in state.inbox.all_entries())

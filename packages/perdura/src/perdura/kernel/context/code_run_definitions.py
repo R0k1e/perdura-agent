@@ -118,12 +118,7 @@ from perdura.kernel.execution.progress import (
     execution_progress,
 )
 from perdura.kernel.inbox.entries import inbox_entry, inbox_entry_named
-from perdura.kernel.inbox.inputs import conversation_input, inbox_id, is_opening_input
-from perdura.kernel.inbox.retained import (
-    first_retained_delivery,
-    pending_retained_deliveries,
-    retained_delivery_position,
-)
+from perdura.kernel.inbox.inputs import inbox_id, is_opening_input
 from perdura.kernel.inbox.wake_table import code_run_settlement_wakes
 from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy import steps as legacy_steps
@@ -673,24 +668,16 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
         )
         state = state.model_copy(
             update={
-                "conversation_inputs": tuple(
-                    item.model_copy(update={"claimed_by": claim})
-                    if item.message_id in read
-                    else item
-                    for item in state.conversation_inputs
+                "inbox": state.inbox.replaced(
+                    {
+                        item.message_id: item.model_copy(update={"claimed_by": claim})
+                        for item in state.inbox.entries
+                        if item.message_id in read
+                    }
                 )
             }
         )
-    inbox = state.inbox.with_message_deliveries_consumed(
-        inbox_id(state, origin.input_message_id)
-    )
-    for answer in (
-        *_answers_read_with(state, origin),
-        *_inputs_claimed_with(state, origin),
-        *read,
-    ):
-        inbox = inbox.with_message_deliveries_consumed(answer)
-    return state.model_copy(update={"inbox": inbox})
+    return state
 
 
 def _inputs_read_by_code(
@@ -729,60 +716,15 @@ def _inputs_read_by_code(
             )
             if isinstance(object_id, str):
                 read.add(object_id)
+    # A pending message is unclaimed, and so live.
     return tuple(
         item.message_id
-        for item in state.conversation_inputs
+        for item in state.inbox.entries
         if item.unowned
         and item.channel_id is not None
         and (item.source_message_id in read or item.message_id in read)
         and (entry := inbox_entry(state, item.message_id)) is not None
         and entry.at < last_requested_at
-    )
-
-
-def _inputs_claimed_with(
-    state: ContextState, origin: ContextInferenceOrigin
-) -> tuple[MessageId, ...]:
-    """The pending inputs an inference claimed beside the one it answers.
-
-    An inference claims every input pending when it begins; one whose
-    inference failed is still pending and was carried into this one. Each
-    reaches this execution before its own input, so it ends with it. An input
-    that arrived while it ran is left for the next inference. An inference
-    that goes on with the work of one that ran full began with that work's
-    input, so an input that arrived while the work ran is left too.
-    """
-
-    if origin.run_id is None:
-        # A native Inference took at its admission the inputs a failed one
-        # left, those before the input of the work it does.
-        admission = state.code_runs.inference_admission(origin.operation_id)
-        if admission is None:
-            return ()
-        work = inbox_id(state, _work_input(state, origin.input_message_id))
-        earlier: set[MessageId] = set()
-        for entry in state.conversation_inputs:
-            if entry.message_id == work:
-                break
-            earlier.add(entry.message_id)
-        return tuple(
-            input_id
-            for input_id in admission.additional_input_ids
-            if input_id in earlier
-        )
-    own = inbox_id(state, origin.input_message_id)
-    if retained_delivery_position(state, origin.run_id, own) is None:
-        return ()
-    work = first_retained_delivery(
-        state, inbox_id(state, _work_input(state, origin.input_message_id))
-    )
-    if work is None:
-        return ()
-    begun = work.position
-    return tuple(
-        delivery.message_id
-        for delivery in pending_retained_deliveries(state, origin.run_id)
-        if delivery.position < begun
     )
 
 
@@ -833,25 +775,6 @@ def settled_answers(
         ()
         if entry is None
         else CodeRunSettlement.model_validate(entry.body).unread_answers
-    )
-
-
-def _answers_read_with(
-    state: ContextState, origin: ContextInferenceOrigin
-) -> tuple[MessageId, ...]:
-    """The answers an inference read with the settlement of the code they were for."""
-
-    admission = state.code_runs.inference_admission(origin.operation_id)
-    if admission is not None:
-        return admission.additional_input_ids
-    if origin.run_id is None:
-        return ()
-    return tuple(
-        answer
-        for answer in settled_answers(state, origin.input_message_id)
-        if (item := conversation_input(state, answer)) is not None
-        and not item.claimed
-        and item.assigned_run_id == origin.run_id
     )
 
 
@@ -1563,9 +1486,10 @@ def _settlement_fact(
                 )
                 for operation in operations
             ),
+            # Code that has not ended holds what it claimed live.
             "unread_answers": tuple(
                 item.message_id
-                for item in state.conversation_inputs
+                for item in state.inbox.entries
                 if item.claimed_by is not None
                 and item.claimed_by.kind is InputClaimKind.CODE
                 and item.claimed_by.consumer_id in lost_waits

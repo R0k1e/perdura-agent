@@ -73,6 +73,8 @@ from perdura.kernel.execution.step_interruption import (
     StepFailureOrigin,
     StepInterruptionEvidence,
 )
+from perdura.kernel.inbox.frame import RunInboxFrame
+from perdura.kernel.inbox.models import InboxEntry, InboxState, RunDelivery
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -87,11 +89,6 @@ from perdura.kernel.resource.models import (
     canonical_resource_locator,
 )
 from perdura.kernel.run.commands import RunContinue
-from perdura.kernel.run.inbox_models import (
-    RunInboxDelivery,
-    RunInboxFrame,
-    RunInboxState,
-)
 from perdura.kernel.run.messages import (
     STEP_EXIT_RECORDED,
     STEP_STARTED,
@@ -107,7 +104,6 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     ResourceId,
-    RunId,
     RuntimeComponentId,
     SchemaVersion,
     StepId,
@@ -259,24 +255,28 @@ def _receiving_step(
     )
 
 
-def _inbox(state, message, phase, *, step_id=None, run_id=None):
+def _inbox(state, message, *phases):
+    """The message as an input given to the first Runs, one phase per Run."""
+
     source = _message_fact(message)
-    return RunInboxState(
-        frames=(
-            RunInboxFrame(
-                message_id=message.message_id,
-                schema_version=SchemaVersion(1),
-                meta=source.meta,
-                payload=source.data.model_dump(mode="json"),
-            ),
-        ),
-        deliveries=(
-            RunInboxDelivery(
-                run_id=run_id or state.runs[0].invocation.run_id,
+    return InboxState(
+        entries=(
+            InboxEntry(
                 message_id=message.message_id,
                 position=LogPosition(1),
-                phase=phase,
-                reserved_by_step_id=step_id,
+                source_context_id=state.record.context_id,
+                source_message_id=message.message_id,
+                channel_id=message.channel_id,
+                frame=RunInboxFrame(
+                    message_id=message.message_id,
+                    schema_version=SchemaVersion(1),
+                    meta=source.meta,
+                    payload=source.data.model_dump(mode="json"),
+                ),
+                run_deliveries=tuple(
+                    RunDelivery(run_id=run.invocation.run_id, phase=phase)
+                    for run, phase in zip(state.runs, phases, strict=False)
+                ),
             ),
         ),
     )
@@ -402,14 +402,7 @@ async def test_channel_history_states_how_far_a_delivery_went(phase, step_kind, 
     state = state.model_copy(
         update={
             "steps": steps,
-            "inbox": _inbox(
-                state,
-                message,
-                phase,
-                step_id=StepId("receiver")
-                if phase is RunInboxDeliveryPhase.RESERVED
-                else None,
-            ),
+            "inbox": _inbox(state, message, phase),
             "record": state.record.model_copy(
                 update={
                     "lifecycle": ContextLifecycle.CLOSED
@@ -457,19 +450,14 @@ def test_group_channel_projects_each_run_delivery_once_in_canonical_order():
         messages_per_run=1,
     ).state
     message = state.communication.all_messages()[0]
-    inbox = _inbox(state, message, RunInboxDeliveryPhase.PENDING)
-    second = inbox.deliveries[0].model_copy(
-        update={
-            "run_id": RunId("run-1"),
-            "phase": RunInboxDeliveryPhase.RESERVED,
-            "reserved_by_step_id": StepId("second-step"),
-        }
-    )
     state = state.model_copy(
         update={
             "steps": (),
-            "inbox": RunInboxState(
-                frames=inbox.frames, deliveries=(*inbox.deliveries, second)
+            "inbox": _inbox(
+                state,
+                message,
+                RunInboxDeliveryPhase.PENDING,
+                RunInboxDeliveryPhase.RESERVED,
             ),
         }
     )
@@ -790,9 +778,7 @@ async def test_channel_stream_resumes_cursor_and_projects_only_affected_messages
                 ),
                 data=StepStarted(step=step),
             )
-            inbox = _inbox(
-                state, message, RunInboxDeliveryPhase.RESERVED, step_id=step.step_id
-            )
+            inbox = _inbox(state, message, RunInboxDeliveryPhase.RESERVED)
         state = state.model_copy(update={"steps": (step,), "inbox": inbox})
     _replace_state(runtime, state.model_copy(update={"log_position": at}))
     runtime.messages = (

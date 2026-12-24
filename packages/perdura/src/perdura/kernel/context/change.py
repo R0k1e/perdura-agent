@@ -39,18 +39,13 @@ from perdura.abi.notice.message_definition import (
 )
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_visibility import (
-    ContextBroadcastAudience,
     MessageVisibility,
-    MessageVisibilityCondition,
-    MessageVisibilityContext,
     WakeNever,
 )
 from perdura.kernel.context.message_migrations import (
     CONTEXT_MESSAGE_MIGRATIONS,
     context_message_version,
 )
-from perdura.kernel.context.message_visibility_state import context_visibility_state
-from perdura.kernel.legacy import steps as legacy_steps
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -255,43 +250,8 @@ def _context_changed_payload(message: Message, *, location: str) -> ContextChang
     )
 
 
-def _addresses_task(message: Message, context: MessageVisibilityContext) -> bool:
-    payload = _context_changed_payload(message, location="job.job_change.admit")
-    if not _context_has_started(context):
-        return False
-    return any(
-        line_addresses_context(line, context.context_id) for line in payload.lines
-    )
-
-
-def _context_has_started(context: MessageVisibilityContext) -> bool:
-    """Suppress opening declarations only before the Context's first Step."""
-
-    state = context_visibility_state(context, location="job.job_change.admit")
-    return (
-        context.run_id is not None
-        and legacy_steps.conversation_lineage(state).head is not None
-    )
-
-
-CONTEXT_CHANGED_VISIBILITY = MessageVisibility(
-    audience=ContextBroadcastAudience(),
-    admit=MessageVisibilityCondition(
-        predicate=_addresses_task,
-        rule=(
-            "Admits an execution, once its Context's first Step has started, when any line of "
-            "this fact addresses it. A "
-            "metadata or Job-scope Plugin line addresses every Task in "
-            "the Job; a Work line addresses only the Task that owns the "
-            "WorkItem, and only when the runtime caused the transition -- a "
-            "line the owner's own tool call caused is committed but "
-            "addressed to no Task, because the call's tool_result is the "
-            "owner's acknowledgement; a Task-scope Plugin line addresses the "
-            "one Task it activated for."
-        ),
-    ),
-    wake=WakeNever(),
-)
+# A change is told where it is shown; it is no input of its own.
+CONTEXT_CHANGED_VISIBILITY = MessageVisibility(inbox=False, wake=WakeNever())
 
 
 def derive_context_changed_message_id(caused_by: MessageId) -> MessageId:

@@ -401,7 +401,9 @@ def reduce_delivery_message(state: DeliveryState, message: Message) -> DeliveryS
     if message.meta.name == DELIVERY_FAILED:
         return reduce_delivery_failed(state, _payload(message, DeliveryFailed))
     if message.meta.name == DELIVERY_ABANDONED:
-        return reduce_delivery_abandoned(state, _payload(message, DeliveryAbandoned))
+        return reduce_delivery_abandoned(
+            state, _payload(message, DeliveryAbandoned), at=message.meta.at
+        )
     raise DeliveryTransitionError(
         "reduce_delivery_message: unexpected Message; "
         f"message_id={message.meta.id!r} name={message.meta.name!r}"

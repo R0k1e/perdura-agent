@@ -47,9 +47,6 @@ from perdura.kernel.run.commands import (
 )
 from perdura.kernel.run.decision_support import PreparedRunDecision, RunDecisionServices
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
-from perdura.kernel.run.inbox_lane import (
-    PendingLaneClassifier,
-)
 from perdura.kernel.run.lifecycle_decisions import (
     decide_cancel_run,
     decide_fail_run,
@@ -81,7 +78,6 @@ def _recover_interrupted_step(
     data: RecoverInterruptedStep, context: ContextState, services: RunDecisionServices
 ) -> tuple[Message, ...]:
     execution_config = services.execution_config
-    pending_lane = services.pending_lane
     message_definitions = services.message_definitions
     step = legacy_steps.step_by_id(context, data.step_id)
     if step.terminal is not None:
@@ -159,7 +155,6 @@ def _recover_interrupted_step(
         recovered,
         context,
         execution_config=execution_config,
-        pending_lane=pending_lane,
         message_definitions=message_definitions,
     )
 
@@ -181,7 +176,6 @@ def decide_run_command(
     resolved: BaseModel | None = None,
     *,
     execution_config: ExecutionConfig,
-    pending_lane: PendingLaneClassifier,
     message_definitions: EffectiveMessageDefinitionRegistry,
 ) -> tuple[Message, ...]:
     del resolved
@@ -191,7 +185,7 @@ def decide_run_command(
         state, model_type=ContextState, location="run.command.state"
     )
     run_by_id(context, data.run_id)
-    services = RunDecisionServices(execution_config, pending_lane, message_definitions)
+    services = RunDecisionServices(execution_config, message_definitions)
     try:
         for command_type, handler in _COMMAND_HANDLERS.items():
             if isinstance(data, command_type):

@@ -44,6 +44,7 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.queries import channel_by_id, message_by_id
 from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.legacy.runs import run_by_id, run_position
 from perdura.primitive.identities import (
     ChannelId,
@@ -141,7 +142,8 @@ def channel_owner_context(state: ContextState, channel_id: ChannelId) -> Context
 
     owners = {
         item.source_context_id
-        for item in state.conversation_inputs
+        # An owner that posted only inputs that ended still owns it.
+        for item in state.inbox.all_entries()
         if item.channel_id == channel_id
         and item.source_context_id != state.record.context_id
     }
@@ -298,7 +300,7 @@ def requester_approval_source(
             previous = prior.continued_from
         inputs = tuple(
             item
-            for item in state.conversation_inputs
+            for item in state.inbox.all_entries()
             if item.claimed_by is not None
             and item.claimed_by.kind is InputClaimKind.INFERENCE
             and item.claimed_by.consumer_id in predecessors
@@ -310,8 +312,8 @@ def requester_approval_source(
         ):
             inputs = tuple(
                 item
-                for item in state.conversation_inputs
-                if item.assigned_run_id == admission.origin.run_id
+                for item in state.inbox.all_entries()
+                if _read_by_run(item, admission.origin.run_id)
             )
         elif not any(
             item.source_message_id == origin.message_id
@@ -329,7 +331,7 @@ def requester_approval_source(
         message = message_by_id(communication, asker.input_message_id)
         channel_id = None if message is None else message.channel_id
         inputs = tuple(
-            item for item in state.conversation_inputs if item.assigned_run_id == run_id
+            item for item in state.inbox.all_entries() if _read_by_run(item, run_id)
         )
     else:
         run_id = asker
@@ -341,7 +343,7 @@ def requester_approval_source(
         message = message_by_id(communication, origin.message_id)
         channel_id = origin.channel_id
         inputs = tuple(
-            item for item in state.conversation_inputs if item.assigned_run_id == run_id
+            item for item in state.inbox.all_entries() if _read_by_run(item, run_id)
         )
     if (
         message is None
@@ -498,3 +500,13 @@ class CurrentRequesterApprovalTargets:
             ),
             members=members,
         )
+
+
+def _read_by_run(item: InboxEntry, run_id: RunId) -> bool:
+    """Whether a Run recorded before native execution read this input."""
+
+    return (
+        item.claimed_by is not None
+        and item.claimed_by.kind is InputClaimKind.RUN
+        and item.claimed_by.consumer_id == str(run_id)
+    )
