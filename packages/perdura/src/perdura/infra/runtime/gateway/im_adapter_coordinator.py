@@ -359,6 +359,8 @@ class IMAdapterRuntime(IMTransportControlPort):
         self._source_failures = source_failures
         self._dashboard_base_url = dashboard_base_url.rstrip("/")
         self._reconnects: dict[GatewayProfileId, _Reconnect] = {}
+        # The accounts a person disconnected, with the settings each had.
+        self._disconnected: dict[GatewayProfileId, object] = {}
         self._profile_locks: dict[tuple[str, str], anyio.Lock] = {}
         self._closing = False
         self._task_group_manager = anyio.create_task_group()
@@ -430,13 +432,16 @@ class IMAdapterRuntime(IMTransportControlPort):
         """Connect a profile now; an explicit connect replaces a background one."""
 
         self._stop_reconnect(profile.profile_id)
-        await self._connect(profile, attempts=INITIAL_CONNECT_ATTEMPTS)
+        async with self._profile_lock(profile.platform, profile.connection_name):
+            self._disconnected.pop(profile.profile_id, None)
+            await self._connect_serialized(profile, attempts=INITIAL_CONNECT_ATTEMPTS)
 
     async def restore(self, profile: GatewayProfile) -> None:
         """Start a saved account that the Host or its Context opens with.
 
         A failure is stated on the account and left to the background
-        reconnect, so it holds back neither the opener nor other accounts.
+        reconnect, so it holds back neither the opener nor other accounts. An
+        account that was disconnected stays so while its settings are the same.
         """
 
         pending = self._reconnects.get(profile.profile_id)
@@ -446,7 +451,13 @@ class IMAdapterRuntime(IMTransportControlPort):
             # A person changed what is saved; it is tried without the delay.
             self._stop_reconnect(profile.profile_id)
         try:
-            await self._connect(profile)
+            async with self._profile_lock(profile.platform, profile.connection_name):
+                if profile.profile_id in self._disconnected:
+                    settings = self._disconnected[profile.profile_id]
+                    if settings == self._saved_settings(profile):
+                        return
+                    del self._disconnected[profile.profile_id]
+                await self._connect_serialized(profile, attempts=1)
         except Exception as error:
             if self.profile_status(profile.profile_id) is not (
                 GatewayProfileRuntimeStatus.FAILED
@@ -469,10 +480,6 @@ class IMAdapterRuntime(IMTransportControlPort):
             if isinstance(self._builder, GatewayProfileSettingsPort)
             else None
         )
-
-    async def _connect(self, profile: GatewayProfile, *, attempts: int = 1) -> None:
-        async with self._profile_lock(profile.platform, profile.connection_name):
-            await self._connect_serialized(profile, attempts=attempts)
 
     def _profile_lock(self, platform: str, name: str) -> anyio.Lock:
         # One lock per connection for this runtime lifetime: a released one may
@@ -658,6 +665,7 @@ class IMAdapterRuntime(IMTransportControlPort):
         )
         for profile_id in reconnecting:
             # A person's disconnect ends the background reconnect.
+            self._disconnected[profile_id] = self._reconnects[profile_id].settings
             self._stop_reconnect(profile_id)
             if profile_id not in self._live:
                 self._statuses.pop(profile_id, None)
@@ -675,6 +683,7 @@ class IMAdapterRuntime(IMTransportControlPort):
                 f"platform={platform!r} name={name!r} matches={len(matches)}"
             )
         live = matches[0]
+        self._disconnected[live.profile.profile_id] = self._saved_settings(live.profile)
         await self._close_live(live)
         return {"platform": platform, "name": name, "status": "disconnected"}
 
@@ -1124,7 +1133,10 @@ class IMAdapterRuntime(IMTransportControlPort):
                     failures += 1
                     await anyio.sleep(SOURCE_RETRY_BACKOFF.delay(failures))
                     try:
-                        await self._connect(profile)
+                        async with self._profile_lock(
+                            profile.platform, profile.connection_name
+                        ):
+                            await self._connect_serialized(profile, attempts=1)
                     except Exception as error:
                         logger.warning(
                             "[gateway-runtime] background reconnect failed "
