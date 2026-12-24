@@ -6,7 +6,8 @@ Run settled, or waits non-interactively on an interaction or approval, or the
 Context is paused. The returned value is the public projection a Step recorded
 for its return. On the native path an inference returns nothing: the value is
 that of the last expression its last succeeded CodeRun evaluated, read back
-from the recorded excerpt.
+from the recorded excerpt. An inference whose last program raised did not do its
+work, whatever the model answered: it reads as failed, with the traceback.
 """
 
 from __future__ import annotations
@@ -153,6 +154,18 @@ def _json_value(value: object, excerpt: str) -> JsonValue:
     return excerpt
 
 
+def _raised_by_last_program(
+    state: ContextState, run_id: RunId | InferenceAddress
+) -> str | None:
+    records = state.code_runs.records_of(run_id)
+    settlement = (
+        state.code_runs.settlement(records[-1].code_run_id) if records else None
+    )
+    if settlement is None or settlement.outcome is not CodeRunOutcome.FAILED:
+        return None
+    return settlement.detail or "The program failed and recorded no detail."
+
+
 def run_outcome(state: ContextState) -> RunOutcome:
     """How the latest Run of a Context ended, read from committed state."""
 
@@ -182,8 +195,16 @@ def run_outcome(state: ContextState) -> RunOutcome:
         None,
     )
     output = None
+    error = (
+        None
+        if latest is None or latest.error is None
+        else latest.error.developer.summary
+    )
     if latest is not None and status is RunOutcomeStatus.RETURNED:
-        if admission is not None and admission.lifecycle is not None:
+        raised = _raised_by_last_program(state, latest.inference_id)
+        if raised is not None:
+            status, error = RunOutcomeStatus.FAILED, raised
+        elif admission is not None and admission.lifecycle is not None:
             output = _last_code_run_value(state, latest.inference_id)
         elif historical is not None:
             output = _returned_output(state, historical)
@@ -191,9 +212,7 @@ def run_outcome(state: ContextState) -> RunOutcome:
         context_id=state.record.context_id,
         status=status,
         output=output,
-        error=None
-        if latest is None or latest.error is None
-        else latest.error.developer.summary,
+        error=error,
         failure_origin=None if historical is None else historical.failure_claim_origin,
         state=state,
     )
