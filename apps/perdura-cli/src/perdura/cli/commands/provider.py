@@ -18,7 +18,11 @@ from perdura.app.application_boundary import (
     MutationCallContext,
 )
 from perdura.app.provider_configuration import ProviderSetRequest
-from perdura.cli.context import CliDependencies, CliProviderDependencies
+from perdura.cli.context import (
+    CliDependencies,
+    CliProviderDependencies,
+    cli_dependencies,
+)
 from perdura.cli.protocol_stdout import protocol_stdout
 from perdura.contracts.config.models import ModelEntryPatch
 from perdura.contracts.dashboard.setup import ProviderTestRequest
@@ -100,13 +104,6 @@ ARGS_OPTION = typer.Option(
     "--args",
     help="Provider-specific JSON object.",
 )
-
-
-def _dependencies(context: typer.Context) -> CliDependencies:
-    dependencies = context.find_root().obj
-    if not isinstance(dependencies, CliDependencies):
-        raise RuntimeError("provider CLI dependencies are unavailable")
-    return dependencies
 
 
 def _read_api_key(api_key_env: str | None, api_key_stdin: bool) -> str | None:
@@ -388,7 +385,7 @@ def run_provider_test(
 @provider_app.command("list")
 def provider_list_command(context: typer.Context) -> int:
     """List configured inference providers and models."""
-    with _dependencies(context).build_provider_dependencies() as dependencies:
+    with cli_dependencies(context).build_provider_dependencies() as dependencies:
         return run_provider_list(dependencies)
 
 
@@ -426,7 +423,7 @@ def provider_set_command(
         input_price_per_1m=input_price_per_1m,
         output_price_per_1m=output_price_per_1m,
         args=args,
-        dependencies=_dependencies(context),
+        dependencies=cli_dependencies(context),
     )
 
 
@@ -448,7 +445,7 @@ def provider_test_command(
 
     With neither --protocol nor --model, test the configured default model.
     """
-    with _dependencies(context).build_provider_dependencies() as dependencies:
+    with cli_dependencies(context).build_provider_dependencies() as dependencies:
         return run_provider_test(
             protocol=protocol,
             model=model,

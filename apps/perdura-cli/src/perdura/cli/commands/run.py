@@ -16,7 +16,7 @@ from perdura.app.application_boundary import (
     MutationCallContext,
 )
 from perdura.cli.connection_options import API_TOKEN_FILE_OPTION, CONNECT_OPTION
-from perdura.cli.context import CliDependencies
+from perdura.cli.context import CliDependencies, cli_dependencies
 from perdura.cli.local_im_profile import LocalIMProfileInput, load_local_im_profile
 from perdura.cli.mcp_eager_activation import resolve_mcp_eager_activation
 from perdura.cli.protocol_stdout import protocol_stdout, reserve_protocol_stdout
@@ -396,12 +396,7 @@ def run_command(
     api_token_file: Annotated[Path | None, API_TOKEN_FILE_OPTION] = None,
 ) -> int:
     """Create one workspace for the task and emit its creation receipt."""
-    dependencies = context.find_root().obj
-    if not isinstance(dependencies, CliDependencies):
-        raise RuntimeError(
-            "run_command: CLI dependencies are unavailable; "
-            f"dependency_type={type(dependencies).__qualname__!r}"
-        )
+    dependencies = cli_dependencies(context)
     try:
         resolved_spec = _build_run_spec_data(
             spec=spec,

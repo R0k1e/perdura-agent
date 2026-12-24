@@ -17,9 +17,8 @@ import pytest
 from perdura.app.config.scoped_settings import (
     instance_settings_scoped_patch_from_fields,
 )
-from perdura.cli.commands.settings import run_settings_set
+from perdura.cli.composition.settings import run_settings_set
 from perdura.cli.context import (
-    CliCompositionReference,
     CliDependencies,
     CliProviderDependencies,
 )
@@ -28,15 +27,6 @@ from perdura.infra.transport.remote_access.backend_state import (
 )
 
 _TEST_INSTANCE_ROOT = Path("/tmp/perdura-settings-command-test-instance")
-
-
-class _UnusedCompositions:
-    def resolve[Composition](
-        self, reference: CliCompositionReference[Composition]
-    ) -> Composition:
-        raise AssertionError(
-            f"CliDependencies: unused composition {reference.module}.{reference.attribute}"
-        )
 
 
 def _unused_provider_dependencies() -> CliProviderDependencies:
@@ -78,7 +68,6 @@ def _cli_dependencies(factory: _OpenNeverCalled) -> CliDependencies:
         instance_explicit=False,
         remote_client_factory=_UnusedRemoteClientFactory(),
         backend_server_state=build_local_only_backend_server_state(),
-        compositions=_UnusedCompositions(),
     )
 
 
