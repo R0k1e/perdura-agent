@@ -5,7 +5,6 @@ from __future__ import annotations
 from perdura.abi.execution.run_owned_operations import WorkOperation
 from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
 from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
-from perdura.abi.plugin.provider import UsageMetrics
 from perdura.app.code_run_fact import CodeRunFact
 from perdura.app.code_run_facts import code_run_operations
 from perdura.app.operation_views import operation_view
@@ -15,6 +14,7 @@ from perdura.app.step_code_runs import (
     step_operations,
     step_usage,
 )
+from perdura.app.turn_usage_view import usage_view
 from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunErrorView,
     DashboardCodeRunId,
@@ -26,7 +26,6 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardNamespaceVariableView,
     DashboardNamespaceView,
     DashboardOperationView,
-    DashboardTurnUsageView,
     DashboardWorkItemTransitionView,
     DashboardWorkTransitionKind,
 )
@@ -38,7 +37,10 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.operations import operation_work_item_id, work_change
-from perdura.kernel.execution.usage import turn_duration_ms
+from perdura.kernel.execution.usage import (
+    turn_calls,
+    turn_duration_ms,
+)
 from perdura.kernel.legacy import steps as legacy_steps
 from perdura.primitive.identities import InferenceAddress, OccurredAt, StepId
 
@@ -57,7 +59,7 @@ def code_run_view(state: ContextState, fact: CodeRunFact) -> DashboardCodeRunVie
     else:
         usage, inference_ms = None, None
         if fact.turn is not None:
-            usage = usage_view(fact.turn.model_id, fact.turn.usage)
+            usage = usage_view(turn_calls(fact.turn))
             inference_ms = turn_duration_ms(fact.turn)
     return DashboardCodeRunView(
         context_id=fact.context_id,
@@ -77,19 +79,6 @@ def code_run_view(state: ContextState, fact: CodeRunFact) -> DashboardCodeRunVie
         operations=stated_operations(state, fact),
         work_item_transitions=work_transitions(state, fact),
         error=fact.error,
-    )
-
-
-def usage_view(
-    model_id: str | None, usage: UsageMetrics | None
-) -> DashboardTurnUsageView:
-    recorded = UsageMetrics() if usage is None else usage
-    return DashboardTurnUsageView(
-        model_id=model_id,
-        input_tokens=recorded.input_tokens or 0,
-        cached_input_tokens=recorded.cached_input_tokens or 0,
-        cache_write_input_tokens=recorded.cache_write_input_tokens or 0,
-        output_tokens=recorded.output_tokens or 0,
     )
 
 

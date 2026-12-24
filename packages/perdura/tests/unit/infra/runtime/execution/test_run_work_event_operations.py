@@ -844,7 +844,7 @@ async def test_webhook_secret_adapter_uses_real_prepared_context_backend(
 
 
 @pytest.mark.anyio
-async def test_webhook_secret_finish_without_a_context_commit_keeps_preparation_pending(
+async def test_webhook_secret_finish_without_a_context_commit_keeps_the_prepared_value(
     tmp_path,
 ):
     _, runtime, backend, _ = _harness(tmp_path, agent=True)
@@ -861,21 +861,13 @@ async def test_webhook_secret_finish_without_a_context_commit_keeps_preparation_
         f"webhook.wh-{context.operation_id}", command_id, intent
     )
     prepared = await adapter.prepare_generated(binding, expected, command_id, replay)
-    before = backend.pending_receipts()
-    assert len(before) == 1
     await adapter.finish(prepared)
-    assert backend.pending_receipts() == before
-    backend.recover(
-        committed=frozenset(),
-        uncommitted=frozenset({prepared[0].command_id}),
-    )
-    assert backend.pending_receipts() == ()
     address = SecretBindingKey(
         owner_kind=SecretBindingOwnerKind.CONTEXT,
         owner_id=str(context.context_id),
         name=prepared[0].name,
     )
-    assert backend.resolve(address, prepared[0].revision) is None
+    assert backend.resolve(address, prepared[0].revision)
 
 
 @pytest.mark.anyio
@@ -937,7 +929,6 @@ async def test_webhook_secret_retry_cannot_replace_the_committed_revision(
         else:
             await adapter.finish(changed)
     assert context.state == committed
-    assert len(backend.pending_receipts()) == 1
 
 
 _FOREIGN_OWNER = ContextId("context-someone-else")

@@ -281,9 +281,7 @@ class _Fixture:
             ),
             user_root=root,
         )
-        backend = SecretOperationBackend(
-            root / "operations.json", LocalSecretBackend(root / "secrets.json")
-        )
+        backend = SecretOperationBackend(LocalSecretBackend(root / "secrets.json"))
         services = replace(
             isolated_run_services(current, root, backend, coordinator=self.coordinator),
             configurations=self.queries,

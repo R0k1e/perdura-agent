@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "usage-counts-every-model-call"
+
+[change.source]
+kind = "human_direction"
+summary = "Usage member of the read-model step in the architecture consolidation plan approved 2026-12-23/24, with the usage decision of 2026-12-24 that replaces the design's default of keeping two token counts."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Every usage output counts every provider call and shows failed calls separately, computed by one shared function in place of the parallel computations."
+
+[change.contract]
+version = 1
+approved_base = "ff3099e119a4f1cf49a2e1bdb001497b333e9ba6" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Receipts, Dashboard summary and diagnostics usage, observe usage, usage.jsonl, the CLI export and the wake ledger count the tokens and cost of every provider call through one usage function; existing response fields stay."
+acceptance = ["Responses recorded before the change are compared with the responses after it, and every changed number is listed with its reason.", "One mixed history with retries, a wholly failed request, an unpriced model and an unmeasured call gives the same tokens and calls in every output."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Usage outputs state the failed calls separately: count, tokens, cost and recorded reason code. A call without reported usage counts as unmeasured and is never estimated."
+acceptance = ["A turn record keeps the reason code of each call that did not settle it; records written without reasons stay readable and show the reason as unknown.", "The Dashboard usage view and observe usage show the failed part."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Existing usage.jsonl lines stay readable, and the documentation states from when its counts include every call."
+acceptance = ["A test reads a line in the earlier format beside a new one."]
+
+[change.contract.autonomy]
+allowed = ["Choose field names and the shape of the shared function", "Update tests whose expected numbers change by this decision"]
+requires_confirmation = ["Removing an existing response field", "A new storage revision"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Record the current responses, keep reason codes in turn records, replace the usage computations with one function, and show the failed part in the outputs, the Dashboard and the docs."

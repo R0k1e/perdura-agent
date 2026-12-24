@@ -43,7 +43,6 @@ from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKi
 from perdura.bootstrap import application_host
 from perdura.infra.config.paths import (
     instance_secrets_dir,
-    instance_secrets_operations_path,
 )
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
 from perdura.infra.persistence.security.secrets.operation_backend import (
@@ -680,7 +679,6 @@ async def test_empty_profile_email_setup_accepts_direct_descriptor_fields(
                 } == expected_servers
                 assert "agent-passphrase" not in json.dumps(profile)
                 secrets = SecretOperationBackend(
-                    instance_secrets_operations_path(store_root),
                     LocalSecretBackend(
                         instance_secrets_dir(store_root) / "secrets.json"
                     ),
@@ -1340,7 +1338,6 @@ setup_handle = comms.email.setup.refresh(setup_handle.session_id)
         MICROSOFT_REFRESH_FIELD,
     }
     secrets = SecretOperationBackend(
-        instance_secrets_operations_path(store_root),
         LocalSecretBackend(instance_secrets_dir(store_root) / "secrets.json"),
     )
 

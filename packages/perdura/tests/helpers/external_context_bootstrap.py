@@ -212,9 +212,7 @@ def bootstrap_harness(
             plugin_bindings=bindings, plugin_configurations=configurations
         ),
     )
-    backend = SecretOperationBackend(
-        tmp_path / "operations.json", LocalSecretBackend(tmp_path / "secrets.json")
-    )
+    backend = SecretOperationBackend(LocalSecretBackend(tmp_path / "secrets.json"))
     config = build_test_config_service(
         tmp_path, secret_backend=backend, instance_state=lambda: runtime.state
     )

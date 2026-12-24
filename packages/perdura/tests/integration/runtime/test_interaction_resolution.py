@@ -707,7 +707,6 @@ def _secret_use_cases(
         runtime,
         SettingsUseCases(
             SecretOperationBackend(
-                tmp_path / "operations.json",
                 LocalSecretBackend(tmp_path / "secrets.json"),
             ),
             _UnusedSettingsConfig(),
