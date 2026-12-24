@@ -46,7 +46,6 @@ _SUBMIT_RUN = execute_python_turn(
     "Submit one report.",
     'tracked = await work.create(goal="Review evidence", refs=[opening_request], '
     'done_when=["The review report is ready."])\n'
-    "await tracked.start()\n"
     '(me.agentdir / "report.md").write_text("Reviewed evidence")\n'
     'await tracked.complete(title="Review report", '
     'files=[str(me.agentdir / "report.md")])\n' + return_expression("True"),

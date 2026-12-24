@@ -165,8 +165,8 @@ def code_tool_turn(
     turn = execute_python_turn(summary, code)
     arguments: dict[str, object] = {"code": code}
     if background:
-        arguments["background"] = True
-    if wait is not None:
+        arguments["wait"] = 0
+    elif wait is not None:
         arguments["wait"] = wait
     if notify is not None:
         arguments["notify"] = notify

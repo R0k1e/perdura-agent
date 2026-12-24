@@ -272,7 +272,6 @@ async def refused_send(**kwargs):
             "Read supplier materials and connect the mailbox after its card.",
             f"from pathlib import Path\nmaterials = Path({str(folder / 'supplier.txt')!r}).read_text()\nassert 'net thirty' in materials\nprint(materials)\n"
             + """onboarding = await work.create(goal="Complete vendor onboarding", refs=[request], done_when=["Supplier correspondence delivered"])
-await onboarding.start()
 account = await comms.email.connect("vendor")
 """
             + park,

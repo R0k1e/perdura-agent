@@ -59,7 +59,7 @@ preserve the same correctness contract as an uncontended invocation.
   and follow-up in the issue or pull request. A solo retry is diagnostic
   evidence; a passing gate does not discharge the defect.
 
-[Validation and receipts](validation-and-receipts.md) owns selection and evidence;
+[Validation](validation-and-receipts.md) owns selection and evidence;
 [Runtime model](runtime-model.md), [Startup and configuration](startup-and-configuration.md)
 and [Plugin system](plugin-system.md) own the resource-specific lifecycles.
 

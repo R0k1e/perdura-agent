@@ -2,7 +2,7 @@
 
 import ast
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Protocol, Self
 
 from perdura.abi.execution.canonical_code import parse_agent_code
 from perdura.abi.execution.code_run_notify import CodeRunNotify
@@ -59,7 +59,7 @@ from perdura.primitive.identities import (
     OperationId,
     RuntimeComponentId,
 )
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 _SOURCE = RuntimeMessageSource(
     kind=MessageSourceKind.RUNTIME,
@@ -81,11 +81,13 @@ class CodeToolArguments(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    code: str = Field(min_length=1)
+    # Omitted only by a call that just cancels; it then runs `None`.
+    code: str | None = Field(default=None, min_length=1)
     title: str | None = Field(default=None, max_length=CODE_RUN_TITLE_CHARS)
     # How long this inference waits for the result before the CodeRun moves
     # to the background and keeps running.
     wait: float | None = Field(default=None, ge=0, le=MAX_CODE_WAIT_SECONDS)
+    # No longer offered; a recorded call that set it still reads as wait=0.
     background: bool = False
     notify: CodeRunNotify | None = None
     # Seconds until the first reminder that the CodeRun is still running;
@@ -96,6 +98,16 @@ class CodeToolArguments(BaseModel):
     cancel: tuple[CodeRunId, ...] = Field(
         default=(), max_length=MAX_CANCELLED_CODE_RUNS
     )
+
+    @model_validator(mode="after")
+    def _code_or_cancel(self) -> Self:
+        if self.code is None and not self.cancel:
+            raise ValueError("code is required unless cancel names CodeRuns")
+        return self
+
+    @property
+    def source(self) -> str:
+        return "None" if self.code is None else self.code
 
     @property
     def wait_seconds(self) -> float:
@@ -185,7 +197,7 @@ def read_code_call(completion: ModelCompletion) -> CodeCall:
         raise ModelAnswerRejected(
             f"The arguments of your code call are invalid, so nothing ran: {problems}"
         ) from error
-    parsed = parse_agent_code(arguments.code)
+    parsed = parse_agent_code(arguments.source)
     if parsed.error is not None:
         raise ModelAnswerRejected(f"Nothing ran: {parsed.error}")
     if parsed.tree is None or not parsed.tree.body:
@@ -278,6 +290,8 @@ class CodeSubmissionReceipt(BaseModel):
     # How long the call waits for its result; 0 for code that ends its
     # inference.
     wait_seconds: float = 0.0
+    # CodeRuns the call named in `cancel` that were not running.
+    not_cancelled: tuple[CodeRunId, ...] = ()
 
 
 class CodeSubmissionWriter(Protocol):
@@ -554,10 +568,11 @@ async def _cancel_code_run(
     code_run_id: CodeRunId,
     occurred_at: OccurredAt,
     admission_deadline: LocalDeadline,
-) -> None:
+) -> bool:
     """Commit the model's request to cancel one of its Agent's CodeRuns.
 
-    The command is keyed by the code call that asks, so a retried call asks once.
+    The command is keyed by the code call that asks, so a retried call asks
+    once. False when the CodeRun is not a running one of this Agent.
     """
 
     command_id = CommandId(
@@ -584,11 +599,9 @@ async def _cancel_code_run(
             ),
             deadline=admission_deadline,
         )
-    except ContextCommandRefused as refused:
-        raise ModelAnswerRejected(
-            f"{code_run_id} is not a running CodeRun of this Agent, so it was not "
-            "cancelled and the code in this call did not run."
-        ) from refused
+    except ContextCommandRefused:
+        return False
+    return True
 
 
 async def submit_model_code(
@@ -622,15 +635,20 @@ async def submit_model_code(
     arguments: dict[str, object] = {}
     command_id = _inference_submission_id(context_id, inference_id, turn)
     code_run_id = code_run_id_forms(command_id)[0]
-    for cancelled in args.cancel:
-        await _cancel_code_run(
-            writer,
-            context_id=context_id,
-            submission_command_id=command_id,
-            code_run_id=cancelled,
-            occurred_at=occurred_at,
-            admission_deadline=admission_deadline,
-        )
+    not_cancelled = tuple(
+        [
+            cancelled
+            for cancelled in args.cancel
+            if not await _cancel_code_run(
+                writer,
+                context_id=context_id,
+                submission_command_id=command_id,
+                code_run_id=cancelled,
+                occurred_at=occurred_at,
+                admission_deadline=admission_deadline,
+            )
+        ]
+    )
     message_id = derive_message_id(CommandId(str(code_run_id)), 0)
     receipt = await writer.submit(
         context_id,
@@ -673,4 +691,5 @@ async def submit_model_code(
         message_id=message_id,
         call_id=call.call_id,
         wait_seconds=args.wait_seconds if turn is not None else 0.0,
+        not_cancelled=not_cancelled,
     )

@@ -32,7 +32,7 @@ class CoreDump(BaseModel):
     Every field is captured by the dying process itself, so ``locals_snapshot``
     and ``traceback`` are the state at the raise or signal site rather than an
     approximation reconstructed afterwards. It names the CodeRun whose code
-    was on the stack when the process died, and that CodeRun's Context.
+    was running when the process died, and that CodeRun's Context.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")

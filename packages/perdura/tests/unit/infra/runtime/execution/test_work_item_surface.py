@@ -539,26 +539,20 @@ async def test_a_failed_cancel_travels_from_the_call_to_the_row_and_the_line(
     ],
     ids=["omitted", "none", "blank"],
 )
-async def test_a_failed_cancel_without_a_note_is_refused(
+async def test_a_failed_cancel_without_a_note_settles(
     tmp_path,
     kwargs: dict[str, object],
 ) -> None:
-    """CANCEL-OUTCOME-002: the negative contract, refused at the call.
-
-    The WorkItem is untouched and no Operation exists: this is a refusal of the
-    call, not an outcome the kernel recorded and then took back.
-    """
+    """CANCEL-OUTCOME-002: the note is optional; a failed cancel settles."""
 
     access = _Access(tmp_path)
     work_item, _sandbox = _bound_work_item(access)
 
-    with pytest.raises(ValueError):
-        await work_item.cancel(**kwargs)  # type: ignore[arg-type]
+    after = await work_item.cancel(**kwargs)  # type: ignore[arg-type]
 
-    assert access.commands == []
-    assert access.batches == []
-    assert access.state.work.require(_WORK_ITEM_ID).phase is WorkPhase.ACTIVE
-    assert work_item.phase == WorkPhase.ACTIVE.value
+    submitted = CancelWorkItem.model_validate(access.commands[-1].data)
+    assert submitted.result is WorkCancellationOutcome.FAILED
+    assert after["phase"] == WorkPhase.CANCELLED.value
 
 
 @pytest.mark.anyio
@@ -654,22 +648,21 @@ async def test_work_create_refuses_a_non_list_refs_as_a_type_error(
 
 
 @pytest.mark.anyio
-async def test_work_create_without_done_when_fails_at_the_call(tmp_path) -> None:
+async def test_work_create_without_done_when_records_no_clause(tmp_path) -> None:
     access = _Access(tmp_path)
     _work_item, sandbox = _bound_work_item(access)
     cited = _mailbox_item()
 
-    with pytest.raises(TypeError):
-        await _call_create(sandbox, "Book the hotel", refs=[cited])
+    await _call_create(sandbox, "Book the hotel", refs=[cited])
 
-    assert access.commands == []
+    assert not access.commands[-1].data.done_when
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "done_when",
-    [None, [], "", {"source": "return True"}],
-    ids=["none", "empty-list", "blank", "legacy-mapping"],
+    [[], "", {"source": "return True"}],
+    ids=["empty-list", "blank", "legacy-mapping"],
 )
 async def test_work_create_refuses_ill_shaped_done_when_before_any_operation(
     tmp_path,

@@ -83,6 +83,7 @@ from perdura.kernel.execution.namespace_state import (
 )
 from perdura.kernel.execution.observation_render import (
     VALUE_EXCERPT_CHARS,
+    build_result_text,
     build_value_excerpt,
 )
 from perdura.kernel.execution.public_value_projection import project_python_value
@@ -400,6 +401,13 @@ def _scope_of(run: CodeRunTask) -> SubmissionScope | None:
     return _SCOPES.get(run.token)
 
 
+def last_code_to_run() -> SubmissionScope | None:
+    """The scope of the running CodeRun whose code ran most recently, if any."""
+
+    running = [scope for scope in tuple(_SCOPES.values()) if scope.in_agent_exec]
+    return max(running, key=lambda scope: scope.last_turn) if running else None
+
+
 def _code_run_host(ctx: SandboxProcessContext) -> CodeRunHost:
     host = getattr(ctx, "code_run_host", None)
     if not isinstance(host, CodeRunHost):
@@ -555,6 +563,9 @@ async def _evaluate(compiled: types.CodeType, ns: dict[str, Any]) -> object:
     evaluator = builtins.__dict__["eval"]
     result = evaluator(compiled, ns)
     if compiled.co_flags & inspect.CO_COROUTINE:
+        scope = CURRENT_SUBMISSION_SCOPE.get()
+        if scope is not None:
+            scope.code_coroutine = result
         return await result
     return result
 
@@ -722,10 +733,10 @@ async def _run(
         else:
             report["exit"] = "succeeded"
             if value is not None:
-                excerpt = build_value_excerpt(value, VALUE_EXCERPT_CHARS)
-                report["value_excerpt"] = excerpt
+                report["value_excerpt"] = build_result_text(value)
                 report["value_projection"] = project_python_value(
-                    value, fallback_excerpt=excerpt
+                    value,
+                    fallback_excerpt=build_value_excerpt(value, VALUE_EXCERPT_CHARS),
                 ).model_dump(mode="json")
                 if not isinstance(value, BaseHandle):
                     try:

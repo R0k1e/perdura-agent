@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-cpu-ceiling-death-keeps-its-core-dump"
+
+[change.source]
+kind = "human_direction"
+summary = "Follow-up member of the architecture consolidation plan approved 2026-12-23/24: a full gate settled a CodeRun interrupted by its CPU ceiling while no core dump existed, and the cause must be fixed in the product."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized, as part of the approved architecture consolidation, fixing the cause of a missing core dump after a CPU-ceiling death, with a deterministic regression test and without a longer timeout, a retry or a polling test."
+
+[change.contract]
+version = 1
+approved_base = "ff3099e119a4f1cf49a2e1bdb001497b333e9ba6" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A catchable death signal leaves a core dump naming a running CodeRun wherever the signal lands, including while the event loop runs its own work between that code's turns."
+acceptance = ["A CodeRun that awaits while the death signal lands in a callback of the event loop's own context leaves one dump with its id, its locals and the line it awaits.", "With two CodeRuns running, the dump names the one whose code ran last."]
+
+[change.contract.autonomy]
+allowed = ["Choose how the sandbox finds the CodeRun and its stack", "Add regression tests beside the existing core dump and sandbox process tests"]
+requires_confirmation = ["Any change to the dump's format or location"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reproduce the loss with a signal raised in the event loop's own context, select the running CodeRun without relying on the interrupted context, and run the neighbouring sandbox and core dump tests."

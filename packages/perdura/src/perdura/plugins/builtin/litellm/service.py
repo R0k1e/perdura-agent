@@ -69,7 +69,6 @@ from perdura.abi.plugin.native_calls import (
 )
 from perdura.abi.plugin.output_cap import default_reply_output_tokens
 from perdura.abi.plugin.provider import (
-    NATIVE_TOOL_CHOICE_POLICY_KEY,
     AnthropicCacheBoundaryKind,
     CostBasis,
     ILLMService,
@@ -79,7 +78,6 @@ from perdura.abi.plugin.provider import (
     ModelOutputItemCounts,
     ModelReasoningContinuity,
     NativeToolChoicePolicy,
-    PromptCacheDirective,
     ProviderAttempt,
     ProviderError,
     ProviderErrorCategory,
@@ -139,8 +137,17 @@ from perdura.plugins.builtin.litellm.supplemental_prices import (
     SUPPLEMENTAL_MODEL_PRICES,
 )
 from perdura.plugins.media_renderer import (
+    media_input_ref,
     prepare_media_bytes,
     render_presentation_artifacts,
+)
+from perdura.plugins.provider_inference import (
+    largest_reported,
+    read_function_tool,
+    require_bound_model,
+    require_cache_within_input,
+    take_prompt_cache_directive,
+    take_tool_choice_policy,
 )
 from perdura.primitive.identities import ContextId, RunId, StepId
 from perdura.primitive.text_redaction import sanitize_diagnostic_text
@@ -225,12 +232,6 @@ def _usage_nested_value(raw_usage: object, *path: str) -> int | None:
     return parsed if parsed >= 0 else None
 
 
-def _combine_optional_max(*values: int | None) -> int | None:
-    """The largest reported candidate, or None when none of them reported."""
-    present = tuple(value for value in values if value is not None)
-    return max(present) if present else None
-
-
 def _usage_metrics_from_raw(
     *,
     raw_usage: object,
@@ -245,11 +246,11 @@ def _usage_metrics_from_raw(
     """
     input_tokens = _usage_value(raw_usage, "input_tokens", "prompt_tokens")
     output_tokens = _usage_value(raw_usage, "output_tokens", "completion_tokens")
-    cached_input_tokens = _combine_optional_max(
+    cached_input_tokens = largest_reported(
         _usage_nested_value(raw_usage, "input_tokens_details", "cached_tokens"),
         _usage_nested_value(raw_usage, "prompt_tokens_details", "cached_tokens"),
     )
-    cache_write_input_tokens = _combine_optional_max(
+    cache_write_input_tokens = largest_reported(
         _usage_nested_value(raw_usage, "input_tokens_details", "cache_write_tokens"),
         _usage_nested_value(raw_usage, "prompt_tokens_details", "cache_write_tokens"),
     )
@@ -257,32 +258,18 @@ def _usage_metrics_from_raw(
     # completion_tokens_details.reasoning_tokens is the Chat Completions
     # shape (OpenAI o-series); output_tokens_details.reasoning_tokens is the
     # Responses API shape. Exactly one is ever present for one call.
-    reasoning_tokens = _combine_optional_max(
+    reasoning_tokens = largest_reported(
         _usage_nested_value(raw_usage, "completion_tokens_details", "reasoning_tokens"),
         _usage_nested_value(raw_usage, "output_tokens_details", "reasoning_tokens"),
     )
-    if (
-        cached_input_tokens is not None
-        and input_tokens is not None
-        and cached_input_tokens > input_tokens
-    ):
-        # cached_tokens is a breakdown of prompt_tokens, never an addition to it.
-        # Clamping here would hide a provider whose accounting disagrees.
-        raise ValueError(
-            "litellm usage reports more cached input than input; "
-            f"model={model!r} input={input_tokens} cached={cached_input_tokens} "
-            f"output={output_tokens}"
-        )
-    if (
-        cache_write_input_tokens is not None
-        and input_tokens is not None
-        and cache_write_input_tokens > input_tokens - (cached_input_tokens or 0)
-    ):
-        raise ValueError(
-            "litellm usage reports more cache writes than uncached input; "
-            f"model={model!r} input={input_tokens} cached={cached_input_tokens} "
-            f"writes={cache_write_input_tokens} output={output_tokens}"
-        )
+    require_cache_within_input(
+        provider="litellm",
+        model=model,
+        input_tokens=input_tokens,
+        cached=cached_input_tokens,
+        writes=cache_write_input_tokens,
+        output_tokens=output_tokens,
+    )
     return UsageMetrics(
         input_tokens=input_tokens,
         cached_input_tokens=cached_input_tokens,
@@ -827,9 +814,7 @@ class _MediaPass:
             for block in content:
                 if block.get("type") != AgentContentBlockKind.MEDIA_REF:
                     continue
-                source = _media_input_ref_from_block(block)
-                if source is None:
-                    continue
+                source = media_input_ref(block)
                 showing = seen.get(source.sha256, 0)
                 seen[source.sha256] = showing + 1
                 self._filenames.setdefault(source.sha256, source.filename)
@@ -1086,38 +1071,6 @@ def _matches_audio_container(audio_format: str, content: bytes) -> bool:
     return False
 
 
-def _media_input_ref_from_block(block: dict[str, object]) -> MediaInputRef | None:
-    """Admit declared media with its required immutable-resource provenance."""
-
-    if block.get("type") != AgentContentBlockKind.MEDIA_REF:
-        return None
-    media_type = _required_media_string(block, "media_type")
-    path = _required_media_string(block, "path")
-    filename = block.get("filename")
-    sha256 = _required_media_string(block, "sha256")
-    source_path = _required_media_string(block, "source_path")
-    resource_id = _required_media_string(block, "resource_id")
-    page = block.get("page")
-    page_count = block.get("page_count")
-    return MediaInputRef(
-        path=path,
-        filename=filename if isinstance(filename, str) else "",
-        media_type=media_type,
-        sha256=sha256,
-        source_path=source_path,
-        resource_id=resource_id,
-        page=page if isinstance(page, int) else None,
-        page_count=page_count if isinstance(page_count, int) else None,
-    )
-
-
-def _required_media_string(block: dict[str, object], field: str) -> str:
-    value = block.get(field)
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"media_ref requires non-empty {field}")
-    return value
-
-
 def _normalize_chat_message_roles(
     messages: Sequence[LLMMessage],
     *,
@@ -1218,25 +1171,6 @@ def _extra_headers_naming_the_conversation(
         return headers
     headers[_SESSION_HEADER_NAME] = session_id
     return headers
-
-
-def _prompt_cache_directive(
-    request_kwargs: dict[str, object],
-) -> PromptCacheDirective | None:
-    if "prompt_cache_key" in request_kwargs:
-        raise ValueError(
-            "LiteLLM prompt_cache_key is provider-owned and cannot be supplied by "
-            "the caller; pass PromptCacheDirective instead."
-        )
-    raw_directive = request_kwargs.pop("prompt_cache_directive", None)
-    if raw_directive is None:
-        return None
-    if not isinstance(raw_directive, PromptCacheDirective):
-        raise ValueError(
-            "LiteLLM prompt_cache_directive must be PromptCacheDirective; "
-            f"actual={type(raw_directive).__name__}"
-        )
-    return raw_directive
 
 
 # OpenAI Responses streaming event taxonomy (mirrors litellm ResponsesAPIStreamEvents).
@@ -1381,29 +1315,18 @@ def _chat_tools(raw_tools: object) -> list[dict[str, object]]:
         raise ValueError("LiteLLM chat request tools must be a list")
     tools: list[dict[str, object]] = []
     for index, raw_tool in enumerate(raw_tools):
-        if not isinstance(raw_tool, dict):
-            raise ValueError(f"LiteLLM chat request tools[{index}] must be an object")
-        if isinstance(raw_tool.get("function"), dict):
+        if isinstance(raw_tool, dict) and isinstance(raw_tool.get("function"), dict):
             tools.append({str(key): value for key, value in raw_tool.items()})
             continue
-        if raw_tool.get("type") != "function":
-            raise ValueError(
-                f"LiteLLM chat request tools[{index}] must have type='function'"
-            )
-        name = raw_tool.get("name")
-        parameters = raw_tool.get("parameters")
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError(f"LiteLLM chat request tools[{index}] needs a name")
-        if not isinstance(parameters, dict):
-            raise ValueError(
-                f"LiteLLM chat request tools[{index}] needs object parameters"
-            )
+        name, description, parameters = read_function_tool(
+            raw_tool, location=f"LiteLLM chat request tools[{index}]"
+        )
         tools.append(
             {
                 "type": "function",
                 "function": {
-                    "name": name.strip(),
-                    "description": str(raw_tool.get("description") or ""),
+                    "name": name,
+                    "description": description,
                     "parameters": parameters,
                 },
             }
@@ -1735,15 +1658,9 @@ class LiteLLMService:
         return effective_args
 
     def _apply_native_tool_choice_policy(self, kwargs: dict[str, object]) -> None:
-        raw_policy = kwargs.pop(NATIVE_TOOL_CHOICE_POLICY_KEY, None)
-        if raw_policy is None:
+        policy = take_tool_choice_policy(kwargs, provider="LiteLLM")
+        if policy is None:
             return
-        if not isinstance(raw_policy, NativeToolChoicePolicy):
-            raise ValueError(
-                "LiteLLM native tool-choice policy must be a "
-                "NativeToolChoicePolicy; "
-                f"actual={type(raw_policy).__name__}"
-            )
         if (
             LITELLM_WIRE_PROTOCOL_BY_PROVIDER.get(self.provider)
             is WireProtocol.ANTHROPIC_MESSAGES
@@ -1751,13 +1668,15 @@ class LiteLLMService:
             # litellm builds the Messages `tool_choice` object from two
             # Chat-shaped arguments: its `type` from `tool_choice`, and
             # `disable_parallel_tool_use` as the inverse of `parallel_tool_calls`.
-            choice = anthropic_messages_tool_choice(raw_policy)
+            choice = anthropic_messages_tool_choice(policy)
             if choice is not None:
                 kwargs["tool_choice"] = choice["type"]
                 kwargs["parallel_tool_calls"] = not choice["disable_parallel_tool_use"]
             return
-        if raw_policy is NativeToolChoicePolicy.REQUIRED_SINGLE:
+        if policy is NativeToolChoicePolicy.REQUIRED_SINGLE:
             kwargs["tool_choice"] = "required"
+            kwargs["parallel_tool_calls"] = False
+        elif policy is NativeToolChoicePolicy.SINGLE:
             kwargs["parallel_tool_calls"] = False
 
     def _build_completion_kwargs(
@@ -1770,13 +1689,10 @@ class LiteLLMService:
         """Build the kwargs dict shared by both sync and async completion calls."""
         kwargs = self._effective_inference_args(request_kwargs)
         self._apply_native_tool_choice_policy(kwargs)
-        prompt_cache_directive = _prompt_cache_directive(kwargs)
+        prompt_cache_directive = take_prompt_cache_directive(kwargs, provider="LiteLLM")
         session_id = take_prompt_session_id(kwargs)
 
-        if "temperature" not in kwargs and "temperature" in self.inference_args:
-            kwargs["temperature"] = temperature
-        elif "temperature" not in kwargs:
-            kwargs["temperature"] = temperature
+        kwargs.setdefault("temperature", temperature)
 
         if "seed" not in kwargs:
             kwargs["seed"] = self.config.seed
@@ -1885,7 +1801,7 @@ class LiteLLMService:
         kwargs = self._effective_inference_args(request_kwargs)
         self._apply_native_tool_choice_policy(kwargs)
         kwargs["reasoning"] = _responses_reasoning(kwargs)
-        prompt_cache_directive = _prompt_cache_directive(kwargs)
+        prompt_cache_directive = take_prompt_cache_directive(kwargs, provider="LiteLLM")
         session_id = take_prompt_session_id(kwargs)
 
         # The current ChatGPT-backed Responses route does not support the
@@ -1900,10 +1816,7 @@ class LiteLLMService:
             media_renderer=self._render_media_ref_block,
         )
 
-        if "temperature" not in kwargs and "temperature" in self.inference_args:
-            kwargs["temperature"] = temperature
-        elif "temperature" not in kwargs:
-            kwargs["temperature"] = temperature
+        kwargs.setdefault("temperature", temperature)
 
         litellm_model = self.litellm_model
 
@@ -2043,9 +1956,7 @@ class LiteLLMService:
         to fail loudly on it.
         """
 
-        source = _media_input_ref_from_block(block)
-        if source is None:
-            return None
+        source = media_input_ref(block)
         refusals = () if media is None else media.refusals_of_next()
         plan = self._plan_media(source, frozenset(refusal.kind for refusal in refusals))
         if media is not None:
@@ -2772,11 +2683,9 @@ class LiteLLMService:
         # use for them and is never called with them directly (retry.py never
         # forwards them to the wrapped service it decorates).
         del context_id, run_id, step_id
-        if model_name and model_name != self.model_name:
-            raise ValueError(
-                "LiteLLMService.complete: model_name does not match the service's "
-                f"bound model; bound={self.model_name!r} requested={model_name!r}"
-            )
+        require_bound_model(
+            "LiteLLMService.complete", bound=self.model_name, requested=model_name
+        )
         kwargs: dict[str, LiteLLMBoundaryValue] = request_kwargs or {}
         with self._tracer.start_as_current_span("llm.complete") as span:
             span.set_attribute("llm.model", self.model_name)

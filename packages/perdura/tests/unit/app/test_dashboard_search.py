@@ -180,7 +180,7 @@ async def test_search_groups_what_the_person_sees_newest_first(
     assert [hit.phase.value for hit in view.work_items] == [
         "active",
         "completed",
-        "ready",
+        "active",
     ]
     # The delegation from Personal on the Agent-to-Agent Channel is absent.
     assert [hit.message_id for hit in view.messages] == [

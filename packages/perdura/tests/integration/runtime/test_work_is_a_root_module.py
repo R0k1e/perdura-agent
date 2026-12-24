@@ -27,7 +27,6 @@ _CREATE_PROGRAM = execute_python_turn(
     refs=[opening_request],
     done_when=["the tracked file exists"],
 )
-await tracked.start()
 from pathlib import Path
 
 (Path(me.workspace) / "tracked.txt").write_text("tracked\\n", encoding="utf-8")

@@ -25,15 +25,10 @@ CHILD_SEARCH_CLAUSE = (
     "; await child.search('words', plane='code') retrieves earlier code"
 )
 AGENT_CREATE_PASSAGE = (
-    "Delegate substantial, separable work that benefits from an independent conversation or parallel execution; "
-    "batch short mechanical work directly. Give a child bounded scope, relevant inputs and a clear result. "
-    "Filter shared searches or indexes once and pass the useful findings. "
-    "Complete your assigned scope directly; delegate further only for a substantial independent part. "
-    "Do not duplicate work its owner still performs unless explicitly replacing that owner. "
-    "Files from a failed child may be reused after verification, but do not establish that child's success. "
-    "Use agents.create for a new child and child.send for follow-up messages. "
-    "Perdura may close an idle child that owns no open WorkItem; sending to it, "
-    "delegating to it or await child.reopen() reopens it with its variables. "
+    "agents.create makes a child Agent; child.delegate gives it a task and "
+    "child.send a message. Perdura closes an idle child that owns no open "
+    "WorkItem; sending or delegating to it reopens it with its variables. A "
+    "child you closed needs await child.reopen() first. "
 )
 CONTEXT_SEARCH_TAUGHT_PASSAGES = (
     # Tagged with the creation surface so withdrawing that surface drops this
@@ -48,13 +43,13 @@ CONTEXT_SEARCH_TAUGHT_PASSAGES = (
 
 
 def get_agent_module_docs() -> ModuleDocs:
-    summary = "Coordinate Agents; a paused Agent's input waits until resume."
+    summary = "Coordinate Agents."
     return ModuleDocs(
         prompt_summary=summary,
         info_doc=AGENT_CREATE_PASSAGE
-        + "cancel stops an Agent's current execution. Attach files to messages with files=. Read recorded execution with child.history()"
+        + "Read a child's records with child.history()"
         + CHILD_SEARCH_CLAUSE
-        + ". Controls act on current work when the target Context processes the command, without a preceding state read. close() acknowledges the request; lifecycle closed confirms final closure.",
+        + ". close() returns at once; state()['lifecycle'] reads closed when done.",
     )
 
 
