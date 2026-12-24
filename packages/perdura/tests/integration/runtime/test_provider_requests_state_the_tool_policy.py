@@ -1,7 +1,8 @@
-"""What each provider sends for a tool-choice policy, read off the request itself.
+"""What each provider sends of the Agent's tool, read off the request itself.
 
-The Kernel states one neutral policy; every route has its own words for it. Each
-case completes one request and reads the body the endpoint received.
+The Kernel states one tool and one neutral policy; every route has its own words
+for them. Each case completes one request and reads the body the endpoint
+received. A model that cannot be sent the tool fails its connection test.
 """
 
 from __future__ import annotations
@@ -14,22 +15,39 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 import pytest
+from helpers.config_service import build_test_runtime_config
 from helpers.network_egress import configured_transport_egress
+from perdura.abi.plugin.ownership import INSTANCE_CONTRIBUTION_OWNER
 from perdura.abi.plugin.provider import (
+    LITELLM_PROVIDER_NAMES,
     NATIVE_TOOL_CHOICE_POLICY_KEY,
     ILLMService,
     LLMMessage,
     NativeToolChoicePolicy,
+    ProviderCapability,
     ProviderInferenceConfig,
     ProviderModelConfig,
+    ProviderSpec,
+    WireProtocol,
 )
+from perdura.app.code_tool_contract import CODE_TOOL_NAME
+from perdura.app.config.experiment import ExperimentConfig
+from perdura.app.plugin_host.provider_registry import ProviderRegistry
+from perdura.app.plugin_host.registry import PluginRegistry
+from perdura.contracts.config.models import ModelEntryPatch
+from perdura.contracts.dashboard.setup import ProviderTestRequest, ProviderTestResponse
+from perdura.infra.setup.provider_testing import ProviderSmokeTester
+from perdura.kernel.execution.profile_config import ModelConfig
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.plugins.builtin.claude_code_provider.service import (
     CLAUDE_CODE_PROVIDER,
     ClaudeCodeSubscriptionService,
     HttpxClaudeCodeMessagesClient,
 )
-from perdura.plugins.builtin.litellm.service import LiteLLMService
+from perdura.plugins.builtin.litellm.service import (
+    LiteLLMService,
+    build_litellm_service,
+)
 from perdura.plugins.builtin.openai_codex_provider.credentials import CodexCredentials
 from perdura.plugins.builtin.openai_codex_provider.identity import OPENAI_CODEX_PROVIDER
 from perdura.plugins.builtin.openai_codex_provider.service import (
@@ -100,14 +118,22 @@ class _Endpoint:
 
     def __init__(self) -> None:
         self.bodies: list[dict[str, object]] = []
+        self.refusal = ""
         bodies = self.bodies
+        endpoint = self
 
         class _Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:
                 size = int(self.headers.get("Content-Length") or 0)
                 bodies.append(json.loads(self.rfile.read(size)))
-                answer = json.dumps(_answer(self.path)).encode()
-                self.send_response(200)
+                refusal = endpoint.refusal
+                content = (
+                    {"error": {"message": refusal, "type": "invalid_request_error"}}
+                    if refusal
+                    else _answer(self.path)
+                )
+                answer = json.dumps(content).encode()
+                self.send_response(400 if refusal else 200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(answer)))
                 self.end_headers()
@@ -362,3 +388,123 @@ async def test_every_route_offers_the_tool_and_pairs_a_replayed_call(
     calls, answers = _call_and_answer_ids(body)
     assert len(calls) == 1
     assert answers == calls
+
+
+async def _connection_test(
+    endpoint: _Endpoint,
+    provider: str,
+    model_name: str,
+    args: dict[str, object] | None = None,
+) -> ProviderTestResponse:
+    """The test Dashboard setup and Settings run on a model entry."""
+
+    registry = ProviderRegistry()
+    registry.register(
+        ProviderSpec(
+            name="litellm",
+            provider_names=LITELLM_PROVIDER_NAMES,
+            capabilities=tuple(
+                ProviderCapability(
+                    provider_name=name,
+                    supports_custom_base_url=True,
+                    wire_protocol=WireProtocol.OPENAI_CHAT_COMPLETIONS,
+                )
+                for name in LITELLM_PROVIDER_NAMES
+            ),
+            factory=build_litellm_service,
+        ),
+        owner="instance:instance:litellm:1.0.0",
+        scope=INSTANCE_CONTRIBUTION_OWNER,
+    )
+    tester = ProviderSmokeTester(
+        plugin_registry=PluginRegistry(provider_registry=registry),
+        inference_config_reader=lambda: ExperimentConfig(
+            observation_window_ceiling=40,
+            runtime=build_test_runtime_config(),
+            default_model_id="saved",
+            models={"saved": ModelConfig(model_name="saved", provider="openai")},
+        ),
+        read_secret_values=lambda: {},
+    )
+    suffix = "" if provider == "anthropic" else "/v1"
+    return await tester.test_provider(
+        ProviderTestRequest(
+            model_entry=ModelEntryPatch(
+                model_id="tested",
+                model_name=model_name,
+                protocol=provider,
+                api_base=endpoint.url + suffix,
+                api_key="test-key",  # pragma: allowlist secret
+                stream=False,
+                args=args or {},
+            )
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("provider", "model_name"),
+    [
+        ("openai", "gpt-4o"),
+        ("openai", "a-self-hosted-model"),
+        # litellm's model table says these take no tools.
+        ("openai", "gpt-5-search-api"),
+        ("openai", "o3-deep-research"),
+        ("openai", "azure/eu/o3"),
+        ("responses", "gpt-5"),
+        ("responses", "o3-deep-research"),
+        ("anthropic", "claude-sonnet-4-5"),
+        ("anthropic", "a-self-hosted-model"),
+    ],
+)
+async def test_every_litellm_route_sends_the_code_tool(
+    provider: str, model_name: str, endpoint: _Endpoint
+) -> None:
+    response = await _connection_test(endpoint, provider, model_name)
+
+    assert response.ok, response.message
+    (body,) = endpoint.bodies
+    assert _named_tool(body)[0] == CODE_TOOL_NAME
+
+
+@pytest.mark.parametrize("model_name", ["gpt-4o", "gpt-5-search-api"])
+async def test_a_model_whose_endpoint_refuses_the_tool_fails_its_connection_test(
+    model_name: str, endpoint: _Endpoint
+) -> None:
+    endpoint.refusal = "this model takes no tools"
+
+    response = await _connection_test(endpoint, "openai", model_name)
+
+    assert response.ok is False
+    assert endpoint.refusal in response.message
+
+
+@pytest.mark.parametrize("provider", LITELLM_PROVIDER_NAMES)
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"custom_llm_provider": "custom"},
+        {"additional_drop_params": ["tools"]},
+        {"extra_body": {"tools": []}},
+    ],
+    ids=lambda args: next(iter(args)),
+)
+async def test_an_argument_that_loses_the_tool_fails_the_connection_test(
+    provider: str, args: dict[str, object], endpoint: _Endpoint
+) -> None:
+    response = await _connection_test(endpoint, provider, "a-model", args)
+
+    assert response.ok is False
+    (argument,) = args
+    assert argument in response.message
+    assert endpoint.bodies == []
+
+
+async def test_a_provider_name_nobody_registered_fails_naming_the_ones_to_use(
+    endpoint: _Endpoint,
+) -> None:
+    response = await _connection_test(endpoint, "custom", "a-model")
+
+    assert response.ok is False
+    assert all(name in response.message for name in LITELLM_PROVIDER_NAMES)
+    assert endpoint.bodies == []

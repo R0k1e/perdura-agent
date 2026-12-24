@@ -307,6 +307,10 @@ On HTTP 401 or 403, both subscription providers reread the selected sign-in
 and resend the same request once if the stored access token differs. They
 only read the sign-in. Native search rechecks its admitted model source
 before rereading the sign-in. Inference and search retain their original deadlines.
+LiteLLM forwards the Agent's tool even when its model table does not list
+`tools` for a model, so the endpoint takes it or refuses the request. A model
+argument that would send the request without the tool is refused before the call.
+Both fail the connection test.
 A stream event that is not valid JSON ends the attempt as a transport failure
 that keeps the usage already reported, because the lost part may be text or
 arguments of the reply.
