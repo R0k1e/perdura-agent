@@ -157,9 +157,7 @@ async def test_wait_takes_first_terminal_after_request_even_when_owner_reopens(
             completed = await wait_for_context_state(
                 server,
                 context_id=owner,
-                predicate=lambda state: len(
-                    state.results.work_completions(item.work_item_id)
-                )
+                predicate=lambda state: len(state.publications_of(item.work_item_id))
                 == 2,
                 what="both immutable Work publications to commit before the waiter observes",
             )
@@ -169,7 +167,7 @@ async def test_wait_takes_first_terminal_after_request_even_when_owner_reopens(
                 current_item.returned is not None
                 and current_item.returned.value == "second"
             )
-            first_publication, second_publication = completed.results.work_completions(
+            first_publication, second_publication = completed.publications_of(
                 item.work_item_id
             )
             release.set()

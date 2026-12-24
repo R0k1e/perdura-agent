@@ -44,7 +44,7 @@ async def test_the_model_cancels_the_code_run_it_names(
                 what="both waits to run",
             )
             first, second = (
-                running.code_runs.running_submission(claim.claim_id)
+                running.running_code_run(claim.claim_id)
                 for claim in running.running_code
             )
             assert first is not None and second is not None

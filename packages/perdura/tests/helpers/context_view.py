@@ -53,7 +53,10 @@ from perdura.kernel.context.scheduling.models import ScheduleRecord
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.value_index import ContextValue
-from perdura.kernel.context.work.publications import PublishedResult
+from perdura.kernel.context.work.publications import (
+    PublishedResult,
+    ResultPublication,
+)
 from perdura.kernel.context.work.records import WorkItemRecord
 from perdura.kernel.delivery.models import DeliveryRecord
 from perdura.kernel.execution.grounded_write_gate import GroundedWriteVersion
@@ -71,6 +74,7 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OperationId,
+    ResourceId,
     RunId,
     ScheduleId,
     SubscriptionId,
@@ -192,6 +196,15 @@ class ContextView:
     @property
     def running_code(self) -> tuple[CodeRunClaim, ...]:
         return self._state.code_runs.running
+
+    @property
+    def waiting_code_runs(self) -> tuple[CodeRunSubmission, ...]:
+        """The CodeRuns nobody has begun."""
+
+        return self._state.code_runs.unclaimed()
+
+    def running_code_run(self, claim_id: MessageId) -> CodeRunSubmission | None:
+        return self._state.code_runs.running_submission(claim_id)
 
     def code_run(self, code_run_id: CodeRunId) -> CodeRunRecord | None:
         return self._state.code_runs.record(code_run_id)
@@ -398,6 +411,17 @@ class ContextView:
         return self._state.results.versions
 
     @property
+    def publications(self) -> tuple[ResultPublication, ...]:
+        """Each completion of a WorkItem and the results it handed over."""
+
+        return self._state.results.completions
+
+    def publications_of(
+        self, work_item_id: WorkItemId
+    ) -> tuple[ResultPublication, ...]:
+        return self._state.results.work_completions(work_item_id)
+
+    @property
     def subscriptions(self) -> tuple[EventSubscriptionRecord, ...]:
         return self._state.events.subscriptions
 
@@ -424,6 +448,9 @@ class ContextView:
     @property
     def resources(self) -> tuple[ResourceRecord, ...]:
         return self._state.resources.records
+
+    def resource(self, resource_id: ResourceId) -> ResourceRecord:
+        return self._state.resources.require(resource_id)
 
     @property
     def values(self) -> tuple[ContextValue, ...]:

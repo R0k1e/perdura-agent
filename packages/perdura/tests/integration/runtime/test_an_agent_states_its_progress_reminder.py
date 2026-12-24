@@ -36,13 +36,13 @@ async def _reminder_while_running(host: LaneHost, context: str) -> float | None:
         host_server_state(host.app),
         context_id=context,
         predicate=lambda current: any(
-            current.code_runs.running_submission(claim.claim_id) is not None
+            current.running_code_run(claim.claim_id) is not None
             for claim in current.running_code
         ),
         what="the CodeRun to run",
     )
     (claim,) = state.running_code
-    submission = state.code_runs.running_submission(claim.claim_id)
+    submission = state.running_code_run(claim.claim_id)
     assert submission is not None
     return submission.progress_reminder_seconds
 

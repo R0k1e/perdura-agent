@@ -277,9 +277,9 @@ async def _stop_during_retry_and_restart(
             waiting = retrying.active_inference
             assert waiting is not None
             # No model call answered, so nothing of the firing's code began.
-            assert not retrying.code_runs.turns_for_inference(
-                waiting.origin.operation_id
-            )
+            assert waiting.origin.operation_id not in {
+                turn.inference_id for turn in retrying.turns
+            }
             # The provider's refusal was logged; from here on only the stop
             # and the restart act, and neither is an error.
             errors_before_stop = len(errors)

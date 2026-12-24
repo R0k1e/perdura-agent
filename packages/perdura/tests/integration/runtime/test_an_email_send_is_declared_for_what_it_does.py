@@ -222,12 +222,11 @@ async def test_a_send_returns_while_the_smtp_server_is_stalled(
             (delivery,) = child_snapshot.deliveries
             assert delivery.phase is not DeliveryPhase.SUCCEEDED
 
-            before_results = child_snapshot.results
-            (completed_version,) = before_results.versions
+            (completed_version,) = child_snapshot.results
             assert (
                 receipt["submission"]["version"] == completed_version.ref.version == 1
             )
-            (completion,) = before_results.completions
+            (completion,) = child_snapshot.publications
             assert str(completion.work_item_id) == receipt["submission"]["work_item_id"]
             assert completion.refs == (completed_version.ref,)
             posted = await state.services.runtime.get_message(
@@ -237,10 +236,10 @@ async def test_a_send_returns_while_the_smtp_server_is_stalled(
             payload = posted[2].data
             assert isinstance(payload, MessagePosted)
             (attachment,) = payload.attachments
-            frozen_resource = child_snapshot.resources.require(
+            frozen_resource = child_snapshot.resource(
                 completed_version.file.resource.resource_id
             )
-            sent_resource = child_snapshot.resources.require(attachment.resource_id)
+            sent_resource = child_snapshot.resource(attachment.resource_id)
             resource_store = ContentAddressedResourceStore(
                 context_resources_root(
                     tmp_path / "instance", RuntimeContextId(started.context_id)
@@ -268,7 +267,8 @@ async def test_a_send_returns_while_the_smtp_server_is_stalled(
                 what="every durable delivery succeeded",
             )
             delivered = settled.deliveries
-            assert settled.results == before_results
+            assert settled.results == child_snapshot.results
+            assert settled.publications == child_snapshot.publications
             assert settled.resources == child_snapshot.resources
             assert resource_store.read(frozen_resource) == bytes(range(256)) * 4096
             closed = await _client.workspaces.archive(

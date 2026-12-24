@@ -362,7 +362,9 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                             for record in before.code_runs
                             if record.claim_id == original.origin.claim_message_id
                         ]
-                        submission = before.code_runs.submission(record.code_run_id)
+                        submission = before.running_code_run(
+                            original.origin.claim_message_id
+                        )
                         assert submission is not None
                         assert submission.inference_origin is not None
                         assert (

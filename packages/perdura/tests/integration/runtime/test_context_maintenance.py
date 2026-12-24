@@ -936,9 +936,7 @@ async def test_host_runs_code_submissions_in_the_native_context_sandbox(
             (code,) = observed.code_run_ends
             assert code.outcome is CodeRunOutcome.SUCCEEDED
             assert code.value_excerpt == "12"
-            effects = observed.operations.recent_of_code_run(
-                code.claim.claim_id, limit=16
-            )
+            effects = observed.operations_of(code.claim.claim_id)
             assert any(
                 "write" in effect.request.name
                 and effect.outcome is OperationOutcome.SUCCEEDED
@@ -1852,9 +1850,7 @@ async def test_native_host_replies_during_code_and_recovers_its_interrupted_clai
             (settlement,) = recovered.code_run_ends
             assert settlement.outcome is CodeRunOutcome.INTERRUPTED
             assert settlement.claim == claim
-            (progress,) = running.operations.recent_of_code_run(
-                claim.claim_id, limit=16
-            )
+            (progress,) = running.operations_of(claim.claim_id)
             assert progress.request.name == "work.create"
             assert progress.outcome is OperationOutcome.SUCCEEDED
             assert any(

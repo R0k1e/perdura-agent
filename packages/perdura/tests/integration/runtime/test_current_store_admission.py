@@ -199,9 +199,7 @@ async def test_frozen_current_context_is_admitted_and_survives_restart(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=str(owner),
-                predicate=lambda state: any(
-                    note.text == turn for note in state.code_runs.notes
-                ),
+                predicate=lambda state: any(note.text == turn for note in state.notes),
                 what="the current Host retaining a completed inference",
             )
         assert inference.request_count == 1
@@ -262,8 +260,8 @@ async def test_frozen_current_context_is_admitted_and_survives_restart(
     assert retained.record.instructions == (
         "Retain the current Context conversation shape"
     )
-    assert [note.text for note in retained.code_runs.notes] == [turn]
-    assert not retained.code_runs.pending
+    assert [note.text for note in retained.notes] == [turn]
+    assert not retained.open_code_runs
 
 
 @pytest.mark.anyio

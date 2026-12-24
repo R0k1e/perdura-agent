@@ -151,11 +151,11 @@ async def test_archive_settles_code_that_has_not_claimed_execution(
                 queued = await wait_for_context_state(
                     server,
                     context_id=str(owner),
-                    predicate=lambda state: bool(state.code_runs.unclaimed())
+                    predicate=lambda state: bool(state.waiting_code_runs)
                     and _last_inference_succeeded(state),
                     what="the submitted code before its claim commits",
                 )
-                (submission,) = queued.code_runs.unclaimed()
+                (submission,) = queued.waiting_code_runs
                 archived = await host.sdk.workspaces.archive(
                     PublicContextId(owner),
                     PublicWorkspaceArchiveRequest(

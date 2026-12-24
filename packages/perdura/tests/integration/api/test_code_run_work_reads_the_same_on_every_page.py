@@ -210,7 +210,7 @@ async def test_each_task_keeps_its_own_delivery_of_an_identical_file(
             whole = await _read(host, f"contexts/{context}/summary")
             assert whole["code_run_count"] == 1
             digests = {
-                state.resources.require(resource_id).digest
+                state.resource(resource_id).digest
                 for resource_id in (harvest_file, solstice_file)
             }
             assert len(digests) == 1
