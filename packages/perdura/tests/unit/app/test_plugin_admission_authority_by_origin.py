@@ -27,7 +27,7 @@ from perdura.app.setup_dashboard_service import SetupDashboardPort
 from perdura.infra.plugin.asset_grants import SignedPluginAssetGrantAuthority
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.plugin.validation_rules import EnvironmentPluginDependencyValidator
-from perdura.infra.plugin.validator import validate_plugin_declaration_shape
+from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.instance.plugin_commands import (
@@ -134,7 +134,7 @@ def _use_cases() -> PluginUseCases:
         MagicMock(),
         CanonicalPluginArchiveAdapter(
             process_scratch_for_tests(),
-            validate_declarations=validate_plugin_declaration_shape,
+            validate_declarations=run_sandbox_checks,
         ),
         SignedPluginAssetGrantAuthority.create(),
         EnvironmentPluginDependencyValidator(),

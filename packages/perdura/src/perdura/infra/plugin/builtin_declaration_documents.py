@@ -14,7 +14,6 @@ from perdura.abi.plugin.declaration_document import (
 )
 from perdura.app.plugin_host.validation.model import (
     RuleSeverity,
-    ValidationTarget,
 )
 from perdura.infra.plugin.declaration_store import (
     declaration_key,
@@ -25,7 +24,7 @@ from perdura.infra.plugin.package_archive import (
     materialize_plugin_package_contents,
     read_plugin_package_contents,
 )
-from perdura.infra.plugin.validator import validate_plugin_declaration_shape
+from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.infra.runtime.builtin_plugin_packages import (
     shipped_builtin_plugin_packages,
 )
@@ -122,8 +121,9 @@ def _write_builtin_declaration_documents(
                 read_plugin_package_contents(package.content, expected_digest=digest),
                 target_root=materialize_root,
             )
-            result = validate_plugin_declaration_shape(
-                ValidationTarget(plugin_dir=materialize_root),
+            result = run_sandbox_checks(
+                materialize_root,
+                package.manifest,
                 content_digest=digest,
             )
             document = result.declarations

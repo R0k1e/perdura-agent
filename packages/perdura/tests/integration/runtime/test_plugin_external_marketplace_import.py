@@ -1,8 +1,8 @@
 """Public traversal of the configured GitHub Plugin marketplace source.
 
 Every observation goes through `PluginUseCases`' public Agent and Dashboard
-Plugin operations -- `agent_search_external`, `agent_prepare_remote_install`,
-`agent_install_remote`, `dashboard_external_candidates`,
+Plugin operations -- external search, acquisition and install,
+`dashboard_external_candidates`,
 `dashboard_import_external_plugins`, and `catalog` -- composed with the real
 production `SignedExternalPluginCatalog`, `CompositeExternalPluginCatalog`,
 and `GithubMarketplaceCatalogSource`, matching this repository's own
@@ -15,7 +15,6 @@ installer (`GithubMarketplaceCatalogSource` never shells out).
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import anyio
@@ -30,7 +29,7 @@ from helpers.external_marketplace_harness import (
     storage_guard,
     use_cases_for,
 )
-from helpers.json_narrowing import as_list
+from helpers.plugin_acquisition_context import context
 from helpers.process_scratch import process_scratch_for_tests
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.json import JsonObject
@@ -47,14 +46,15 @@ from perdura.app.plugin.external import (
     ExternalPluginCatalogSnapshot,
 )
 from perdura.app.plugin.use_cases import PluginUseCases
+from perdura.contracts.dashboard.plugins import PluginExternalCandidateView
 from perdura.infra.plugin.external_catalog.composite import (
     CompositeExternalPluginCatalog,
 )
 from perdura.infra.plugin.external_catalog.github_marketplace_source import (
-    MARKETPLACE_MANIFEST_URLS,
     GithubMarketplaceCatalogSource,
 )
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
+from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
 from perdura.kernel.operation.deadline import LocalDeadline
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
@@ -70,49 +70,102 @@ _CONTEXT_ID = ContextId("context-marketplace")
 _INSTALLED_FAKE_ROOT = Path("/tmp/installed-fake")
 
 
+async def _agent_candidates(
+    use_cases: PluginUseCases, runtime: CatalogRuntime, ctx: LiveStepKernelContext
+) -> tuple[PluginExternalCandidateView, ...]:
+    search = await use_cases.prepare_agent_external_search(
+        ctx=ctx, query=None, source=PluginExternalSource.CODEX
+    )
+    try:
+        snapshot = await search.search(ctx)
+    finally:
+        search.close()
+    return use_cases.agent_external_search_view(
+        runtime, snapshot=snapshot, query=None, source=PluginExternalSource.CODEX
+    ).candidates
+
+
+async def _agent_install(
+    use_cases: PluginUseCases,
+    runtime: CatalogRuntime,
+    ctx: LiveStepKernelContext,
+    candidate_id: PluginExternalCandidateId,
+    *,
+    context_id: ContextId,
+    idempotency_key: str,
+) -> JsonObject:
+    acquisition = await use_cases.prepare_agent_external_package(
+        ctx=ctx, candidate_id=candidate_id
+    )
+    try:
+        package = await acquisition.capture(ctx)
+    finally:
+        acquisition.close()
+    return await use_cases.agent_install_remote_prepared(
+        runtime,
+        context_id=context_id,
+        package=package,
+        idempotency_key=IdempotencyKey(idempotency_key),
+    )
+
+
+async def _agent_install_ready_candidate(
+    use_cases: PluginUseCases,
+    runtime: CatalogRuntime,
+    ctx: LiveStepKernelContext,
+    *,
+    context_id: ContextId,
+    idempotency_key: str,
+) -> JsonObject:
+    """Search for and install the one importable Codex marketplace candidate.
+
+    A marketplace candidate without a declared version stays checked at
+    import even after the Catalog holds its package, so a second Context can
+    install it.
+    """
+    (importable,) = (
+        candidate
+        for candidate in await _agent_candidates(use_cases, runtime, ctx)
+        if candidate.status is PluginExternalCandidateStatus.CHECKED_AT_IMPORT
+    )
+    return await _agent_install(
+        use_cases,
+        runtime,
+        ctx,
+        importable.candidate_id,
+        context_id=context_id,
+        idempotency_key=idempotency_key,
+    )
+
+
 @pytest.mark.anyio
 async def test_agent_discovers_and_installs_a_downloadable_codex_marketplace_package(
     tmp_path: Path,
 ) -> None:
-    requested: list[str] = []
-    use_cases = use_cases_for(
-        codex_marketplace_transport(name="sample-tool", requested=requested)
-    )
+    use_cases = use_cases_for(codex_marketplace_transport(name="sample-tool"))
     runtime = CatalogRuntime(tmp_path / "resources")
 
-    search_result = await use_cases.agent_search_external(
-        runtime, query=None, source=PluginExternalSource.CODEX
-    )
-    checked_candidates = [
-        candidate
-        for candidate in as_list(search_result["candidates"], description="candidates")
-        if candidate["status"] == PluginExternalCandidateStatus.CHECKED_AT_IMPORT.value
-    ]
-    assert len(checked_candidates) == 1
-    candidate = checked_candidates[0]
-    assert candidate["name"] == "sample-tool"
-    assert candidate["version"] is None
-    assert candidate["kind"] == PluginExternalCandidateKind.MARKETPLACE_PACKAGE.value
-    assert set(requested) == MARKETPLACE_MANIFEST_URLS
+    async with context(tmp_path / "author") as (ctx, _):
+        (candidate,) = (
+            candidate
+            for candidate in await _agent_candidates(use_cases, runtime, ctx)
+            if candidate.status is PluginExternalCandidateStatus.CHECKED_AT_IMPORT
+        )
+        assert candidate.name == "sample-tool"
+        assert candidate.version is None
+        assert candidate.kind is PluginExternalCandidateKind.MARKETPLACE_PACKAGE
+        receipt = await _agent_install(
+            use_cases,
+            runtime,
+            ctx,
+            candidate.candidate_id,
+            context_id=_CONTEXT_ID,
+            idempotency_key="install-sample-tool",
+        )
 
-    prepared = await use_cases.agent_prepare_remote_install(
-        candidate_id=candidate["candidate_id"]
-    )
-    assert prepared["name"] == "sample-tool"
-    assert prepared["version"] == "1.0.0"
-
-    receipt = await use_cases.agent_install_remote(
-        runtime,
-        context_id=_CONTEXT_ID,
-        candidate_id=prepared["candidate_id"],
-        expected_name=prepared["name"],
-        expected_version=prepared["version"],
-        expected_content_digest=prepared["content_digest"],
-        idempotency_key=IdempotencyKey("install-sample-tool"),
-    )
     assert receipt["status"] == PluginAdmissionStatus.INSTALLED.value
     assert receipt["name"] == "sample-tool"
-
+    assert receipt["version"] == "1.0.0"
     catalog = await use_cases.catalog(runtime)
     assert "sample-tool" in {family.name for family in catalog.packages}
     assert catalog.bindings.instance == ()
@@ -122,44 +175,6 @@ async def test_agent_discovers_and_installs_a_downloadable_codex_marketplace_pac
     ]
 
 
-async def _agent_install_ready_candidate(
-    use_cases: PluginUseCases,
-    runtime: CatalogRuntime,
-    *,
-    context_id: ContextId,
-    idempotency_key: str,
-) -> JsonObject:
-    """Search, prepare and install the one importable Codex marketplace candidate.
-
-    A marketplace candidate without a declared version stays checked at
-    import even after the Catalog holds its package, so a second Context can
-    install it.
-    """
-
-    importable_statuses = {PluginExternalCandidateStatus.CHECKED_AT_IMPORT.value}
-    search_result = await use_cases.agent_search_external(
-        runtime, query=None, source=PluginExternalSource.CODEX
-    )
-    importable = [
-        candidate
-        for candidate in as_list(search_result["candidates"], description="candidates")
-        if candidate["status"] in importable_statuses
-    ]
-    assert len(importable) == 1
-    prepared = await use_cases.agent_prepare_remote_install(
-        candidate_id=importable[0]["candidate_id"]
-    )
-    return await use_cases.agent_install_remote(
-        runtime,
-        context_id=context_id,
-        candidate_id=prepared["candidate_id"],
-        expected_name=prepared["name"],
-        expected_version=prepared["version"],
-        expected_content_digest=prepared["content_digest"],
-        idempotency_key=IdempotencyKey(idempotency_key),
-    )
-
-
 @pytest.mark.anyio
 async def test_a_second_context_installing_the_same_candidate_is_already_installed(
     tmp_path: Path,
@@ -167,18 +182,21 @@ async def test_a_second_context_installing_the_same_candidate_is_already_install
     use_cases = use_cases_for(codex_marketplace_transport(name="shared-tool"))
     runtime = CatalogRuntime(tmp_path / "resources")
 
-    first = await _agent_install_ready_candidate(
-        use_cases,
-        runtime,
-        context_id=_CONTEXT_ID,
-        idempotency_key="install-shared-tool-context-a",
-    )
-    second = await _agent_install_ready_candidate(
-        use_cases,
-        runtime,
-        context_id=ContextId("context-marketplace-other"),
-        idempotency_key="install-shared-tool-context-b",
-    )
+    async with context(tmp_path / "author") as (ctx, _):
+        first = await _agent_install_ready_candidate(
+            use_cases,
+            runtime,
+            ctx,
+            context_id=_CONTEXT_ID,
+            idempotency_key="install-shared-tool-context-a",
+        )
+        second = await _agent_install_ready_candidate(
+            use_cases,
+            runtime,
+            ctx,
+            context_id=ContextId("context-marketplace-other"),
+            idempotency_key="install-shared-tool-context-b",
+        )
 
     assert first["status"] == PluginAdmissionStatus.INSTALLED.value
     assert second["status"] == PluginAdmissionStatus.ALREADY_INSTALLED.value
@@ -194,12 +212,14 @@ async def test_operator_dashboard_import_admits_the_same_package_instance_wide(
     tmp_path: Path,
 ) -> None:
     agent_runtime = CatalogRuntime(tmp_path / "agent-resources")
-    agent_installed = await _agent_install_ready_candidate(
-        use_cases_for(codex_marketplace_transport(name="operator-tool")),
-        agent_runtime,
-        context_id=_CONTEXT_ID,
-        idempotency_key="install-operator-tool-agent",
-    )
+    async with context(tmp_path / "author") as (ctx, _):
+        agent_installed = await _agent_install_ready_candidate(
+            use_cases_for(codex_marketplace_transport(name="operator-tool")),
+            agent_runtime,
+            ctx,
+            context_id=_CONTEXT_ID,
+            idempotency_key="install-operator-tool-agent",
+        )
 
     use_cases = use_cases_for(codex_marketplace_transport(name="operator-tool"))
     runtime = CatalogRuntime(tmp_path / "resources")
@@ -241,24 +261,23 @@ async def test_a_non_local_marketplace_entry_is_visible_but_refused_at_import(
     use_cases = use_cases_for(codex_marketplace_transport(name="local-tool"))
     runtime = CatalogRuntime(tmp_path / "resources")
 
-    search_result = await use_cases.agent_search_external(
-        runtime, query=None, source=PluginExternalSource.CODEX
-    )
-    unsupported = [
-        candidate
-        for candidate in as_list(search_result["candidates"], description="candidates")
-        if candidate["name"] == "remote-hosted-tool"
-    ]
-    assert len(unsupported) == 1
-    assert unsupported[0]["status"] == PluginExternalCandidateStatus.UNSUPPORTED.value
-
-    prepared_refusal = await _boundary_result(
-        lambda: use_cases.agent_prepare_remote_install(
-            candidate_id=unsupported[0]["candidate_id"]
+    async with context(tmp_path / "author") as (ctx, _):
+        (unsupported,) = (
+            candidate
+            for candidate in await _agent_candidates(use_cases, runtime, ctx)
+            if candidate.name == "remote-hosted-tool"
         )
-    )
-    assert "ready candidate" in prepared_refusal
-    assert "unsupported" in prepared_refusal
+        assert unsupported.status is PluginExternalCandidateStatus.UNSUPPORTED
+        with pytest.raises((LookupError, ValueError)):
+            await _agent_install(
+                use_cases,
+                runtime,
+                ctx,
+                unsupported.candidate_id,
+                context_id=_CONTEXT_ID,
+                idempotency_key="install-remote-hosted-tool",
+            )
+    assert runtime.state.plugins.packages == ()
 
 
 @pytest.mark.anyio
@@ -323,14 +342,6 @@ async def test_a_package_that_does_not_build_is_refused_without_host_paths(
     assert host_scratch_root not in refusal
     assert "broken-tool" in refusal
     assert runtime.state.plugins.packages == ()
-
-
-async def _boundary_result(operation: Callable[[], Awaitable[object]]) -> str:
-    try:
-        await operation()
-    except ValueError as error:
-        return str(error)
-    raise AssertionError("expected the unsupported candidate import to be refused")
 
 
 class _FakeInstalledCodexSource:

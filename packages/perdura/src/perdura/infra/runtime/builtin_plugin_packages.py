@@ -97,9 +97,6 @@ def open_builtin_plugin_package_snapshot(
     """
 
     captured = tuple(packages)
-    available = frozenset(
-        (package.manifest.name, package.manifest.version) for package in captured
-    )
     selected = tuple(
         package
         for package in captured
@@ -110,7 +107,6 @@ def open_builtin_plugin_package_snapshot(
             store.open(
                 package,
                 holds=holds,
-                available_plugins=available,
                 trusted_builtin=True,
             )
             for package in selected
@@ -143,9 +139,6 @@ def prepare_builtin_plugin_declarations(
     """
 
     captured = tuple(packages)
-    available = frozenset(
-        (package.manifest.name, package.manifest.version) for package in captured
-    )
     selected = tuple(
         package
         for package in captured
@@ -157,7 +150,6 @@ def prepare_builtin_plugin_declarations(
             store.open(
                 package,
                 holds=holds,
-                available_plugins=available,
                 trusted_builtin=True,
             )
 

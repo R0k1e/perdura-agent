@@ -47,7 +47,7 @@ from perdura.infra.plugin.package_archive import (
     build_canonical_source_package,
 )
 from perdura.infra.plugin.validation_rules import EnvironmentPluginDependencyValidator
-from perdura.infra.plugin.validator import validate_plugin_declaration_shape
+from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.primitive.identities import PluginName
 
@@ -276,7 +276,7 @@ def test_the_detail_response_carries_the_catalog_payload_shape(
         MagicMock(spec=PluginRuntimeLifecycle),
         CanonicalPluginArchiveAdapter(
             process_scratch_for_tests(),
-            validate_declarations=validate_plugin_declaration_shape,
+            validate_declarations=run_sandbox_checks,
         ),
         SignedPluginAssetGrantAuthority.create(),
         EnvironmentPluginDependencyValidator(),

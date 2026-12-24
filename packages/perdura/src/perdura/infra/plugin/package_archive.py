@@ -65,29 +65,21 @@ from perdura.app.plugin_host.validation.model import (
     Remediation,
     RuleId,
     RuleSeverity,
-    ValidationTarget,
     Violation,
 )
-from perdura.app.plugin_scaffold import PluginScaffold
 from perdura.contracts.dashboard.plugins import PluginAssetContent
 from perdura.infra.persistence.fs.path_guard import (
     resolve_confined_dashboard_asset,
     resolve_confined_plugin_asset,
 )
 from perdura.infra.plugin.draft import (
-    checkout_plugin_package_draft,
-    initialize_plugin_draft,
     prepare_plugin_archive_write,
-    resolve_plugin_draft_path,
-    resolve_plugin_install_source,
-    task_package_root,
 )
 from perdura.infra.plugin.validation_rules import (
     check_plugin_dependencies,
     check_python_dependencies,
 )
 from perdura.infra.runtime.process_scratch import ProcessScratch
-from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import (
     PluginContentDigest,
@@ -425,7 +417,8 @@ class PluginDeclarationValidator(Protocol):
 
     def __call__(
         self,
-        target: ValidationTarget,
+        plugin_dir: Path,
+        manifest: PluginManifest,
         *,
         content_digest: PluginContentDigest,
     ) -> PluginValidationResult: ...
@@ -705,17 +698,6 @@ class CanonicalPluginArchiveAdapter:
             .declarations
         )
 
-    def write(
-        self,
-        package: PortablePluginPackage,
-        *,
-        package_root: Path,
-    ) -> Path:
-        return write_canonical_plugin_package(
-            _canonical_package(package),
-            package_root=package_root,
-        )
-
     def package_filename(
         self,
         *,
@@ -723,69 +705,6 @@ class CanonicalPluginArchiveAdapter:
         version: PluginVersion,
     ) -> str:
         return canonical_plugin_package_filename(name=name, version=version)
-
-    def checkout(
-        self,
-        *,
-        package: PortablePluginPackage,
-        private_root: Path,
-    ) -> JsonObject:
-        contents = read_plugin_package_contents(
-            package.content,
-            expected_digest=package.content_digest,
-        )
-        return checkout_plugin_package_draft(
-            entries=contents.entries,
-            private_root=private_root,
-            name=package.manifest.name,
-            version=package.manifest.version,
-        )
-
-    def initialize(
-        self,
-        *,
-        private_root: Path,
-        scaffold: PluginScaffold,
-    ) -> JsonObject:
-        return initialize_plugin_draft(
-            private_root=private_root,
-            scaffold=scaffold,
-        )
-
-    def build_task_draft(
-        self,
-        *,
-        filesystem_projection: ContextFilesystemProjection,
-        raw_path: str,
-    ) -> CanonicalPluginPackage:
-        return build_canonical_plugin_package(
-            resolve_plugin_draft_path(filesystem_projection, raw_path)
-        )
-
-    def write_task_package(
-        self,
-        package: PortablePluginPackage,
-        *,
-        private_root: Path,
-    ) -> str:
-        path = write_canonical_plugin_package(
-            _canonical_package(package),
-            package_root=task_package_root(private_root),
-        )
-        return str(path.resolve())
-
-    def read_task_install_source(
-        self,
-        *,
-        filesystem_projection: ContextFilesystemProjection,
-        raw_path: str,
-    ) -> CanonicalPluginPackage:
-        resolved, is_local_source = resolve_plugin_install_source(
-            filesystem_projection, raw_path
-        )
-        if is_local_source:
-            return build_canonical_plugin_package(resolved)
-        return read_canonical_plugin_package(resolved)
 
     def validate_source(
         self,
@@ -1023,31 +942,6 @@ def canonical_plugin_package_filename(
     return f"{name}-{version}.zip"
 
 
-def write_canonical_plugin_package(
-    package: CanonicalPluginPackage,
-    *,
-    package_root: Path,
-) -> Path:
-    """Atomically materialize one canonical transport package."""
-
-    resolved_root = package_root.resolve()
-    make_directories(resolved_root)
-    filename = canonical_plugin_package_filename(
-        name=package.manifest.name,
-        version=package.manifest.version,
-    )
-    destination = (resolved_root / filename).resolve()
-    if not destination.is_relative_to(resolved_root):
-        raise ValueError(
-            "write_canonical_plugin_package destination escapes package root; "
-            f"root={resolved_root!s} destination={destination!s}"
-        )
-    temporary = destination.with_suffix(".zip.tmp")
-    temporary.write_bytes(package.content)
-    temporary.replace(destination)
-    return destination
-
-
 def materialize_plugin_package_contents(
     contents: PluginPackageContents,
     *,
@@ -1206,10 +1100,8 @@ def validate_plugin_source(
             make_directories(target.parent)
             target.write_bytes(content)
         result = validate_declarations(
-            ValidationTarget(
-                plugin_dir=plugin_dir,
-                available_plugins=available_plugins,
-            ),
+            plugin_dir,
+            manifest,
             content_digest=canonical.content_digest,
         )
         if result.declarations is not None and result.declarations.ui:
@@ -2444,5 +2336,4 @@ __all__ = [
     "read_canonical_plugin_package",
     "read_plugin_package_contents",
     "validate_plugin_source",
-    "write_canonical_plugin_package",
 ]

@@ -11,6 +11,7 @@ from hashlib import sha256
 from pathlib import Path
 
 import pytest
+from helpers.plugin_validation import admit_declarations
 from helpers.tool_surfaces import register_tool_classes
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.config_provider import PluginConfigProvider
@@ -52,11 +53,9 @@ from perdura.abi.tool.specification import (
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.status import PluginLoadPhase, PluginLoadStatus
-from perdura.app.plugin_host.validation.model import ValidationTarget
 from perdura.infra.plugin.manager import PluginManager, PluginPackage
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
-from perdura.infra.plugin.validator import validate_plugin_declarations
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.primitive.identities import (
     PluginContentDigest,
@@ -110,16 +109,7 @@ def _package(
     extension_root.mkdir()
     (extension_root / "plugin.py").write_text(register_module, encoding="utf-8")
     canonical = build_canonical_plugin_package(root)
-    result = validate_plugin_declarations(
-        ValidationTarget(
-            plugin_dir=root,
-            available_plugins=frozenset(
-                (dependency.name, dependency.version)
-                for dependency in manifest.plugin_dependencies
-            ),
-        ),
-        content_digest=canonical.content_digest,
-    )
+    result = admit_declarations(root)
     assert result.declarations is not None, result.violations
     return PluginPackage(
         manifest=manifest,

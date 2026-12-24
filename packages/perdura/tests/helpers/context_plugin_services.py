@@ -46,7 +46,7 @@ from perdura.infra.plugin.context_package_materialization import (
     ContextPluginRuntimeView,
 )
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
-from perdura.infra.plugin.validator import validate_plugin_declaration_shape
+from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
@@ -437,7 +437,7 @@ def _harness(tmp_path, *, agent: bool = False):
         MagicMock(spec=PluginRuntimeLifecycle),
         CanonicalPluginArchiveAdapter(
             process_scratch_for_tests(),
-            validate_declarations=validate_plugin_declaration_shape,
+            validate_declarations=run_sandbox_checks,
         ),
         MagicMock(spec=PluginAssetGrantAuthority),
         lambda manifest, available: (),

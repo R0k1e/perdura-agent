@@ -21,7 +21,7 @@ from perdura.app.application_boundary import (
     boundary_result,
 )
 from perdura.app.plugin.catalog import PluginCatalogRuntime, _in_catalog
-from perdura.app.plugin.command_keys import _derived_key, _json_object
+from perdura.app.plugin.command_keys import _derived_key
 from perdura.app.plugin.library import (
     _admission_refusal_message,
     _admit_canonical_package,
@@ -49,7 +49,6 @@ from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ContextId,
     PluginContentDigest,
-    PluginName,
     PluginVersion,
 )
 from pydantic import BaseModel, ConfigDict, model_validator
@@ -552,41 +551,6 @@ async def _import_external_candidate(
     return admitted.unwrap()
 
 
-async def agent_search_external(
-    self: PluginUseCases,
-    runtime: PluginCatalogRuntime,
-    *,
-    query: str | None,
-    source: PluginExternalSource | None,
-) -> JsonObject:
-    snapshot = await self._external_catalog.search()
-    view = _external_candidates_view(
-        self, runtime, snapshot, query=query, source=source, kind=None
-    )
-    return _json_object(view.model_dump(mode="json"))
-
-
-async def agent_prepare_remote_install(
-    self: PluginUseCases,
-    *,
-    candidate_id: PluginExternalCandidateId,
-) -> JsonObject:
-    candidate = (await self._external_catalog.resolve((candidate_id,)))[0]
-    if candidate.status is not PluginExternalCandidateStatus.READY:
-        raise ValueError(
-            "plugin.prepare_remote_install requires a ready candidate; "
-            f"candidate_id={candidate_id!r} status={candidate.status.value!r}"
-        )
-    _, version, content_digest = candidate.ready_package()
-    return {
-        "candidate_id": candidate.candidate_id,
-        "name": candidate.name,
-        "version": version,
-        "content_digest": content_digest,
-        "source": candidate.source.value,
-    }
-
-
 @dataclass(frozen=True)
 class CapturedExternalPluginPackage:
     candidate_id: PluginExternalCandidateId
@@ -595,59 +559,6 @@ class CapturedExternalPluginPackage:
     content: bytes
     content_digest: PluginContentDigest
     admission_warnings: tuple[Violation, ...]
-
-
-async def capture_external_plugin_package(
-    self: PluginUseCases,
-    *,
-    candidate_id: PluginExternalCandidateId,
-) -> CapturedExternalPluginPackage:
-    candidate = (await self._external_catalog.resolve((candidate_id,)))[0]
-    if candidate.status is not PluginExternalCandidateStatus.READY:
-        raise ValueError("Remote Plugin preparation requires a ready candidate")
-    root, version, content_digest = candidate.ready_package()
-    package = self._package_archive.build(root)
-    if (package.manifest.name, package.manifest.version, package.content_digest) != (
-        candidate.name,
-        version,
-        content_digest,
-    ):
-        raise ValueError("External Plugin candidate changed during package capture")
-    return CapturedExternalPluginPackage(
-        candidate_id=candidate.candidate_id,
-        source=candidate.source,
-        manifest=package.manifest.model_copy(deep=True),
-        content=bytes(package.content),
-        content_digest=package.content_digest,
-        admission_warnings=package.admission_warnings,
-    )
-
-
-async def agent_install_remote(
-    self: PluginUseCases,
-    runtime: PluginCatalogRuntime,
-    *,
-    context_id: ContextId,
-    candidate_id: PluginExternalCandidateId,
-    expected_name: PluginName,
-    expected_version: PluginVersion,
-    expected_content_digest: PluginContentDigest,
-    idempotency_key: IdempotencyKey,
-) -> JsonObject:
-    package = await capture_external_plugin_package(self, candidate_id=candidate_id)
-    if (package.manifest.name, package.manifest.version, package.content_digest) != (
-        expected_name,
-        expected_version,
-        expected_content_digest,
-    ):
-        raise ValueError("Remote Plugin candidate identity changed after preparation")
-    return await agent_install_remote_prepared(
-        self,
-        runtime,
-        context_id=context_id,
-        package=package,
-        idempotency_key=idempotency_key,
-    )
 
 
 async def agent_install_remote_prepared(

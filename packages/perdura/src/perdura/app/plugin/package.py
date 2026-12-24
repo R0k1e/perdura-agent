@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Protocol
 
 from perdura.abi.execution.context import StepKernelCtx
-from perdura.abi.json import JsonObject
 from perdura.abi.plugin.filesystem import PluginFilesystemPlaneSpec
 from perdura.abi.plugin.host_ports import PreparedEffectPort
 from perdura.abi.plugin.manifest import PluginManifest
@@ -20,9 +19,7 @@ from perdura.abi.plugin.runtime_settings import McpServerDeclaration
 from perdura.abi.plugin.skill_declaration import PluginSkillDeclaration
 from perdura.app.application_boundary import BoundaryError
 from perdura.app.plugin_host.validation.model import Violation
-from perdura.app.plugin_scaffold import PluginScaffold
 from perdura.contracts.dashboard.plugins import PluginAssetContent
-from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.primitive.identities import PluginContentDigest, PluginName, PluginVersion
 from pydantic import BaseModel, ConfigDict
 from returns.result import Result
@@ -133,54 +130,12 @@ class PluginPackageArchive(Protocol):
         package: PortablePluginPackage,
     ) -> tuple[McpServerDeclaration, ...]: ...
 
-    def write(
-        self,
-        package: PortablePluginPackage,
-        *,
-        package_root: Path,
-    ) -> Path: ...
-
     def package_filename(
         self,
         *,
         name: PluginName,
         version: PluginVersion,
     ) -> str: ...
-
-    def checkout(
-        self,
-        *,
-        package: PortablePluginPackage,
-        private_root: Path,
-    ) -> JsonObject: ...
-
-    def initialize(
-        self,
-        *,
-        private_root: Path,
-        scaffold: PluginScaffold,
-    ) -> JsonObject: ...
-
-    def build_task_draft(
-        self,
-        *,
-        filesystem_projection: ContextFilesystemProjection,
-        raw_path: str,
-    ) -> PortablePluginPackage: ...
-
-    def write_task_package(
-        self,
-        package: PortablePluginPackage,
-        *,
-        private_root: Path,
-    ) -> str: ...
-
-    def read_task_install_source(
-        self,
-        *,
-        filesystem_projection: ContextFilesystemProjection,
-        raw_path: str,
-    ) -> PortablePluginPackage: ...
 
     def validate_source(
         self,

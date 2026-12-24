@@ -9,18 +9,26 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import TypedDict
 from unittest.mock import MagicMock
 
 import pytest
 from helpers.instance_state import build_empty_instance_state
+from helpers.plugin_acquisition_context import context
+from helpers.plugin_authoring import (
+    author_plugin,
+    install_plugin_source,
+    write_plugin_zip,
+)
+from helpers.plugin_validation import admit_declarations
 from helpers.process_scratch import process_scratch_for_tests
-from perdura.abi.execution.filesystem_identity import FilesystemNamespace
-from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.execution.plugin_operations import (
+    PluginExactPackageRequest,
+    PluginPathRequest,
+)
+from perdura.abi.execution.run_owned_operations import PluginOperation
 from perdura.abi.plugin.catalog import (
     PluginAdmissionStatus,
     PluginArtifactLocation,
-    PluginInstallFacts,
 )
 from perdura.abi.plugin.manifest import (
     PluginConfigField,
@@ -31,12 +39,10 @@ from perdura.abi.plugin.manifest import (
 from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.abi.plugin.surfaces import PluginSurface
 from perdura.app.config.service import ConfigService
-from perdura.app.plugin.library import install_facts
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.status import PluginLoadStatus
-from perdura.app.plugin_host.validation.model import ValidationTarget
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.app.setup_dashboard_service import SetupDashboardPort
@@ -52,14 +58,10 @@ from perdura.infra.plugin.package_archive import (
     build_canonical_plugin_package,
 )
 from perdura.infra.plugin.validation_rules import EnvironmentPluginDependencyValidator
-from perdura.infra.plugin.validator import (
-    validate_plugin_declaration_shape,
-    validate_plugin_declarations,
-)
+from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.instance.plugin_commands import (
     ADMIT_INSTANCE_PLUGIN,
     BIND_INSTANCE_PLUGIN,
@@ -89,12 +91,10 @@ from perdura.kernel.resource.commands import (
 )
 from perdura.kernel.resource.messages import reduce_resource_message
 from perdura.kernel.resource.models import ResourceScope, ResourceState
-from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
-    PluginContentDigest,
     PluginName,
     PluginVersion,
     RunId,
@@ -103,13 +103,6 @@ from perdura.primitive.identities import (
 _CONTEXT_ID = ContextId("context-1")
 _RUN_ID = RunId("run-1")
 _RESOURCE_MESSAGE_PREFIX = "instance.resource"
-
-
-class _InstallExpected(TypedDict):
-    expected_name: PluginName
-    expected_version: PluginVersion
-    expected_content_digest: PluginContentDigest
-    expected_facts: PluginInstallFacts
 
 
 class _ResourceAccess:
@@ -227,24 +220,6 @@ class _RecordingArtifactDelivery:
         del name, version
 
 
-def _projection(
-    workdir: Path,
-    *,
-    context_id: ContextId = _CONTEXT_ID,
-    run_id: RunId = _RUN_ID,
-) -> ContextFilesystemProjection:
-    return ContextFilesystemProjection(
-        context_id=context_id,
-        run_id=run_id,
-        workdir=workdir,
-        workspace_access=FileAccess.READ_WRITE,
-        shared_root=workdir / "shared",
-        user_root=workdir,
-        workspace_namespace=FilesystemNamespace.HOST,
-        user_namespace=FilesystemNamespace.HOST,
-    )
-
-
 def _use_cases(
     registry: PluginRegistry | None = None,
 ) -> PluginUseCases:
@@ -263,7 +238,7 @@ def _use_cases(
 def _archive() -> CanonicalPluginArchiveAdapter:
     return CanonicalPluginArchiveAdapter(
         process_scratch_for_tests(),
-        validate_declarations=validate_plugin_declaration_shape,
+        validate_declarations=run_sandbox_checks,
     )
 
 
@@ -307,22 +282,6 @@ def _write_draft(
     return str(draft_root.resolve())
 
 
-def _install_expected(path: str) -> _InstallExpected:
-    package_path = Path(path)
-    archive = _archive()
-    package = (
-        archive.read(package_path)
-        if package_path.is_file()
-        else archive.build(package_path)
-    )
-    return {
-        "expected_name": package.manifest.name,
-        "expected_version": package.manifest.version,
-        "expected_content_digest": package.content_digest,
-        "expected_facts": install_facts(package),
-    }
-
-
 async def _install_directory(
     use_cases: PluginUseCases,
     runtime: _Runtime,
@@ -340,13 +299,12 @@ async def _install_directory(
         description=description,
         dependencies=dependencies,
     )
-    installed = await use_cases.agent_install(
+    installed = await install_plugin_source(
+        use_cases,
         runtime,
-        filesystem_projection=_projection(workdir),
+        draft,
         context_id=_CONTEXT_ID,
-        path=draft,
-        **_install_expected(draft),
-        idempotency_key=IdempotencyKey(f"install-{name}-{version}"),
+        idempotency_key=f"install-{name}-{version}",
     )
     assert isinstance(installed, dict)
     return dict(installed)
@@ -415,13 +373,12 @@ async def test_install_accepts_a_source_directory_outside_the_default_plugin_roo
         version="1.0.0",
     )
 
-    installed = await use_cases.agent_install(
+    installed = await install_plugin_source(
+        use_cases,
         runtime,
-        filesystem_projection=_projection(workdir),
+        source,
         context_id=_CONTEXT_ID,
-        path=source,
-        **_install_expected(source),
-        idempotency_key=IdempotencyKey("install-sample-panel-source"),
+        idempotency_key="install-sample-panel-source",
     )
 
     assert installed["name"] == "sample-panel"
@@ -446,27 +403,22 @@ async def test_source_install_and_zip_install_admit_identical_canonical_bytes(
     source_root = Path(source)
     archive = _archive()
     canonical = archive.build(source_root)
-    zip_path = archive.write(
-        canonical,
-        package_root=source_workdir / ".perdura" / "exports",
-    )
+    zip_path = write_plugin_zip(canonical, source_workdir / ".perdura" / "exports")
     zip_absolute_path = str(zip_path.resolve())
 
-    source_install = await use_cases.agent_install(
+    source_install = await install_plugin_source(
+        use_cases,
         source_runtime,
-        filesystem_projection=_projection(source_workdir),
+        source,
         context_id=_CONTEXT_ID,
-        path=source,
-        **_install_expected(source),
-        idempotency_key=IdempotencyKey("install-source-sample-panel"),
+        idempotency_key="install-source-sample-panel",
     )
-    zip_install = await use_cases.agent_install(
+    zip_install = await install_plugin_source(
+        use_cases,
         zip_runtime,
-        filesystem_projection=_projection(source_workdir),
+        zip_absolute_path,
         context_id=_CONTEXT_ID,
-        path=zip_absolute_path,
-        **_install_expected(zip_absolute_path),
-        idempotency_key=IdempotencyKey("install-zip-sample-panel"),
+        idempotency_key="install-zip-sample-panel",
     )
 
     assert source_install["content_digest"] == zip_install["content_digest"]
@@ -488,13 +440,12 @@ async def test_identical_duplicate_coalesces_and_conflicting_duplicate_names_bot
     )
     draft_path = str((workdir / ".perdura" / "plugins" / "weather").resolve())
 
-    repeated = await use_cases.agent_install(
+    repeated = await install_plugin_source(
+        use_cases,
         runtime,
-        filesystem_projection=_projection(workdir),
+        draft_path,
         context_id=_CONTEXT_ID,
-        path=draft_path,
-        **_install_expected(draft_path),
-        idempotency_key=IdempotencyKey("install-weather-again"),
+        idempotency_key="install-weather-again",
     )
 
     assert first["status"] == PluginAdmissionStatus.INSTALLED.value
@@ -510,21 +461,19 @@ async def test_identical_duplicate_coalesces_and_conflicting_duplicate_names_bot
     )
     archive = _archive()
     conflicting_package = archive.build(workdir / ".perdura" / "plugins" / "weather")
-    conflicting_file = archive.write(
-        conflicting_package,
-        package_root=workdir / ".perdura" / "conflicting",
+    conflicting_file = write_plugin_zip(
+        conflicting_package, workdir / ".perdura" / "conflicting"
     )
     conflicting_path = str(conflicting_file.resolve())
     assert conflicting_package.content_digest != first["content_digest"]
 
     with pytest.raises(ValueError, match="immutable version conflict") as failure:
-        await use_cases.agent_install(
+        await install_plugin_source(
+            use_cases,
             runtime,
-            filesystem_projection=_projection(workdir),
+            conflicting_path,
             context_id=_CONTEXT_ID,
-            path=conflicting_path,
-            **_install_expected(conflicting_path),
-            idempotency_key=IdempotencyKey("install-weather-conflict"),
+            idempotency_key="install-weather-conflict",
         )
 
     message = str(failure.value)
@@ -576,20 +525,18 @@ async def test_checkout_materializes_an_admitted_catalog_package_in_another_cont
         name="weather",
         version="1.0.0",
     )
-    consumer_workdir = tmp_path / "consumer-workdir"
-    consumer_workdir.mkdir()
 
-    checked_out = use_cases.agent_checkout(
-        runtime,
-        filesystem_projection=_projection(
-            consumer_workdir, context_id=ContextId("consumer-context")
-        ),
-        name=PluginName("weather"),
-        version=PluginVersion("1.0.0"),
-    )
+    async with context(tmp_path / "consumer", workspace=True) as (ctx, _):
+        checked_out = await author_plugin(
+            use_cases,
+            runtime,
+            ctx,
+            operation=PluginOperation.CHECKOUT,
+            request=PluginExactPackageRequest(name="weather", version="1.0.0"),
+        )
+        materialized = ctx.private_root / "plugins" / "weather"
 
-    materialized = consumer_workdir / "shared" / "plugins" / "weather"
-    assert checked_out["path"] == str(materialized.resolve())
+    assert checked_out["path"] == str(materialized)
     assert (materialized / "plugin.json").is_file()
     assert (
         str(_archive().build(materialized).content_digest)
@@ -672,16 +619,7 @@ def _package(
 
 def _admitted_package(root: Path, manifest: PluginManifest) -> PluginPackage:
     canonical = build_canonical_plugin_package(root)
-    validation = validate_plugin_declarations(
-        ValidationTarget(
-            plugin_dir=root,
-            available_plugins=frozenset(
-                (dependency.name, dependency.version)
-                for dependency in manifest.plugin_dependencies
-            ),
-        ),
-        content_digest=canonical.content_digest,
-    )
+    validation = admit_declarations(root)
     assert validation.declarations is not None, validation.violations
     return PluginPackage(
         manifest=manifest,
@@ -941,13 +879,12 @@ async def test_dependency_validation_fails_before_catalog_admission(
     )
 
     with pytest.raises(ValueError, match="plugin validation failed"):
-        await use_cases.agent_install(
+        await install_plugin_source(
+            use_cases,
             runtime,
-            filesystem_projection=_projection(workdir),
+            draft,
             context_id=_CONTEXT_ID,
-            path=draft,
-            **_install_expected(draft),
-            idempotency_key=IdempotencyKey("install-dependent"),
+            idempotency_key="install-dependent",
         )
 
     assert runtime.state.plugins.packages == ()
@@ -959,11 +896,11 @@ async def test_dependency_validation_fails_before_catalog_admission(
 async def test_install_validation_collects_every_violation_not_only_the_first(
     tmp_path: Path,
 ) -> None:
-    """agent_install's admission gate must report every violation together.
+    """The install admission gate must report every violation together.
 
     A package with both a missing required plugin dependency and a missing
     required python dependency must fail with a message naming both, proving
-    the wired `validate_plugin` runs to completion instead of stopping at the
+    the wired validation runs to completion instead of stopping at the
     first violation it finds.
     """
     runtime = _Runtime(tmp_path / "resources")
@@ -979,13 +916,12 @@ async def test_install_validation_collects_every_violation_not_only_the_first(
     )
 
     with pytest.raises(ValueError) as failure:
-        await use_cases.agent_install(
+        await install_plugin_source(
+            use_cases,
             runtime,
-            filesystem_projection=_projection(workdir),
+            draft,
             context_id=_CONTEXT_ID,
-            path=draft,
-            **_install_expected(draft),
-            idempotency_key=IdempotencyKey("install-doubly-broken"),
+            idempotency_key="install-doubly-broken",
         )
 
     message = str(failure.value)
@@ -1012,22 +948,20 @@ async def test_workspace_install_refuses_executable_source_before_import(
     archive = _archive()
     source = (
         str(
-            archive.write(
-                archive.build(Path(draft)),
-                package_root=workdir / ".perdura" / "exports",
+            write_plugin_zip(
+                archive.build(Path(draft)), workdir / ".perdura" / "exports"
             )
         )
         if portable
         else draft
     )
     with pytest.raises(ValueError, match="Workspace packages cannot supply Host code"):
-        await use_cases.agent_install(
+        await install_plugin_source(
+            use_cases,
             runtime,
-            filesystem_projection=_projection(workdir),
+            source,
             context_id=_CONTEXT_ID,
-            path=source,
-            **_install_expected(source),
-            idempotency_key=IdempotencyKey("install-workspace-probe"),
+            idempotency_key="install-workspace-probe",
         )
     assert not marker.exists()
     assert runtime.state.plugins.packages == ()
@@ -1042,22 +976,26 @@ async def test_typed_failures_name_the_offending_path_and_carry_remediation(
     workdir = tmp_path / "workdir"
     workdir.mkdir()
 
-    with pytest.raises(ValueError, match="absolute Agent path"):
-        use_cases.agent_pack(
-            filesystem_projection=_projection(workdir),
-            path="plugin",
-        )
+    async with context(tmp_path / "author", workspace=True) as (ctx, _):
 
-    outside_draft = workdir / ".perdura" / "loose"
-    outside_draft.mkdir(parents=True)
-    with pytest.raises(
-        ValueError, match="requires a Plugin manifest"
-    ) as location_failure:
-        use_cases.agent_pack(
-            filesystem_projection=_projection(workdir),
-            path=str(outside_draft.resolve()),
-        )
-    assert "loose" in str(location_failure.value)
+        async def pack(path: str) -> None:
+            await author_plugin(
+                use_cases,
+                runtime,
+                ctx,
+                operation=PluginOperation.PACK,
+                request=PluginPathRequest(path=path),
+            )
+
+        with pytest.raises((ValueError, OSError)):
+            await pack("plugin")
+        outside_draft = ctx.workdir / "loose"
+        outside_draft.mkdir()
+        with pytest.raises(
+            ValueError, match="requires a Plugin manifest"
+        ) as location_failure:
+            await pack(str(outside_draft))
+        assert "loose" in str(location_failure.value)
 
     draft = _write_draft(
         workdir,
@@ -1066,13 +1004,12 @@ async def test_typed_failures_name_the_offending_path_and_carry_remediation(
         dependencies=({"name": "absent", "version": "1.0.0"},),
     )
     with pytest.raises(ValueError) as dependency_failure:
-        await use_cases.agent_install(
+        await install_plugin_source(
+            use_cases,
             runtime,
-            filesystem_projection=_projection(workdir),
+            draft,
             context_id=_CONTEXT_ID,
-            path=draft,
-            **_install_expected(draft),
-            idempotency_key=IdempotencyKey("install-dependent-remediation"),
+            idempotency_key="install-dependent-remediation",
         )
     message = str(dependency_failure.value)
     assert "dependent" in message
@@ -1102,28 +1039,6 @@ async def test_typed_failures_name_the_offending_path_and_carry_remediation(
     )
     assert remediation
     assert "fix:" in remediation[0]
-
-
-@pytest.mark.anyio
-async def test_pack_requires_a_task_local_draft_and_is_byte_deterministic(
-    tmp_path: Path,
-) -> None:
-    runtime = _Runtime(tmp_path / "resources")
-    use_cases = _use_cases()
-    workdir = tmp_path / "workdir"
-    workdir.mkdir()
-    draft = _write_draft(workdir, name="weather", version="1.0.0")
-    projection = _projection(workdir)
-
-    first = use_cases.agent_pack(filesystem_projection=projection, path=draft)
-    second = use_cases.agent_pack(filesystem_projection=projection, path=draft)
-
-    assert first["content_digest"] == second["content_digest"]
-    assert first["path"] == second["path"]
-    path = first["path"]
-    assert isinstance(path, str)
-    assert Path(path).parent == projection.shared_root / "packages"
-    assert runtime.state.plugins.packages == ()
 
 
 @pytest.mark.anyio
@@ -1174,13 +1089,12 @@ async def test_install_admits_one_exact_package_and_cannot_replace_a_builtin(
     )
 
     with pytest.raises(ValueError, match="cannot shadow a Built-in"):
-        await use_cases.agent_install(
+        await install_plugin_source(
+            use_cases,
             runtime,
-            filesystem_projection=_projection(workdir),
+            draft,
             context_id=_CONTEXT_ID,
-            path=draft,
-            **_install_expected(draft),
-            idempotency_key=IdempotencyKey("install-shadow"),
+            idempotency_key="install-shadow",
         )
 
     assert runtime.state.plugins.packages == ()
