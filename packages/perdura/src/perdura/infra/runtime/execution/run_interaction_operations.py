@@ -71,7 +71,9 @@ from perdura.app.interaction_use_cases import (
     interaction_request_lifecycle,
 )
 from perdura.app.prepared_communication_targets import (
+    ApprovalAsker,
     RequesterApprovalTargets,
+    chats_sharing_a_request,
     requester_approval_source,
 )
 from perdura.infra.runtime.execution.pre_effect_authorization import note_authorization
@@ -100,6 +102,7 @@ from perdura.kernel.communication.models import (
     InteractionResponseContent,
     MessageContentKind,
     PostedCommunicationMessage,
+    TextMessageContent,
     resolve_endpoint_authority,
 )
 from perdura.kernel.communication.policy import plan_provider_deliveries
@@ -454,6 +457,7 @@ class RunInteractionOperations:
         expected_members: tuple[EndpointId, ...] | None = None,
         disclosure: PermissionDisclosureContext = PUBLIC_PERMISSION_DISCLOSURE,
         authorizes_call: bool = True,
+        shared_by: ApprovalAsker | None = None,
     ) -> JsonObject:
         self.require_membership(channel_id)
         state = self.context.snapshot()
@@ -555,6 +559,9 @@ class RunInteractionOperations:
                         post=post,
                         operation_id=operation_id,
                         authorization_message_id=authorization_message_id,
+                        notices=()
+                        if shared_by is None
+                        else await self._notices_of(state, shared_by, message_id),
                     ),
                 )
             )
@@ -777,6 +784,7 @@ class RunInteractionOperations:
         blocks: tuple[AuthorizationBlock, ...] = (),
         waits_for_decision: bool = True,
         scope_options: tuple[AlwaysAllowEntry, ...] = (),
+        shared_by: ApprovalAsker | None = None,
     ) -> MessageId:
         block_key = ",".join(block.rule_id for block in blocks)
         code_run_id = self.communication.code_run_id
@@ -808,6 +816,7 @@ class RunInteractionOperations:
             delivery_targets=delivery_targets,
             expected_members=expected_members,
             disclosure=disclosure,
+            shared_by=shared_by,
         )
         return MessageId(str(result["request_message_id"]))
 
@@ -1062,6 +1071,36 @@ class RunInteractionOperations:
             return None
         return cards_of_one_code_call(state, origin.operation_id)
 
+    async def _notices_of(
+        self, state: ContextState, asker: ApprovalAsker, card_id: MessageId
+    ) -> tuple[PostCommunicationMessage, ...]:
+        """What the chats that share this work are told of its card."""
+
+        if not chats_sharing_a_request(state, asker):
+            return ()
+        return tuple(
+            PostCommunicationMessage(
+                channel_id=notice.channel_id,
+                sender_endpoint_id=self.communication.sender_endpoint_id,
+                content=TextMessageContent(
+                    kind=MessageContentKind.TEXT, text=notice.text
+                ),
+                attachments=(),
+                message_id=derive_message_id(
+                    self.context.command_id(
+                        f"approval.waits:{card_id}:{notice.channel_id}"
+                    ),
+                    0,
+                ),
+                occurred_at=self.context.clock(),
+                reply_to=None,
+                origin=self.communication.origin,
+                code_run_id=self.communication.code_run_id,
+                delivery_targets=(notice.target,),
+            )
+            for notice in await self.requester_targets.notices(state, asker, card_id)
+        )
+
     async def _post_authorization(
         self,
         permission: PermissionRequest,
@@ -1120,6 +1159,7 @@ class RunInteractionOperations:
             blocks=blocks,
             waits_for_decision=waits_for_decision,
             scope_options=scope_options,
+            shared_by=asker if route is None and waits_for_decision else None,
         )
         retained = _pending_ids(
             self.context.snapshot(),

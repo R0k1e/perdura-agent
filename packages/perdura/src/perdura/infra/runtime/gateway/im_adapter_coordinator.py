@@ -4,7 +4,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from types import TracebackType
 from typing import Protocol, Self, runtime_checkable
-from urllib.parse import urlencode
 from uuid import uuid4
 
 import anyio
@@ -78,6 +77,10 @@ from perdura.abi.plugin.security import SecretResolverPort
 from perdura.app.gateway_session_use_cases import GatewayProfileActivationCancelled
 from perdura.app.im_delivery_use_cases import IMDeliveryAuthorizer
 from perdura.app.native_delivery_reference import NativeDeliveryReference
+from perdura.app.prepared_communication_targets import (
+    approval_location,
+    approval_review_notice,
+)
 from perdura.infra.runtime.gateway.im_connection_retry import (
     INITIAL_CONNECT_ATTEMPTS,
     transient_connection_failure,
@@ -730,16 +733,6 @@ class IMAdapterRuntime(IMTransportControlPort):
             )
         return live.permission_identity
 
-    def _approval_location(self, context_id: ContextId) -> str:
-        return (
-            f"{self._dashboard_base_url}/dashboard/ui?"
-            + urlencode(
-                {"center": "work", "connection": "local", "context": str(context_id)}
-            )
-            if self._dashboard_base_url
-            else f"Dashboard workspace {context_id}"
-        )
-
     def _approval_notice(
         self,
         interaction: ApprovalInteraction,
@@ -748,9 +741,11 @@ class IMAdapterRuntime(IMTransportControlPort):
     ) -> str:
         return (
             f"{interaction.title}\n\n{interaction.body}\n\n"
-            f"Review this request on its Dashboard card: {self._approval_location(context_id)}\n"
-            f"Request: {request_message_id}\n"
-            "This carrier has no approval buttons. A chat reply does not grant authority."
+            + approval_review_notice(
+                approval_location(self._dashboard_base_url, context_id),
+                request_message_id,
+            )
+            + "This carrier has no approval buttons. A chat reply does not grant authority."
         )
 
     async def send_delivery(
@@ -844,7 +839,7 @@ class IMAdapterRuntime(IMTransportControlPort):
                 update={
                     "body": (
                         f"{interaction.body}\n\nReview this request on its Dashboard card: "
-                        f"{self._approval_location(context_id)}\nRequest: {request_message_id}"
+                        f"{approval_location(self._dashboard_base_url, context_id)}\nRequest: {request_message_id}"
                     )
                 }
             )

@@ -136,7 +136,7 @@ from perdura.primitive.identities import (
     SecretRevision,
     SubscriptionId,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 ADMIT_PERMISSION_APPROVAL = CommandName("communication.admit_permission_approval")
 RESOLVE_INTERACTION = CommandName("communication.resolve_interaction")
@@ -528,6 +528,11 @@ class AdmitPermissionApproval(BaseModel):
     # without the operation, or the operation without the card.
     operation_id: OperationId | None = None
     authorization_message_id: MessageId | None = None
+    # What other Channels are told of the card. They commit with a new card and
+    # not at all when a pending one is kept, so each is told once.
+    notices: tuple[PostCommunicationMessage, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
 
 
 def _require_code_call(
@@ -700,6 +705,28 @@ def decide_admit_permission_approval(
         resource_validator=validate_registered_context_resources,
         delivery_planner=plan_provider_deliveries,
     )
+    told: list[Message] = []
+    for posted in messages:
+        communication = reduce_communication(communication, posted)
+    for notice in command.notices:
+        if (
+            notice.content.kind is not MessageContentKind.TEXT
+            or notice.sender_endpoint_id != post.sender_endpoint_id
+            or notice.channel_id == post.channel_id
+        ):
+            raise ContextCommandRefused(
+                "The notice of a card is its author's text to another Channel"
+            )
+        said = decide_post_message(
+            notice,
+            communication,
+            resources=current.resources,
+            resource_validator=validate_registered_context_resources,
+            delivery_planner=plan_provider_deliveries,
+        )
+        for posted in said:
+            communication = reduce_communication(communication, posted)
+        told.extend(said)
     canonical: list[MessageId] = []
     for identity in selected:
         chosen = post.message_id if identity is None else identity
@@ -708,6 +735,7 @@ def decide_admit_permission_approval(
     return (
         *memberships,
         *messages,
+        *told,
         *_linked_authorization_note(command, current, post, tuple(canonical)),
     )
 
@@ -1176,7 +1204,8 @@ def interaction_command_definitions(
             model_type=AdmitPermissionApproval,
             location="communication.permission_admission.input",
         )
-        post_source_validator(command.post, state)
+        for post in (command.post, *command.notices):
+            post_source_validator(post, state)
         return decide_admit_permission_approval(command, state)
 
     return (
