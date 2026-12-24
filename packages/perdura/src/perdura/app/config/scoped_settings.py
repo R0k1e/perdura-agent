@@ -7,7 +7,6 @@ alone, a value sets the field, and None gives up the scope's ownership of it.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
 from typing import Annotated, Self
 
 from perdura.abi.execution.settings_fields import OPERATOR_FIELDS
@@ -19,10 +18,8 @@ from pydantic import (
     AfterValidator,
     BaseModel,
     ConfigDict,
-    GetCoreSchemaHandler,
     model_validator,
 )
-from pydantic_core import CoreSchema
 
 # A model declaration is submitted with its credential inline until it is bound;
 # the Instance patch holds the bound form.
@@ -46,7 +43,35 @@ class _SettingsSection(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
-class _ExecutionSection(_SettingsSection):
+class _DeclaredSection(_SettingsSection):
+    """A patch section whose fields are the settings declared for it."""
+
+    def __init_subclass__(cls, *, section: str) -> None:
+        super().__init_subclass__()
+        cls.__annotations__ = {
+            name: _SUBMITTED_TYPES.get(
+                name, InstanceSettingsPatch.model_fields[name].annotation
+            )
+            for name, owner in _SECTION_OF_FIELD.items()
+            if owner == section
+        }
+        for name in cls.__annotations__:
+            setattr(cls, name, None)
+
+
+class ScopedProfileSettingsPatch(_DeclaredSection, section="profile"): ...
+
+
+class ScopedModelsSettingsPatch(_DeclaredSection, section="models"): ...
+
+
+class ScopedNotificationSettingsPatch(_DeclaredSection, section="notifications"): ...
+
+
+class ScopedDiagnosticsSettingsPatch(_DeclaredSection, section="diagnostics"): ...
+
+
+class ExecutionSettingsPatch(_DeclaredSection, section="execution"):
     @model_validator(mode="before")
     @classmethod
     def _reject_removed_keys(cls, value: object) -> object:
@@ -67,54 +92,12 @@ class _ExecutionSection(_SettingsSection):
         return value
 
 
-@dataclass(frozen=True)
-class _DeclaredSection:
-    """Gives one patch section the fields its settings declare."""
-
-    section: str
-    model_name: str
-    base: type[_SettingsSection] = _SettingsSection
-
-    def __get_pydantic_core_schema__(
-        self, source: object, handler: GetCoreSchemaHandler
-    ) -> CoreSchema:
-        annotations = {
-            name: _SUBMITTED_TYPES.get(
-                name, InstanceSettingsPatch.model_fields[name].annotation
-            )
-            for name, owner in _SECTION_OF_FIELD.items()
-            if owner == self.section
-        }
-        model = type(
-            self.model_name,
-            (self.base,),
-            {
-                "__module__": __name__,
-                "__annotations__": annotations,
-                **dict.fromkeys(annotations),
-            },
-        )
-        return handler(model | None)
-
-
 class ScopedSettingsPatch(_SettingsSection):
-    # `object`: the declaration, not this class, decides each section's shape.
-    profile: Annotated[
-        object, _DeclaredSection("profile", "ScopedProfileSettingsPatch")
-    ] = None
-    models: Annotated[
-        object, _DeclaredSection("models", "ScopedModelsSettingsPatch")
-    ] = None
-    execution: Annotated[
-        object,
-        _DeclaredSection("execution", "ExecutionSettingsPatch", _ExecutionSection),
-    ] = None
-    notifications: Annotated[
-        object, _DeclaredSection("notifications", "ScopedNotificationSettingsPatch")
-    ] = None
-    diagnostics: Annotated[
-        object, _DeclaredSection("diagnostics", "ScopedDiagnosticsSettingsPatch")
-    ] = None
+    profile: ScopedProfileSettingsPatch | None = None
+    models: ScopedModelsSettingsPatch | None = None
+    execution: ExecutionSettingsPatch | None = None
+    notifications: ScopedNotificationSettingsPatch | None = None
+    diagnostics: ScopedDiagnosticsSettingsPatch | None = None
 
     @classmethod
     def of(cls, stated: Mapping[str, object]) -> Self:
@@ -137,7 +120,7 @@ class ScopedSettingsPatch(_SettingsSection):
                 self.notifications,
                 self.diagnostics,
             )
-            if isinstance(section, BaseModel)
+            if section is not None
             for name in section.model_fields_set
         }
 
