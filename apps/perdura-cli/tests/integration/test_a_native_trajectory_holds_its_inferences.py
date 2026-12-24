@@ -719,19 +719,26 @@ def _print_long_output(directory: Path, text: str) -> str:
     return str(step["step_id"])
 
 
+@pytest.mark.parametrize("opened", [True, False])
 async def test_the_whole_text_an_old_step_printed_is_exported(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, opened: bool
 ) -> None:
+    """Also when the Host that upgraded the Instance stopped before the Context."""
+
     root = tmp_path / "instance"
     personal_id = _copy_step_history(root)
     directory = context_store_root(root, ContextId(personal_id))
     printed = "first line\n" + "retained evidence\n" * 1_700 + "last line\n"
     step_id = _print_long_output(directory, printed)
+    released = shutil.copytree(directory, tmp_path / "released")
     async with scripted_inference(root, monkeypatch, ()):
         async with open_lane_host(root) as host:
             await host_server_state(host.app).services.runtime.snapshot(
                 ContextId(personal_id)
             )
+    if not opened:
+        shutil.rmtree(directory)
+        shutil.copytree(released, directory)
     before = (directory / "domain.db").read_bytes()
     files = await _export(root, personal_id, tmp_path / "trajectory.zip")
 

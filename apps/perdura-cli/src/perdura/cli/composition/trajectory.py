@@ -72,6 +72,7 @@ from perdura.infra.runtime.instance_cache import InstanceCache
 from perdura.infra.runtime.process_scratch import ProcessScratch, open_process_scratch
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
+    legacy_values,
 )
 from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.communication.queries import (
@@ -83,6 +84,7 @@ from perdura.kernel.context.current_state import assemble_context_state
 from perdura.kernel.context.python_value_retention import text_value_refs
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.value_index import ValueKind
 from perdura.kernel.execution.python_value import (
     PythonValueCorrupt,
     PythonValueUnavailable,
@@ -524,27 +526,31 @@ def _python_value_bodies_member(
     state: ContextState,
     context_root: Path | None,
 ) -> bytes:
-    """Each long text body the Context indexed, once."""
+    """Each long text body the Context holds, once.
+
+    A released store kept its values in files of their own. The Context takes
+    them over when it opens, so until then they are read where they lie.
+    """
 
     if context_root is None:
         return b""
     repository = FilesystemPythonValueRepository(context_root)
-    rows: list[dict[str, object]] = []
-    for reference in sorted(
-        text_value_refs(state),
-        key=lambda item: str(item.python_value_id),
-    ):
+    bodies = {
+        str(value.entry.python_value_id): value.payload.decode("utf-8")
+        for value in legacy_values(context_root)
+        if value.entry.kind is ValueKind.LONG_TEXT
+    }
+    for reference in text_value_refs(state):
         try:
-            text = repository.read_text(reference)
+            bodies[str(reference.python_value_id)] = repository.read_text(reference)
         except (PythonValueCorrupt, PythonValueUnavailable):
             continue
-        rows.append(
-            {
-                "python_value_id": str(reference.python_value_id),
-                "text": text,
-            }
-        )
-    return _jsonl(rows)
+    return _jsonl(
+        [
+            {"python_value_id": identity, "text": text}
+            for identity, text in sorted(bodies.items())
+        ]
+    )
 
 
 def _is_complete(state: ContextState) -> bool:
