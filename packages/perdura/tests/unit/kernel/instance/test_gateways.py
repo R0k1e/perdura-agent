@@ -141,19 +141,17 @@ def test_gateway_session_metadata_update_is_replayed_without_changing_identity()
     assert updated.session(existing.session_id) == enriched
 
 
-@pytest.mark.parametrize("retired", [False, True])
-def test_a_profile_identity_is_registered_once(retired: bool) -> None:
+def test_a_profile_identity_is_registered_once() -> None:
     profile = GatewayProfile(
         profile_id=GatewayProfileId("feishu:default"),
         owner=IMProfileOwner.instance(),
         platform="feishu",
         connection_name="default",
     )
-    held = profile.model_copy(update={"retired": retired})
 
     with pytest.raises(ValueError, match="identity must be unique"):
         _run(
-            InstanceGatewayState(profiles=(held,)),
+            InstanceGatewayState(profiles=(profile,)),
             RegisterGatewayProfile(
                 profile=profile,
                 message_id=MessageId("gateway-profile-registered-again"),

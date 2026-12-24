@@ -17,8 +17,8 @@ from hashlib import sha256
 from perdura.kernel.legacy.stored_execution import STORED_EXECUTING_RUN_PHASES
 from perdura.primitive.json import canonical_json
 
-from .partition_rewrite import delete_partition_records
 from .record_payload import pack_record_payload, unpack_record_payload
+from .released_upgrade.stored_records import delete_records
 from .retired_partitions import RetiredPartition
 
 _CURRENT_STEP = RetiredPartition.CURRENT_STEP.value
@@ -64,7 +64,7 @@ def _release_settled_operations(
         )
         if settled_outside_execution(json.loads(unpack_record_payload(stored)), held)
     ]
-    delete_partition_records(connection, _CURRENT_OPERATION, released)
+    delete_records(connection, _CURRENT_OPERATION, released)
 
 
 def settled_outside_execution(

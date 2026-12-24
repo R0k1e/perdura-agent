@@ -118,9 +118,6 @@ INSTANCE_COMMANDS: dict[CommandName, RowCommand[InstanceTransaction]] = {
     gateways.REGISTER_GATEWAY_PROFILE: row_command(
         gateways.RegisterGatewayProfile, gateways.register_gateway_profile
     ),
-    gateways.REMOVE_GATEWAY_PROFILE: row_command(
-        gateways.RemoveGatewayProfile, gateways.remove_gateway_profile
-    ),
     gateways.REGISTER_GATEWAY_SESSION: row_command(
         gateways.RegisterGatewaySession, gateways.register_gateway_session
     ),
@@ -203,7 +200,6 @@ INSTANCE_FACTS: dict[MessageName, type[BaseModel]] = {
     im.IM_DISCOVERY_CONSUMED: im.IMDiscoveryConsumed,
     im.IM_DISCOVERY_DISCARDED: im.IMDiscoveryDiscarded,
     gateways.GATEWAY_PROFILE_REGISTERED: gateways.GatewayProfileRegistered,
-    gateways.GATEWAY_PROFILE_REMOVED: gateways.GatewayProfileRemoved,
     generations.GATEWAY_PROFILE_RUNTIME_FAILED: (
         generations.GatewayProfileRuntimeFailed
     ),
