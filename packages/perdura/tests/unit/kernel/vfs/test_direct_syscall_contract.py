@@ -90,7 +90,6 @@ from perdura.infra.persistence.context.layout import context_runtime_root
 from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     BoundVfsSyscallExecutor,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.filesystem import (
     ContextFilesystemRoots,
     build_context_filesystem_projection,
@@ -99,6 +98,7 @@ from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.work.models import WorkPhase
 from perdura.kernel.context.work.state import WorkTransitionError
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.kernel.vfs.policy.syscall_guard import KernelOperationTimeoutError
 from perdura.primitive.identities import ContextId, OperationId, RunId, StepId

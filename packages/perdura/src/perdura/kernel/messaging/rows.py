@@ -15,9 +15,13 @@ from functools import cached_property
 from typing import Any, ClassVar, NamedTuple, Protocol
 
 from perdura.abi.notice.message import Message
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.message_tombstone import MessageTombstone
 from perdura.primitive.identities import LogPosition
 from pydantic import BaseModel, TypeAdapter
+
+# The one row of this kind says that a store is a Context's, and its key says whose.
+CONTEXT_ROW_KIND = "context"
 
 
 def row_key(*parts: str) -> str:
@@ -124,11 +128,24 @@ class RowStore(Protocol):
 
     def select(self, kind: str, page: RowPage) -> Iterable[StoredRow]: ...
 
+    def kinds(self) -> Iterable[str]: ...
+
     def put(
         self, kind: str, key: str, body: str, lookups: tuple[tuple[str, str], ...]
     ) -> None: ...
 
     def delete(self, kind: str, key: str) -> None: ...
+
+
+def _decoded[RowT: BaseModel](kind: RowKind[RowT], stored: StoredRow) -> RowT:
+    """The object of one stored row. Damage is no reason to refuse a Command."""
+
+    try:
+        return kind.decode(stored.key, stored.body)
+    except ValueError as error:
+        raise StoredRowInvalid(
+            kind=kind.name, key=stored.key, reason=f"{type(error).__name__}: {error}"
+        ) from error
 
 
 class RowReader:
@@ -139,7 +156,13 @@ class RowReader:
 
     def get[RowT: BaseModel](self, kind: RowKind[RowT], *key: str) -> RowT | None:
         stored = self._store.get(kind.name, row_key(*key))
-        return None if stored is None else kind.decode(stored.key, stored.body)
+        return None if stored is None else _decoded(kind, stored)
+
+    def number[RowT: BaseModel](self, kind: RowKind[RowT], *key: str) -> int | None:
+        """The order in which this row was first put."""
+
+        stored = self._store.get(kind.name, row_key(*key))
+        return None if stored is None else stored.number
 
     def all[RowT: BaseModel](self, kind: RowKind[RowT]) -> tuple[RowT, ...]:
         """Every row of a kind. Only for a kind whose rows stay few."""
@@ -162,7 +185,7 @@ class RowReader:
         """One bounded page of rows, each with the number to continue from."""
 
         return tuple(
-            (stored.number, kind.decode(stored.key, stored.body))
+            (stored.number, _decoded(kind, stored))
             for stored in self._store.select(kind.name, page)
         )
 
@@ -216,6 +239,7 @@ class Transaction(RowReader):
 
 
 __all__ = [
+    "CONTEXT_ROW_KIND",
     "KindTable",
     "RowKind",
     "RowPage",

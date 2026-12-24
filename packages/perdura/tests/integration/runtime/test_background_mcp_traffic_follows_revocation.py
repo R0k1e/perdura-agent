@@ -31,10 +31,10 @@ from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.mcp_endpoint import prepare_mcp_http_endpoint
 from perdura.abi.plugin.permission import AuthorizationBlock
 from perdura.api.http.deps import HostServerState
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from starlette.responses import StreamingResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -17,6 +16,7 @@ from helpers.queued_inference import scripted_inference
 from helpers.sqlite_transaction import sqlite_transaction
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.instance.store_layout import instance_message_log_path
+from perdura.infra.persistence.message_log.object_rows import stored_row
 from perdura.infra.persistence.message_log.payload_bytes import (
     decode_payload_bytes,
     encode_payload_bytes,
@@ -78,21 +78,14 @@ def _store_as_an_earlier_build_did(instance: Path) -> None:
     """
 
     with sqlite_transaction(instance_message_log_path(instance)) as connection:
-        ((key, payload_json),) = (
-            (key, payload)
-            for key, payload in connection.execute(
-                "SELECT record_key, payload_json FROM actor_state_record "
-                "WHERE partition = 'instance.plugin'"
-            )
-            if key.startswith("package\0")
-        )
-        record = json.loads(unpack_record_payload(payload_json))
+        ((key, body),) = connection.execute(
+            "SELECT key, body FROM object WHERE kind = 'package'"
+        ).fetchall()
+        record = json.loads(unpack_record_payload(body))
         record["manifest"] = _with_removed_field(record["manifest"])
-        rewritten = canonical_json(record)
         connection.execute(
-            "UPDATE actor_state_record SET payload_json = ?, payload_sha256 = ? "
-            "WHERE partition = 'instance.plugin' AND record_key = ?",
-            (rewritten, sha256(rewritten.encode("utf-8")).hexdigest(), key),
+            "UPDATE object SET body = ?, checksum = ? WHERE kind = 'package'",
+            stored_row("package", key, canonical_json(record)),
         )
         ((seq, data_json),) = connection.execute(
             "SELECT seq, data_json FROM message_log "

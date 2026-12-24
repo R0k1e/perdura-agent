@@ -17,8 +17,8 @@ from perdura.abi.plugin.permission import (
     MessagingCounterpartPermissionObject,
 )
 from perdura.app.im_session_attachment import im_session_channel_id
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ChannelId, ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey

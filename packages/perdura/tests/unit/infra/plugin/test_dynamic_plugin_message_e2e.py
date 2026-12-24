@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from helpers.context_definitions import context_message_registry
+from helpers.instance_rows import instance_rows
 from helpers.long_context_history import long_context
 from helpers.plugin_message_package import (
     canonical_message_package,
@@ -31,7 +32,6 @@ from perdura.infra.plugin.message_definition_package import (
     PluginDefinitionPackageError,
     VerifiedPluginPackage,
 )
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.current_state import (
     assemble_current_context_state,
     plan_context_state_commit,
@@ -51,6 +51,7 @@ from perdura.kernel.context.plugin_commands import (
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.instance.plugin_catalog import PluginCatalogPackage
 from perdura.kernel.instance.plugins import InstancePluginState
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.instance.settings_models import InstanceSettingsState
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import CommandFingerprint
@@ -124,7 +125,7 @@ class _Reader:
         resource_id: ResourceId,
         state: BaseModel,
     ) -> VerifiedPluginPackage:
-        assert isinstance(state, InstanceState)
+        assert isinstance(state, InstanceRows)
         assert resource_id == _PACKAGE_ID
         self.read_ids.append(resource_id)
         return self.package
@@ -212,8 +213,8 @@ def _state() -> ContextState:
     )
 
 
-def _catalog(package: bytes) -> InstanceState:
-    return InstanceState(
+def _catalog(package: bytes) -> InstanceRows:
+    return instance_rows(
         settings=InstanceSettingsState(),
         plugins=InstancePluginState(
             packages=(
@@ -405,7 +406,7 @@ async def test_removed_package_does_not_block_context_restart_or_raw_history(
     )
     closed = bound.model_copy(update={"record": closed_record})
     assert closed.definition_pins == bound.definition_pins
-    empty_catalog = InstanceState(
+    empty_catalog = instance_rows(
         settings=InstanceSettingsState(),
         plugins=InstancePluginState(),
     )

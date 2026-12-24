@@ -23,6 +23,7 @@ from helpers.historical_step_commands import (
     StartStep,
     opening_brief_message_ids,
 )
+from helpers.instance_rows import with_views
 from helpers.instance_state import build_empty_instance_state
 from helpers.live_step_contexts import live_step_contexts
 from helpers.native_filesystem_views import HeldViewLookup
@@ -96,7 +97,6 @@ from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     BoundVfsSyscallExecutor,
 )
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.definitions import context_message_definitions
@@ -120,6 +120,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningIntent,
     ContextProvisioningPhase,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
@@ -318,12 +319,9 @@ class _Snapshots:
             )
             for record in (source, state.record)
         )
-        self.instance = build_empty_instance_state().model_copy(
-            update={
-                "contexts": ContextDirectory(
-                    personal_context_id=SHARED, entries=entries
-                )
-            }
+        self.instance = with_views(
+            build_empty_instance_state(),
+            contexts=ContextDirectory(personal_context_id=SHARED, entries=entries),
         )
 
     async def read_resource_grants(

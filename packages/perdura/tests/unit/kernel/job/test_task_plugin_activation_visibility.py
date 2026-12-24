@@ -10,9 +10,7 @@ from perdura.app.plugin.activation import (
     PluginActivationFailedError,
     plugin_activation_failure_details,
 )
-from perdura.kernel.instance.plugin_definitions import (
-    instance_plugin_message_definitions,
-)
+from perdura.kernel.instance.definitions import instance_message_definitions
 from perdura.kernel.instance.plugin_messages import (
     INSTANCE_PLUGIN_ACTIVATED,
     INSTANCE_PLUGIN_ACTIVATION_FAILED,
@@ -25,15 +23,9 @@ from perdura.kernel.plugin_activation import (
 from perdura.primitive.identities import MessageId
 
 
-def _reduce(state, message):
-    del message
-    return state
-
-
 def test_activation_outcomes_are_instance_facts_not_run_mailbox_messages():
     definitions = {
-        definition.name: definition
-        for definition in instance_plugin_message_definitions(_reduce)
+        definition.name: definition for definition in instance_message_definitions()
     }
 
     assert definitions[INSTANCE_PLUGIN_ACTIVATED].scope is MessageScope.INSTANCE

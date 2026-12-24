@@ -51,7 +51,7 @@ from helpers.tool_sandbox_lane_support import network_endpoint_rule
 from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
 from perdura.sdk._generated.models import (

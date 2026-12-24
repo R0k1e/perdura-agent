@@ -11,6 +11,7 @@ from time import time
 import anyio
 import pytest
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
+from helpers.context_directory import acknowledge_context_ready, admit_context_intent
 from helpers.context_execution import responsible_descriptor
 from helpers.historical_step_commands import (
     RECORD_STEP_EXIT,
@@ -176,8 +177,6 @@ from perdura.kernel.execution.sandbox_errors import SandboxUnreachable
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningIntent,
-    acknowledge_context_ready,
-    admit_context_intent,
 )
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry

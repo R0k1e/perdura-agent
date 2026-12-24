@@ -74,9 +74,9 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 from perdura.infra.runtime.gateway.im_adapter_coordinator import (
     ScopedIMRuntimeSupervisor,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.weixin.adapter import (
     DEFAULT_WEIXIN_BASE_URL,
     DEFAULT_WEIXIN_CDN_BASE_URL,

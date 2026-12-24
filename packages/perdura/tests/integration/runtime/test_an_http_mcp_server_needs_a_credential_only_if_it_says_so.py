@@ -38,7 +38,7 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
     PermissionRulesDraft,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.sdk import (
     Client,
     ContextCreateRequest,

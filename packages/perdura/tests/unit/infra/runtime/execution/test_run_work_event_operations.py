@@ -9,6 +9,7 @@ from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _call, _harness, _Runtime
 from helpers.declared_waker_fixtures import project_context_batch
 from helpers.file_watch_authority import file_watch_authority
+from helpers.instance_rows import after_commands, instance_rows
 from helpers.long_context_history import long_context
 from perdura.abi.execution.agent_failure import OperationRefused
 from perdura.abi.execution.event_operations import (
@@ -60,7 +61,6 @@ from perdura.infra.runtime.execution.run_event_operations import (
     RunWebhookOperations,
 )
 from perdura.infra.runtime.execution.run_work_operations import RunWorkOperations
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.context.events.commands import (
     decide_register_event_subscription,
     derive_event_schedule_id,
@@ -87,6 +87,7 @@ from perdura.kernel.context.work.models import (
     CreateWorkItem,
 )
 from perdura.kernel.context.work.records import WorkPhase
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.instance.settings_models import InstanceSettingsState
 from perdura.kernel.instance.webhooks import (
     RegisterWebhookEndpoint,
@@ -94,8 +95,6 @@ from perdura.kernel.instance.webhooks import (
     WebhookEndpointConfig,
     WebhookEndpointId,
     WebhookSecretRef,
-    decide_register_webhook_endpoint,
-    reduce_webhook_message,
 )
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
@@ -503,8 +502,8 @@ async def test_event_cancel_is_context_owned_and_preserves_runtime_origin(
 
 @dataclass
 class WebhookPorts:
-    instance: InstanceState = field(
-        default_factory=lambda: InstanceState(settings=InstanceSettingsState())
+    instance: InstanceRows = field(
+        default_factory=lambda: instance_rows(settings=InstanceSettingsState())
     )
     commands: list[Command] = field(default_factory=list)
     values: dict[str, str] = field(default_factory=dict)
@@ -934,22 +933,18 @@ async def test_webhook_secret_retry_cannot_replace_the_committed_revision(
 _FOREIGN_OWNER = ContextId("context-someone-else")
 
 
-def _instance_with_endpoints(*configs: WebhookEndpointConfig) -> InstanceState:
-    state = InstanceState(settings=InstanceSettingsState())
-    webhooks = state.webhooks
-    for index, config in enumerate(configs):
-        webhooks = reduce_webhook_message(
-            webhooks,
-            decide_register_webhook_endpoint(
-                RegisterWebhookEndpoint(
-                    config=config,
-                    message_id=MessageId(f"endpoint-registered-{index}"),
-                    occurred_at=OccurredAt(1),
-                ),
-                webhooks,
-            ),
-        )
-    return state.model_copy(update={"webhooks": webhooks})
+def _instance_with_endpoints(*configs: WebhookEndpointConfig) -> InstanceRows:
+    return after_commands(
+        instance_rows(settings=InstanceSettingsState()),
+        *(
+            RegisterWebhookEndpoint(
+                config=config,
+                message_id=MessageId(f"endpoint-registered-{index}"),
+                occurred_at=OccurredAt(1),
+            )
+            for index, config in enumerate(configs)
+        ),
+    )
 
 
 def _endpoint(

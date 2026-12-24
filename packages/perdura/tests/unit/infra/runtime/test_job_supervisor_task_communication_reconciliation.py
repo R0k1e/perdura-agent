@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
+from helpers.context_directory import acknowledge_context_ready, admit_context_intent
 from helpers.context_execution import responsible_descriptor
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.tool.availability import AgentRole
@@ -24,8 +25,6 @@ from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningIntent,
-    acknowledge_context_ready,
-    admit_context_intent,
 )
 from perdura.kernel.messaging.command import CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (

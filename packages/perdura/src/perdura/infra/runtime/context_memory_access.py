@@ -44,7 +44,6 @@ from perdura.infra.persistence.context.layout import (
 )
 from perdura.infra.runtime.context_workspace import CurrentRunFilesystem
 from perdura.infra.runtime.execution.memory_filesystem import HostMemoryResource
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem_sources import (
     FilesystemSourceRegistry,
@@ -59,6 +58,7 @@ from perdura.kernel.context.resource_access import (
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.unread_configuration import configuration_digest
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunRecord
 from perdura.kernel.run.runtime_projection import with_run_security
@@ -112,7 +112,7 @@ class MemorySharingContexts(ContextRuntimeSnapshotPort, Protocol):
 @dataclass(frozen=True)
 class LocalContextMemoryAccess:
     contexts: MemorySharingContexts
-    instance_state: Callable[[], InstanceState]
+    instance_state: Callable[[], InstanceRows]
     configurations: ContextRuntimeQueries
     coordinator: ContextAdmissionCoordinator
     directories: ContextDirectories

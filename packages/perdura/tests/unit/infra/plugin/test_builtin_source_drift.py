@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 from helpers.directory_storage_owner import directory_storage_guard
+from helpers.instance_rows import instance_rows
 from helpers.instance_state import build_empty_instance_settings
 from perdura.abi.plugin.filesystem import ArtifactCopyScope
 from perdura.abi.plugin.manifest import PluginManifest
@@ -30,8 +31,8 @@ from perdura.infra.plugin.artifact_materializer import (
     materialize_pinned_plugin_artifacts,
 )
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.instance.plugins import InstancePluginState
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.identities import (
     MessageId,
     PluginContentDigest,
@@ -98,8 +99,8 @@ def _register_builtin(
     )
 
 
-def _instance_pinned_to(digest: PluginContentDigest) -> InstanceState:
-    return InstanceState(
+def _instance_pinned_to(digest: PluginContentDigest) -> InstanceRows:
+    return instance_rows(
         settings=build_empty_instance_settings(),
         plugins=InstancePluginState(
             bindings=(

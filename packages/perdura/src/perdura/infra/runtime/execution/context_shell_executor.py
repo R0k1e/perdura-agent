@@ -73,13 +73,13 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_boundary_for_mode,
 )
 from perdura.infra.runtime.sandbox.process_env import build_task_process_environment
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.permissions import (
     HostApprovalGrants,
     bind_approval_grants,
 )
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,

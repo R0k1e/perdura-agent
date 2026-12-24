@@ -33,13 +33,13 @@ from perdura.infra.plugin.context_package_materialization import (
     ContextPluginRuntimeView,
 )
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import (
     ContextLineage,
     ResolvedContext,
     resolve_context,
 )
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import (
     CapabilityToken,
@@ -152,7 +152,7 @@ def _fixture(
             self.snapshot_calls = 0
 
         @property
-        def state(self) -> InstanceState:
+        def state(self) -> InstanceRows:
             return build_empty_instance_state()
 
         async def require_context_access(self, context_id: ContextId) -> None:

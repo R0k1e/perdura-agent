@@ -37,9 +37,9 @@ from perdura.infra.persistence.instance.upgrade_snapshot import (
 from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
 from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
 from perdura.infra.runtime.sandbox import process_ipc
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.metadata_commands import CHANGE_CONTEXT_METADATA
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.records import NativeOperationRecord

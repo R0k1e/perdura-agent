@@ -3,8 +3,8 @@
 from perdura.abi.plugin.gateway import IMAccountPermissionIdentity
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import MessagingAccountPermissionObject
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.messages import PreparedAccountDeliveryBinding
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 
 
 def prepared_im_delivery_binding(

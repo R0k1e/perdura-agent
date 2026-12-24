@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import sqlite3
+import zlib
 from collections.abc import Iterator
 from typing import Final
 
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, StoredRow
 from perdura.primitive.identities import LogPosition
 
@@ -16,7 +18,9 @@ OBJECT_LOOKUP_TABLE = "object_lookup"
 OBJECT_TABLES = (OBJECT_TABLE, OBJECT_LOOKUP_TABLE)
 
 # `number` is the order rows were first put in; a later put keeps it. A lookup
-# row holds one declared lookup value of one object.
+# row holds one declared lookup value of one object. `checksum` covers the kind,
+# the key and the body of a row, so bytes no Command wrote are noticed when the
+# row is read.
 OBJECT_SCHEMA_SQL = {
     OBJECT_TABLE: """
 CREATE TABLE object (
@@ -24,6 +28,7 @@ CREATE TABLE object (
     kind TEXT NOT NULL CHECK (length(kind) >= 1),
     key TEXT NOT NULL CHECK (length(key) >= 1),
     body BLOB NOT NULL CHECK (length(body) >= 2),
+    checksum INTEGER NOT NULL,
     changed INTEGER NOT NULL CHECK (changed >= 0),
     UNIQUE (kind, key)
 )
@@ -45,35 +50,68 @@ CREATE TABLE object_lookup (
 
 _MAX_NUMBER = 2**63 - 1
 _KIND_PAGE_SQL: Final[str] = """
-SELECT number, key, body FROM object
+SELECT number, key, body, checksum FROM object
 WHERE kind = ? AND number > ? AND number < ?
 ORDER BY number {order} LIMIT ?
 """
 # CROSS JOIN fixes the order: the lookup's index bounds what is read.
 _LOOKUP_PAGE_SQL: Final[str] = """
-SELECT o.number, o.key, o.body
+SELECT o.number, o.key, o.body, o.checksum
 FROM object_lookup AS l CROSS JOIN object AS o ON o.number = l.number
 WHERE l.kind = ? AND l.name = ? AND l.value = ? AND l.number > ? AND l.number < ?
 ORDER BY l.number {order} LIMIT ?
 """
 
 
+_PACKED = b"\x01"
+
+
+def stored_row(kind: str, key: str, body: str) -> tuple[bytes, int]:
+    """The body as stored, a packed frame or plain text, and the row's checksum."""
+
+    packed = pack_record_payload(body)
+    raw = packed if isinstance(packed, bytes) else packed.encode("utf-8")
+    return raw, _checksum(kind, key, body)
+
+
+def _checksum(kind: str, key: str, body: str) -> int:
+    return zlib.crc32(body.encode("utf-8"), zlib.crc32(f"{kind}\0{key}\0".encode()))
+
+
+def _read_row(
+    number: int, kind: str, key: str, raw: object, checksum: int
+) -> StoredRow:
+    try:
+        if not isinstance(raw, bytes):
+            raise ValueError("The body is not stored as bytes")
+        body = (
+            unpack_record_payload(raw)
+            if raw.startswith(_PACKED)
+            else raw.decode("utf-8")
+        )
+        if _checksum(kind, key, body) != checksum:
+            raise ValueError("The row differs from its checksum")
+    except ValueError as error:
+        raise StoredRowInvalid(kind=kind, key=key, reason=str(error)) from error
+    return StoredRow(number, kind, key, body)
+
+
 class SQLiteRows:
     """The rows of one store on one connection, inside its open transaction."""
 
-    def __init__(self, connection: sqlite3.Connection, position: LogPosition) -> None:
+    def __init__(self, connection: sqlite3.Connection, changed: LogPosition) -> None:
         self._connection = connection
-        # Rows written here change at the position the transaction starts from
-        # plus one, where its first fact is appended.
-        self._changed = int(position) + 1
+        # What a row written here says of when it last changed.
+        self._changed = int(changed)
 
     def get(self, kind: str, key: str) -> StoredRow | None:
         row = self._connection.execute(
-            "SELECT number, body FROM object WHERE kind = ? AND key = ?", (kind, key)
+            "SELECT number, body, checksum FROM object WHERE kind = ? AND key = ?",
+            (kind, key),
         ).fetchone()
         if row is None:
             return None
-        return StoredRow(row[0], kind, key, unpack_record_payload(row[1]))
+        return _read_row(row[0], kind, key, row[1], row[2])
 
     def select(self, kind: str, page: RowPage) -> Iterator[StoredRow]:
         order = "DESC" if page.newest_first else "ASC"
@@ -86,19 +124,24 @@ class SQLiteRows:
             sql, values = _KIND_PAGE_SQL, (kind, *bounds)
         else:
             sql, values = _LOOKUP_PAGE_SQL, (kind, *page.lookup, *bounds)
-        for number, key, body in self._connection.execute(
+        for number, key, body, checksum in self._connection.execute(
             sql.format(order=order), values
         ).fetchall():
-            yield StoredRow(number, kind, key, unpack_record_payload(body))
+            yield _read_row(number, kind, key, body, checksum)
+
+    def kinds(self) -> Iterator[str]:
+        for (kind,) in self._connection.execute("SELECT DISTINCT kind FROM object"):
+            yield str(kind)
 
     def put(
         self, kind: str, key: str, body: str, lookups: tuple[tuple[str, str], ...]
     ) -> None:
         number = self._connection.execute(
-            "INSERT INTO object (kind, key, body, changed) VALUES (?, ?, ?, ?) "
-            "ON CONFLICT (kind, key) DO UPDATE SET "
-            "body = excluded.body, changed = excluded.changed RETURNING number",
-            (kind, key, pack_record_payload(body), self._changed),
+            "INSERT INTO object (kind, key, body, checksum, changed) "
+            "VALUES (?, ?, ?, ?, ?) ON CONFLICT (kind, key) DO UPDATE SET "
+            "body = excluded.body, checksum = excluded.checksum, "
+            "changed = excluded.changed RETURNING number",
+            (kind, key, *stored_row(kind, key, body), self._changed),
         ).fetchone()[0]
         held = set(
             self._connection.execute(
@@ -134,4 +177,5 @@ __all__ = [
     "OBJECT_TABLE",
     "OBJECT_TABLES",
     "SQLiteRows",
+    "stored_row",
 ]

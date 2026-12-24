@@ -29,12 +29,12 @@ from perdura.infra.runtime.execution.live_step_context import LiveStepKernelCont
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     CompiledRunSandboxProfile,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.filesystem_sources import FilesystemSourceRegistry
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId, OperationId, RunId, StepId
 
 from helpers.actor_deadline import actor_test_deadline

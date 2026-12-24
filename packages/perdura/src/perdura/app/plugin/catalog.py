@@ -34,9 +34,9 @@ from perdura.app.plugin_host.registry_contracts import (
 )
 from perdura.app.plugin_host.validation.model import RuleSeverity, Violation
 from perdura.app.resource_use_cases import ResourceApplicationService
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.plugin_catalog import PluginCatalogPackage
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
 from perdura.kernel.plugin_activation import (
@@ -61,7 +61,7 @@ if TYPE_CHECKING:
 
 class PluginCatalogRuntime(Protocol):
     @property
-    def state(self) -> InstanceState: ...
+    def state(self) -> InstanceRows: ...
 
     def command_time(self) -> OccurredAt: ...
 

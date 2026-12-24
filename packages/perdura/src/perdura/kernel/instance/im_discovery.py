@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from perdura.kernel.instance.rows import InstanceTransaction
+
 from perdura.abi.context import ContextRevision
 from perdura.abi.notice.message import (
-    Message,
     MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
 )
-from perdura.abi.notice.message_name import MessageName, parse_message_name
+from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.communication.message_commands import POST_MESSAGE
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.instance.gateways import InstanceGatewayState
@@ -30,7 +30,6 @@ from perdura.kernel.messaging.idempotency import (
     derive_message_id,
 )
 from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.resource.models import ResourceScope
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     CommandId,
@@ -39,7 +38,6 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     ResourceId,
-    RuntimeComponentId,
 )
 from pydantic import BaseModel, ConfigDict
 
@@ -122,14 +120,13 @@ def require_im_discovery(
     return record
 
 
-def decide_reserve_im_discovery(
-    command: ReserveIMDiscovery, state: InstanceState
-) -> Message:
-    header = command.header
+def reserve_im_discovery(tx: InstanceTransaction, data: ReserveIMDiscovery) -> None:
+    header = data.header
+    gateways = tx.rows.gateways
     if header.account.owner.scope is OwnerScopeKind.CONTEXT:
-        origin = command.context_profile_revision
+        origin = data.context_profile_revision
         owner_id = ContextId(header.account.owner.owner_id)
-        entry = state.contexts.entry(owner_id)
+        entry = tx.rows.contexts.entry(owner_id)
         # Receiving admission checks the actual Context config and open
         # lifecycle. The Instance owns its directory and this revision ref,
         # rather than a second copy of the profile configuration.
@@ -141,9 +138,9 @@ def decide_reserve_im_discovery(
         ):
             raise IMDiscoveryRefused(IMDiscoveryRefusalKind.PROFILE_UNAVAILABLE)
     else:
-        profile = state.gateways.profile(header.profile_id)
+        profile = gateways.profile(header.profile_id)
         if (
-            command.context_profile_revision is not None
+            data.context_profile_revision is not None
             or profile is None
             or profile.retired
             or profile.owner != header.account.owner
@@ -151,7 +148,10 @@ def decide_reserve_im_discovery(
             or profile.connection_name != header.account.profile_name
         ):
             raise IMDiscoveryRefused(IMDiscoveryRefusalKind.PROFILE_UNAVAILABLE)
-    records = state.gateways.im_discoveries
+    reserved = IMDiscoveryRecord(
+        header=header, context_profile_revision=data.context_profile_revision
+    )
+    records = gateways.im_discoveries
     existing = next(
         (record for record in records if record.header.source_key == header.source_key),
         None,
@@ -159,7 +159,7 @@ def decide_reserve_im_discovery(
     if existing is not None:
         if (
             existing.header != header
-            or existing.context_profile_revision != command.context_profile_revision
+            or existing.context_profile_revision != data.context_profile_revision
         ):
             raise IMDiscoveryRefused(IMDiscoveryRefusalKind.SOURCE_CHANGED)
     else:
@@ -178,29 +178,26 @@ def decide_reserve_im_discovery(
             > IM_DISCOVERY_BYTE_LIMIT
         ):
             raise IMDiscoveryRefused(IMDiscoveryRefusalKind.BYTE_CAPACITY)
-    return _message(
+        tx.put(reserved)
+    tx.fact(
         IM_DISCOVERY_RESERVED,
-        command,
         IMDiscoveryReserved(
-            header=header, context_profile_revision=command.context_profile_revision
+            header=header, context_profile_revision=data.context_profile_revision
         ),
+        authority=MessageAuthority.EXTERNAL,
     )
 
 
-def decide_retain_im_discovery(
-    command: RetainIMDiscovery, state: InstanceState
-) -> Message:
-    record = require_im_discovery(state.gateways, command.source_key)
+def retain_im_discovery(tx: InstanceTransaction, data: RetainIMDiscovery) -> None:
+    record = require_im_discovery(tx.rows.gateways, data.source_key)
     if record.packet_resource_id is not None and (
-        record.packet_resource_id != command.packet_resource_id
-        or record.attachment_resource_ids != command.attachment_resource_ids
+        record.packet_resource_id != data.packet_resource_id
+        or record.attachment_resource_ids != data.attachment_resource_ids
     ):
         raise IMDiscoveryRefused(IMDiscoveryRefusalKind.SOURCE_CHANGED)
-    if state.resources.scope is not ResourceScope.INSTANCE:
-        raise ValueError("IM discovery resources must belong to the Instance")
-    resource_ids = (command.packet_resource_id, *command.attachment_resource_ids)
     resources = tuple(
-        state.resources.require(resource_id) for resource_id in resource_ids
+        tx.rows.resources.require(resource_id)
+        for resource_id in (data.packet_resource_id, *data.attachment_resource_ids)
     )
     if tuple(resource.digest for resource in resources) != (
         record.header.packet_digest,
@@ -209,133 +206,57 @@ def decide_retain_im_discovery(
         raise IMDiscoveryRefused(IMDiscoveryRefusalKind.SOURCE_CHANGED)
     if sum(resource.size for resource in resources) != record.header.reserved_bytes:
         raise ValueError("IM discovery resource sizes differ from the byte reservation")
-    return _message(
+    tx.put(
+        IMDiscoveryRecord(
+            header=record.header,
+            context_profile_revision=record.context_profile_revision,
+            packet_resource_id=data.packet_resource_id,
+            attachment_resource_ids=data.attachment_resource_ids,
+        )
+    )
+    tx.fact(
         IM_DISCOVERY_RETAINED,
-        command,
         IMDiscoveryRetained(
-            source_key=command.source_key,
-            packet_resource_id=command.packet_resource_id,
-            attachment_resource_ids=command.attachment_resource_ids,
+            source_key=data.source_key,
+            packet_resource_id=data.packet_resource_id,
+            attachment_resource_ids=data.attachment_resource_ids,
         ),
     )
 
 
-def decide_consume_im_discovery(
-    command: ConsumeIMDiscovery, state: InstanceState
-) -> Message:
-    record = require_im_discovery(state.gateways, command.source_key)
+def consume_im_discovery(tx: InstanceTransaction, data: ConsumeIMDiscovery) -> None:
+    record = require_im_discovery(tx.rows.gateways, data.source_key)
     if record.packet_resource_id is None:
         raise ValueError("IM discovery must be retained before it can be consumed")
-    expected_command = derive_ingress_command_id(command.source_key, POST_MESSAGE)
+    expected_command = derive_ingress_command_id(data.source_key, POST_MESSAGE)
     if (
-        command.context_command_id != expected_command
+        data.context_command_id != expected_command
         or derive_message_id(expected_command, 0)
-        not in command.context_receipt.message_ids
+        not in data.context_receipt.message_ids
     ):
         raise ValueError(
             "IM discovery consumption requires its exact Context ingress receipt"
         )
-    return _message(
+    tx.delete(record)
+    tx.fact(
         IM_DISCOVERY_CONSUMED,
-        command,
         IMDiscoveryConsumed(
-            source_key=command.source_key,
-            context_id=command.context_id,
-            context_command_id=command.context_command_id,
-            context_receipt=command.context_receipt,
+            source_key=data.source_key,
+            context_id=data.context_id,
+            context_command_id=data.context_command_id,
+            context_receipt=data.context_receipt,
         ),
     )
 
 
-def decide_discard_im_discovery(
-    command: DiscardIMDiscovery, state: InstanceState
-) -> Message:
-    record = require_im_discovery(state.gateways, command.source_key)
-    if record.header.account.owner != command.owner:
+def discard_im_discovery(tx: InstanceTransaction, data: DiscardIMDiscovery) -> None:
+    record = require_im_discovery(tx.rows.gateways, data.source_key)
+    if record.header.account.owner != data.owner:
         raise PermissionError(
             "Only the actual account owner can discard its IM discovery"
         )
-    return _message(
+    tx.delete(record)
+    tx.fact(
         IM_DISCOVERY_DISCARDED,
-        command,
-        IMDiscoveryDiscarded(
-            source_key=command.source_key,
-            owner=command.owner,
-        ),
-    )
-
-
-def reduce_im_discovery_message(
-    state: InstanceGatewayState, message: Message
-) -> InstanceGatewayState:
-    records = state.im_discoveries
-    if message.meta.name == IM_DISCOVERY_RESERVED:
-        payload = IMDiscoveryReserved.model_validate(message.data)
-        existing = next(
-            (
-                row
-                for row in records
-                if row.header.source_key == payload.header.source_key
-            ),
-            None,
-        )
-        if existing is None:
-            records = (
-                *records,
-                IMDiscoveryRecord(
-                    header=payload.header,
-                    context_profile_revision=payload.context_profile_revision,
-                ),
-            )
-        elif (
-            existing.header != payload.header
-            or existing.context_profile_revision != payload.context_profile_revision
-        ):
-            raise ValueError("IM discovery reservation cannot overwrite its source")
-    elif message.meta.name == IM_DISCOVERY_RETAINED:
-        retained = IMDiscoveryRetained.model_validate(message.data)
-        source = require_im_discovery(state, retained.source_key)
-        published = IMDiscoveryRecord(
-            header=source.header,
-            context_profile_revision=source.context_profile_revision,
-            packet_resource_id=retained.packet_resource_id,
-            attachment_resource_ids=retained.attachment_resource_ids,
-        )
-        records = tuple(
-            published if row.header.source_key == retained.source_key else row
-            for row in records
-        )
-    elif message.meta.name == IM_DISCOVERY_CONSUMED:
-        consumed = IMDiscoveryConsumed.model_validate(message.data)
-        records = tuple(
-            row for row in records if row.header.source_key != consumed.source_key
-        )
-    elif message.meta.name == IM_DISCOVERY_DISCARDED:
-        discarded = IMDiscoveryDiscarded.model_validate(message.data)
-        records = tuple(
-            row for row in records if row.header.source_key != discarded.source_key
-        )
-    else:
-        raise ValueError("Unexpected IM discovery Message")
-    return state.model_copy(update={"im_discoveries": records})
-
-
-def _message(
-    name: MessageName, command: _DiscoveryCommand, payload: BaseModel
-) -> Message:
-    return Message(
-        meta=MessageMeta(
-            id=command.message_id,
-            name=name,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                component_id=RuntimeComponentId("actor:backend"),
-                content_authority=MessageAuthority.EXTERNAL
-                if name == IM_DISCOVERY_RESERVED
-                else MessageAuthority.RUNTIME,
-            ),
-            at=command.occurred_at,
-            caused_by=None,
-        ),
-        data=payload,
+        IMDiscoveryDiscarded(source_key=data.source_key, owner=data.owner),
     )

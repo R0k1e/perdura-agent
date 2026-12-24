@@ -62,7 +62,6 @@ from perdura.contracts.dashboard.scopes import (
     ConfigValueSource,
     DashboardScopedSettingsDocumentView,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
@@ -85,6 +84,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
