@@ -406,7 +406,7 @@ def register(ctx):
         assert await count(replacement.registry, "second") == 3
         assert await count(views[1].registry, "second") == 4
         assert await count(views[0].registry, "first") == 3
-        roots = {view.package_roots[0][1] for view in (*views, replacement)}
+        roots = {view.packages[0][1].root for view in (*views, replacement)}
         # One verified Instance cache entry serves every view of the digest;
         # each view owns its factory instances while sharing imported code.
         assert roots == {
@@ -1170,4 +1170,4 @@ async def test_a_closed_context_releases_the_package_roots_only_it_held(
             assert not entries["closing-only"].exists()
             assert entries["shared"].is_dir()
             open_view = runtime.runtime_for(configuration("open", ("shared",)))
-            assert open_view.package_roots[0][1] == entries["shared"]
+            assert open_view.packages[0][1].root == entries["shared"]

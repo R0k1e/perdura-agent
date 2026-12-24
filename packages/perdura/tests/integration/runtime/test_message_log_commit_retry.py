@@ -362,7 +362,7 @@ async def test_cancellation_during_backoff_is_not_swallowed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     path = tmp_path / "domain.db"
-    log, _message_defs, _installer = await _open_log(path)
+    log, _message_defs = await _open_log(path)
     await log_connections[log].execute("PRAGMA busy_timeout = 100")
 
     lock_connection = _acquire_write_lock(path)
@@ -488,7 +488,7 @@ async def test_malformed_disk_image_is_not_retried(
     """Edge case of durable_damage_is_not_retried: a corrupt-image DatabaseError."""
 
     path = tmp_path / "domain.db"
-    log, _message_defs, _installer = await _open_log(path)
+    log, _message_defs = await _open_log(path)
 
     call_count = 0
 
@@ -531,7 +531,7 @@ async def test_non_database_driver_error_is_not_translated_or_retried(
     """Edge case of durable_damage_is_not_retried: a non-DatabaseError driver error."""
 
     path = tmp_path / "domain.db"
-    log, _message_defs, _installer = await _open_log(path)
+    log, _message_defs = await _open_log(path)
 
     call_count = 0
 

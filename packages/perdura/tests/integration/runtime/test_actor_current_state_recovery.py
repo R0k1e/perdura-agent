@@ -259,7 +259,7 @@ class _Observer:
 
 
 async def _commit_seed(path: Path, seed: int) -> None:
-    definitions, installer = _definitions()
+    definitions = _definitions()
     message_log = await SQLiteMessageLog.open(
         path,
         definitions=definitions,
@@ -307,7 +307,7 @@ async def test_a_command_that_replaced_a_node_its_model_refuses_commits_nothing(
     """COST-COMMIT-001: what the command replaced is what the command checks."""
 
     path = tmp_path / "domain.db"
-    definitions, installer = _definitions()
+    definitions = _definitions()
     message_log = await SQLiteMessageLog.open(
         path,
         definitions=definitions,
@@ -361,7 +361,7 @@ async def test_store_admission_rejects_history_that_no_longer_decodes(
             (encode_payload_bytes("not-json"),),
         )
 
-    definitions, _installer = _definitions()
+    definitions = _definitions()
     with pytest.raises(MessageLogDecodeFailed) as invalid:
         await SQLiteMessageLog.open(
             path,
@@ -674,7 +674,7 @@ async def test_corrupt_current_state_refuses_recovery_without_history_fallback(
     with sqlite_transaction(path) as connection:
         connection.execute(case_value_1)
     before = _stored_state(path)
-    definitions, _installer = _definitions()
+    definitions = _definitions()
     with pytest.raises(ActorCurrentStateInvalid):
         await SQLiteMessageLog.open(
             path,

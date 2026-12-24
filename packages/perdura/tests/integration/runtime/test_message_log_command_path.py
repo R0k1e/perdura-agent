@@ -251,7 +251,7 @@ async def test_store_admission_rejects_command_history_without_definitions(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "domain.db"
-    original_definitions, original_installer = _message_definitions()
+    original_definitions = _message_definitions()
     original_log = await SQLiteMessageLog.open(
         path,
         definitions=original_definitions,

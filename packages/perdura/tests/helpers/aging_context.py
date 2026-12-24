@@ -366,7 +366,7 @@ async def open_aging_context(
         if initial_state is None
         else initial_state
     )
-    definitions, installer = _composed_definitions()
+    definitions = _composed_definitions()
     commands = CommandDefinitionRegistry()
     for definition in context_command_definitions(
         ExecutionConfig(runtime_operation_timeout_seconds=5),

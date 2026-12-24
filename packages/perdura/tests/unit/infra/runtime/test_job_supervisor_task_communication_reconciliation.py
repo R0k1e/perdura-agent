@@ -54,6 +54,7 @@ class _Artifacts:
         return ContextActorArtifacts(
             commands=commands,
             message_definitions=effective,
+            require_packages=lambda state: None,
         )
 
 

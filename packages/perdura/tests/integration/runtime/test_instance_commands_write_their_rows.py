@@ -59,6 +59,7 @@ from perdura.kernel.instance.setup import CHANGE_SETUP_PHASE_NAME, ChangeSetupPh
 from perdura.kernel.messaging.actor_current_state import (
     ActorStateOwnerId,
     ActorStateRecordValue,
+    record_ordinals,
 )
 from perdura.kernel.messaging.actor_state_partitions import INSTANCE_STATE_PARTITIONS
 from perdura.kernel.messaging.command import Command
@@ -251,8 +252,9 @@ def _state_rows(state: InstanceState) -> dict[object, tuple[tuple[str, int, str]
     return {
         partition: tuple(
             (str(key), ordinal, str(value.payload_json))
-            for ordinal, (key, payload) in enumerate(
-                instance_partition_rows(state, partition)
+            for rows in (instance_partition_rows(state, partition),)
+            for ordinal, (key, payload) in zip(
+                record_ordinals(partition, (key for key, _ in rows)), rows, strict=True
             )
             for value in (
                 ActorStateRecordValue.capture(

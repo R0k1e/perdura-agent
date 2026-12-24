@@ -242,6 +242,7 @@ class Artifacts:
         return ContextActorArtifacts(
             commands=commands,
             message_definitions=definitions,
+            require_packages=lambda state: None,
         )
 
 
