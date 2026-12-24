@@ -218,3 +218,111 @@ def test_the_declaration_key_changes_with_the_format_revision() -> None:
     assert declaration_key(digest, "sources") != declaration_key(
         digest, "sources", format_revision=2
     )
+
+
+def _install_the_optional_package(site: Path) -> None:
+    metadata = site / "perdura_optional_probe-1.0.dist-info"
+    metadata.mkdir(parents=True)
+    (metadata / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: perdura-optional-probe\nVersion: 1.0\n",
+        encoding="utf-8",
+    )
+    (site / "perdura_optional_probe.py").write_text("", encoding="utf-8")
+
+
+def _manifest_with_an_optional_package() -> PluginManifest:
+    return PluginManifest.model_validate(
+        {
+            "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+            "name": "optional-package",
+            "version": "0.1.0",
+            "description": "Reads signatures from a package it declares.",
+            "extensions": {
+                "dev.perdura": {
+                    "abi": 1,
+                    "entrypoint": "dev.perdura/plugin.py:register",
+                    "python_dependencies": [
+                        {
+                            "package": "perdura-optional-probe",
+                            "import": "perdura_optional_probe",
+                            "version": "==1.0",
+                            "optional": True,
+                        }
+                    ],
+                }
+            },
+        }
+    )
+
+
+def test_a_document_written_without_a_declared_package_ends_when_it_is_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    digest = PluginContentDigest("7c" * 32)
+    manifest = _manifest_with_an_optional_package()
+    calls = []
+
+    def validate(plugin_dir, manifest, *, content_digest):
+        calls.append(plugin_dir)
+        return PluginValidationResult(
+            declarations=PluginDeclarationDocument(content_digest=content_digest)
+        )
+
+    def reopened() -> None:
+        kept = tuple(
+            declaration_key(digest, without_dependencies=absent)
+            for absent in (True, False)
+        )
+        with InstanceCache.open(
+            tmp_path / "cache", keep={"plugin-declarations": kept}
+        ) as cache:
+            store = PluginDeclarationStore(cache, validator=validate)
+            assert store.validate_declarations(
+                tmp_path, manifest, content_digest=digest
+            ).declarations
+
+    site = tmp_path / "site"
+    _install_the_optional_package(site)
+    reopened()
+    reopened()
+    assert len(calls) == 1
+    with monkeypatch.context() as installed:
+        installed.syspath_prepend(str(site))
+        reopened()
+        assert len(calls) == 2
+    # The complete document also serves where the package is missing.
+    reopened()
+    assert len(calls) == 2
+
+
+def test_a_package_installed_while_the_store_is_open_is_seen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shipped document without the package does not outlive its installation."""
+    digest = PluginContentDigest("7d" * 32)
+    manifest = _manifest_with_an_optional_package()
+    shipped = tmp_path / "shipped"
+    entry = shipped / declaration_key(digest, without_dependencies=True)
+    entry.mkdir(parents=True)
+    (entry / "declarations.json").write_text(
+        PluginDeclarationDocument(content_digest=digest).model_dump_json(),
+        encoding="utf-8",
+    )
+    calls = []
+
+    def validate(plugin_dir, manifest, *, content_digest):
+        calls.append(plugin_dir)
+        return PluginValidationResult(
+            declarations=PluginDeclarationDocument(content_digest=content_digest)
+        )
+
+    site = tmp_path / "site"
+    _install_the_optional_package(site)
+    with InstanceCache.open(tmp_path / "cache") as cache:
+        store = PluginDeclarationStore(cache, validator=validate, shipped_root=shipped)
+        assert store.validate_declarations(tmp_path, manifest, content_digest=digest)
+        assert store.shipped_declarations(manifest, digest).content_digest == digest
+        assert calls == []
+        monkeypatch.syspath_prepend(str(site))
+        assert store.validate_declarations(tmp_path, manifest, content_digest=digest)
+        assert len(calls) == 1

@@ -27,7 +27,6 @@ from perdura.abi.plugin.permission import (
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.context.layout import (
     runtime_environment_root,
-    writable_artifact_roots,
 )
 from perdura.infra.runtime.execution.process_environment_preparation import (
     capture_startup_task_dotenv,
@@ -89,9 +88,6 @@ def native_shell_launch(
     # As the production launch and Task environment do, create the roots the
     # profile binds writable before any process is constructed over them.
     for root in (
-        *writable_artifact_roots(
-            runtime / "artifacts", media, is_symlink=Path.is_symlink
-        ),
         runtime_environment_root(environment),
         runtime / "package-cache",
     ):

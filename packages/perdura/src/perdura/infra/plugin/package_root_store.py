@@ -113,7 +113,9 @@ class PluginPackageRootStore:
             raise ValueError("Plugin package manifest differs from its bytes")
         if trusted_builtin:
             if package.manifest.name in CORE_PLUGINS:
-                return self.declarations.shipped_declarations(package.content_digest)
+                return self.declarations.shipped_declarations(
+                    package.manifest, package.content_digest
+                )
         else:
             app = app_profile_declarations(
                 contents, workspace_authored=workspace_authored

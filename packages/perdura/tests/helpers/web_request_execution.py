@@ -122,7 +122,7 @@ from pydantic import TypeAdapter
 
 from helpers.builtin_plugins import builtin_implementations, builtin_registry
 from helpers.instance_rows import instance_rows
-from helpers.live_code_run import code_executor
+from helpers.live_code_run import CODE_RUN, code_executor
 from helpers.native_filesystem_views import (
     HeldViewLookup,
     acquired_native_filesystem_view,
@@ -636,7 +636,11 @@ async def web_request_execution(
         instance_id=LOCAL_INSTANCE_ID,
         context_id=executor.context_id,
         run_id=boundary.template.run_id,
+        code_runs=True,
     ) as view:
+        sources = view.code_run_sources
+        if sources is None:
+            raise ValueError("Web fixture requires the source its CodeRun holds")
         ctx = LiveStepKernelContext(
             context_id=executor.context_id,
             workspace_context_id=None,
@@ -693,21 +697,23 @@ async def web_request_execution(
             registration = next(item for item in driver.ops() if item.name == operation)
             if registration.prepare is None:
                 raise ValueError("Registered Web request has no preparation")
-            prepared = await registration.prepare(arguments, ctx)
-            peer = WebRequestExecution(
-                boundary,
-                ctx,
-                driver,
-                prepared,
-                tool_name=operation,
-                arguments=arguments,
-                effects=effects,
-            )
-            if grant_prepared:
-                peer.grant(*prepared.requirements)
-            if requirements:
-                peer.grant(*requirements)
-            yield peer
+            # A download retains its directory while the calling CodeRun lives.
+            with sources.held_for(CODE_RUN):
+                prepared = await registration.prepare(arguments, ctx)
+                peer = WebRequestExecution(
+                    boundary,
+                    ctx,
+                    driver,
+                    prepared,
+                    tool_name=operation,
+                    arguments=arguments,
+                    effects=effects,
+                )
+                if grant_prepared:
+                    peer.grant(*prepared.requirements)
+                if requirements:
+                    peer.grant(*requirements)
+                yield peer
         finally:
             try:
                 await effects.release_context(ctx.context_id)

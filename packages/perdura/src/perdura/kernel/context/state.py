@@ -1828,6 +1828,7 @@ class CurrentContextState(ContextState):
     Operations of the Context's Steps and Operations, and no prompts or history
     blobs. Each read of history refuses with `ContextHistoryNotLoaded`; the
     owner loads the complete state when a read or a Command needs it.
+    `operations` answers only for an Operation it holds, by its id.
     """
 
     @property
@@ -1918,6 +1919,34 @@ def _history_guard(subject: str) -> property:
     return property(refuse)
 
 
+class _HeldOperations:
+    """The Operations of a Context that holds only its current state.
+
+    A held Operation is answered by its id. Whether another id was ever
+    requested is history, and so is every walk or relation over Operations.
+    """
+
+    __slots__ = ("_context_id", "_held")
+
+    def __init__(self, state: CurrentContextState) -> None:
+        self._context_id = state.record.context_id
+        self._held = state.current_operations
+
+    def get(self, operation_id: OperationId) -> OperationRecord:
+        operation = self._held.get(operation_id)
+        if operation is None:
+            raise ContextHistoryNotLoaded(self._context_id, f"operation:{operation_id}")
+        return operation
+
+    require = get
+
+    def origin_step_id(self, operation: OperationRecord) -> StepId | None:
+        return self._held.origin_step_id(operation)
+
+    def __getattr__(self, name: str) -> object:
+        raise ContextHistoryNotLoaded(self._context_id, "operations")
+
+
 # Assigned after the class is built: pydantic would otherwise read these as
 # field overrides. The values stay in the instance, where `current_steps`,
 # `current_operations` and the planner's projections read them.
@@ -1932,7 +1961,13 @@ _HISTORY_FIELDS = frozenset(
     )
 )
 for _subject in sorted(_HISTORY_FIELDS):
-    setattr(CurrentContextState, _subject, _history_guard(_subject))
+    setattr(
+        CurrentContextState,
+        _subject,
+        property(_HeldOperations)
+        if _subject == "operations"
+        else _history_guard(_subject),
+    )
 
 
 def _communication_appended(previous: ContextState, admitted: ContextState) -> bool:

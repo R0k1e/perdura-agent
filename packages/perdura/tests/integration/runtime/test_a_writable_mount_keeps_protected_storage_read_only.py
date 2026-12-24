@@ -61,7 +61,6 @@ from perdura.infra.persistence.context.layout import (
     context_runtime_root,
     context_store_path,
     context_workspace_root,
-    step_output_root,
 )
 from perdura.infra.persistence.instance.protected_storage import (
     protected_storage_directories,
@@ -169,7 +168,7 @@ class _Layout:
             "mount_elsewhere": self.home / "projects",
             "own_workdir": self.workdir,
             "own_runtime_artifacts": own_runtime_artifacts_root,
-            "own_step_output_spool": step_output_root(own_runtime_artifacts_root),
+            "own_package_cache": self.runtime_root / "package-cache",
             "other_context_run_workdir": context_workspace_root(
                 self.instance, other_context
             ),
@@ -219,7 +218,7 @@ class _Layout:
                     dict.fromkeys(
                         (
                             *profile.runtime_rw_paths,
-                            str(self.targets["own_step_output_spool"].resolve()),
+                            str(self.targets["own_package_cache"].resolve()),
                         )
                     )
                 )
@@ -237,7 +236,7 @@ def _expected(denial: str) -> dict[str, str]:
         "mount_elsewhere": "ok",
         "own_workdir": "ok",
         "own_runtime_artifacts": denial,
-        "own_step_output_spool": "ok",
+        "own_package_cache": "ok",
         "other_context_run_workdir": "ok",
         "instance_private": denial,
         "instance_memory": "ok",

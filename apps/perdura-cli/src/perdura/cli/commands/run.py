@@ -9,22 +9,17 @@ from uuid import uuid4
 import anyio
 import typer
 from perdura.abi.execution.context_creation import ContextCreationIMProfile
-from perdura.app.application_boundary import (
-    BoundaryCallContext,
-    BoundarySourcePlane,
-    BoundaryTraceContext,
-    MutationCallContext,
-)
 from perdura.cli.connection_options import API_TOKEN_FILE_OPTION, CONNECT_OPTION
-from perdura.cli.context import CliDependencies
+from perdura.cli.context import CliDependencies, cli_dependencies
+from perdura.cli.local_call import (
+    local_mutation_context,
+)
 from perdura.cli.local_im_profile import LocalIMProfileInput, load_local_im_profile
 from perdura.cli.mcp_eager_activation import resolve_mcp_eager_activation
 from perdura.cli.protocol_stdout import protocol_stdout, reserve_protocol_stdout
 from perdura.contracts.public.context_creation import (
     ContextCreateRequest as LocalContextCreateRequest,
 )
-from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import PrincipalId, RequestId
 from perdura.sdk import (
     ContextCreateRequest,
 )
@@ -219,35 +214,6 @@ def _build_run_spec_data(
     return spec_data
 
 
-def _local_boundary_call_context() -> BoundaryCallContext:
-    """One fresh call identity for one local-CLI boundary call.
-
-    Factored out because the local branch below makes distinct calls (the
-    creation, and the state read and cancellation of a SIGTERM-triggered
-    stop), and each mutating call needs its own request id / idempotency key
-    rather than reusing the creation identity.
-    """
-
-    return BoundaryCallContext(
-        request_id=RequestId(uuid4().hex),
-        principal_id=PrincipalId("local-cli"),
-        capabilities=frozenset(),
-        source_plane=BoundarySourcePlane.LOCAL_CLI,
-        trace_context=BoundaryTraceContext(),
-    )
-
-
-def _local_mutation_call_context(
-    idempotency_key: str | None = None,
-) -> MutationCallContext:
-    return MutationCallContext(
-        call=_local_boundary_call_context(),
-        idempotency_key=IdempotencyKey(
-            uuid4().hex if idempotency_key is None else idempotency_key
-        ),
-    )
-
-
 async def _create(
     services: ApplicationServices,
     local_request: LocalContextCreateRequest,
@@ -257,7 +223,7 @@ async def _create(
     """Create the workspace and state its creation receipt."""
 
     created = await services.context_creation.create(
-        _local_mutation_call_context(idempotency_key),
+        local_mutation_context(idempotency_key),
         local_request,
         im_profile=im_profile,
     )
@@ -396,12 +362,7 @@ def run_command(
     api_token_file: Annotated[Path | None, API_TOKEN_FILE_OPTION] = None,
 ) -> int:
     """Create one workspace for the task and emit its creation receipt."""
-    dependencies = context.find_root().obj
-    if not isinstance(dependencies, CliDependencies):
-        raise RuntimeError(
-            "run_command: CLI dependencies are unavailable; "
-            f"dependency_type={type(dependencies).__qualname__!r}"
-        )
+    dependencies = cli_dependencies(context)
     try:
         resolved_spec = _build_run_spec_data(
             spec=spec,

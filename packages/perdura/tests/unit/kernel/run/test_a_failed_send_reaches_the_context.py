@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 from helpers.communication_state import with_messages
+from helpers.dashboard_queries import StateReceipts, dashboard_queries
 from helpers.long_context_reads import call_context
 from helpers.native_work import CONTEXT_ID, SOURCE, folded, opened_context
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
@@ -20,7 +21,6 @@ from perdura.abi.plugin.channel import CommunicationOrigin
 from perdura.abi.plugin.delivery import DeliveryErrorCategory
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.tool.availability import AgentRole
-from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_result_queries import ContextResultQueries
 from perdura.kernel.communication.messages import (
     DeliveryTargetKind,
@@ -128,7 +128,7 @@ def _abandon(state: ContextState) -> ContextState:
 
 
 async def _alerts(state):
-    class Reads:
+    class Reads(StateReceipts):
         async def directory(self, call):
             return SimpleNamespace(
                 entries=(
@@ -150,7 +150,7 @@ async def _alerts(state):
             return ()
 
     reads = Reads()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         reads,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(reads, clock=lambda: OccurredAt(10)),

@@ -18,7 +18,7 @@ from opentelemetry.trace import (
     TraceState,
     use_span,
 )
-from perdura.cli.app import apply_debug_env
+from perdura.cli.composition.startup import apply_debug_env
 from perdura.cli.process_logging import (
     HOST_LOG_RELATIVE_PATH,
     HostProcessLoggingPolicy,

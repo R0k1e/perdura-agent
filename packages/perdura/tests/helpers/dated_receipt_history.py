@@ -582,9 +582,6 @@ def queries(reads: InstanceReads) -> ContextDashboardQueries:
         result_queries=ContextResultQueries(reads, clock=clock),
         activity_queries=ContextActivityQueries(ActivityReads(reads)),
         read_model_prices=lambda: PRICES,
-        receipt_work=reads.read_receipt_work,
-        receipt_buckets=reads.read_receipt_buckets,
-        receipt_positions=reads.receipt_message_positions,
     )
 
 

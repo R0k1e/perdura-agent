@@ -13,7 +13,9 @@ dev-dependencies = [
     "pre-commit",
     "pytest",
     "pytest-asyncio",
-    "pytest-xdist",
+    # From 3.9.0 a worker that replaces a crashed one is given work it can start;
+    # earlier versions can leave the whole run waiting.
+    "pytest-xdist>=3.9.0",
     "pytest-cov",
     "pytest-timeout",
     # `--report-log` was removed from pytest core; this restores the identical
