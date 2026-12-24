@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "plugin-drivers-share-their-lifecycles"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24 (plan section 8.y, internal plugin simplification): browser generated surface table, shared provider service base, shell and web driver lifecycles, MCP rendering and projection, IM coordinator projections."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized internal plugin simplification with no behaviour or Agent-visible change as a member of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "476139f6ff6d8e007ba20c603c783dc01b3239c0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Built-in plugin internals that repeat one lifecycle or one generated shape are implemented once, without removing a feature or changing behaviour."
+acceptance = ["Product source lines of the touched plugins decrease.", "The rendered Agent-visible documentation of the browser surface is identical before and after.", "The existing tests of each touched plugin pass."]
+
+[change.contract.autonomy]
+allowed = ["Choose internal structure, helper names and which duplication to remove", "Adjust tests that reach private structure"]
+requires_confirmation = ["Any behaviour or Agent-visible change", "A storage format change"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Simplify each plugin in turn, one commit per plugin, verifying with that plugin's targeted tests."
