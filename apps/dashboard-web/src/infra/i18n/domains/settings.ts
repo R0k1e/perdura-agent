@@ -290,7 +290,6 @@ export const settings = {
       "The sidebar's status line turns into a warning once usage reaches this percentage of your plan's quota.",
 
     saveRegistryFailed: "The model registry could not be saved.",
-    saveDefaultModelFailed: "The default model could not be saved.",
     duplicateModelIds: "Model IDs must be unique.",
     defaultsUnavailable: "Default model metadata is unavailable.",
     scopedUnavailable: "Scoped model settings are unavailable.",

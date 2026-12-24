@@ -9,10 +9,10 @@ export type ChannelProcessingState =
 
 /**
  * The chat's processing state from the one presented Agent status the header
- * states, so the footer cannot say something the header does not. Failed and
- * archived Agents are not processing; the failure has its own notice.
+ * states, so the footer cannot say something the header does not. Failed,
+ * archived and closed Agents are not processing; the failure has its own notice.
  */
-export function processingStateOf(status: { state: "working" | "needs_you" | "waiting" | "failed" | "idle" | "paused" | "archived" } | null | undefined): ChannelProcessingState {
+export function processingStateOf(status: { state: "working" | "needs_you" | "waiting" | "failed" | "idle" | "paused" | "archived" | "closed" } | null | undefined): ChannelProcessingState {
   switch (status?.state) {
     case "working": return "working";
     case "needs_you": return "decision";

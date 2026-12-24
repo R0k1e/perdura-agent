@@ -276,7 +276,6 @@ export const zhCNSettings = {
     "alertThresholdHelp": "当用量达到套餐配额的这个百分比时，侧栏的状态行会变为警示状态。",
 
     "saveRegistryFailed": "无法保存模型清单。",
-    "saveDefaultModelFailed": "无法保存默认模型。",
     "duplicateModelIds": "模型 ID 必须是唯一的。",
     "defaultsUnavailable": "默认模型元数据不可用。",
     "scopedUnavailable": "作用域模型设置不可用。",

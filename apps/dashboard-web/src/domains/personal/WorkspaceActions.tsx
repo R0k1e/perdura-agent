@@ -96,7 +96,7 @@ export function WorkspaceActions({ target, lifecycle, title, onAction, presentat
     </> : currentLifecycle === "open" ? <>
       <WorkPinControl target={target} onAction={closeMenu} role={actionRole} />
       <Button role={actionRole} variant="row" disabled={disabled} aria-label={t("personal.archiveWorkspace")} onClick={() => { closeMenu(); setConfirmation({ owner: target, action: "archive" }); }}><Archive size={16} aria-hidden="true" />{t("personal.archiveWorkspace")}</Button>
-    </> : <span role="status">{t("personal.archivedReadOnly")}</span>}
+    </> : <span role="status">{t(currentLifecycle === "closing" ? "personal.lifecycle.closing" : "personal.archivedReadOnly")}</span>}
     {confirm === null ? <FailureNote failure={belongsToTarget ? mutation.error : null} /> : null}
   </Grid>;
   return <>

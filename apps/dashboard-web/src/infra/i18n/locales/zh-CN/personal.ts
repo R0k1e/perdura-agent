@@ -177,6 +177,7 @@ export const zhCNPersonal = {
   lifecycle: { open: "进行中", closing: "收尾中", closed: "已归档" },
   archiveExplanation: "归档会停止其中的 Agent，恢复后它们会一起回来。",
   archivedStatus: "已归档",
+  closedStatus: "已关闭 · 发消息可重新打开",
   allWorkArchived: "所有工作都已归档",
   allWorkArchivedBody: "显示已归档工作，即可恢复某个工作。",
   noArchivedWork: "没有已归档的工作",
