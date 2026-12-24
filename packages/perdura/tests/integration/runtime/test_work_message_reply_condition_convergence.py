@@ -39,7 +39,6 @@ greeting_work = await work.create(
     refs=[request["message_id"]],
     done_when="One verified greeting was sent.",
 )
-await greeting_work.start()
 sent_message = await me.dashboard.send(text="Hello from the convergence test.")
 await greeting_work.complete()""",
         ),

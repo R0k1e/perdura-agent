@@ -36,7 +36,7 @@ requests and validation. Maintainers own integration and release decisions.
 | do_not | because |
 | --- | --- |
 | Auto-confirm `request_choice`, `request_choices`, `request_input`, `request_secret`, or `request_approval` | Confirm-at-mint is plain `ConfirmationRequest` under `NON_INTERACTIVE` only |
-| Let a runtime notice reopen a completed WorkItem | Completion is the last decision of that work; only its owner's explicit `start` reopens it, and new delegated work is a new item |
+| Let a runtime notice reopen a completed WorkItem | Completion is the last decision of that work; only its owner's explicit `reopen` reopens it, and new delegated work is a new item |
 | Decide or persist which consumer takes an input when it arrives, or outside the one atomic Inbox claim | Arrival can overlap a live awaiting coroutine or a subscription; the claim takes the one consumer in fixed order (awaiting coroutine, matching message subscription, wake table) against current state |
 
 ## Execution model
@@ -223,7 +223,7 @@ requests and validation. Maintainers own integration and release decisions.
 | Resume, reopen or resettle an ended inference or CodeRun, or retry one by posting a Message or by executing its recorded code again | A settlement is final and its effects are recorded or unknown; a posted Message reads as the person's own words; continuing is a new inference that reads the committed state |
 | Order the context tail by timestamp or by inference order | Order is the commit that appended the entry |
 | Restore an execution-private directory, or a per-execution subdirectory standing in for one | A retained turn names places every later execution must reach |
-| Render a Context title into the prompt | A title is a label for people; the Agent reads its instructions and directed messages |
+| Render a Context title into the prompt, except each Workspace's name in Personal's Workspace directory | A title is a label for people and the Agent reads its instructions and directed messages; the person refers to Workspaces by name, so Personal reads those names to know which Workspace is meant |
 | Restore an `[Invocation]` section or a perpetual pending-definition notice | Fixed Context facts belong in Me; actual definition and model changes are deltas, and actual recovery loss has its own section |
 
 ## Context budget
@@ -231,7 +231,7 @@ requests and validation. Maintainers own integration and release decisions.
 | do_not | because |
 | --- | --- |
 | Answer a provider context overflow on a path of its own, or write a Runtime summary for it | Maintenance is the one context remedy and runs over budget; if the context still exceeds it, rendering omits the oldest tail entries, names their ids and requests Maintenance again, and `me.history` reads every omitted record back |
-| Gate Maintenance on its predicted relief, or give it a ratio, target size or margin | What the Agent keeps is its decision, and such a gate is what left an unbounded window unmaintained |
+| Gate over-budget Maintenance on its predicted relief, or give it a ratio, target size or margin | What the Agent keeps is its decision, and such a gate is what left an unbounded window unmaintained |
 
 ## Agent instruction
 

@@ -43,11 +43,10 @@ from perdura.app.receipt_work_history import ReceiptWorkHistory
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.context.current_state import assemble_context_state
-from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK, START_WORK
+from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK
 from perdura.kernel.context.work.models import (
     CompleteWorkItem,
     CreateWorkItem,
-    StartWorkItem,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
@@ -75,15 +74,6 @@ async def test_aged_native_receipts_survive_rebuilding(
                 origin=WorkItemOrigin.RUNTIME,
                 initial_refs=(),
                 message_id=MessageId("work-created"),
-                occurred_at=context.tick(),
-            ),
-        )
-        await context.ask(
-            "work-start",
-            START_WORK,
-            StartWorkItem(
-                work_item_id=item_id,
-                message_id=MessageId("work-started"),
                 occurred_at=context.tick(),
             ),
         )
@@ -231,7 +221,7 @@ def _crash_between_fact_and_receipt(
             monkeypatch.setattr(sqlite_adapter, "write_receipt_work_on", write_at_cut)
             program = (
                 'item = await work.create("Atomic receipt", done_when="The item is completed.")\n'
-                "await item.start()\nawait item.complete()\n"
+                "await item.complete()\n"
             )
             turn = code_tool_turn("Complete the receipt exercise.", program + "True")
             await run_and_record(

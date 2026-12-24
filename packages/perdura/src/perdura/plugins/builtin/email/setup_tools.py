@@ -39,7 +39,7 @@ class EmailSetupBeginTool(IMSetupBeginTool):
         self,
         name: str = "",
         *,
-        scope: str,
+        scope: str = "context",
         force_new_login: bool = False,
         **fields: object,
     ) -> IMSetupHandle:

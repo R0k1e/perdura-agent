@@ -16,11 +16,10 @@ from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.infra.persistence.context.layout import context_resources_root
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
-from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK, START_WORK
+from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK
 from perdura.kernel.context.work.models import (
     CompleteWorkItem,
     CreateWorkItem,
-    StartWorkItem,
     WorkItemOrigin,
     WorkResultInput,
 )
@@ -188,10 +187,7 @@ async def test_result_metadata_does_not_read_resource_bytes_and_content_verifies
                 ),
                 deadline=actor_test_deadline(),
             )
-            for operation, model in (
-                (START_WORK, StartWorkItem),
-                (COMPLETE_WORK, CompleteWorkItem),
-            ):
+            for operation, model in ((COMPLETE_WORK, CompleteWorkItem),):
                 identity = str(operation)
                 data = model(
                     work_item_id=WorkItemId("result-work"),

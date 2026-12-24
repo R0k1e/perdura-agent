@@ -145,7 +145,9 @@ async def test_native_code_progress_controls_whether_the_next_turn_can_call_code
     ]
 
 
-_OPEN_WORK = "item = await work.create('inspect', done_when='the inspection is complete')\nawait item.start()"
+_OPEN_WORK = (
+    "item = await work.create('inspect', done_when='the inspection is complete')"
+)
 _READ_WORK = "(await item.state())['phase']"
 _COMPLETE_WORK = "await item.complete()"
 _NATIVE_WORK_PROGRAMS = frozenset(
@@ -160,7 +162,7 @@ _NATIVE_WORK_PROGRAMS = frozenset(
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Only the exact checked-in WorkItem create, start, state and complete programs are accepted; none launches a process or installs dependencies.",
+    reason="Only the exact checked-in WorkItem create, state and complete programs are accepted; none launches a process or installs dependencies.",
 )
 def _native_work_turn(program: str) -> ExecutePythonTurn:
     if program not in _NATIVE_WORK_PROGRAMS:
@@ -250,10 +252,9 @@ def _work_effect_operations(
         if operation.request.name != TOOL_OUTCOME_SYSCALL:
             effects.append(operation)
     assert reported_claims == observed_claims
-    assert len(effects) == 3
+    assert len(effects) == 2
     assert {str(operation.request.name) for operation in effects} == {
         "work.create",
-        "work.start",
         "work.complete",
     }
     assert all(

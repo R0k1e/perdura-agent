@@ -278,7 +278,10 @@ LiteLLM receives it as `tool_choice="auto"` and `parallel_tool_calls=False`,
 which it translates onto that object. A reply that still carries no call is the
 runtime's bounded same-decision correction, as on any route that does
 not honour a required choice. Chat Completions and Responses routes keep
-`required`.
+`required`. An ordinary inference offers the code tool with
+`NativeToolChoicePolicy.SINGLE`: the same Anthropic object, and
+`parallel_tool_calls=False` alone on Chat Completions and Responses routes, so
+an answer carries at most one call.
 
 Claude and Codex inference and search resolve the model-selected auth file
 through the same credential authority, off the event loop. Codex reads token

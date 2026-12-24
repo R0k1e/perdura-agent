@@ -1377,6 +1377,8 @@ class ContextConversationDispatcher:
         no Run is queued or active, whatever the context's size: Maintenance
         reads its tail page by page. A failed Maintenance is not retried for
         the same request; a new request or a new idle period starts another.
+        An idle period without a request starts it only for a tail of at least
+        `maintenance_idle_min_tail_chars` characters.
         Code still running delays it, unless work waits for this Maintenance.
         """
 
@@ -1441,7 +1443,11 @@ class ContextConversationDispatcher:
                     return None
                 settled_at = last.settled_at
                 wake = last.transition_message_id
-            if not (sections.tail or sections.head.requests):
+            if not sections.head.requests and (
+                sum(len(entry.text) for entry in sections.tail)
+                < self._execution.maintenance_idle_min_tail_chars
+                or not sections.tail
+            ):
                 return None
             due_at = OccurredAt(settled_at + self._execution.maintenance_idle_seconds)
             if now < due_at:

@@ -1676,6 +1676,8 @@ class LiteLLMService:
         if policy is NativeToolChoicePolicy.REQUIRED_SINGLE:
             kwargs["tool_choice"] = "required"
             kwargs["parallel_tool_calls"] = False
+        elif policy is NativeToolChoicePolicy.SINGLE:
+            kwargs["parallel_tool_calls"] = False
 
     def _build_completion_kwargs(
         self,

@@ -274,7 +274,7 @@ def search_scenario(root: Path) -> SearchScenario:
         _item(
             WORKSPACE, "refresh", "Refresh Hacker News each morning", WorkPhase.ACTIVE
         ),
-        _item(WORKSPACE, "other", "Tidy the notes", WorkPhase.READY),
+        _item(WORKSPACE, "other", "Tidy the notes", WorkPhase.ACTIVE),
     )
     archive = workspace_dir / "Hacker News app.zip"
     delivered = PublishedResult(
@@ -319,7 +319,7 @@ def search_scenario(root: Path) -> SearchScenario:
         work=WorkState(
             items=(
                 _item(
-                    CHILD, "child-test", "Test the Hacker News page", WorkPhase.READY
+                    CHILD, "child-test", "Test the Hacker News page", WorkPhase.ACTIVE
                 ),
             )
         ),

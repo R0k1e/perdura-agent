@@ -8,7 +8,7 @@ scripted inference peer, a real sandbox subprocess and a real Context MessageLog
   `show(path=)` takes both, the Context-shared file included;
 - the reference `workspace.secrets.store` returns, and the one a row of
   `workspace.secrets.list()` carries, are accepted as a session spawn's `env`;
-- a row of `events.list_subscriptions()` is cancelled by its id, a second
+- a row of `events.list_subscriptions()` is cancelled through me.get(its id), a second
   cancel answers that it had ended, and an id of no subscription is refused.
 """
 
@@ -126,10 +126,10 @@ listed = [
     row for row in await events.list_subscriptions()
     if row["subscription_id"] == subscription.subscription_id
 ]
-first_cancel = await events.unsubscribe(listed[0]["subscription_id"])
-second_cancel = await events.unsubscribe(listed[0]["subscription_id"])
+first_cancel = await me.get(listed[0]["subscription_id"]).unsubscribe()
+second_cancel = await me.get(listed[0]["subscription_id"]).unsubscribe()
 try:
-    await events.unsubscribe("event:no-such-subscription")
+    await me.get("event:no-such-subscription").unsubscribe()
     refused_as = None
 except Exception as refusal:
     refused_as = type(refusal).__name__

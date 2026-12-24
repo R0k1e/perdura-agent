@@ -397,7 +397,7 @@ async def test_code_goes_on_after_it_stops_waiting_for_a_work_item(
         assert waited.value_excerpt == "False"
         await conversation.ask(
             "finish-the-item",
-            "await item.start()\nawait item.complete()\nawait item",
+            "await item.complete()\nawait item",
         )
         finished = await conversation.settled(2)
         assert finished.outcome is CodeRunOutcome.SUCCEEDED, finished.traceback

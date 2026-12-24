@@ -8,7 +8,6 @@ Context tools own configuration statements.
 
 from __future__ import annotations
 
-from perdura.abi.execution.verification import VERIFY_WORK_ITEM_SENTENCE
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_transform import MessagePresentationRegistration
 from perdura.abi.plugin.context import PluginContext
@@ -22,7 +21,6 @@ from perdura.abi.plugin.tool_result import (
 )
 from perdura.abi.tool.communication_message import CommunicationMessageHandle
 from perdura.abi.tool.specification import ModuleTier
-from perdura.abi.tool.taught_passage import TaughtPassage
 from perdura.abi.tool.visible_handles import (
     ApprovalRequestHandle as ApprovalRequestHandle,
 )
@@ -62,7 +60,6 @@ from perdura.plugins.builtin.primitives.package_provider import PackageExecution
 from perdura.plugins.builtin.primitives.primitives import (
     InfoTool,
 )
-from perdura.plugins.builtin.primitives.verify_tools import VerifyTool
 from perdura.plugins.tool._module_plugin import (
     register_builtin_tool_module,
     register_builtin_top_level_tools,
@@ -124,13 +121,6 @@ def register(ctx: PluginContext) -> None:
                 ),
                 PackageExecutionProvider.operation_declarations(),
             ),
-        ),
-    )
-    register_builtin_top_level_tools(
-        ctx,
-        tools=(VerifyTool,),
-        taught_passages=(
-            TaughtPassage(module="work", passage=VERIFY_WORK_ITEM_SENTENCE),
         ),
     )
 

@@ -30,7 +30,6 @@ _WAIT_THEN_SEND = code_tool_turn(
     "Register a reminder and send the plan as a file.",
     "from pathlib import Path\n"
     "item = await work.create('Send the study plan', done_when='The plan is delivered.')\n"
-    "await item.start()\n"
     "async def finish(event):\n"
     "    await item.cancel()\n"
     "    return True\n"

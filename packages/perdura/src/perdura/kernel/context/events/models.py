@@ -213,7 +213,7 @@ def _is_exhausted(record: EventSubscriptionRecord) -> bool:
         # A one-shot relative timer (formerly `TimerAfterSource`) is
         # `TimerEverySource(max_fires=1)`: this branch already exhausts it
         # after its one fire, identically to the absolute-timer branch above.
-        return record.fire_count >= source.max_fires
+        return source.max_fires is not None and record.fire_count >= source.max_fires
     return False
 
 

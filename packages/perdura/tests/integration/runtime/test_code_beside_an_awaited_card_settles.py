@@ -35,7 +35,7 @@ async def test_a_sibling_settles_while_the_card_is_open(
             ),
             code_tool_turn(
                 "Ask.",
-                "card = me.dashboard.request_confirmation('Send?', 'Send it?')\n"
+                "card = me.dashboard.request_confirmation('Send?', body='Send it?')\n"
                 "await card",
                 background=True,
                 title="Ask",

@@ -89,14 +89,12 @@ from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.work.commands import (
     COMPLETE_WORK,
     CREATE_WORK,
-    START_WORK,
     UPDATE_WORK,
 )
 from perdura.kernel.context.work.messages import WORK_COMPLETED
 from perdura.kernel.context.work.models import (
     CompleteWorkItem,
     CreateWorkItem,
-    StartWorkItem,
     UpdateWorkItem,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
@@ -421,17 +419,6 @@ async def test_dashboard_work_commands_survive_recovery_without_settling_the_run
                     origin=WorkItemOrigin.RUNTIME,
                     message_id=MessageId("work-created"),
                     occurred_at=OccurredAt(6),
-                ),
-                "ready",
-                "Investigate",
-            ),
-            (
-                START_WORK,
-                StartWorkItem(
-                    **trace,
-                    work_item_id=work_id,
-                    message_id=MessageId("work-started"),
-                    occurred_at=OccurredAt(7),
                 ),
                 "active",
                 "Investigate",

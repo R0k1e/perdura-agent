@@ -754,7 +754,8 @@ def _build_codex_responses_payload(
     tool_choice = "required" if required_single else args.get("tool_choice")
     if tool_choice is not None:
         payload["tool_choice"] = tool_choice
-    parallel_tool_calls = False if required_single else args.get("parallel_tool_calls")
+    at_most_one = required_single or tool_choice_policy is NativeToolChoicePolicy.SINGLE
+    parallel_tool_calls = False if at_most_one else args.get("parallel_tool_calls")
     if parallel_tool_calls is not None:
         payload["parallel_tool_calls"] = parallel_tool_calls
     # The Codex subscription gateway refuses a request that does not stream.

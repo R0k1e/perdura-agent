@@ -147,7 +147,7 @@ def _plugin_authoring_program() -> ExecutePythonTurn:
 (command_root / "compute.py").write_text({_COMPUTE_COMMAND!r}, encoding="utf-8")
 
 confirmation_request = me.dashboard.request_confirmation(
-    title="Create calculator-workbench@0.1.0?",
+    question="Create calculator-workbench@0.1.0?",
     body=(
         "Plugin proposal\\n\\n"
         "Package\\n"
@@ -226,7 +226,6 @@ pending_work = await work.create(
     goal="wait for the pending command",
     refs=[],
     done_when=["the command finished"])
-await pending_work.start()
 None""",
 )
 

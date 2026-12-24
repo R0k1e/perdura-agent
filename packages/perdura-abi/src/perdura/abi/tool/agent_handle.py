@@ -138,11 +138,13 @@ def _search_result_row(row: JsonObject) -> JsonObject:
     public = {
         key: value
         for key, value in row.items()
-        if key not in {"context_id", "step_id", "mailbox"}
+        if key not in {"context_id", "step_id", "mailbox", "observation"}
     }
+    if "observation" in row:
+        public["results"] = row["observation"]
     if "mailbox" in row:
         messages = _JSON_ROWS.validate_python(row["mailbox"])
-        public["mailbox"] = [
+        public["messages"] = [
             {
                 "name": _JSON_OBJECT.validate_python(message["meta"])["name"],
                 "at": _JSON_OBJECT.validate_python(message["meta"])["at"],
@@ -274,37 +276,37 @@ class AgentHandle(BaseHandle):
                 "cancel",
                 ContextHostOperation.CANCEL,
                 "async def cancel() -> dict[str, object]",
-                "Cancel this Agent's current execution when its Context processes the command. To end the Agent, use close().",
+                "Cancel this Agent's running inference and CodeRuns; its WorkItems stay open.",
             ),
             context_control_method_contract(
                 "pause",
                 ContextHostOperation.PAUSE,
                 "async def pause() -> dict[str, object]",
-                "Pause this Agent when its Context processes the command. Incoming messages wait until resume().",
+                "Pause this Agent; its input waits until resume().",
                 availability=PERSONAL_ONLY,
             ),
             context_control_method_contract(
                 "resume",
                 ContextHostOperation.RESUME,
                 "async def resume() -> dict[str, object]",
-                "Resume this paused Agent when its Context processes the command.",
+                "Resume this paused Agent.",
                 availability=PERSONAL_ONLY,
             ),
             context_control_method_contract(
                 "history",
                 ContextHostOperation.HISTORY,
                 "async def history(*, limit: int = 20, before: str | None = None, work_item_id: str | None = None, refs: list[str] | None = None) -> dict[str, object]",
-                "Read this Agent's recorded execution. Pass next_before as before for older rows. Filter by work_item_id for execution recorded against one WorkItem. refs= reads the exact records those ids name (messages, CodeRuns, Operations, WorkItems), as me.history(refs=...) does.",
+                "Read this Agent's records, newest first; pass next_before as before for older rows. work_item_id= filters to one WorkItem; refs= reads the records those ids name, as me.history(refs=...) does.",
             ),
             context_control_method_contract(
                 "search",
                 ContextHostOperation.SEARCH,
-                "async def search(query: str, plane: SearchPlane = 'mailbox', limit: int | None = None) -> list[dict[str, object]]",
-                "Search this Agent's code, Mailbox or observations. plane is 'mailbox' (default), 'code' or 'observation'; descendants are not searched implicitly.",
+                "async def search(query: str, plane: Literal['messages', 'code', 'results'] = 'messages', limit: int | None = None) -> list[dict[str, object]]",
+                "Search this Agent's messages, code or call results; Agents below it are not searched.",
             ),
             handle_method_contract(
                 "send",
-                description="Send text/files to this Agent; keep its Message Handle to wait for a reply.",
+                description="Send text and files to this Agent; await the returned Message Handle's response() for its answer.",
                 signature="async def send(text: str, *, files: list[str] | None = None) -> CommunicationMessageHandle",
                 executor_kind=HandleMethodExecutorKind.KERNEL_CALL,
                 return_kind=ToolReturnKind.HANDLE,
@@ -316,16 +318,14 @@ class AgentHandle(BaseHandle):
             handle_method_contract(
                 "delegate",
                 description=(
-                    "Delegate a task to this Agent: one message plus the WorkItem it owns, "
-                    "created when it receives the task. Await the returned WorkItemHandle "
-                    "for its result; a failed or abandoned item raises with the owner's note. "
-                    "done_when states when it is done. returns= is a type or a JSON Schema the "
-                    "result must match. inputs= is a JSON object handed over with the task. "
-                    "parent= is your own WorkItem this delegation is for; cancelling it asks "
-                    "this Agent to stop. files= are paths sent with the task."
+                    "Delegate a task to this Agent as a WorkItem it owns. Await the returned WorkItemHandle for its "
+                    "result; a failed or abandoned item raises with the owner's note. "
+                    "returns= is a type or JSON Schema the result must match; inputs= "
+                    "is a JSON object sent with the task; parent= is your WorkItem "
+                    "this serves, and cancelling it asks this Agent to stop."
                 ),
                 signature=(
-                    "async def delegate(task: str, *, done_when: str | list[str] | None = None, "
+                    "async def delegate(task: str, *, done_when: str | None = None, "
                     "returns: type | dict | None = None, inputs: dict | None = None, "
                     "parent: WorkItemHandle | str | None = None, files: list[str] | None = None) "
                     "-> WorkItemHandle"
@@ -342,13 +342,13 @@ class AgentHandle(BaseHandle):
                 "close",
                 ContextHostOperation.CLOSE,
                 'async def close() -> {"context_id": str, "lifecycle": str, "revision": int}',
-                "Request close of a Context below your own; it and every open Context below it close once their running work settles. Returns the accepted lifecycle without waiting; closing is pending and closed confirms final closure.",
+                "Close this Agent and every Agent below it once their running work settles. Returns at once; state()['lifecycle'] reads closed when done.",
             ),
             context_control_method_contract(
                 "reopen",
                 ContextHostOperation.REOPEN,
                 'async def reopen() -> {"context_id": str, "lifecycle": str, "revision": int}',
-                "Reopen this closed Agent below your own with the agents its close stopped; Personal also reopens any of its workspaces, whoever opened it. An open one reads unchanged.",
+                "Reopen this closed Agent with the Agents its close stopped. An open one reads unchanged.",
             ),
             context_control_method_contract(
                 "rename",
@@ -449,7 +449,7 @@ class AgentHandle(BaseHandle):
         async def __call__(
             self,
             query: str,
-            plane: SearchPlane = SearchPlane.MAILBOX,
+            plane: SearchPlane = SearchPlane.MESSAGES,
             limit: int | None = None,
         ) -> list[JsonObject]:
             if not query.strip() or (limit is not None and limit < 1):

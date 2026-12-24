@@ -146,9 +146,8 @@ _REQUEST_CONFIRMATION_PROGRAM = execute_python_turn(
     goal="receive the Requester's calculator workbench decision",
     refs=[],
     done_when=["the Requester answered the confirmation"])
-await confirmation_work.start()
 confirmation_request = me.dashboard.request_confirmation(
-    title="Create calculator-workbench@0.1.0?",
+    question="Create calculator-workbench@0.1.0?",
     body=(
         "Plugin proposal\\n\\n"
         "Package\\n"

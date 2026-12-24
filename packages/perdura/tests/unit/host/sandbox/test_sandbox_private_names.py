@@ -106,7 +106,7 @@ def _open_work_item_handle() -> WorkItemHandle:
         work_item_id="work:alpha",
         context_id="context-1",
         goal="Alpha task.",
-        phase="ready",
+        phase="active",
     )
 
 
