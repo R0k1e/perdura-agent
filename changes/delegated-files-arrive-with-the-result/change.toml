@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "delegated-files-arrive-with-the-result"
+
+[change.source]
+kind = "human_direction"
+summary = "The files that a delegated task delivered reach the delegating Agent only when Personal delegated it for a message on its own channel. For a task delegated for a message from a chat app or for a timer, code gets the names of files it cannot open."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Approved the architecture consolidation plan. Its section 8.u requires that no existing feature is lost; this change restores one that was. The coordinating Agent scheduled it and passed the direction on."
+
+[change.contract]
+version = 1
+approved_base = "3d9d9a9819f032b0788f9fb172a2a3062777c581" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Every Agent that delegated a task holds its own copy of each file the task delivered, whatever the task was delegated for, and its code can open it."
+acceptance = ["Code that awaited a task delegated for a chat message or a timer opens the file at the path in the result.", "An Agent that did not wait opens the file at the path its next input names.", "Nobody is sent the files unasked."]
+
+[change.contract.autonomy]
+allowed = ["Choose where the end of a delegation records the files", "Choose the wording of the documentation"]
+requires_confirmation = ["Any message to a person that was not sent before"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Record the delegator's copies of the files with the end of the delegation, show their paths, and prove it for a chat and for a timer."
