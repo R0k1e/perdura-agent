@@ -323,11 +323,8 @@ class AgentHandle(BaseHandle):
                     "returns= is a type or JSON Schema the result must match; inputs= "
                     "is a JSON object sent with the task; parent= is your WorkItem "
                     "this serves, and cancelling it asks this Agent to stop. "
-                    "result['files'] names the delivered files. For a task you "
-                    "delegated for a message on your own channel, a message of "
-                    "yours there carries them: "
-                    "(await channel.messages())['messages'][0]['attachments'] "
-                    "gives each path, and so does the tail of your next turn."
+                    "Then its result['files'] names the delivered files and "
+                    "result['attachments'] gives the path of your copy of each."
                 ),
                 signature=(
                     "async def delegate(task: str, *, done_when: str | None = None, "

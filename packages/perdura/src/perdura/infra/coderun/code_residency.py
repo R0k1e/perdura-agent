@@ -141,6 +141,9 @@ from perdura.infra.runtime.context_submission_files import (
     PreparedPublicationFile,
 )
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
+from perdura.infra.runtime.execution.attachment_materialization import (
+    materialize_context_attachments,
+)
 from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
 from perdura.infra.runtime.execution.eager_mcp_activation import (
     mcp_servers_connected_ahead,
@@ -204,6 +207,7 @@ from perdura.kernel.communication.queries import (
     members_for_channel,
     message_by_id,
 )
+from perdura.kernel.communication.transform import projected_attachments
 from perdura.kernel.context.code_run_definitions import (
     code_run_settlement_command_id,
 )
@@ -323,12 +327,15 @@ def _work_item_value(item: WorkItemRecord) -> JsonObject:
 
 
 def _delegated_item_value(
-    owner: ContextState, item: WorkItemRecord, terminal: WorkTerminal
+    owner: ContextState,
+    item: WorkItemRecord,
+    terminal: WorkTerminal,
+    paths: tuple[str, ...],
 ) -> JsonObject:
-    """A settled item as its delegator reads it, with the delivered file names.
+    """A settled item as its delegator reads it.
 
-    ``attachments`` name versions only the owner can attach; the delegator's
-    receipt already carries the files.
+    The owner's ``attachments`` name versions only the owner can attach; the
+    delegator reads the paths of its own copies there.
     """
 
     value = project_work_item_handle_data(
@@ -341,9 +348,7 @@ def _delegated_item_value(
     value.update(project_work_terminal(owner.work, terminal, work_results(owner)))
     result = value["result"]
     if isinstance(result, dict):
-        value["result"] = {
-            key: field for key, field in result.items() if key != "attachments"
-        }
+        value["result"] = {**result, "attachments": list(paths)}
     value["files"] = result.get("files", []) if isinstance(result, dict) else []
     value["progress"] = item.progress
     return value
@@ -1486,7 +1491,12 @@ class ContextCodeEffects:
                                     "Delegation receipt has no matching owner terminal"
                                 )
                             return {
-                                **_delegated_item_value(target, item, terminal),
+                                **_delegated_item_value(
+                                    target,
+                                    item,
+                                    terminal,
+                                    await self._delivered_paths_held(source, outcome),
+                                ),
                                 **terminal_result(terminal),
                                 **claimed_input,
                             }
@@ -1544,6 +1554,33 @@ class ContextCodeEffects:
         finally:
             with CancelScope(shield=True):
                 await subscription.aclose()
+
+    async def _delivered_paths_held(
+        self, state: ContextState, outcome: DelegationOutcome
+    ) -> tuple[str, ...]:
+        """Write the files this end delivered below the Agent; return their paths."""
+
+        if not outcome.attachments:
+            return ()
+        runtime = self.runtime
+        root = runtime.authorities.filesystems.context_projection_held(
+            await runtime.configurations.configuration_for_held(state)
+        ).shared_root
+        await to_thread.run_sync(
+            partial(
+                materialize_context_attachments,
+                state=state,
+                instance_root=runtime.instance_root,
+                context_id=self.context_id,
+                private_root=root,
+                only_missing=True,
+                selected_attachments=outcome.attachments,
+            )
+        )
+        return tuple(
+            item.path
+            for item in projected_attachments(outcome.attachments, private_root=root)
+        )
 
     async def _worker_policy(
         self,
