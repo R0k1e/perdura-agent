@@ -1,6 +1,6 @@
-"""The Job-state authorities that answer for one durable Handle each.
+"""The authorities that each answer for one durable Handle type.
 
-Each authority reads the kernel state that owns its object and reports both
+Each authority reads the row that owns its object and reports both
 that object's own facts and the Handle states its capabilities give it. They live
 apart from the recovery plan so that adding a durable Handle type touches one
 authority rather than the planner.
@@ -13,7 +13,6 @@ from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 from perdura.abi.json import JsonObject, JsonValue
-from perdura.abi.plugin.events import SubscriptionId
 from perdura.abi.plugin.interaction_protocol import InteractionIntent
 from perdura.abi.plugin.ownership import ContributionOwnerChain
 from perdura.abi.plugin.resource_driver import HeldResource
@@ -23,29 +22,24 @@ from perdura.abi.tool.handle_status import (
     ResultState,
     SessionState,
 )
-from perdura.kernel.communication.messages import ImDeliveryTarget
+from perdura.kernel.communication.message_rows import response_to
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     TextMessageContent,
 )
-from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.events.registration import subscription_handle_row
-from perdura.kernel.context.history_not_loaded import ContextHistoryNotLoaded
-from perdura.kernel.context.observation import (
+from perdura.kernel.context.observation_rows import (
     ContextObservationMessages,
     context_read_observation,
+    with_recorded_result,
 )
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.projection import project_work_item_handle_data
-from perdura.kernel.context.work.result_reads import work_results
-from perdura.kernel.context.work_ref_locations import work_ref_locations
-from perdura.kernel.delivery.models import DeliveryPhase
+from perdura.kernel.context.reads import ContextReads
+from perdura.kernel.context.rows import MESSAGE, OPERATION, SUBSCRIPTION, WORK_ITEM
+from perdura.kernel.context.work.projection import work_item_handle_data
 from perdura.kernel.instance.context_provisioning import ContextDeletedError
+from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import (
     ContextId,
-    MessageId,
-    OperationId,
-    WorkItemId,
 )
 from pydantic import BaseModel, ConfigDict
 
@@ -170,25 +164,12 @@ class ResourceAuthorityIndex(Protocol):
         ...
 
 
-class ContextStateReader(Protocol):
-    """Read-only access to one Job's committed actor state."""
-
-    def resident_state(self, context_id: ContextId) -> ContextState: ...
-    async def snapshot(self, context_id: ContextId) -> ContextState: ...
-
-
 @dataclass(frozen=True)
 class WorkItemAuthority:
-    """The Job WorkState is the authority for one WorkItemHandle.
+    """The WorkItem's own record answers for one WorkItemHandle."""
 
-    ``user_timezone`` is the Task's effective timezone, carried so the wait a
-    re-observed Handle reports states an ISO timestamp rather than the raw
-    epoch value the registration stores.
-    """
-
-    reader: ContextStateReader
+    reader: ContextReads
     context_id: ContextId
-    user_timezone: str | None = None
 
     async def observe(
         self,
@@ -200,33 +181,23 @@ class WorkItemAuthority:
                 "WorkItemAuthority.observe: identity carries no work_item_id; "
                 f"context_id={self.context_id!r} identity={dict(identity)!r}"
             )
-        snapshot = self.reader.resident_state(self.context_id)
-        work = snapshot.work
-        work_item_id = WorkItemId(raw_id)
-        if work.get(work_item_id) is None:
-            return None
-        item = work.require(work_item_id)
-        return DurableControlObservation(
-            refresh_details=True,
-            data=project_work_item_handle_data(
-                work,
-                work_item_id,
-                user_timezone=self.user_timezone,
-                ref_locations=work_ref_locations(
-                    snapshot,
-                    (ref.message_id for ref in item.refs if ref.message_id),
-                ),
-                operations=snapshot.operations,
-                results=work_results(snapshot),
-            ),
-        )
+
+        def current(rows: RowReader) -> DurableControlObservation | None:
+            item = rows.get(WORK_ITEM, raw_id)
+            if item is None:
+                return None
+            return DurableControlObservation(
+                refresh_details=True, data=work_item_handle_data(rows, item)
+            )
+
+        return await self.reader.read(self.context_id, current)
 
 
 @dataclass(frozen=True)
 class ContextAuthority:
     """The Context's own record answers for a AgentHandle; a deleted one is gone."""
 
-    reader: ContextStateReader
+    reader: ContextReads
     messages: ContextObservationMessages
 
     async def observe(
@@ -236,12 +207,12 @@ class ContextAuthority:
         if not isinstance(context_id, str) or not context_id:
             raise ValueError("AgentHandle requires its exact Context identity")
         try:
-            state = self.reader.resident_state(ContextId(context_id))
+            observed = await self.reader.read(
+                ContextId(context_id), context_read_observation
+            )
         except ContextDeletedError:
             return None
-        # The observation reads current partitions only, so observing a
-        # Context loads none of its history.
-        observation = await context_read_observation(state, self.messages)
+        observation = await with_recorded_result(observed, self.messages)
         return DurableControlObservation(
             refresh_details=True,
             data=observation.model_dump(mode="json"),
@@ -253,9 +224,9 @@ class ContextAuthority:
 
 @dataclass(frozen=True)
 class OperationAuthority:
-    """The Job operation ledger is the authority for one operation-backed Handle."""
+    """The Operation's own record answers for one operation-backed Handle."""
 
-    reader: ContextStateReader
+    reader: ContextReads
     context_id: ContextId
 
     async def observe(
@@ -268,8 +239,8 @@ class OperationAuthority:
                 "OperationAuthority.observe: identity carries no operation_id; "
                 f"context_id={self.context_id!r} identity={dict(identity)!r}"
             )
-        operation = self.reader.resident_state(self.context_id).operations.get(
-            OperationId(raw_id)
+        operation = await self.reader.read(
+            self.context_id, lambda rows: rows.get(OPERATION, raw_id)
         )
         if operation is None:
             return None
@@ -285,7 +256,7 @@ class OperationAuthority:
 class CommunicationMessageAuthority:
     """A message's retained content, replies and delivery status."""
 
-    reader: ContextStateReader
+    reader: ContextReads
     context_id: ContextId
 
     async def observe(
@@ -294,54 +265,32 @@ class CommunicationMessageAuthority:
         raw_id = identity.get("message_id")
         if not isinstance(raw_id, str):
             return None
-        message_id = MessageId(raw_id)
-        state = self.reader.resident_state(self.context_id)
-        try:
-            # The replies are counted by the index. A current view holds each
-            # Message a Handle of the namespace names with all its replies.
-            message = state.communication.find_message(message_id)
-            replies = (
-                0 if message is None else state.communication.reply_count(message_id)
+
+        def current(rows: RowReader) -> DurableControlObservation | None:
+            message = rows.get(MESSAGE, raw_id)
+            if message is None:
+                return None
+            content = message.content
+            return DurableControlObservation(
+                refresh_details=True,
+                data={
+                    "message_id": raw_id,
+                    "text": content.text
+                    if isinstance(content, TextMessageContent)
+                    else content.kind.value,
+                    "replies": len(rows.where(MESSAGE, "reply_to", raw_id)),
+                    "delivery": "committed",
+                },
             )
-        except ContextHistoryNotLoaded:
-            # A Handle the namespace does not show yet, such as one code
-            # just made: the complete state answers it.
-            state = await self.reader.snapshot(self.context_id)
-            message = state.communication.find_message(message_id)
-            replies = (
-                0 if message is None else state.communication.reply_count(message_id)
-            )
-        if message is None:
-            return None
-        content = message.content
-        text = (
-            content.text
-            if isinstance(content, TextMessageContent)
-            else content.kind.value
-        )
-        deliveries = tuple(
-            record.phase.value
-            for record in state.delivery.deliveries
-            if record.message_id == message.message_id
-        )
-        return DurableControlObservation(
-            refresh_details=True,
-            data={
-                "message_id": raw_id,
-                "text": text,
-                "replies": replies,
-                "delivery": ", ".join(dict.fromkeys(deliveries))
-                if deliveries
-                else "committed",
-            },
-        )
+
+        return await self.reader.read(self.context_id, current)
 
 
 @dataclass(frozen=True)
 class EventSubscriptionAuthority:
-    """The Job EventState is the authority for one EventSubscriptionHandle."""
+    """The subscription's own record answers for one EventSubscriptionHandle."""
 
-    reader: ContextStateReader
+    reader: ContextReads
     context_id: ContextId
 
     async def observe(
@@ -355,8 +304,8 @@ class EventSubscriptionAuthority:
                 f"subscription_id; context_id={self.context_id!r} "
                 f"identity={dict(identity)!r}"
             )
-        found = self.reader.resident_state(self.context_id).events.get(
-            SubscriptionId(raw_id)
+        found = await self.reader.read(
+            self.context_id, lambda rows: rows.get(SUBSCRIPTION, raw_id)
         )
         if found is None:
             return None
@@ -366,36 +315,15 @@ class EventSubscriptionAuthority:
         )
 
 
-def _interaction_request_result_state(
-    *,
-    answered: bool,
-    delivery_phases: tuple[DeliveryPhase, ...],
-) -> ResultState:
-    """Report whether one interaction request has an answer to read.
-
-    An abandoned delivery is an ending the reference reports faithfully through
-    ``await``, which raises ``InteractionDeliveryFailed`` - a result rather than
-    a breakage, and therefore completed rather than cancelled.
-    """
-
-    if answered:
-        return ResultState.COMPLETED
-    if not delivery_phases:
-        return ResultState.PENDING
-    if delivery_phases[0] is DeliveryPhase.ABANDONED:
-        return ResultState.COMPLETED
-    return ResultState.PENDING
-
-
 @dataclass(frozen=True)
 class InteractionRequestAuthority:
-    """The Job communication and delivery folds own one interaction request.
+    """The card and its answer decide what one interaction request reads.
 
     One authority per interaction intent: a request Handle type names one
     intent, so a request Message of another intent is not that Handle's object.
     """
 
-    reader: ContextStateReader
+    reader: ContextReads
     context_id: ContextId
     intent: InteractionIntent
 
@@ -409,42 +337,21 @@ class InteractionRequestAuthority:
                 "InteractionRequestAuthority.observe: identity carries no "
                 f"message_id; context_id={self.context_id!r} identity={dict(identity)!r}"
             )
-        request_message_id = MessageId(raw_id)
-        state = self.reader.resident_state(self.context_id)
-        request = message_by_id(state.communication, request_message_id)
-        if request is None or not isinstance(
-            request.content, InteractionRequestContent
-        ):
-            return None
-        if request.content.request.intent is not self.intent:
-            return None
-        records = tuple(
-            record
-            for record in state.delivery.deliveries
-            if record.message_id == request_message_id
-            and not (
-                isinstance(record.provider_target, ImDeliveryTarget)
-                and record.provider_target.provider == "dashboard"
+
+        def current(rows: RowReader) -> DurableControlObservation | None:
+            card = rows.get(MESSAGE, raw_id)
+            if (
+                card is None
+                or not isinstance(card.content, InteractionRequestContent)
+                or card.content.request.intent is not self.intent
+            ):
+                return None
+            answered = response_to(rows, card.message_id) is not None
+            return DurableControlObservation(
+                data={"message_id": raw_id},
+                states=HandleStates(
+                    result=ResultState.COMPLETED if answered else ResultState.PENDING
+                ),
             )
-        )
-        if len(records) > 1:
-            raise ValueError(
-                "InteractionRequestAuthority.observe: one interaction request "
-                "carries more than one provider delivery record, so which "
-                "delivery governs its answer cannot be decided; "
-                f"context_id={self.context_id!r} request_message_id={raw_id!r} "
-                f"delivery_ids={[record.delivery_id for record in records]!r} "
-                f"phases={[record.phase.value for record in records]!r}"
-            )
-        return DurableControlObservation(
-            data={"message_id": raw_id},
-            states=HandleStates(
-                result=_interaction_request_result_state(
-                    answered=(
-                        state.communication.interaction_response_for(request_message_id)
-                        is not None
-                    ),
-                    delivery_phases=tuple(record.phase for record in records),
-                )
-            ),
-        )
+
+        return await self.reader.read(self.context_id, current)

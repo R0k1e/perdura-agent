@@ -13,7 +13,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
-from perdura.abi.execution.syscall import OperationState
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneHandleObservation,
@@ -27,8 +26,9 @@ from perdura.abi.tool.handle_status import (
     ReferenceState,
     handle_state_summary,
 )
-from perdura.kernel.context.observation import ContextObservationMessages
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.observation_rows import ContextObservationMessages
+from perdura.kernel.context.reads import ContextReads
+from perdura.kernel.context.rows import OPERATION
 from perdura.kernel.execution.handle_authorities import (
     CONTEXT_HANDLE_TYPE,
     DurableControlAuthority,
@@ -42,7 +42,8 @@ from perdura.kernel.execution.handle_registry import (
 )
 from perdura.kernel.execution.namespace_generation import HandleStateAssignment
 from perdura.kernel.operation.handle_state import operation_handle_state
-from perdura.primitive.identities import ContextId, OccurredAt, OperationId, RunId
+from perdura.kernel.operation.result_read import operation_result_was_read
+from perdura.primitive.identities import ContextId, OccurredAt, RunId
 from pydantic import BaseModel, ConfigDict
 
 
@@ -84,19 +85,26 @@ class HandleStateSource(Protocol):
 
 @dataclass(frozen=True)
 class OperationRecordStateSource:
-    """The Job's Operation record answers for a Handle that names one.
+    """The Operation's record answers for a Handle that names one.
 
-    An ``operation_id`` the Job does not record is a reference that is gone,
+    An ``operation_id`` the Context does not record is a reference that is gone,
     as recovery resolves it.
     """
 
-    operations: OperationState
+    contexts: ContextReads
+    context_id: ContextId
 
     async def resolve(self, question: HandleStateQuestion) -> HandleStateAnswer | None:
         raw_id = question.identity.get("operation_id")
         if not isinstance(raw_id, str) or not raw_id:
             return None
-        record = self.operations.get(OperationId(raw_id))
+        record, read = await self.contexts.read(
+            self.context_id,
+            lambda rows: (
+                rows.get(OPERATION, raw_id),
+                operation_result_was_read(rows, raw_id),
+            ),
+        )
         if record is None:
             return HandleStateAnswer(
                 states=question.reported.model_copy(
@@ -110,7 +118,7 @@ class OperationRecordStateSource:
                 result=result_state_for_operation_outcome(record.outcome),
             ),
             operation=operation_handle_state(
-                self.operations, record, observed_at=question.step_started_at
+                record, read=read, observed_at=question.step_started_at
             ),
         )
 
@@ -259,48 +267,33 @@ async def refresh_handle_observations(
     )
 
 
-@dataclass(frozen=True)
-class _OneSnapshot:
-    """One Context's committed state, as an inference reads it."""
-
-    state: ContextState
-
-    def resident_state(self, context_id: ContextId) -> ContextState:
-        if context_id != self.state.record.context_id:
-            raise ValueError("A snapshot answers only for its own Context")
-        return self.state
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        return self.resident_state(context_id)
-
-
 async def handles_as_now(
     observation: AgentDataPlaneNamespaceObservation,
-    state: ContextState,
+    contexts: ContextReads,
+    context_id: ContextId,
     *,
     handle_classes: HandleClassRegistry,
     messages: ContextObservationMessages,
     observed_at: OccurredAt,
     holding_run_id: RunId | None,
 ) -> AgentDataPlaneNamespaceObservation:
-    """The namespace a settlement observed, its Handles as this snapshot has them.
+    """The namespace a settlement observed, its Handles as they are now.
 
     Code observes its Handles when it settles, and what they hold goes on
     changing in the Context: a timer fires, a WorkItem ends, an Operation
-    settles. Each Handle whose object this Context's state holds reads it
-    from the snapshot; an Agent Handle reads another Context and keeps what
-    code observed.
+    settles. Each Handle whose object this Context holds reads it again; an
+    Agent Handle reads another Context and keeps what code observed.
     """
 
     authorities = context_state_durable_control_authorities(
-        _OneSnapshot(state), state.record.context_id, messages=messages
+        contexts, context_id, messages=messages
     )
     del authorities[CONTEXT_HANDLE_TYPE]
     refreshed = await refresh_handle_observations(
         observation,
         FirstAnswerHandleStateSource(
             sources=(
-                OperationRecordStateSource(operations=state.operations),
+                OperationRecordStateSource(contexts, context_id),
                 DurableControlStateSource(
                     authorities=authorities, handle_classes=handle_classes
                 ),

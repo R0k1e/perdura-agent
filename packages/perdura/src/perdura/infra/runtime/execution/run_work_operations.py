@@ -1,5 +1,7 @@
 """Native Context Work operations executed inside the admitted source guard."""
 
+from collections.abc import Callable
+from functools import partial
 from typing import Protocol
 
 from perdura.abi.execution.agent_failure import OperationRefused
@@ -19,7 +21,9 @@ from perdura.abi.plugin.permission import (
     PermissionLevel,
     PermissionRequirement,
 )
-from perdura.kernel.context.observation import active_agent_subscriptions
+from perdura.kernel.context.observation_rows import active_agent_subscriptions
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import WORK_ITEM
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.commands import (
     CANCEL_WORK,
@@ -28,7 +32,7 @@ from perdura.kernel.context.work.commands import (
     START_WORK,
     UPDATE_WORK,
 )
-from perdura.kernel.context.work.decisions import decide_complete_work_item
+from perdura.kernel.context.work.item_rows import require_completable, require_item
 from perdura.kernel.context.work.models import (
     CancelWorkItem,
     CompleteWorkItem,
@@ -38,12 +42,10 @@ from perdura.kernel.context.work.models import (
     WorkCancellationReason,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
-from perdura.kernel.context.work.projection import project_work_item_handle_data
+from perdura.kernel.context.work.projection import work_item_handle_data
 from perdura.kernel.context.work.publications import PublicationFile
-from perdura.kernel.context.work.records import WorkPhase, WorkReturn, WorkWait
-from perdura.kernel.context.work.result_reads import work_results
-from perdura.kernel.context.work.waits import work_wait_ended, work_wait_for
-from perdura.kernel.context.work_ref_locations import work_ref_locations
+from perdura.kernel.context.work.records import WorkReturn, WorkWait
+from perdura.kernel.context.work.wait_rows import wait_ended, wait_for
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id, work_item_id_forms
 from perdura.kernel.messaging.message_log import AppendReceipt
@@ -57,9 +59,7 @@ from perdura.primitive.identities import (
     StepId,
     WorkItemId,
 )
-from pydantic import BaseModel, ConfigDict, TypeAdapter
-
-_JSON_VALUE = TypeAdapter(JsonValue)
+from pydantic import BaseModel, ConfigDict
 
 
 class PreparedWorkOperation(BaseModel):
@@ -85,6 +85,12 @@ class RunMessageContext(Protocol):
     def user_timezone(self) -> str | None: ...
 
     def snapshot(self) -> ContextState: ...
+    async def read[AnswerT](
+        self, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        """Ask the rows of the Context this call belongs to."""
+        ...
+
     def clock(self) -> OccurredAt: ...
     def command_id(self, operation: str) -> CommandId: ...
     async def submit(self, command: Command) -> AppendReceipt: ...
@@ -142,21 +148,17 @@ class RunWorkOperations:
         if arguments.get("context_id") is None:
             arguments.pop("context_id", None)
         item_id = (
-            self._created_work_item_id()
+            work_item_id_forms(str(self.context.operation_id))[0]
             if operation is WorkOperation.CREATE
             else WorkItemId(_required_text(arguments, "work_item_id"))
             if operation is not WorkOperation.LIST
             else None
         )
-        if operation not in {WorkOperation.CREATE, WorkOperation.LIST}:
-            self.authorize_owned_effect(operation, arguments)
+        if item_id is not None and operation is not WorkOperation.CREATE:
+            await self.context.read(partial(require_item, work_item_id=item_id))
         command = None
-        if operation not in {WorkOperation.LIST, WorkOperation.VIEW}:
-            if not (
-                operation is WorkOperation.CANCEL
-                and self._work_item_has_ended(arguments)
-            ) and not self._only_declares_an_ended_wait(operation, arguments):
-                command = self._work_command(operation, arguments)
+        if item_id is not None and operation is not WorkOperation.VIEW:
+            command = await self._work_command(operation, item_id, arguments)
         requirement = PermissionRequirement(
             object=target,
             level=PermissionLevel.READ
@@ -187,145 +189,71 @@ class RunWorkOperations:
         self, prepared: PreparedWorkOperation, ctx: StepKernelCtx
     ) -> JsonValue:
         if prepared.operation is WorkOperation.LIST:
-            return self._list_work_filtered(
-                prepared.phase, include_terminal=prepared.include_terminal
+            return await self.context.read(
+                partial(
+                    _listed,
+                    phase=prepared.phase,
+                    include_terminal=prepared.include_terminal,
+                )
             )
         if prepared.work_item_id is None:
             raise ValueError("Prepared Work effect lacks its exact item identity")
         if prepared.command is not None:
             command = prepared.command
             if isinstance(command.data, CompleteWorkItem):
-                decide_complete_work_item(command.data, self.context.snapshot().work)
-                if prepared.files or self.context.code_claim_id is not None:
-                    resources = await self.context.work_result_files(
-                        prepared.files, command.command_id
-                    )
-                    command = command.model_copy(
-                        update={
-                            "data": command.data.model_copy(
-                                update={
-                                    "files": resources,
-                                    "title": prepared.title,
-                                }
-                            )
-                        }
-                    )
+                # Registering the files is already an effect, so a completion
+                # that cannot happen is refused before it.
+                await self.context.read(partial(require_completable, data=command.data))
+                resources = await self.context.work_result_files(
+                    prepared.files, command.command_id
+                )
+                command = command.model_copy(
+                    update={
+                        "data": command.data.model_copy(
+                            update={"files": resources, "title": prepared.title}
+                        )
+                    }
+                )
             await self.context.submit(command)
-        return (
-            self._terminal_view(prepared.work_item_id)
-            if prepared.operation in {WorkOperation.COMPLETE, WorkOperation.CANCEL}
-            else self._work_item_view(prepared.work_item_id)
-        )
-
-    def authorize_owned_effect(
-        self, operation: WorkOperation, arguments: JsonObject
-    ) -> None:
-        """Validate affected identities without submitting a Work command."""
-        receiver = arguments.get("context_id", self.context.context_id)
-        if receiver != self.context.context_id:
-            raise PermissionError("Work Handle receiver belongs to another Context")
-        if self.context.code_claim_id is None:
-            _require_step_fields(operation, arguments)
-        state = self.context.snapshot()
-        if operation is not WorkOperation.CREATE:
-            item = state.work.require(
-                WorkItemId(_required_text(arguments, "work_item_id"))
+        return await self.context.read(
+            partial(
+                _viewed,
+                work_item_id=prepared.work_item_id,
+                ended=prepared.operation
+                in {WorkOperation.COMPLETE, WorkOperation.CANCEL},
             )
-            if item.context_id != self.context.context_id:
-                raise PermissionError("Work operation targets another Context")
+        )
 
-    async def execute(
-        self, operation: WorkOperation, arguments: JsonObject
-    ) -> JsonValue:
-        if operation is WorkOperation.LIST:
-            return self._list_work(arguments)
-        if operation is WorkOperation.VIEW:
-            return self._view_work(arguments)
-        self.authorize_owned_effect(operation, arguments)
-        if operation is WorkOperation.CANCEL and self._work_item_has_ended(arguments):
-            return self._terminal_view(
-                WorkItemId(_required_text(arguments, "work_item_id"))
+    async def _work_command(
+        self, operation: WorkOperation, work_item_id: WorkItemId, arguments: JsonObject
+    ) -> Command | None:
+        """The Command of this call, or None when what it asks for already holds."""
+
+        waiting_for = _optional_text(arguments, "waiting_for")
+        if operation is WorkOperation.CANCEL:
+            item = await self.context.read(
+                partial(require_item, work_item_id=work_item_id)
             )
-        command = self._work_command(operation, arguments)
-        await self.context.submit(command)
-        work_item_id = (
-            command.data.work_item_id
-            if isinstance(command.data, CreateWorkItem)
-            else WorkItemId(_required_text(arguments, "work_item_id"))
+            if item.phase.is_terminal:
+                return None
+        wait = (
+            None
+            if operation is not WorkOperation.UPDATE or waiting_for is None
+            else await self.context.read(partial(_open_wait, target_id=waiting_for))
         )
-        return (
-            self._terminal_view(work_item_id)
-            if operation in {WorkOperation.COMPLETE, WorkOperation.CANCEL}
-            else self._work_item_view(work_item_id)
-        )
-
-    def _terminal_view(self, work_item_id: WorkItemId) -> JsonObject:
-        return {
-            **self._work_item_view(work_item_id),
-            "active_subscriptions": _JSON_VALUE.validate_python(
-                [
-                    row.model_dump(mode="json")
-                    for row in active_agent_subscriptions(self.context.snapshot())
-                ]
-            ),
-        }
-
-    def _work_item_has_ended(self, arguments: JsonObject) -> bool:
-        raw_work_item_id = arguments.get("work_item_id")
-        if not isinstance(raw_work_item_id, str) or not raw_work_item_id:
-            return False
-        item = self.context.snapshot().work.get(WorkItemId(raw_work_item_id))
-        return (
-            item is not None
-            and item.context_id == self.context.context_id
-            and item.phase in {WorkPhase.COMPLETED, WorkPhase.CANCELLED}
-        )
-
-    def _declared_wait(self, arguments: JsonObject) -> WorkWait | None:
-        """What an update says the work waits for, unless that has ended."""
-
-        target = _optional_text(arguments, "waiting_for")
-        if target is None:
-            return None
-        state = self.context.snapshot()
-        wait = work_wait_for(state, target)
-        if wait is None:
-            raise ValueError(
-                "waiting_for names nothing this Agent holds: pass a "
-                "card, a sent message, an Operation, a WorkItem or its id"
-            )
-        return None if work_wait_ended(state, wait) else wait
-
-    def _only_declares_an_ended_wait(
-        self, operation: WorkOperation, arguments: JsonObject
-    ) -> bool:
-        return (
+        if (
             operation is WorkOperation.UPDATE
-            and arguments.get("waiting_for") is not None
+            and waiting_for is not None
+            and wait is None
             and all(
                 arguments.get(field) is None
                 for field in ("goal", "done_when", "progress")
             )
-            and self._declared_wait(arguments) is None
-        )
-
-    def _created_work_item_id(self) -> WorkItemId:
-        """The WorkItem this create Operation owns, in the form already recorded."""
-
-        short, legacy = work_item_id_forms(str(self.context.operation_id))
-        recorded = self.context.snapshot().work.get(legacy)
-        return legacy if recorded is not None else short
-
-    def _work_command(self, operation: WorkOperation, arguments: JsonObject) -> Command:
-        self.authorize_owned_effect(operation, arguments)
+        ):
+            return None
         command_id = self.context.command_id(operation.value)
         occurred_at = self.context.clock()
         message_id = derive_message_id(command_id, 0)
-        work_item_id = WorkItemId(
-            _required_text(arguments, "work_item_id")
-            if operation is not WorkOperation.CREATE
-            else self._created_work_item_id()
-        )
         data: object
         name = {
             WorkOperation.CREATE: CREATE_WORK,
@@ -337,33 +265,26 @@ class RunWorkOperations:
         if name is None:
             raise ValueError(f"Unsupported Work operation: {operation.value!r}")
         if operation is WorkOperation.CREATE:
-            initial_refs = _required_message_ids(arguments, "initial_refs")
-            if self.context.code_claim_id is not None:
-                initial_refs = tuple(dict.fromkeys(initial_refs))
             data = CreateWorkItem(
                 work_item_id=work_item_id,
                 context_id=self.context.context_id,
-                run_id=self.context.origin_run_id,
-                step_id=self.context.origin_step_id,
                 goal=_required_text(arguments, "goal"),
                 done_when=validate_claim(arguments.get("done_when")),
-                initial_refs=initial_refs,
+                initial_refs=tuple(
+                    dict.fromkeys(_required_message_ids(arguments, "initial_refs"))
+                ),
                 origin=WorkItemOrigin.AGENT,
                 message_id=message_id,
                 occurred_at=occurred_at,
             )
         elif operation is WorkOperation.START:
             data = StartWorkItem(
-                run_id=self.context.origin_run_id,
-                step_id=self.context.origin_step_id,
                 work_item_id=work_item_id,
                 message_id=message_id,
                 occurred_at=occurred_at,
             )
         elif operation is WorkOperation.UPDATE:
             data = UpdateWorkItem(
-                run_id=self.context.origin_run_id,
-                step_id=self.context.origin_step_id,
                 work_item_id=work_item_id,
                 goal=(str(arguments["goal"]) if "goal" in arguments else None),
                 done_when=(
@@ -371,7 +292,7 @@ class RunWorkOperations:
                     if "done_when" in arguments
                     else None
                 ),
-                waiting_for=self._declared_wait(arguments),
+                waiting_for=wait,
                 progress=_optional_text(arguments, "progress"),
                 message_id=message_id,
                 occurred_at=occurred_at,
@@ -379,8 +300,6 @@ class RunWorkOperations:
         elif operation is WorkOperation.COMPLETE:
             returned = arguments.get("result")
             data = CompleteWorkItem(
-                run_id=self.context.origin_run_id,
-                step_id=self.context.origin_step_id,
                 work_item_id=work_item_id,
                 returned=None
                 if returned is None
@@ -391,8 +310,6 @@ class RunWorkOperations:
             )
         else:
             data = CancelWorkItem(
-                run_id=self.context.origin_run_id,
-                step_id=self.context.origin_step_id,
                 work_item_id=work_item_id,
                 reason=WorkCancellationReason.REQUESTED,
                 result=WorkCancellationOutcome(
@@ -408,70 +325,39 @@ class RunWorkOperations:
             data=data,
         )
 
-    def _list_work(self, arguments: JsonObject) -> JsonObject:
-        phase = str(arguments.get("phase") or "")
-        include_terminal = bool(arguments.get("include_terminal", False))
-        return self._list_work_filtered(phase, include_terminal=include_terminal)
 
-    def _list_work_filtered(self, phase: str, *, include_terminal: bool) -> JsonObject:
-        work = self.context.snapshot().work
-        candidates = (
-            tuple(
-                item
-                for item in work.items
-                if item.context_id == self.context.context_id
-            )
-            if include_terminal
-            else work.open_items(self.context.context_id)
-        )
-        items: list[JsonValue] = [
-            self._work_item_view(item.work_item_id)
-            for item in candidates
+def _listed(rows: ContextRows, *, phase: str, include_terminal: bool) -> JsonObject:
+    items = (
+        rows.all(WORK_ITEM) if include_terminal else rows.where(WORK_ITEM, "live", "1")
+    )
+    return {
+        "items": [
+            work_item_handle_data(rows, item)
+            for item in items
             if not phase or item.phase.value == phase
         ]
-        return {"items": items}
-
-    def _view_work(self, arguments: JsonObject) -> JsonObject:
-        return self._work_item_view(
-            WorkItemId(_required_text(arguments, "work_item_id"))
-        )
-
-    def _work_item_view(self, work_item_id: WorkItemId) -> JsonObject:
-        snapshot = self.context.snapshot()
-        state = snapshot.work
-        item = state.require(work_item_id)
-        if item.context_id != self.context.context_id:
-            raise PermissionError(
-                "WorkItem is not owned by the calling Context; "
-                f"work_item_id={work_item_id!r} owner={item.context_id!r}"
-            )
-        return project_work_item_handle_data(
-            state,
-            item.work_item_id,
-            user_timezone=self.context.user_timezone,
-            ref_locations=work_ref_locations(
-                snapshot,
-                (ref.message_id for ref in item.refs if ref.message_id),
-            ),
-            operations=snapshot.operations,
-            results=work_results(snapshot),
-        )
-
-
-def _require_step_fields(operation: WorkOperation, arguments: JsonObject) -> None:
-    """Refuse the fields only code may state."""
-
-    code_only = {
-        WorkOperation.UPDATE: {"waiting_for", "progress"},
-        WorkOperation.COMPLETE: {"result"},
     }
-    stated = sorted(arguments.keys() & code_only.get(operation, set()))
-    if stated:
-        raise OperationRefused(
-            f"{', '.join(stated)} can be stated only by code that runs in the "
-            "background, so the WorkItem is unchanged.",
-            details={"fields": list(stated)},
+
+
+def _viewed(rows: ContextRows, *, work_item_id: WorkItemId, ended: bool) -> JsonObject:
+    view = work_item_handle_data(rows, require_item(rows, work_item_id))
+    if ended:
+        view["active_subscriptions"] = [
+            row.model_dump(mode="json") for row in active_agent_subscriptions(rows)
+        ]
+    return view
+
+
+def _open_wait(rows: ContextRows, *, target_id: str) -> WorkWait | None:
+    """What an update says the work waits for, unless that has ended."""
+
+    wait = wait_for(rows, target_id)
+    if wait is None:
+        raise ValueError(
+            "waiting_for names nothing this Agent holds: pass a "
+            "card, a sent message, an Operation, a WorkItem or its id"
         )
+    return None if wait_ended(rows, wait) else wait
 
 
 def _required_text(arguments: JsonObject, field: str) -> str:

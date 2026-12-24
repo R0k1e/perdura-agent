@@ -34,7 +34,8 @@ from perdura.abi.tool.handle_status import (
     SessionState,
 )
 from perdura.abi.tool.specification import HandleLifecycleKind
-from perdura.kernel.context.observation import ContextObservationMessages
+from perdura.kernel.context.observation_rows import ContextObservationMessages
+from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.execution.handle_authorities import (
     BROWSER_WAIT_HANDLE_TYPE,
     CODE_HANDLE_TYPE,
@@ -48,7 +49,6 @@ from perdura.kernel.execution.handle_authorities import (
     WORK_ITEM_HANDLE_TYPE,
     CommunicationMessageAuthority,
     ContextAuthority,
-    ContextStateReader,
     DurableControlAuthority,
     DurableControlObservation,
     EventSubscriptionAuthority,
@@ -71,20 +71,15 @@ from pydantic import BaseModel, ConfigDict
 
 
 def context_state_durable_control_authorities(
-    reader: ContextStateReader,
+    reader: ContextReads,
     context_id: ContextId,
     *,
     messages: ContextObservationMessages,
-    user_timezone: str | None = None,
 ) -> dict[str, DurableControlAuthority]:
     """Return the kernel authority for every host-readable durable Handle type."""
 
     return {
-        WORK_ITEM_HANDLE_TYPE: WorkItemAuthority(
-            reader=reader,
-            context_id=context_id,
-            user_timezone=user_timezone,
-        ),
+        WORK_ITEM_HANDLE_TYPE: WorkItemAuthority(reader=reader, context_id=context_id),
         CONTEXT_HANDLE_TYPE: ContextAuthority(reader=reader, messages=messages),
         CODE_HANDLE_TYPE: OperationAuthority(reader=reader, context_id=context_id),
         WEB_SEARCH_HANDLE_TYPE: OperationAuthority(
@@ -415,7 +410,6 @@ __all__ = [
     "WEB_REQUEST_HANDLE_TYPE",
     "WEB_SEARCH_HANDLE_TYPE",
     "WORK_ITEM_HANDLE_TYPE",
-    "ContextStateReader",
     "DurableControlAuthority",
     "DurableControlObservation",
     "EventSubscriptionAuthority",

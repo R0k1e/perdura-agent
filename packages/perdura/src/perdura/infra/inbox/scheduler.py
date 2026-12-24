@@ -129,6 +129,7 @@ from perdura.kernel.context.inference_admission import (
     TerminateInference,
 )
 from perdura.kernel.context.inference_reading import controlled_inference
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.operation_source import (
     calls_left_by_code,
     outlived_its_code,
@@ -325,7 +326,7 @@ class ExecuteCodeRun(Protocol):
         """The CodeRun whose synchronous code holds the process's event loop."""
         ...
 
-    async def is_current(self, state: ContextState) -> bool:
+    async def is_current(self, state: ContextNow) -> bool:
         """Whether a process started now would have the same Tools and time zone."""
         ...
 

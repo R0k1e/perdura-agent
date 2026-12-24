@@ -286,15 +286,6 @@ def _calling_record(
     )
 
 
-def call_limit_sentence(state: ContextState, operation: OperationRecord) -> str | None:
-    """Why this call may do less than its request, None when it may not."""
-
-    origin = operation.origin
-    if not isinstance(origin, CodeRunOperationOrigin):
-        return None
-    return limit_sentence(state, _calling_record(state, origin).code_run_id)
-
-
 def limit_sentence(state: ContextState, code_run_id: CodeRunId) -> str | None:
     """Why this code may do less than its request, None when it may not."""
 

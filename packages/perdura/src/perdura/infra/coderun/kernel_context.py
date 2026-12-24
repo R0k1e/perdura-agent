@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 from typing import Never
 
@@ -43,13 +44,17 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import FilesystemViewLoo
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_boundary_for_mode,
 )
+from perdura.kernel.context.code_run_state import CodeRunClaim
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.operation_source import calling_code
+from perdura.kernel.context.inference_admission import InferenceAdmission
 from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.rows import CODE_RUN_RECORD, INFERENCE, OPERATION
+from perdura.kernel.inbox.claims import calling_code
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.run.runtime_projection import with_run_security
-from perdura.primitive.identities import ContextId, PluginName
+from perdura.primitive.identities import ContextId, OperationId, PluginName
 
 
 class _NoMemory:
@@ -64,6 +69,28 @@ class _NoMemory:
         return None
 
 
+def _calling_code(
+    rows: RowReader, operation_id: OperationId
+) -> tuple[CodeRunClaim, InferenceAdmission | None] | None:
+    """The code a call acts for, and the Inference that submitted it."""
+
+    operation = rows.get(OPERATION, str(operation_id))
+    claim = None if operation is None else calling_code(rows, operation)
+    if claim is None:
+        return None
+    record = rows.get(CODE_RUN_RECORD, str(claim.code_run_id))
+    if record is None or (record.inference_id is None and record.run_id is None):
+        return claim, None
+    admission = (
+        rows.get(INFERENCE, str(record.inference_id))
+        if record.inference_id is not None
+        else next(iter(rows.where(INFERENCE, "legacy_run", str(record.run_id))), None)
+    )
+    if admission is None:
+        raise PermissionError("Memory call has no admitted originating Inference")
+    return claim, admission
+
+
 async def _memory(
     runtime: CodeHostServices,
     request: SyscallRequest,
@@ -74,30 +101,21 @@ async def _memory(
 ) -> MemoryRuntimeResolver:
     if not str(request.name).startswith("memory."):
         return _NoMemory()
-    state = operations.snapshot()
-    claim = calling_code(state, state.operations.require(operations.operation_id))
-    if claim is None:
+    context_id = operations.context_id
+    calling = await runtime.contexts.read(
+        context_id, partial(_calling_code, operation_id=operations.operation_id)
+    )
+    if calling is None:
         return _NoMemory()
-    submission = state.code_runs.submission(claim.code_run_id)
-    record = state.code_runs.record(claim.code_run_id)
-    origin = None if submission is None else submission.inference_origin
-    admission = state.code_runs.admitted_inference_for_code_run(claim.code_run_id)
-    if admission is None and (
-        origin is not None
-        or (
-            record is not None
-            and (record.inference_id is not None or record.run_id is not None)
-        )
-    ):
-        raise PermissionError("Memory call has no admitted originating Inference")
+    claim, admission = calling
     if admission is not None:
         execution = await runtime.configurations.inference_execution(
-            state.record.context_id, admission.origin.operation_id
+            context_id, admission.origin.operation_id
         )
         configuration = execution.configuration
     return await runtime.memory.native_resolver(
         NativeMemoryCaller(
-            context_id=state.record.context_id,
+            context_id=context_id,
             configuration=configuration,
             permission_goal_epoch=policy.goal_epoch,
             security=security,

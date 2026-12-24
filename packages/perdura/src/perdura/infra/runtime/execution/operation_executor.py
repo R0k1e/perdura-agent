@@ -283,6 +283,7 @@ from perdura.kernel.context.operation_source import (
 from perdura.kernel.context.permissions import (
     resolve_context_permissions,
 )
+from perdura.kernel.context.reads import ContextReads, ContextRows
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.context.state import ContextState, held_operations
 from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
@@ -312,6 +313,7 @@ from perdura.kernel.operation.records import (
     NativeOperationRecord,
     project_operation_result,
 )
+from perdura.kernel.operation.result_read import operation_result_was_read
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_AUTHORIZATION,
     RECORD_SYSCALL_CANCELLED,
@@ -381,7 +383,7 @@ class StoredMessageStore(Protocol):
     ) -> StoredMessageReads: ...
 
 
-class RunOperationContexts(ContextExecutionReceipts, Protocol):
+class RunOperationContexts(ContextExecutionReceipts, ContextReads, Protocol):
     async def snapshot(self, context_id: ContextId) -> ContextState: ...
     async def current(self, context_id: ContextId) -> ContextState:
         """Current state, without loading history the owner has not loaded."""
@@ -652,6 +654,13 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         if state.record.context_id != self.context_id:
             raise ContextAccessDenied("Operation read returned another Context")
         return state
+
+    async def read[AnswerT](
+        self, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        """Ask the rows of the Context this call belongs to."""
+
+        return await self.contexts.read(self.context_id, question)
 
     async def stored_messages(self, state: ContextState) -> StoredMessageReads:
         """Paged reads of the Messages `state` knows, below its count."""
@@ -3019,10 +3028,15 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         self, prepared: _PreparedOperationResult
     ) -> JsonValue:
         async with self.coordinator.hold():
-            state, record = await self._authorized_operation_result_held(prepared)
+            _, record = await self._authorized_operation_result_held(prepared)
             if prepared.operation is OperationOperation.STATE_READ:
+                read = await self.read(
+                    lambda rows: operation_result_was_read(
+                        rows, str(record.operation_id)
+                    )
+                )
                 return operation_handle_state(
-                    state.operations, record, observed_at=self.clock()
+                    record, read=read, observed_at=self.clock()
                 ).model_dump(mode="json")
             if record.outcome is not None or prepared.settle_seconds == 0:
                 return await self._project_settled_operation_result(prepared, record)

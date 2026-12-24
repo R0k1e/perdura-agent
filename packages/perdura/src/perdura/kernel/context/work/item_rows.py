@@ -249,10 +249,8 @@ def complete_work(tx: ContextTransaction, data: CompleteWorkItem) -> None:
     decide. `done_when` states the results the Agent wrote, not a condition.
     """
 
-    item = require_item(tx, data.work_item_id)
+    item = require_completable(tx, data)
     publication = _publish(tx, data, data.title or item.goal) if data.files else None
-    require_phase(item, "complete", call="complete")
-    _require_return(item, data)
     result = (
         None
         if data.result is None
@@ -452,11 +450,15 @@ def _publish(
     return publication
 
 
-def _require_return(item: WorkItemRecord, data: CompleteWorkItem) -> None:
+def require_completable(rows: RowReader, data: CompleteWorkItem) -> WorkItemRecord:
+    """The item, refused when it is not open or lacks what its delegator declared."""
+
+    item = require_item(rows, data.work_item_id)
+    require_phase(item, "complete", call="complete")
     returns = None if item.delegation is None else item.delegation.returns
     if data.returned is None:
         if returns is None:
-            return
+            return item
         raise WorkRefusal(
             "completion lacks the declared result",
             agent_sentence=(
@@ -475,6 +477,7 @@ def _require_return(item: WorkItemRecord, data: CompleteWorkItem) -> None:
             phase=item.phase,
             trigger="complete",
         ) from None
+    return item
 
 
 def _ref(tx: ContextTransaction, message_id: MessageId) -> WorkRef:
@@ -519,6 +522,7 @@ __all__ = [
     "complete_work",
     "create_work",
     "new_item",
+    "require_completable",
     "require_item",
     "start_work",
     "update_work",

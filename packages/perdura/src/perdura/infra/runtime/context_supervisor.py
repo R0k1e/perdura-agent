@@ -560,14 +560,19 @@ class ContextSupervisor:
         return await self.read(context_id, context_now)
 
     def now_at_once(self, context_id: ContextId) -> ContextNow:
-        """The same, for a decision that must not let anything happen between.
+        return self.read_at_once(context_id, context_now)
+
+    def read_at_once[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        """`read`, for a decision that must not let anything happen between.
 
         It reads on the thread that asks. It waits for no writer.
         """
 
         if context_id in self._quiescing:
             raise ContextRuntimeUnavailableError(context_id)
-        return self._answer_here(self._entry(context_id), context_now)
+        return self._answer_here(self._entry(context_id), question)
 
     async def read_receipt_work(
         self, context_id: ContextId, through: LogPosition

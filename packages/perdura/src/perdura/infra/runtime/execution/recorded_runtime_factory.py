@@ -53,13 +53,11 @@ class UnavailableContextReadsUnknown:
 def recorded_handle_authorities(
     access: ContextActorAccess,
     context_id: ContextId,
-    *,
-    user_timezone: str | None,
 ) -> dict[str, DurableControlAuthority]:
     """The kernel Handle authorities for a resident Context."""
 
     authorities = context_state_durable_control_authorities(
-        access, context_id, user_timezone=user_timezone, messages=access
+        access, context_id, messages=access
     )
     return {
         **authorities,

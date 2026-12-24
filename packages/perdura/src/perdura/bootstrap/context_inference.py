@@ -219,7 +219,8 @@ class ContextCodeInferenceExecutor:
             if observed is None
             else await handles_as_now(
                 observed.observed(),
-                state,
+                self.reader,
+                state.record.context_id,
                 handle_classes=registry.handle_classes,
                 messages=self.reader,
                 observed_at=now,

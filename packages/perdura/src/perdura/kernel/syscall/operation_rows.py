@@ -240,7 +240,7 @@ def _code_calls(
     transfer = admission if isinstance(admission, WebTransferAdmission) else None
     source_id = request.host_handle_source_operation_id
     if source_id is None:
-        return transfer is None and _runs_now(tx, origin)
+        return transfer is None and runs_now(tx, origin)
     source = tx.get(OPERATION, str(source_id))
     if (
         source is None
@@ -251,7 +251,7 @@ def _code_calls(
     ):
         return False
     if transfer is None:
-        return _runs_now(tx, origin)
+        return runs_now(tx, origin)
     # A call approved after its code ended still executes, and its transfer
     # rests on that executing call.
     return (
@@ -279,12 +279,14 @@ def _require_live_source(
         )
 
 
-def _runs_now(tx: ContextTransaction, origin: CodeRunOperationOrigin) -> bool:
-    claim = tx.get(CODE_RUN_CLAIM, str(origin.claim_message_id))
+def runs_now(rows: RowReader, origin: CodeRunOperationOrigin) -> bool:
+    """Whether the code that makes this call runs, under the current goal."""
+
+    claim = rows.get(CODE_RUN_CLAIM, str(origin.claim_message_id))
     return (
         claim is not None
-        and claim.context_id == tx.context.context_id
-        and claim.goal_revision == goal_revision(tx)
+        and claim.context_id == context_of(rows).context_id
+        and claim.goal_revision == goal_revision(rows)
     )
 
 
@@ -298,4 +300,5 @@ __all__ = [
     "calls_left_by_code",
     "outlived_its_code",
     "record_operation",
+    "runs_now",
 ]

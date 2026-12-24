@@ -141,14 +141,41 @@ def code_run_flags(rows: RowReader, record: CodeRunRecord) -> RequestFlags:
     return source if isinstance(source, RequestFlags) else source.request_flags
 
 
-def code_call_flags(rows: RowReader, operation: NativeOperationRecord) -> RequestFlags:
-    """The flags a call of code was made under, also after that code ended."""
+def submitted_flags(
+    rows: RowReader, code_run_id: CodeRunId
+) -> tuple[RequestFlags, str | None]:
+    """The flags one CodeRun runs under, and why its request allowed it more."""
 
-    origin = operation.origin
+    return _with_reason(rows, rows.get(CODE_RUN_RECORD, str(code_run_id)))
+
+
+def code_call_flags(
+    rows: RowReader, operation_id: OperationId
+) -> tuple[RequestFlags, str | None]:
+    """The same for one call of code, also after that code ended."""
+
+    operation = rows.get(OPERATION, str(operation_id))
+    origin = None if operation is None else operation.origin
     if not isinstance(origin, CodeRunOperationOrigin):
         raise ValueError("Only a call of code has the flags of its CodeRun")
-    (record,) = rows.where(CODE_RUN_RECORD, "claim", str(origin.claim_message_id))
-    return code_run_flags(rows, record)
+    made_by = rows.where(CODE_RUN_RECORD, "claim", str(origin.claim_message_id))
+    return _with_reason(rows, made_by[-1] if made_by else None)
+
+
+def _with_reason(
+    rows: RowReader, record: CodeRunRecord | None
+) -> tuple[RequestFlags, str | None]:
+    if record is None:
+        raise LookupError("The CodeRun whose flags are asked for has no record")
+    if record.limit is None:
+        return code_run_flags(rows, record), None
+    beside = rows.get(CODE_RUN_RECORD, str(record.limit.beside))
+    title = "" if beside is None or beside.title is None else f" ({beside.title!r})"
+    return record.limit.flags, (
+        f"CodeRun {record.limit.beside}{title} has narrower permissions and was "
+        "running when this code started, so this code has them too. Code submitted "
+        "after that CodeRun has ended is not limited by it."
+    )
 
 
 def limit_beside_running_code(
@@ -508,4 +535,5 @@ __all__ = [
     "code_run_flags",
     "limit_beside_running_code",
     "posted_flags",
+    "submitted_flags",
 ]

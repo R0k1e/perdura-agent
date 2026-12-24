@@ -15,6 +15,7 @@ from perdura.abi.context_reference import ReferenceRecord
 from perdura.abi.context_resources import ContextResourceGrant
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.python_value import PythonValueRef
+from perdura.abi.execution.run_owned_operations import OperationOperation
 from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationOutcome
 from perdura.abi.notice.message import Message, MessageMeta, MessageSource
 from perdura.abi.notice.message_name import MessageName
@@ -194,6 +195,19 @@ def _sent_message(row: NativeOperationRecord) -> str | None:
     value = None if row.result is None else row.result.value
     named = value.get("message_id") if isinstance(value, dict) else None
     return named if isinstance(named, str) else None
+
+
+def _operation_read(row: NativeOperationRecord) -> str | None:
+    read = row.request.arguments
+    if (
+        row.request.name != OperationOperation.RESULT_READ.value
+        or row.result is None
+        or row.result.value is None
+        or not isinstance(read, dict)
+        or not isinstance(named := read.get("operation_id"), str)
+    ):
+        return None
+    return named
 
 
 # The call that saves a page's bytes: its file rests on that page.
@@ -423,6 +437,8 @@ OPERATION = RowKind(
         "value": _handle_value,
         # The Message a call posted, which another Agent's store may keep alone.
         "sent": _sent_message,
+        # The Operation whose result a call read and returned.
+        "read_result_of": _operation_read,
     },
 )
 

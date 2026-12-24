@@ -168,7 +168,7 @@ def compose_context_execution_authorities(
         return ConfiguredContextSecretResolvers(
             await configurations.read_configuration(state),
             secret_backend,
-            SameRunSecretWrites(contexts.resident_state, secret_backend),
+            SameRunSecretWrites(contexts.now_at_once, secret_backend),
         )(context_id=state.record.context_id, run_id=run_id)
 
     operations = ContextHostOperations(

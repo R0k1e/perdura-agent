@@ -227,13 +227,13 @@ def consume_returned_input(
 
 
 def claimed_answer(
-    tx: ContextTransaction, operation_id: OperationId
+    rows: RowReader, operation_id: OperationId
 ) -> PostedCommunicationMessage | None:
     """The message a wait is recorded as the consumer of."""
 
-    for entry in tx.where(INPUT, "claimed_by", str(operation_id)):
+    for entry in rows.where(INPUT, "claimed_by", str(operation_id)):
         if entry.channel_id is not None:
-            return tx.get(MESSAGE, str(entry.source_message_id))
+            return rows.get(MESSAGE, str(entry.source_message_id))
     return None
 
 

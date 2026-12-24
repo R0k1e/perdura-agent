@@ -6,7 +6,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from secrets import token_hex
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 from anyio import CancelScope, Lock, to_thread
 from loguru import logger
@@ -44,7 +44,6 @@ from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject, validate_json_object_projection
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.endpoint import context_endpoint_id
-from perdura.abi.plugin.events import SubscriptionId
 from perdura.abi.plugin.filesystem import ArtifactCopyScope
 from perdura.abi.plugin.interaction_protocol import (
     INTERACTION_REQUEST_HANDLE_TYPES,
@@ -179,19 +178,21 @@ from perdura.infra.runtime.sandbox.process import SandboxLaunchConfig, SandboxPr
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_boundary_for_mode,
 )
+from perdura.infra.runtime.source_questions import current_instructions
 from perdura.infra.runtime.source_reconciliation import SourceBasis, SourceRefused
 from perdura.infra.telemetry.otel import get_tracer
+from perdura.kernel.communication.channel_rows import (
+    channel_members,
+    endpoint_row,
+    is_member,
+)
 from perdura.kernel.communication.models import (
     ImEndpointDescriptor,
     InteractionRequestContent,
     TextMessageContent,
     resolve_endpoint_authority,
 )
-from perdura.kernel.communication.queries import (
-    channel_by_id,
-    members_for_channel,
-    message_by_id,
-)
+from perdura.kernel.context.code_run_binding_rows import code_run_context_binding
 from perdura.kernel.context.code_run_definitions import (
     code_run_settlement_command_id,
 )
@@ -202,8 +203,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunStopPoint,
     CodeRunSubmission,
 )
-from perdura.kernel.context.context_editing import context_view
-from perdura.kernel.context.conversation_projection import claimed_answer
+from perdura.kernel.context.context_view_rows import context_view
 from perdura.kernel.context.delegation import DELEGATION_SETTLED, DelegationSettled
 from perdura.kernel.context.delegation_records import (
     DelegationOutcome,
@@ -212,17 +212,32 @@ from perdura.kernel.context.delegation_records import (
 from perdura.kernel.context.events.registration import subscription_handle_row
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.observation import context_read_observation
-from perdura.kernel.context.open_lineage import ContextLifecycleRefused
-from perdura.kernel.context.operation_source import (
-    calling_code,
-    calls_left_by_code,
+from perdura.kernel.context.flag_rows import code_call_flags, submitted_flags
+from perdura.kernel.context.namespace_rows import namespace_lineage
+from perdura.kernel.context.now import ContextNow, context_now
+from perdura.kernel.context.observation_rows import (
+    context_read_observation,
+    with_recorded_result,
 )
+from perdura.kernel.context.open_lineage import ContextLifecycleRefused
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.rows import (
+    CODE_RUN,
+    CODE_RUN_CLAIM,
+    CODE_RUN_SETTLEMENT,
+    DELEGATION,
+    INPUT,
+    MESSAGE,
+    NAMESPACE,
+    OPERATION,
+    SUBSCRIPTION,
+    WORK_ITEM,
+    context_of,
+)
 from perdura.kernel.context.work.projection import (
-    project_work_item_handle_data,
-    project_work_terminal,
+    work_item_handle_data,
+    work_terminal_data,
 )
 from perdura.kernel.context.work.publications import PublishedResult
 from perdura.kernel.context.work.records import (
@@ -230,11 +245,8 @@ from perdura.kernel.context.work.records import (
     WorkItemRecord,
     WorkPhase,
 )
-from perdura.kernel.context.work.result_reads import work_results
 from perdura.kernel.context.work.terminal import WorkTerminal
-from perdura.kernel.context.work_ref_locations import work_ref_locations
-from perdura.kernel.execution.code_run_context import code_run_context_binding
-from perdura.kernel.execution.context_state_elements import (
+from perdura.kernel.execution.current_state_rows import (
     WorkspaceReading,
     WorkspaceStatus,
     workspace_reading,
@@ -253,8 +265,11 @@ from perdura.kernel.execution.namespace_transport import (
     encode_namespace_restore,
 )
 from perdura.kernel.execution.unreferenced_resources import unreferenced_resources
-from perdura.kernel.inbox.entries import inbox_entry_named
-from perdura.kernel.inbox.inputs import is_opening_input
+from perdura.kernel.inbox.claims import (
+    calling_code,
+    claimed_answer,
+    is_opening_input,
+)
 from perdura.kernel.instance.context_provisioning import (
     ContextDeletedError,
     ContextDirectory,
@@ -264,21 +279,18 @@ from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
     derive_message_id,
 )
+from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.generation_recovery import (
-    namespace_lineage,
     namespace_restore_notes,
     read_latest_namespace_generation,
 )
 from perdura.kernel.run.runtime_projection import (
-    call_limit_sentence,
-    code_call_security,
-    code_run_security,
     instance_flags,
-    limit_sentence,
     narrower_sandbox,
     with_run_security,
 )
+from perdura.kernel.syscall.operation_rows import calls_left_by_code, runs_now
 from perdura.kernel.vfs.port import IVFSDispatcher
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.idempotency import IdempotencyKey
@@ -310,7 +322,7 @@ def _work_item_value(item: WorkItemRecord) -> JsonObject:
 
 
 def _delegated_item_value(
-    owner: ContextState, item: WorkItemRecord, terminal: WorkTerminal
+    rows: RowReader, item: WorkItemRecord, terminal: WorkTerminal
 ) -> JsonObject:
     """A settled item as its delegator reads it, with the delivered file names.
 
@@ -318,14 +330,8 @@ def _delegated_item_value(
     receipt already carries the files.
     """
 
-    value = project_work_item_handle_data(
-        owner.work,
-        item.work_item_id,
-        user_timezone=None,
-        ref_locations={},
-        results=work_results(owner),
-    )
-    value.update(project_work_terminal(owner.work, terminal, work_results(owner)))
+    value = work_item_handle_data(rows, item, delegated=True)
+    value.update(work_terminal_data(rows, item, terminal))
     result = value["result"]
     if isinstance(result, dict):
         value["result"] = {
@@ -336,24 +342,42 @@ def _delegated_item_value(
     return value
 
 
+class _Delegated(NamedTuple):
+    """One delegation of a WorkItem, and how it ended for the wait that asks."""
+
+    record: DelegationRecord
+    outcome: DelegationOutcome | None
+    claimed: JsonObject
+
+
+def _delegated_work(
+    rows: RowReader, work_item_id: WorkItemId, operation_id: OperationId
+) -> dict[MessageId, _Delegated]:
+    return {
+        record.delegation_id: _Delegated(
+            record, *_settled_input(rows, record, operation_id)
+        )
+        for record in rows.where(DELEGATION, "work_item", str(work_item_id))
+    }
+
+
 def _settled_input(
-    state: ContextState, delegation: DelegationRecord, operation_id: OperationId
+    rows: RowReader, delegation: DelegationRecord, operation_id: OperationId
 ) -> tuple[DelegationOutcome | None, JsonObject]:
     """The exact terminal this live wait claimed, or the source's recorded end."""
+
     fallback: JsonObject = {}
     # A claim of a wait that has not ended is live.
-    for item in state.inbox.entries:
+    for item in rows.where(INPUT, "live", "1"):
         claim = item.claimed_by
         if (
-            item.channel_id is not None
+            item.name != DELEGATION_SETTLED
+            or item.channel_id is not None
             or claim is None
             or claim.kind is not InputClaimKind.CODE
         ):
             continue
-        entry = inbox_entry_named(state, item.message_id, DELEGATION_SETTLED)
-        if entry is None:
-            continue
-        settled = DelegationSettled.model_validate(entry.body)
+        settled = DelegationSettled.model_validate(item.body)
         if (
             settled.delegation_id,
             settled.receiver_context_id,
@@ -367,12 +391,11 @@ def _settled_input(
         claimed: JsonObject = {"claimed_input": str(item.source_message_id)}
         if claim.consumer_id == str(operation_id):
             return settled.outcome, claimed
-        holder = state.current_operations.get(OperationId(claim.consumer_id))
+        holder = rows.get(OPERATION, claim.consumer_id)
         if (
             settled.outcome == delegation.outcome
             and holder is not None
-            and holder.phase
-            in {OperationPhase.EXECUTING, OperationPhase.REQUEST_COMMITTED}
+            and holder.phase is not OperationPhase.SETTLED
         ):
             fallback = claimed
     return delegation.outcome, fallback
@@ -391,30 +414,29 @@ class WorkCancelRequest(WorkCompletionRequest):
 
 
 def _authorization(
-    state: ContextState, operation_id: OperationId
+    operation_id: OperationId, rows: RowReader
 ) -> OperationAuthorization | None:
-    operation = state.current_operations.get(operation_id)
+    operation = rows.get(OPERATION, str(operation_id))
     return None if operation is None else operation.authorization
 
 
-def _require_live_code_run_operation(
-    state: ContextState, origin: CodeRunOperationOrigin, operation_id: OperationId
-) -> None:
-    """Refuse a read unless it is the current operation of a live CodeRun."""
+def _live_call(
+    rows: RowReader, origin: CodeRunOperationOrigin, operation_id: OperationId
+) -> NativeOperationRecord:
+    """The executing call that asks; refuse one whose code no longer runs."""
 
-    claim = state.code_runs.running_claim(origin.claim_message_id)
-    operation = state.current_operations.get(operation_id)
+    context = context_of(rows)
+    operation = rows.get(OPERATION, str(operation_id))
     if (
-        state.record.lifecycle is not ContextLifecycle.OPEN
-        or state.record.paused
-        or claim is None
-        or claim.claim_id != origin.claim_message_id
-        or claim.goal_revision != state.code_runs.goal_revision.value
-        or operation is None
+        operation is None
         or operation.origin != origin
         or operation.phase is not OperationPhase.EXECUTING
+        or context.lifecycle is not ContextLifecycle.OPEN
+        or context.paused
+        or not runs_now(rows, origin)
     ):
         raise PermissionError("This read requires its live CodeRun operation")
+    return operation
 
 
 def _directory_places_below(
@@ -437,35 +459,24 @@ def _directory_places_below(
 
 
 def _current_work_item(
-    owner: ContextState, work_item_id: WorkItemId, *, delegated: bool = False
+    rows: RowReader, item: WorkItemRecord, *, delegated: bool = False
 ) -> JsonObject:
-    """A WorkItem's committed fields, as its owner holds them now.
+    """A WorkItem's committed fields, as its owner holds them now."""
 
-    A delegator reads another Context's item: the citations locate in that
-    owner's mailboxes, whose history a delegator's read does not load.
-    """
-
-    item = owner.work.require(work_item_id)
-    fields = project_work_item_handle_data(
-        owner.work,
-        work_item_id,
-        user_timezone=None,
-        ref_locations={}
-        if delegated
-        else work_ref_locations(
-            owner, (ref.message_id for ref in item.refs if ref.message_id)
-        ),
-        results=work_results(owner),
-    )
-    fields["progress"] = item.progress
-    return fields
+    return {
+        **work_item_handle_data(rows, item, delegated=delegated),
+        "progress": item.progress,
+    }
 
 
-def _local_object(state: ContextState, object_id: str) -> ResolvedObject | None:
-    """The Handle of one message, WorkItem, Channel or subscription of this Context."""
+def _own_object(
+    rows: RowReader, object_id: str
+) -> ResolvedObject | DelegationRecord | None:
+    """What this Context itself holds under one id."""
 
-    own = context_endpoint_id(state.record.context_id)
-    posted = message_by_id(state.communication, MessageId(object_id))
+    context_id = context_of(rows).context_id
+    own = context_endpoint_id(context_id)
+    posted = rows.get(MESSAGE, object_id)
     if posted is not None:
         if isinstance(posted.content, InteractionRequestContent):
             return ResolvedObject(
@@ -479,49 +490,54 @@ def _local_object(state: ContextState, object_id: str) -> ResolvedObject | None:
                 handle_type=COMMUNICATION_MESSAGE_HANDLE_TYPE,
                 fields={"message_id": object_id},
             )
-        sender = state.communication.endpoint(posted.sender_endpoint_id)
-        descriptor = sender.endpoint.descriptor
+        sender = endpoint_row(rows, posted.sender_endpoint_id).endpoint.descriptor
         return ResolvedObject(
             handle_type="ChannelHandle",
             fields={
                 "channel_id": str(posted.channel_id),
-                "owner_context_id": str(state.record.context_id),
+                "owner_context_id": str(context_id),
                 "reply_to_message_id": object_id,
-                "person_present": isinstance(descriptor, ImEndpointDescriptor)
-                and bool(descriptor.session),
+                "person_present": isinstance(sender, ImEndpointDescriptor)
+                and bool(sender.session),
             },
         )
-    if state.work.get(WorkItemId(object_id)) is not None:
+    item = rows.get(WORK_ITEM, object_id)
+    if item is not None:
         return ResolvedObject(
-            handle_type="WorkItemHandle",
-            fields=_current_work_item(state, WorkItemId(object_id)),
+            handle_type="WorkItemHandle", fields=_current_work_item(rows, item)
         )
-    channel = channel_by_id(state.communication, ChannelId(object_id))
-    if channel is not None and state.communication.is_member(ChannelId(object_id), own):
+    channel_id = ChannelId(object_id)
+    if is_member(rows, channel_id, own):
         return ResolvedObject(
             handle_type="ChannelHandle",
             fields={
                 "channel_id": object_id,
-                "owner_context_id": str(state.record.context_id),
+                "owner_context_id": str(context_id),
                 "person_present": any(
-                    resolve_endpoint_authority(member.endpoint.descriptor)
+                    resolve_endpoint_authority(member.descriptor)
                     is MessageAuthority.USER
-                    for member in members_for_channel(
-                        state.communication, ChannelId(object_id)
-                    )
+                    for member in channel_members(rows, channel_id)
                 ),
             },
         )
-    subscription = state.events.get(SubscriptionId(object_id))
+    subscription = rows.get(SUBSCRIPTION, object_id)
     if (
         subscription is not None
-        and subscription.subscription.owner_context_id == state.record.context_id
+        and subscription.subscription.owner_context_id == context_id
     ):
         return ResolvedObject(
             handle_type="EventSubscriptionHandle",
             fields=subscription_handle_row(subscription),
         )
-    return None
+    return next(iter(rows.where(DELEGATION, "work_item", object_id)), None)
+
+
+def _open_workspace(rows: ContextRows) -> WorkspaceReading | None:
+    return (
+        workspace_reading(rows)
+        if rows.context.lifecycle is ContextLifecycle.OPEN
+        else None
+    )
 
 
 async def workspace_readings(
@@ -542,11 +558,7 @@ async def workspace_readings(
         ):
             continue
         try:
-            # The metadata alone tells a closed Workspace, so none is opened.
-            metadata = await runtime.contexts.read_routing_metadata(intent.context_id)
-            if metadata.lifecycle is not ContextLifecycle.OPEN:
-                continue
-            state = await runtime.contexts.current(intent.context_id)
+            reading = await runtime.contexts.read(intent.context_id, _open_workspace)
         except ContextRuntimeUnavailableError as unavailable:
             # Its owner cannot serve: Personal reads that, and why, instead
             # of losing the Workspace from its directory.
@@ -560,7 +572,8 @@ async def workspace_readings(
                 )
             )
             continue
-        readings.append(workspace_reading(state))
+        if reading is not None:
+            readings.append(reading)
     return tuple(readings)
 
 
@@ -633,8 +646,10 @@ class _CallSources:
 
     async def confirm_pages(self) -> None:
         effects = self.effects
-        state = await effects.runtime.contexts.current(effects.context_id)
-        if _authorization(state, self.operation_id) != self.asked:
+        now = await effects.runtime.contexts.read(
+            effects.context_id, partial(_authorization, self.operation_id)
+        )
+        if now != self.asked:
             # The wait may have been long, so its pages are asked again.
             await effects._confirm_pages()
 
@@ -678,7 +693,7 @@ class ContextCodeEffects:
     # The flags of the code whose call is being executed.
     security: RequestFlags = NO_REQUEST_FLAGS
 
-    async def _file_policy(self, state: ContextState) -> CurrentFilePolicy:
+    async def _file_policy(self, state: ContextNow) -> CurrentFilePolicy:
         """This Context's current policy under the flags of the calling code."""
 
         return with_run_security(
@@ -694,9 +709,10 @@ class ContextCodeEffects:
         origin: CodeRunOperationOrigin,
         entry: EffectEntry,
     ) -> RecordedSyscallOutcome:
-        state = await self.runtime.contexts.snapshot(self.context_id)
-        operation = state.operations.require(operation_id)
-        effects = replace(self, security=code_call_security(state, operation))
+        security, limited = await self.runtime.contexts.read(
+            self.context_id, partial(code_call_flags, operation_id=operation_id)
+        )
+        effects = replace(self, security=security)
         try:
             if request.based_on:
                 effects = await effects._resting_on(request, operation_id)
@@ -718,13 +734,13 @@ class ContextCodeEffects:
         if (
             isinstance(outcome, RecordedSyscallFailure)
             and outcome.error.category is SyscallErrorCategory.POLICY
-            and (reason := call_limit_sentence(state, operation)) is not None
+            and limited is not None
         ):
             outcome = outcome.model_copy(
                 update={
                     "error": outcome.error.model_copy(
                         update={
-                            "agent_sentence": f"{outcome.error.agent_sentence} {reason}"
+                            "agent_sentence": f"{outcome.error.agent_sentence} {limited}"
                         }
                     )
                 }
@@ -762,7 +778,7 @@ class ContextCodeEffects:
 
         runtime = self.runtime
         async with runtime.coordinator.hold():
-            state = await runtime.contexts.current(self.context_id)
+            state = await runtime.contexts.now(self.context_id)
             policy = await self._file_policy(state)
             configuration = await runtime.configurations.configuration_for_held(state)
             selected = runtime.configurations.runtime_for(configuration)
@@ -781,7 +797,9 @@ class ContextCodeEffects:
             else _CallSources(
                 self,
                 operation_id,
-                _authorization(state, operation_id),
+                await runtime.contexts.read(
+                    self.context_id, partial(_authorization, operation_id)
+                ),
             ),
         )
         operations = replace(
@@ -819,7 +837,7 @@ class ContextCodeEffects:
                 deadline=LocalDeadline.idle_only(),
             )
             return await DriverCall(
-                self._dispatcher(state, request, selected),
+                await self._dispatcher(request, selected),
                 context,
                 selected.registry.resolve_callable_documentation,
             ).run(request, operation_id=operation_id, entry=entry)
@@ -849,8 +867,8 @@ class ContextCodeEffects:
                 "Web download is outside the current tool availability"
             )
 
-    def _dispatcher(
-        self, state: ContextState, request: SyscallRequest, selected: ContextRuntimeView
+    async def _dispatcher(
+        self, request: SyscallRequest, selected: ContextRuntimeView
     ) -> IVFSDispatcher:
         """The drivers of this call: a download of code belongs to the Host.
 
@@ -860,8 +878,9 @@ class ContextCodeEffects:
         if request.name == _DOWNLOAD:
             return self.downloads
         if request.name == _DOWNLOAD_CANCEL and isinstance(request.arguments, dict):
-            target = state.operations.get(
-                OperationId(str(request.arguments.get("operation_id")))
+            named = str(request.arguments.get("operation_id"))
+            target = await self.runtime.contexts.read(
+                self.context_id, lambda rows: rows.get(OPERATION, named)
             )
             if target is not None and target.run_id is None:
                 return self.downloads
@@ -876,12 +895,16 @@ class ContextCodeEffects:
         in ``_confirm_sources_held`` where its effect commits.
         """
 
-        state = await self.runtime.contexts.snapshot(self.context_id)
-        operation = state.operations.get(operation_id)
-        claim = None if operation is None else calling_code(state, operation)
-        if claim is None:
-            raise PermissionError("based_on requires its current CodeRun")
-        effects = replace(self, basis=SourceBasis.of(state, request.based_on, claim))
+        def basis(rows: ContextRows) -> SourceBasis:
+            operation = rows.get(OPERATION, str(operation_id))
+            claim = None if operation is None else calling_code(rows, operation)
+            if claim is None:
+                raise PermissionError("based_on requires its current CodeRun")
+            return SourceBasis.of(rows, request.based_on, claim)
+
+        effects = replace(
+            self, basis=await self.runtime.contexts.read(self.context_id, basis)
+        )
         await effects._confirm_pages()
         async with self.runtime.coordinator.hold():
             await effects._confirm_sources_held()
@@ -900,10 +923,10 @@ class ContextCodeEffects:
             return
         runtime = self.runtime
         runtime.coordinator.require_held()
-        state = await runtime.contexts.current(self.context_id)
-        policy = await self._file_policy(state)
+        policy = await self._file_policy(await runtime.contexts.now(self.context_id))
         await self.basis.require_held(
-            state, lambda path: self.publications.read(path, policy).content
+            await runtime.contexts.read(self.context_id, current_instructions),
+            lambda path: self.publications.read(path, policy).content,
         )
 
     async def _perform(
@@ -1037,8 +1060,9 @@ class ContextCodeEffects:
             if not files:
                 await self._confirm_sources_held()
                 return ()
-            state = await runtime.contexts.current(self.context_id)
-            policy = await self._file_policy(state)
+            policy = await self._file_policy(
+                await runtime.contexts.now(self.context_id)
+            )
             prepared = {}
             source = runtime.authorities.resources(self.context_id)
             for path in dict.fromkeys(files):
@@ -1055,7 +1079,6 @@ class ContextCodeEffects:
                             "Result attachment belongs to another Context"
                         )
                     resource = published.file.resource
-                    state.resources.require(resource.resource_id)
                     record = await source.resolve_record(resource.resource_id)
                     prepared[path] = (
                         resource.name,
@@ -1104,71 +1127,67 @@ class ContextCodeEffects:
                     await runtime.configurations.require_context_access_held(
                         self.context_id
                     )
-                    state = await runtime.contexts.current(self.context_id)
-                    queue = state.code_runs
-                    claim = queue.running_claim(origin.claim_message_id)
-                    recorded = state.current_operations.get(operation_id)
-                    request = await runtime.contexts.read_message(
-                        self.context_id, anchor
+                    reply = await runtime.contexts.read(
+                        self.context_id,
+                        partial(
+                            self._taken_reply,
+                            anchor=anchor,
+                            origin=origin,
+                            operation_id=operation_id,
+                        ),
                     )
-                    if (
-                        claim is None
-                        or claim.claim_id != origin.claim_message_id
-                        or claim.goal_revision != queue.goal_revision.value
-                        or state.record.paused
-                        or recorded is None
-                        or recorded.origin != origin
-                        or recorded.phase is not OperationPhase.EXECUTING
-                    ):
-                        raise PermissionError("Reply waiting requires a live CodeRun")
-                    if request is None and not self._sent_by_this_agent(state, anchor):
-                        raise PermissionError(
-                            "A reply can be awaited only for a message this Agent "
-                            "posted or sent"
-                        )
-                    first_wait = next(
-                        operation
-                        for operation in state.current_operations.operations
-                        if operation.request == recorded.request
-                        and isinstance(operation.origin, CodeRunOperationOrigin)
-                        and operation.phase
-                        in {OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING}
-                    )
-                    if first_wait.operation_id != operation_id:
-                        raise PermissionError(
-                            "Other code already awaits the reply to this message"
-                        )
-                    reply = claimed_answer(state, operation_id)
-                    if reply is not None and isinstance(
-                        reply.content, TextMessageContent
-                    ):
-                        return {
-                            "message_id": reply.message_id,
-                            "text": reply.content.text,
-                        }
+                if reply is not None:
+                    return reply
                 await subscription.receive()
         finally:
             with CancelScope(shield=True):
                 await subscription.aclose()
 
-    def _sent_by_this_agent(self, state: ContextState, anchor: MessageId) -> bool:
+    def _taken_reply(
+        self,
+        rows: RowReader,
+        *,
+        anchor: MessageId,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+    ) -> JsonObject | None:
+        """The reply this wait took, once somebody wrote one."""
+
+        waiting = _live_call(rows, origin, operation_id)
+        if rows.get(MESSAGE, str(anchor)) is None and not self._sent_by_this_agent(
+            rows, anchor
+        ):
+            raise PermissionError(
+                "A reply can be awaited only for a message this Agent posted or sent"
+            )
+        first = next(
+            operation
+            for operation in rows.where(OPERATION, "open", "1")
+            if operation.request == waiting.request
+            and isinstance(operation.origin, CodeRunOperationOrigin)
+        )
+        if first.operation_id != operation_id:
+            raise PermissionError("Other code already awaits the reply to this message")
+        reply = claimed_answer(rows, operation_id)
+        if reply is None or not isinstance(reply.content, TextMessageContent):
+            return None
+        return {"message_id": reply.message_id, "text": reply.content.text}
+
+    def _sent_by_this_agent(self, rows: RowReader, anchor: MessageId) -> bool:
         """Whether ``anchor`` is a message this Agent sent to an Agent below it."""
 
-        for operation in state.current_operations.operations:
-            if operation.request.name != ContextHostOperation.SEND.value:
-                continue
-            try:
-                send = ContextSendRequest.model_validate(operation.request.arguments)
-            except ValidationError:
-                continue
-            if (
-                sent_message_id(
-                    self.context_id, send.context_id, operation.operation_id
-                )
-                == anchor
-            ):
-                return True
-        return False
+        return any(
+            operation.request.name == ContextHostOperation.SEND.value
+            and sent_message_id(
+                self.context_id,
+                ContextSendRequest.model_validate(
+                    operation.request.arguments
+                ).context_id,
+                operation.operation_id,
+            )
+            == anchor
+            for operation in rows.where(OPERATION, "sent", str(anchor))
+        )
 
     async def _get_object(
         self,
@@ -1186,23 +1205,20 @@ class ContextCodeEffects:
             )
         runtime = self.runtime
         async with runtime.coordinator.hold():
-            state = await runtime.contexts.snapshot(self.context_id)
-            _require_live_code_run_operation(state, origin, operation_id)
             await runtime.configurations.require_context_access_held(self.context_id)
-            local = _local_object(state, object_id)
-            if local is not None:
-                return local
-            delegated = next(
-                (
-                    record
-                    for record in state.delegations
-                    if record.work_item_id == object_id
-                ),
-                None,
-            )
-            if delegated is not None:
-                return await self._delegated_object(delegated)
-            if is_opening_input(state, MessageId(object_id)):
+
+            def own(rows: ContextRows) -> ResolvedObject | DelegationRecord | bool:
+                _live_call(rows, origin, operation_id)
+                return _own_object(rows, object_id) or is_opening_input(
+                    rows, MessageId(object_id)
+                )
+
+            found = await runtime.contexts.read(self.context_id, own)
+            if isinstance(found, ResolvedObject):
+                return found
+            if isinstance(found, DelegationRecord):
+                return await self._delegated_object(found)
+            if found:
                 # The opening is the input that made this Agent: its
                 # instructions are what the first inference answers.
                 object_id = str(self.context_id)
@@ -1210,11 +1226,7 @@ class ContextCodeEffects:
                 object_id, ObjectKind.AGENT
             ):
                 try:
-                    target = (
-                        state
-                        if object_id == self.context_id
-                        else await runtime.contexts.current(ContextId(object_id))
-                    )
+                    target = await runtime.contexts.now(ContextId(object_id))
                 except LookupError:
                     target = None
                 except ContextRuntimeUnavailableError as unavailable:
@@ -1237,8 +1249,11 @@ class ContextCodeEffects:
                         self.context_id,
                         FileAccess.READ_ONLY,
                     )
-                    observation = await context_read_observation(
-                        target, runtime.contexts
+                    observation = await with_recorded_result(
+                        await runtime.contexts.read(
+                            target.record.context_id, context_read_observation
+                        ),
+                        runtime.contexts,
                     )
                     return ResolvedObject(
                         handle_type="AgentHandle",
@@ -1262,15 +1277,22 @@ class ContextCodeEffects:
                 else delegated.outcome.phase.value
             ),
         }
+
+        def current(rows: ContextRows) -> JsonObject | None:
+            item = rows.get(WORK_ITEM, str(delegated.work_item_id))
+            return (
+                None if item is None else _current_work_item(rows, item, delegated=True)
+            )
+
         try:
-            owner = await self.runtime.contexts.current(delegated.receiver_context_id)
+            held = await self.runtime.contexts.read(
+                delegated.receiver_context_id, current
+            )
         except (LookupError, ContextRuntimeUnavailableError):
             # The ledger row still names the item; a call through the Handle
             # states why its owner cannot serve.
             return ResolvedObject(handle_type="WorkItemHandle", fields=fields)
-        if owner.work.get(delegated.work_item_id) is not None:
-            fields = _current_work_item(owner, delegated.work_item_id, delegated=True)
-        return ResolvedObject(handle_type="WorkItemHandle", fields=fields)
+        return ResolvedObject(handle_type="WorkItemHandle", fields=held or fields)
 
     async def _read_context(
         self, origin: CodeRunOperationOrigin, operation_id: OperationId
@@ -1280,26 +1302,32 @@ class ContextCodeEffects:
         runtime = self.runtime
         # Empty for any Context but Personal: only it has Workspaces below it.
         workspaces = await workspace_readings(runtime, self.context_id)
-        async with runtime.coordinator.hold():
-            state = await runtime.contexts.snapshot(self.context_id)
-            _require_live_code_run_operation(state, origin, operation_id)
-            submission = state.code_runs.running_submission(origin.claim_message_id)
-            inference = None if submission is None else submission.inference_origin
-            maintenance = (
-                inference if submission is not None and submission.maintenance else None
+
+        def view(rows: ContextRows) -> JsonObject:
+            _live_call(rows, origin, operation_id)
+            claim = rows.get(CODE_RUN_CLAIM, str(origin.claim_message_id))
+            submission = (
+                None if claim is None else rows.get(CODE_RUN, str(claim.code_run_id))
             )
-            view = context_view(
-                state,
-                maintenance_run=None if maintenance is None else maintenance.run_id,
-                maintenance_inference=None
-                if maintenance is None
-                else maintenance.operation_id,
-                now=runtime.clock(),
-                workspaces=workspaces,
+            inference = (
+                submission.inference_origin
+                if submission is not None and submission.maintenance
+                else None
             )
             return validate_json_object_projection(
-                view.reading(), location="me.context"
+                context_view(
+                    rows,
+                    maintenance_inference=None
+                    if inference is None
+                    else inference.operation_id,
+                    now=runtime.clock(),
+                    workspaces=workspaces,
+                ).reading(),
+                location="me.context",
             )
+
+        async with runtime.coordinator.hold():
+            return await runtime.contexts.read(self.context_id, view)
 
     async def _request_maintenance(
         self,
@@ -1309,8 +1337,10 @@ class ContextCodeEffects:
     ) -> JsonObject:
         runtime = self.runtime
         async with runtime.coordinator.hold():
-            state = await runtime.contexts.snapshot(self.context_id)
-            _require_live_code_run_operation(state, origin, operation_id)
+            await runtime.contexts.read(
+                self.context_id,
+                lambda rows: _live_call(rows, origin, operation_id),
+            )
         request_id = MessageId(
             derive_intent_digest("context.maintenance.request", str(operation_id))
         )
@@ -1343,44 +1373,41 @@ class ContextCodeEffects:
         try:
             while True:
                 async with runtime.coordinator.hold():
-                    source = await runtime.contexts.current(self.context_id)
-                    claim = source.code_runs.running_claim(origin.claim_message_id)
-                    operation = source.current_operations.get(operation_id)
-                    if (
-                        source.record.lifecycle is not ContextLifecycle.OPEN
-                        or source.record.paused
-                        or claim is None
-                        or claim.claim_id != origin.claim_message_id
-                        or claim.goal_revision != source.code_runs.goal_revision.value
-                        or not isinstance(operation, NativeOperationRecord)
-                        or operation.origin != origin
-                        or operation.phase is not OperationPhase.EXECUTING
-                    ):
-                        raise PermissionError(
-                            "WorkItem waiting requires a live CodeRun claim"
-                        )
+                    # This Agent is asked first: an end its own ledger holds is
+                    # one the owner has committed by the time it is asked.
+                    source, operation, delegations = await runtime.contexts.read(
+                        self.context_id,
+                        lambda rows: (
+                            context_now(rows),
+                            _live_call(rows, origin, operation_id),
+                            _delegated_work(rows, request.work_item_id, operation_id),
+                        ),
+                    )
                     source_policy = await self._file_policy(source)
+                    own = request.context_id == self.context_id
                     try:
-                        target = (
-                            source
-                            if request.context_id == self.context_id
-                            else await runtime.contexts.current(request.context_id)
+                        target, item = await runtime.contexts.read(
+                            request.context_id,
+                            lambda rows: (
+                                context_now(rows),
+                                rows.get(WORK_ITEM, str(request.work_item_id)),
+                            ),
                         )
                     except ContextNotFoundError:
                         raise PermissionError(
                             "WorkItem is unavailable in this Context"
                         ) from None
-                    item = target.work.get(request.work_item_id)
                     if item is None or item.context_id != request.context_id:
                         raise PermissionError("WorkItem is unavailable in this Context")
-                    delegated = (
+                    settling = (
                         None
-                        if target is source or item.delegation is None
-                        else source.delegation(item.delegation.delegation_id)
+                        if own or item.delegation is None
+                        else delegations.get(item.delegation.delegation_id)
                     )
+                    delegated = None if settling is None else settling.record
                     policy = (
                         source_policy
-                        if target is source
+                        if own
                         else await self._worker_policy(target, delegated, source_policy)
                     )
                     if delegated is None:
@@ -1416,16 +1443,14 @@ class ContextCodeEffects:
                         for lineage in (source_policy.lineage, policy.lineage)
                         for node in lineage.nodes
                     )
-                    if delegated is not None:
-                        outcome, claimed_input = _settled_input(
-                            source, delegated, operation_id
-                        )
+                    if settling is not None:
+                        outcome, claimed_input = settling.outcome, settling.claimed
                         if outcome is not None:
                             terminal = await runtime.contexts.read_work_terminal(
                                 request.context_id,
                                 item.work_item_id,
                                 outcome.terminal_message_id,
-                                through=target.log_position,
+                                through=target.position,
                             )
                             if (
                                 terminal is None
@@ -1439,7 +1464,14 @@ class ContextCodeEffects:
                                     "Delegation receipt has no matching owner terminal"
                                 )
                             return {
-                                **_delegated_item_value(target, item, terminal),
+                                **await runtime.contexts.read(
+                                    request.context_id,
+                                    partial(
+                                        _delegated_item_value,
+                                        item=item,
+                                        terminal=terminal,
+                                    ),
+                                ),
                                 **terminal_result(terminal),
                                 **claimed_input,
                             }
@@ -1450,33 +1482,33 @@ class ContextCodeEffects:
                             raise PermissionError(OWNER_CLOSED_REASON)
                     else:
                         if cursor is None:
-                            if target is source:
+                            if own:
                                 if operation.request_position is None:
                                     raise PermissionError(
                                         "WorkItem wait has no committed request"
                                     )
                                 cursor = operation.request_position
                             else:
-                                cursor = target.log_position
+                                cursor = target.position
                         terminal = await runtime.contexts.first_work_terminal_after(
                             request.context_id,
                             item.work_item_id,
                             after=cursor,
-                            through=target.log_position,
+                            through=target.position,
                         )
                         if terminal is None and item.phase.is_terminal:
                             terminal = (
                                 await runtime.contexts.latest_work_terminal(
                                     request.context_id,
                                     item.work_item_id,
-                                    through=target.log_position,
+                                    through=target.position,
                                 )
                                 if item.terminal_message_id is None
                                 else await runtime.contexts.read_work_terminal(
                                     request.context_id,
                                     item.work_item_id,
                                     item.terminal_message_id,
-                                    through=target.log_position,
+                                    through=target.position,
                                 )
                             )
                             if terminal is None or terminal.phase != item.phase:
@@ -1485,8 +1517,13 @@ class ContextCodeEffects:
                                 )
                         if terminal is not None:
                             return {
-                                **project_work_terminal(
-                                    target.work, terminal, work_results(target)
+                                **await runtime.contexts.read(
+                                    request.context_id,
+                                    partial(
+                                        work_terminal_data,
+                                        item=item,
+                                        terminal=terminal,
+                                    ),
                                 ),
                                 **terminal_result(terminal),
                             }
@@ -1500,7 +1537,7 @@ class ContextCodeEffects:
 
     async def _worker_policy(
         self,
-        target: ContextState,
+        target: ContextNow,
         delegated: DelegationRecord | None,
         source_policy: CurrentFilePolicy,
     ) -> CurrentFilePolicy:
@@ -1519,6 +1556,10 @@ class ContextCodeEffects:
                     "The Agent that owns this WorkItem is closed"
                 ) from None
             return source_policy
+
+
+def _has_open_call(rows: RowReader) -> bool:
+    return bool(rows.page(OPERATION, RowPage(lookup=("open", "1"), limit=1)))
 
 
 class CodeRunDownloads(CodeRunHandleWork, Protocol):
@@ -1543,7 +1584,7 @@ class _ResidentCodeRuns:
         contexts: ContextSupervisor,
         owner: ContextId,
         value_limit: int,
-        is_current: Callable[[ContextState], Awaitable[bool]],
+        is_current: Callable[[ContextNow], Awaitable[bool]],
         close_sessions: Callable[[], Awaitable[None]],
         reconcile_sessions: Callable[
             [tuple[NamespaceHandleBinding, ...]], Awaitable[None]
@@ -1601,7 +1642,9 @@ class _ResidentCodeRuns:
                     CodeRunOutcome.INTERRUPTED,
                     CodeRunOutcome.CANCELLED,
                 }:
-                    current = await self._contexts.current(self._owner)
+                    head = await self._contexts.read(
+                        self._owner, lambda rows: rows.get(NAMESPACE, "singleton")
+                    )
                     command_id = code_run_settlement_command_id(claim.claim_id)
                     reference, manifest = await self._publication.publish(
                         self._process.dump_current_task_namespace,
@@ -1613,7 +1656,7 @@ class _ResidentCodeRuns:
                     settlement = settlement.model_copy(
                         update={
                             "namespace_commit": NamespaceGenerationCommit(
-                                generation=reference, predecessor=current.namespace_head
+                                generation=reference, predecessor=head
                             )
                         }
                     )
@@ -1647,7 +1690,7 @@ class _ResidentCodeRuns:
     def loop_block(self) -> CodeRunLoopBlock | None:
         return self._process.code_run_loop_block()
 
-    async def is_current(self, state: ContextState) -> bool:
+    async def is_current(self, state: ContextNow) -> bool:
         return await self._is_current(state)
 
     async def close_sessions(self) -> None:
@@ -1718,7 +1761,7 @@ class ContextCodeRuntimeFactory:
     ) -> tuple[WorkspaceReading, ...]:
         return await workspace_readings(self.runtime, personal_id)
 
-    async def changed_sources(self, state: ContextState) -> tuple[ChangedSource, ...]:
+    async def changed_sources(self, state: ContextNow) -> tuple[ChangedSource, ...]:
         """The sources behind this Context's entries that changed since."""
 
         return await changed_context_sources(self.runtime, state)
@@ -1732,12 +1775,14 @@ class ContextCodeRuntimeFactory:
         """
 
         runtime = self.runtime
-        state = await runtime.contexts.snapshot(context_id)
-        waiting = tuple(
-            operation
-            for operation in calls_left_by_code(state)
-            if approval_verdict(state, operation) is not AuthorizationVerdict.PENDING
-            or not resume_allowed(state, operation)
+        waiting = await runtime.contexts.read(
+            context_id,
+            lambda rows: tuple(
+                operation
+                for operation in calls_left_by_code(rows)
+                if approval_verdict(rows, operation) is not AuthorizationVerdict.PENDING
+                or not resume_allowed(rows, operation)
+            ),
         )
         if not waiting:
             return
@@ -1814,16 +1859,16 @@ class ContextCodeRuntimeFactory:
         async def call_operations(
             operation_id: OperationId, origin: CodeRunOperationOrigin
         ) -> RunOwnedOperationExecutor:
-            state = await runtime.contexts.snapshot(owner)
+            security, _limited = await runtime.contexts.read(
+                owner, partial(code_call_flags, operation_id=operation_id)
+            )
             return CodeRunOperations(
                 factory=runtime.operations(
                     im=await runtime.im_operations(owner),
                     im_admission=await runtime.im_admission(owner),
                 ),
                 context_id=owner,
-                security=code_call_security(
-                    state, state.operations.require(operation_id)
-                ),
+                security=security,
                 instance_root=runtime.instance_root,
                 filesystem=filesystem,
                 sandbox_profile=profile,
@@ -1861,8 +1906,11 @@ class ContextCodeRuntimeFactory:
         environment = context_environment_root(root, owner)
         media = context_media_inputs_root(root, owner)
         async with runtime.coordinator.hold():
-            state = await runtime.contexts.current(owner)
-            security = code_run_security(state, first_submission)
+            state = await runtime.contexts.now(owner)
+            security, _limited = await runtime.contexts.read(
+                owner,
+                partial(submitted_flags, code_run_id=first_submission.code_run_id),
+            )
             policy = with_run_security(
                 await runtime.configurations.runtime_file_policy(state), security
             )
@@ -2018,9 +2066,9 @@ class ContextCodeRuntimeFactory:
         try:
             await process.start()
             # Both execution modes restore from the Context's committed lineage.
-            state = await runtime.contexts.snapshot(owner)
-            lineage = namespace_lineage(
-                state, runtime.bootstrap.runtime.residency.namespace_generation_keep
+            keep = runtime.bootstrap.runtime.residency.namespace_generation_keep
+            lineage = await runtime.contexts.read(
+                owner, partial(namespace_lineage, keep=keep)
             )
             store = FilesystemNamespaceGenerationStore(root)
             publication = NamespacePublication(store, owner)
@@ -2045,11 +2093,7 @@ class ContextCodeRuntimeFactory:
                 recovery = await plan_handle_recovery(
                     generation.handle_bindings,
                     handle_classes=registry.handle_classes,
-                    authorities=recorded_handle_authorities(
-                        runtime.contexts,
-                        owner,
-                        user_timezone=configuration.settings.user_timezone,
-                    ),
+                    authorities=recorded_handle_authorities(runtime.contexts, owner),
                     resource_authority_index=selected.resource_authority_index,
                     context_id=owner,
                     chain=contribution_owner_chain(
@@ -2069,21 +2113,24 @@ class ContextCodeRuntimeFactory:
 
             async def context_binding() -> CodeRunContextBinding:
                 nonlocal mcp_ahead
-                state = await runtime.contexts.current(owner)
-                # The Context's first CodeRun connects them; its Handles stay.
-                connect_mcp = {} if state.code_runs.settled else mcp_ahead
-                mcp_ahead = {}
-                return code_run_context_binding(
-                    state,
-                    workspace=filesystem.workdir,
-                    agentdir=filesystem.shared_root,
-                    userdir=filesystem.user_root,
-                    user_timezone=user_timezone,
-                    threshold_bytes=runtime.security.write_capture_threshold_bytes,
-                    connect_mcp=connect_mcp,
-                )
+                ahead, mcp_ahead = mcp_ahead, {}
 
-            async def started_as_now(state: ContextState) -> bool:
+                def binding(rows: ContextRows) -> CodeRunContextBinding:
+                    # The Context's first CodeRun connects them; its Handles stay.
+                    first = not rows.page(CODE_RUN_SETTLEMENT, RowPage(limit=1))
+                    return code_run_context_binding(
+                        rows,
+                        workspace=filesystem.workdir,
+                        agentdir=filesystem.shared_root,
+                        userdir=filesystem.user_root,
+                        user_timezone=user_timezone,
+                        threshold_bytes=runtime.security.write_capture_threshold_bytes,
+                        connect_mcp=ahead if first else {},
+                    )
+
+                return await runtime.contexts.read(owner, binding)
+
+            async def started_as_now(state: ContextNow) -> bool:
                 async with runtime.coordinator.hold():
                     current = await runtime.configurations.configuration_for_held(state)
                     return _started_with(
@@ -2097,10 +2144,13 @@ class ContextCodeRuntimeFactory:
                 """What this code may reach when the process may reach more."""
 
                 async with runtime.coordinator.hold():
-                    state = await runtime.contexts.current(owner)
-                    current = await runtime.configurations.runtime_file_policy(state)
-                    flags = code_run_security(state, submission)
-                    reason = limit_sentence(state, submission.code_run_id)
+                    current = await runtime.configurations.runtime_file_policy(
+                        await runtime.contexts.now(owner)
+                    )
+                    flags, reason = await runtime.contexts.read(
+                        owner,
+                        partial(submitted_flags, code_run_id=submission.code_run_id),
+                    )
                     if reason is None and not narrower_sandbox(
                         flags, security, instance=instance_flags(current)
                     ):
@@ -2119,7 +2169,7 @@ class ContextCodeRuntimeFactory:
 
             async def close_sessions() -> None:
                 async with runtime.coordinator.hold():
-                    state = await runtime.contexts.current(owner)
+                    state = await runtime.contexts.now(owner)
                     if state.record.lifecycle is not ContextLifecycle.OPEN:
                         # A closing Context ends its sessions with its close.
                         return
@@ -2155,17 +2205,14 @@ class ContextCodeRuntimeFactory:
                 bindings: tuple[NamespaceHandleBinding, ...],
             ) -> None:
                 async with runtime.coordinator.hold():
-                    state = await runtime.contexts.current(owner)
+                    state = await runtime.contexts.now(owner)
                     if state.record.lifecycle is not ContextLifecycle.OPEN:
                         # A closing Context ends its sessions with its close,
                         # and its File permissions are no longer read.
                         return
                     # A cancelled sandbox wait does not cancel its Host syscall.
                     # Any unsettled plugin operation could still acquire a session.
-                    if any(
-                        operation.phase is not OperationPhase.SETTLED
-                        for operation in state.current_operations.operations
-                    ):
+                    if await runtime.contexts.read(owner, _has_open_call):
                         return
                     current = await runtime.configurations.configuration_for_held(state)
                     try:
@@ -2196,9 +2243,8 @@ class ContextCodeRuntimeFactory:
                             )
 
             async def reconcile_committed_sessions() -> None:
-                state = await runtime.contexts.snapshot(owner)
-                lineage = namespace_lineage(
-                    state, runtime.bootstrap.runtime.residency.namespace_generation_keep
+                lineage = await runtime.contexts.read(
+                    owner, partial(namespace_lineage, keep=keep)
                 )
                 if not lineage:
                     await reconcile_sessions(())

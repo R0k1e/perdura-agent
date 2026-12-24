@@ -137,7 +137,7 @@ def _flags_of_call(rows: RowReader, operation_id: OperationId) -> RequestFlags:
     operation = rows.get(OPERATION, str(operation_id))
     if operation is None:
         raise LookupError(f"The sending call is absent: {operation_id}")
-    return code_call_flags(rows, operation)
+    return code_call_flags(rows, operation.operation_id)[0]
 
 
 class ContextAgentMessages:

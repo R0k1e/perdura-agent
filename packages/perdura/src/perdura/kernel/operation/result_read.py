@@ -1,34 +1,20 @@
-"""Whether a Task has read the result of an Operation."""
+"""Whether a Context has read the result of an Operation."""
 
 from __future__ import annotations
 
-from perdura.abi.execution.run_owned_operations import OperationOperation
-from perdura.abi.execution.syscall import OperationOutcome, OperationState
+from perdura.kernel.context.rows import OPERATION
+from perdura.kernel.messaging.rows import RowReader
 
 
-def operation_result_was_read(
-    operations: OperationState,
-    *,
-    operation_id: str,
-) -> bool:
+def operation_result_was_read(rows: RowReader, operation_id: str) -> bool:
     """Whether this Context already read the result of *operation_id*.
 
-    The evidence is a recorded `operation.result.read` of that Operation which
-    returned its terminal outcome -- a value, or the typed failure awaiting
-    the Handle raises from it. A read still in flight, or none at all, is not
-    a read of the result.
+    The evidence is a recorded ``operation.result.read`` of that Operation which
+    returned its terminal outcome: a value, or the typed failure awaiting the
+    Handle raises from it. A read still in flight is not a read of the result.
     """
 
-    for record in operations.referring_to(operation_id):
-        if str(record.request.name) != OperationOperation.RESULT_READ.value:
-            continue
-        if (
-            record.outcome is OperationOutcome.SUCCEEDED
-            and record.result is not None
-            and record.result.value is not None
-        ):
-            return True
-    return False
+    return bool(rows.where(OPERATION, "read_result_of", operation_id))
 
 
 __all__ = ["operation_result_was_read"]
