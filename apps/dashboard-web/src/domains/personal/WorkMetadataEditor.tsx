@@ -6,6 +6,7 @@ import { dashboardContextMetadataPatch } from "@/generated/ui/client";
 import type { DashboardContextMetadataPatchRequest, DashboardContextDetailViewOutput } from "@/generated/ui/schemas";
 import type { ApiClient } from "@/infra/platform/apiClient";
 import { ApiError } from "@/infra/platform/apiError";
+import { takesMessages } from "@/infra/platform/agentOpenness";
 import { createMutationIntent, mutationRequestOptions, type MutationIntent } from "@/infra/platform/mutationIntent";
 import { FailureNote } from "@/infra/platform/failurePresentation";
 import { queryKeys } from "@/infra/query/keys";
@@ -62,7 +63,7 @@ export function WorkMetadataDialog({ api, target, document, field, onClose, retu
   const stale = document.revision !== baseline.revision;
   const label = t(FIELD_LABEL[field]);
   const mutation = useMutation({ mutationFn: async (request: DashboardContextMetadataPatchRequest) => {
-    if (target.inferenceId !== null || document.context_id !== target.contextId || document.lifecycle !== "open") throw new Error("Metadata edits require their open live Context");
+    if (target.inferenceId !== null || document.context_id !== target.contextId || !takesMessages(document)) throw new Error("Metadata edits require a live Context that takes them");
     const fingerprint = JSON.stringify([target.connectionId, target.contextId, request]);
     const intent = pending.current?.fingerprint === fingerprint ? pending.current.intent : createMutationIntent(request);
     pending.current = { fingerprint, intent };

@@ -9,12 +9,15 @@ import { isLiveRun, recordedWait, runsNewestFirst } from "./pageStatus";
 import { failureCause } from "./runFailure";
 import { whenTruncated } from "@/primitives/tooltip";
 
+/** What a Context detail or directory row states about an Agent's lifecycle. */
+type AgentLifecycle = Readonly<{ lifecycle: string | null; reopens_on_message?: boolean }>;
+
 type WaitingStatus = Readonly<{ state: "waiting"; label: string; timer?: true }>;
 
 export type PresentedAgentStatus =
   | Readonly<{ state: "working"; startedAt: number | null; observedAt: number; label: string }>
   | WaitingStatus
-  | Readonly<{ state: "needs_you" | "failed" | "idle" | "paused" | "archived"; label: string }>;
+  | Readonly<{ state: "needs_you" | "failed" | "idle" | "paused" | "archived" | "closed" | "closing"; label: string }>;
 
 function waitStatus(progress: DashboardContextProgressViewOutput): WaitingStatus {
   const { timerPhrase, subject } = recordedWait(progress);
@@ -24,7 +27,7 @@ function waitStatus(progress: DashboardContextProgressViewOutput): WaitingStatus
 
 /** What every surface needs to state an Agent: the recorded runs, what is pending and what a wait waits for. */
 type AgentStatusFacts = Readonly<{
-  lifecycle: string | null | undefined;
+  agent: AgentLifecycle | null | undefined;
   pendingDecisions: number;
   runs: readonly DashboardInferenceSummaryViewOutput[];
   needsAttention: boolean;
@@ -40,22 +43,23 @@ type AgentStatusFacts = Readonly<{
 
 /**
  * The one statement of what an Agent is doing, for every surface that states it.
- * An archived workspace is archived whatever its last Run recorded. Null only
+ * An archived workspace is archived whatever its last Run recorded, and an Agent
+ * Perdura closed says that a message reopens it. Null only
  * before the progress is read; once it is, the Agent always has a stated state.
  */
-export function presentedAgentStatus(progress: DashboardContextProgressViewOutput | undefined, lifecycle?: string | null): PresentedAgentStatus | null {
+export function presentedAgentStatus(progress: DashboardContextProgressViewOutput | undefined, agent?: AgentLifecycle | null): PresentedAgentStatus | null {
   if (progress === undefined) return null;
-  return presentFacts({ lifecycle, pendingDecisions: progress.pending_requests.length, runs: runsNewestFirst(progress.inferences), needsAttention: progress.attention_inference_id != null, observedAt: progress.observed_at, waitsOnlyForReply: progress.waits_only_for_reply, waitStatus: () => waitStatus(progress), paused: progress.paused === true, providerAttempts: progress.provider_retry?.attempts ?? null, codeExecution: progress.code_execution ?? null });
+  return presentFacts({ agent, pendingDecisions: progress.pending_requests.length, runs: runsNewestFirst(progress.inferences), needsAttention: progress.attention_inference_id != null, observedAt: progress.observed_at, waitsOnlyForReply: progress.waits_only_for_reply, waitStatus: () => waitStatus(progress), paused: progress.paused === true, providerAttempts: progress.provider_retry?.attempts ?? null, codeExecution: progress.code_execution ?? null });
 }
 
 /** The same statement for a listed workspace: its directory item carries the one wait fact the statement reads. */
 export function presentedDirectoryStatus(item: DashboardContextDirectoryItemViewOutput): PresentedAgentStatus {
-  return presentFacts({ lifecycle: item.lifecycle, pendingDecisions: item.pending_request_count ?? 0, runs: item.latest_inference == null ? [] : [item.latest_inference], needsAttention: (item.failed_inference_count ?? 0) > 0, observedAt: 0, waitsOnlyForReply: item.waits_only_for_reply, waitStatus: () => ({ state: "waiting", label: t("personal.agentLine.waiting") }), paused: item.paused === true, providerAttempts: item.provider_retry?.attempts ?? null, codeExecution: item.code_execution ?? null });
+  return presentFacts({ agent: item, pendingDecisions: item.pending_request_count ?? 0, runs: item.latest_inference == null ? [] : [item.latest_inference], needsAttention: (item.failed_inference_count ?? 0) > 0, observedAt: 0, waitsOnlyForReply: item.waits_only_for_reply, waitStatus: () => ({ state: "waiting", label: t("personal.agentLine.waiting") }), paused: item.paused === true, providerAttempts: item.provider_retry?.attempts ?? null, codeExecution: item.code_execution ?? null });
 }
 
 /** The tone of the dot beside a presented status, wherever a Work is listed. */
 export function presentedStatusTone(state: PresentedAgentStatus["state"]): StatusTone {
-  return { working: "active", needs_you: "attention", failed: "danger", waiting: "wait", idle: "neutral", paused: "wait", archived: "neutral" }[state] as StatusTone;
+  return { working: "active", needs_you: "attention", failed: "danger", waiting: "wait", idle: "neutral", paused: "wait", archived: "neutral", closed: "neutral", closing: "neutral" }[state] as StatusTone;
 }
 
 function codeActivity(code: DashboardCodeExecutionViewOutput): string {
@@ -70,8 +74,14 @@ function codeActivity(code: DashboardCodeExecutionViewOutput): string {
   return labels.join(" · ");
 }
 
-function presentFacts({ lifecycle, pendingDecisions, runs, needsAttention, observedAt, waitsOnlyForReply, waitStatus: describeWait, paused, providerAttempts, codeExecution }: AgentStatusFacts): PresentedAgentStatus {
-  if (lifecycle === "closed") return { state: "archived", label: t("personal.archivedStatus") };
+/** The status of a closed Agent: one a message reopens, or one a person archived. */
+export function closedAgentStatus(agent: AgentLifecycle): PresentedAgentStatus {
+  return agent.reopens_on_message === true ? { state: "closed", label: t("personal.closedStatus") } : { state: "archived", label: t("personal.archivedStatus") };
+}
+
+function presentFacts({ agent, pendingDecisions, runs, needsAttention, observedAt, waitsOnlyForReply, waitStatus: describeWait, paused, providerAttempts, codeExecution }: AgentStatusFacts): PresentedAgentStatus {
+  if (agent?.lifecycle === "closed") return closedAgentStatus(agent);
+  if (agent?.lifecycle === "closing") return { state: "closing", label: t("personal.lifecycle.closing") };
   const status = agentStatus({ available: true, pendingDecisions, runs, needsAttention });
   // A paused Agent does nothing until it is resumed, whatever its last Run recorded; only a question for the person comes first.
   if (paused && status !== "decision") return { state: "paused", label: t("personal.agentLine.paused") };
@@ -111,8 +121,9 @@ function Elapsed({ startedAt, observedAt, receivedAt }: { startedAt: number; obs
 
 /**
  * Beside the conversation's name, with the dot the page header and sidebar draw
- * for the same state. The seconds stay out of the announcement, which speaks once per state.
+ * for the same state. A closed Agent's label is shorter here, where the full one
+ * would be cut before it says what reopens it. The seconds stay out of the announcement, which speaks once per state.
  */
 export function AgentStatusLine({ status, receivedAt }: { status: PresentedAgentStatus | null; receivedAt: number }) {
-  return <Inline as="span" align="center" gap="tight" className="perdura-text-metadata perdura-text-regular agent-status-line" role="status" data-state={status?.state} data-timer={status?.state === "waiting" ? status.timer : undefined}>{status === null ? null : <><StatusDot tone={presentedStatusTone(status.state)} /><span className="agent-status-label" {...whenTruncated()}>{status.label}</span>{status.state === "working" && status.startedAt !== null ? <Elapsed startedAt={status.startedAt} observedAt={status.observedAt} receivedAt={receivedAt} /> : null}</>}</Inline>;
+  return <Inline as="span" align="center" gap="tight" className="perdura-text-metadata perdura-text-regular agent-status-line" role="status" data-state={status?.state} data-timer={status?.state === "waiting" ? status.timer : undefined}>{status === null ? null : <><StatusDot tone={presentedStatusTone(status.state)} /><span className="agent-status-label" {...whenTruncated()}>{status.state === "closed" ? t("personal.closedShortStatus") : status.label}</span>{status.state === "working" && status.startedAt !== null ? <Elapsed startedAt={status.startedAt} observedAt={status.observedAt} receivedAt={receivedAt} /> : null}</>}</Inline>;
 }

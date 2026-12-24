@@ -175,6 +175,8 @@ export const personal = {
   lifecycle: { open: "Open", closing: "Closing", closed: "Archived" },
   archiveExplanation: "Archiving stops its Agents, and restoring brings them back.",
   archivedStatus: "Archived",
+  closedStatus: "Closed · a message reopens it",
+  closedShortStatus: "Message to reopen",
   allWorkArchived: "All work is archived",
   allWorkArchivedBody: "Show archived work to restore one.",
   noArchivedWork: "No archived work",
