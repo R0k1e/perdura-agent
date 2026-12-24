@@ -107,10 +107,3 @@ export function planeSaturationDetail(
   const parsed = PlaneSaturationDetail.safeParse(error.failure.problem.detail);
   return parsed.success ? parsed.data : null;
 }
-
-export function apiProblemCode(error: unknown): ApiProblemCode | null {
-  if (!(error instanceof ApiError) || error.failure.kind !== "problem") {
-    return null;
-  }
-  return error.failure.problem.code;
-}

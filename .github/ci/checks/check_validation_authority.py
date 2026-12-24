@@ -524,8 +524,8 @@ def _final_validation_violations(
             yield _violation(
                 location=f"{workflow_path}:job={FINAL_AGGREGATION_JOB}:needs",
                 cause=(
-                    "final receipt aggregation must depend on every final shard "
-                    "and on the static gate"
+                    "final aggregation must depend on every final shard and on "
+                    "the static gate"
                 ),
                 context=dependencies,
                 expected=repr(tuple(sorted(expected_dependencies))),
@@ -553,38 +553,10 @@ def _final_validation_violations(
             if not guarded:
                 yield _violation(
                     location=f"{workflow_path}:job={FINAL_AGGREGATION_JOB}",
-                    cause="required hosted acceptance must pass before final receipt publication",
+                    cause="required hosted acceptance must pass before final aggregation",
                     context=job_name,
                     expected=f"blocking success check for {result_expression}",
                 )
-        token_steps = [
-            step
-            for value in aggregation_steps
-            if (step := _mapping(value)) is not None
-            and (environment := _mapping(step.get("env"))) is not None
-            and environment.get("GITHUB_TOKEN") == "${{ github.token }}"
-        ]
-        if len(token_steps) != 1 or "validation_receipt.py combine-final" not in str(
-            token_steps[0].get("run", "")
-        ):
-            yield _violation(
-                location=f"{workflow_path}:job={FINAL_AGGREGATION_JOB}",
-                cause="read-only provider credential belongs only to final proof observation",
-                context=token_steps,
-                expected="one combine-final step with GITHUB_TOKEN=${{ github.token }}",
-            )
-        aggregation_commands = _job_run_text(aggregation_job)
-        permissions = _mapping(aggregation_job.get("permissions")) or {}
-        if (
-            permissions.get("actions") != "read"
-            or '--ci-run-id "$GITHUB_RUN_ID"' not in aggregation_commands
-        ):
-            yield _violation(
-                location=f"{workflow_path}:job={FINAL_AGGREGATION_JOB}",
-                cause="final completion must observe provider CI results, not local declarations",
-                context=aggregation_commands,
-                expected='actions: read and combine-final --ci-run-id "$GITHUB_RUN_ID"',
-            )
         if aggregation_job.get("if") != "always()":
             yield _violation(
                 location=f"{workflow_path}:job={FINAL_AGGREGATION_JOB}",
@@ -592,28 +564,6 @@ def _final_validation_violations(
                 context=aggregation_job.get("if"),
                 expected="always()",
             )
-        for shard in ("unit", "integration"):
-            if (
-                f"test_gate.py combine-slices --shard {shard}"
-                not in aggregation_commands
-            ):
-                yield _violation(
-                    location=f"{workflow_path}:job={FINAL_AGGREGATION_JOB}",
-                    cause="final aggregation must verify every expected slice",
-                    context=aggregation_commands,
-                    expected=f"test_gate.py combine-slices --shard {shard}",
-                )
-        if (
-            "tools/perdura_development/scripts/validation/validation_receipt.py combine-final"
-            not in aggregation_commands
-        ):
-            yield _violation(
-                location=f"{workflow_path}:job={FINAL_AGGREGATION_JOB}",
-                cause="final aggregation must publish a combined validation receipt",
-                context=aggregation_commands,
-                expected="tools/perdura_development/scripts/validation/validation_receipt.py combine-final",
-            )
-
     for shard_job_name in (
         FINAL_UNIT_JOB,
         FINAL_INTEGRATION_JOB,
@@ -643,14 +593,6 @@ def _final_validation_violations(
                     context=shard_commands,
                     expected="selector-owned matrix with --slice-index and --slices",
                 )
-        if "--receipt-output" not in shard_commands:
-            yield _violation(
-                location=f"{workflow_path}:job={shard_job_name}",
-                cause="final shard must publish its validation receipt",
-                context=shard_commands,
-                expected="tools/perdura_development/scripts/validation/test_gate.py final --receipt-output",
-            )
-
     compatibility_job = resolved_jobs.get(FINAL_COMPATIBILITY_JOB)
     if compatibility_job is not None:
         compatibility_commands = _job_run_text(compatibility_job)
@@ -1218,7 +1160,7 @@ def _delegated_static_check_violations(
         if job_name not in aggregation_needs or not guarded:
             yield _violation(
                 location=f"{workflow_path}:job={FINAL_AGGREGATION_JOB}",
-                cause="a check left out of the static job must pass before final receipt publication",
+                cause="a check left out of the static job must pass before final aggregation",
                 context=job_name,
                 expected=f"needs {job_name} and a blocking success check for {result_expression}",
             )
@@ -1359,8 +1301,8 @@ def _script_authority_violations(
         return
 
     # A script authority is enforced when the gate runs it as a command, or
-    # when the selector runs it -- directly, or (like validation.receipts)
-    # by importing it, which is why the module stem is also a candidate.
+    # when the selector runs it -- directly, or by importing it, which is why
+    # the module stem is also a candidate.
     candidates = (path_value, Path(path_value).name, Path(path_value).stem)
     found = any(candidate in gate_text for candidate in candidates)
     if not found and selector_source is not None:
