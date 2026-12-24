@@ -440,7 +440,7 @@ async def test_owned_email_read_cannot_reconnect_after_its_live_proof_expires(
 
     runtime.submit_instance = submit_instance
     connections = EmailConnectionUseCases(runtime)
-    execution = EmailExecutionOwner(context_id=context_id, run_id=RunId("agent"))
+    execution = EmailExecutionOwner(context_id=context_id, run_id=None)
     acquired = EmailConnection(
         connection_id=email_connection_identity(
             admission.account.owner,

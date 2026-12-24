@@ -7,6 +7,7 @@ from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _call, _harness
 from helpers.instance_rows import instance_receipt, run_command, with_views
 from helpers.instance_state import build_empty_instance_state
+from helpers.native_work import INFERENCE
 from helpers.runtime_registries import (
     build_test_provider_registry,
     probe_builtin_plugin_registry,
@@ -63,10 +64,10 @@ from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     OccurredAt,
     PrincipalId,
     RequestId,
-    RunId,
     SecretName,
 )
 from returns.result import Failure, Success
@@ -259,7 +260,9 @@ async def test_run_settings_read_retains_frozen_lineage_after_live_edit(
         runtime, config, settings=SettingsUseCases(backend, config)
     )
     context_id = ContextId("leaf")
-    frozen_before = await service.read(_call().call, context_id, RunId("agent"))
+    frozen_before = await service.read(
+        _call().call, context_id, InferenceAddress(str(INFERENCE))
+    )
     assert not isinstance(frozen_before, Failure)
     patched = await service.patch(
         _call("change-live"),
@@ -279,7 +282,9 @@ async def test_run_settings_read_retains_frozen_lineage_after_live_edit(
     assert timezone.effective_value == "Asia/Tokyo"
     assert timezone.origin == live.lineage[-1]
     assert timezone.origin.revision == live.revision
-    frozen_after = await service.read(_call().call, context_id, RunId("agent"))
+    frozen_after = await service.read(
+        _call().call, context_id, InferenceAddress(str(INFERENCE))
+    )
     assert not isinstance(frozen_after, Failure)
     assert frozen_after.unwrap() == frozen_before.unwrap()
     assert frozen_after.unwrap().read_only

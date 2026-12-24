@@ -98,7 +98,6 @@ from helpers.config_service import build_test_config_service
 from helpers.context_definitions import fixture_delivery_policy
 from helpers.context_execution import responsible_descriptor
 from helpers.external_context_bootstrap import _refuse_egress, _RejectAgent
-from helpers.historical_step_commands import historical_step_writes
 from helpers.instance_actor import open_instance_log, running_instance
 from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.process_scratch import process_scratch_for_tests
@@ -323,7 +322,6 @@ async def native_external_runs(
                         state_selector=select_context_resources,
                         integrity_validator=partial(_verify_context_resource, root),
                     ),
-                    execution_config=resolved_execution_config,
                     skill_is_effective=lambda configuration, plugin, name: any(
                         item.plugin_name == plugin and item.declaration.name == name
                         for item in plugins.effective_skills(
@@ -526,11 +524,3 @@ async def native_external_runs(
                         )
     finally:
         diagnostics.close()
-
-
-@asynccontextmanager
-async def historical_external_runs(root: Path, **kwargs):
-    """Open a writer for old seed facts; reopen its store with normal definitions."""
-    with historical_step_writes():
-        async with native_external_runs(root, **kwargs) as opened:
-            yield opened

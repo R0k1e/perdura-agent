@@ -3,6 +3,7 @@
 from dataclasses import replace
 
 from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationPhase
+from perdura.abi.json import JsonObject
 from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
@@ -32,13 +33,14 @@ CODE_RUN = CodeRunId("code-run")
 def code_call(
     boundary: NativeRunOperationBoundary,
     name: str,
+    arguments: JsonObject | None = None,
     *,
     operation_id: OperationId,
     phase: OperationPhase = OperationPhase.REQUEST_COMMITTED,
 ) -> NativeOperationRecord:
     """Record one call of a running CodeRun, submitted by the boundary's own Run."""
 
-    executor = boundary.executor(name, {}, operation_id=operation_id)
+    executor = boundary.executor(name, arguments or {}, operation_id=operation_id)
     recorded = boundary.state.operations.require(operation_id).model_copy(
         update={
             "run_id": None,
@@ -55,13 +57,16 @@ def code_call(
 def code_executor(
     boundary: NativeRunOperationBoundary,
     name: str,
+    arguments: JsonObject | None = None,
     *,
     operation_id: OperationId,
     phase: OperationPhase = OperationPhase.REQUEST_COMMITTED,
 ) -> RunOwnedOperationExecutor:
     """The executor of one recorded call that a running CodeRun made."""
 
-    recorded = code_call(boundary, name, operation_id=operation_id, phase=phase)
+    recorded = code_call(
+        boundary, name, arguments, operation_id=operation_id, phase=phase
+    )
     return replace(
         boundary.template,
         contexts=boundary,

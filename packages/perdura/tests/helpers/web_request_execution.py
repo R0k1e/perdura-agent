@@ -23,7 +23,8 @@ from perdura.abi.execution.network import (
     TaskEgressUpstreamProxy,
 )
 from perdura.abi.execution.syscall import (
-    StepOperationOrigin,
+    CodeRunOperationOrigin,
+    OperationPhase,
     SyscallName,
     SyscallRequest,
     SyscallResult,
@@ -32,8 +33,6 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import (
     MessageAuthority,
-    MessageSourceKind,
-    RuntimeMessageSource,
 )
 from perdura.abi.plugin.host_egress import http_destination
 from perdura.abi.plugin.host_ports import PreparedEffectPort
@@ -59,7 +58,7 @@ from perdura.infra.plugin.context_package_materialization import (
 from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
-from perdura.kernel.context.admission import admit_run
+from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.resolution import (
     ContextLineage,
@@ -67,21 +66,14 @@ from perdura.kernel.context.resolution import (
     resolve_context,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import (
-    CancellationReason,
-    StepOutput,
-    StepTerminal,
-    StepTerminalKind,
-)
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.instance.settings_models import InstanceSecretBinding
-from perdura.kernel.legacy.runs import run_by_id
+from perdura.kernel.instance.settings_models import (
+    InstanceSecretBinding,
+    InstanceSettingsState,
+)
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.kernel.messaging.message_log import CommandCommitReceipt, PositionedMessage
-from perdura.kernel.run.commands import CancelRun, RecordStepExit, RunContinue
-from perdura.kernel.run.definitions import CANCEL_RUN
-from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunInvocation
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_EXECUTION_STARTED,
     RECORD_SYSCALL_REQUEST,
@@ -99,28 +91,19 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     RunId,
-    RuntimeComponentId,
     SecretName,
-    StepId,
 )
 from pydantic import TypeAdapter
 
 from helpers.builtin_plugins import builtin_implementations, builtin_registry
-from helpers.context_execution import read_responsible
-from helpers.historical_step_commands import (
-    RECORD_STEP_EXIT,
-    START_RUN,
-    START_STEP,
-    RunOpeningFacts,
-    StartRun,
-    StartStep,
-    opening_brief_message_ids,
-)
+from helpers.instance_rows import instance_rows
+from helpers.live_code_run import code_executor
 from helpers.native_filesystem_views import (
     HeldViewLookup,
     acquired_native_filesystem_view,
 )
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
+from helpers.native_work import with_code
 from helpers.network_egress import TransportBackedEgress
 from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -298,111 +281,21 @@ class WebRequestExecution:
     async def command_context(
         self, name: str, arguments: JsonObject, *, successor: bool = False
     ) -> LiveStepKernelContext:
-        """Admit a real subsequent call, optionally in a newly admitted Run."""
+        """Record the next call, of the same code or of code that starts now."""
         previous = self.ctx.run_owned_operations
-        run_id, step_id = self.ctx.run_id, self.ctx.step_id
-        source = RuntimeMessageSource(
-            kind=MessageSourceKind.RUNTIME,
-            content_authority=MessageAuthority.RUNTIME,
-            component_id=RuntimeComponentId("test:web-next-call"),
-        )
         if successor:
-            run = run_by_id(self.boundary.state, run_id)
-            await self.boundary.family.submit(
-                Command(
-                    command_id=CommandId("web-fixture-finish-step"),
-                    name=RECORD_STEP_EXIT,
-                    data=RecordStepExit(
-                        context_id=self.ctx.context_id,
-                        run_id=run_id,
-                        step_id=step_id,
-                        attempt=run.attempt,
-                        terminal=StepTerminal(
-                            kind=StepTerminalKind.COMPLETED,
-                            output=StepOutput(value=None),
-                            error=None,
-                        ),
-                        transition=RunContinue(),
-                        message_id=MessageId("web-fixture-step-finished"),
-                        occurred_at=OccurredAt(12),
-                        source=source,
-                    ),
-                )
+            self.boundary.state = with_code(
+                self.boundary.state,
+                code_run_id=CodeRunId("later-code"),
+                claim_id=MessageId("later-code-claim"),
+                at=15,
             )
-            await self.boundary.family.submit(
-                Command(
-                    command_id=CommandId("web-fixture-end-run"),
-                    name=CANCEL_RUN,
-                    data=CancelRun(
-                        context_id=self.ctx.context_id,
-                        run_id=run_id,
-                        reason=CancellationReason.USER_REQUESTED,
-                        message_id=MessageId("web-fixture-run-ended"),
-                        occurred_at=OccurredAt(13),
-                        source=source,
-                    ),
-                )
-            )
-            assert run_by_id(self.boundary.state, run_id).phase in SETTLED_RUN_PHASES
-            state = self.boundary.state
-            lineage = ContextLineage(nodes=(state.record,))
-            run_id = RunId(f"{run_id}:successor")
-            self.boundary.state = admit_run(
-                state,
-                RunInvocation(
-                    context_id=self.ctx.context_id,
-                    run_id=run_id,
-                    operation_id=OperationId("web-fixture-successor-invocation"),
-                ),
-                lineage,
-                configuration=resolve_context(
-                    lineage, defaults=run.configuration.settings
-                ),
-                responsible=read_responsible(state),
-                system_recovery_ceiling=3,
-            )
-            await self.boundary.family.submit(
-                Command(
-                    command_id=CommandId("web-fixture-start-run"),
-                    name=START_RUN,
-                    data=StartRun(
-                        context_id=self.ctx.context_id,
-                        run_id=run_id,
-                        opening_facts=RunOpeningFacts(),
-                        opening_brief_message_ids=opening_brief_message_ids(
-                            CommandId("web-fixture-start-run")
-                        ),
-                        message_id=MessageId("web-fixture-run-started"),
-                        occurred_at=OccurredAt(14),
-                        source=source,
-                    ),
-                )
-            )
-            state = self.boundary.state
-            run = run_by_id(state, run_id)
-            step_id = StepId(f"{run_id}:step")
-            await self.boundary.family.submit(
-                Command(
-                    command_id=CommandId("web-fixture-start-step"),
-                    name=START_STEP,
-                    data=StartStep(
-                        context_id=self.ctx.context_id,
-                        run_id=run_id,
-                        step_id=step_id,
-                        seq=state.next_step_seq(),
-                        attempt=run.attempt,
-                        # No Run is given inputs any more.
-                        inbox_message_ids=(),
-                        message_id=MessageId("web-fixture-step-started"),
-                        occurred_at=OccurredAt(15),
-                        source=source,
-                    ),
-                )
-            )
+        origin = CodeRunOperationOrigin(
+            claim_message_id=self.boundary.state.code_runs.running[-1].claim_id
+        )
         operation_id = OperationId(
             f"web-fixture-next:{len(self.boundary.state.operations.operations)}"
         )
-        origin = StepOperationOrigin(step_id=step_id)
         request = SyscallRequest(
             name=SyscallName(name),
             result_authority=MessageAuthority.RUNTIME,
@@ -415,7 +308,7 @@ class WebRequestExecution:
                 data=RecordSyscallRequest(
                     host_handle_source_operation_id=None,
                     context_id=self.ctx.context_id,
-                    run_id=run_id,
+                    run_id=None,
                     operation_id=operation_id,
                     origin=origin,
                     request=request,
@@ -438,15 +331,11 @@ class WebRequestExecution:
         )
         executor = replace(
             previous,
-            origin_run_id=run_id,
-            origin_step_id=step_id,
             operation_id=operation_id,
             operation_origin=origin,
         )
         self.ctx = replace(
             self.ctx,
-            run_id=run_id,
-            step_id=step_id,
             operation_id=operation_id,
             operation_origin=origin,
             request=request,
@@ -533,14 +422,17 @@ async def web_request_execution(
     boundary = NativeRunOperationBoundary(root)
     recorded_arguments = TypeAdapter(JsonObject).validate_json(json.dumps(arguments))
     operation = "web.download" if download else "web.request_start"
-    executor = boundary.executor(
-        operation, recorded_arguments, operation_id=OperationId("web-request-source")
+    executor = code_executor(
+        boundary,
+        operation,
+        recorded_arguments,
+        operation_id=OperationId("web-request-source"),
+        phase=OperationPhase.EXECUTING,
     )
     projection = executor.services.filesystem_projection.model_copy(
         update={"shared_root": private}
     )
     bindings = {}
-    instance = executor.services.instance_state()
     records = []
     for name, value in (secrets or {}).items():
         key = SecretBindingKey(
@@ -563,12 +455,8 @@ async def web_request_execution(
             owner=IMProfileOwner.instance(),
             binding_identity=identity,
         )
-    instance = instance.model_copy(
-        update={
-            "settings": instance.settings.model_copy(
-                update={"secret_bindings": tuple(records)}
-            )
-        }
+    instance = instance_rows(
+        settings=InstanceSettingsState(secret_bindings=tuple(records))
     )
 
     executor = replace(
@@ -611,14 +499,14 @@ async def web_request_execution(
         ownership=projection.ownership(LOCAL_INSTANCE_ID, resolve=Path.resolve),
         instance_id=LOCAL_INSTANCE_ID,
         context_id=executor.context_id,
-        run_id=executor.run_id,
+        run_id=boundary.template.run_id,
     ) as view:
         ctx = LiveStepKernelContext(
             context_id=executor.context_id,
             workspace_context_id=None,
             context_lineage=(executor.context_id,),
-            run_id=executor.run_id,
-            step_id=executor.step_id,
+            run_id=None,
+            step_id=None,
             operation_id=executor.operation_id,
             operation_origin=executor.operation_origin,
             request=boundary.state.operations.require(executor.operation_id).request,
@@ -632,7 +520,9 @@ async def web_request_execution(
             environment_root=root / "environment",
             media_inputs_root=root / "media",
             shared_dir=None,
-            settings=run_by_id(boundary.state, executor.run_id).configuration.settings,
+            settings=resolve_context(
+                ContextLineage(nodes=(boundary.state.record,))
+            ).settings,
             effective_sandbox_profile=executor.services.sandbox_profile,
             process_boundary=SHARED_LOOPBACK_BOUNDARY,
             pending_signals=frozenset(),

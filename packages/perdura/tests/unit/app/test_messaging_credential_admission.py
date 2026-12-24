@@ -30,10 +30,9 @@ from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.plugin.validator import validate_plugin_declaration_shape
 from perdura.kernel.context.plugin_commands import ConfigureContextPlugin
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.plugins.builtin.im.config_provider import IMPluginConfigProvider
 from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import ContextId, OperationId, PluginName, RunId
+from perdura.primitive.identities import ContextId, OperationId, PluginName
 from returns.result import Success
 
 
@@ -104,7 +103,7 @@ async def test_operator_admission_uses_actual_binding_and_agent_copy_cannot_mint
         await service.configure_agent(
             ContextCaller(
                 context_id=ContextId("leaf"),
-                run_id=RunId("agent"),
+                run_id=None,
                 operation_id=OperationId("configure"),
             ),
             ContextId("leaf"),
@@ -126,7 +125,7 @@ async def test_operator_admission_uses_actual_binding_and_agent_copy_cannot_mint
     await service.configure_agent(
         ContextCaller(
             context_id=ContextId("leaf"),
-            run_id=RunId("agent"),
+            run_id=None,
             operation_id=OperationId("configure"),
         ),
         ContextId("leaf"),
@@ -310,9 +309,10 @@ async def test_settled_replay_keeps_original_binding_intent_and_newer_state(
         PluginName("sample"): IMPluginConfigProvider(materializer.registry)
     }
     context_id = ContextId("leaf")
-    original_configuration = run_by_id(
-        runtime.states[context_id], RunId("agent")
-    ).configuration
+    assert runtime.queries is not None
+    original_configuration = await runtime.queries.read_configuration(
+        runtime.states[context_id]
+    )
     values = {
         "profiles": [
             {
