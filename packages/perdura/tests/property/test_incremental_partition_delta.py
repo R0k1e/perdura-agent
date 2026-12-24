@@ -248,3 +248,23 @@ def test_every_incremental_plan_equals_the_full_diff(
 
 
 pytestmark = pytest.mark.contract_family("runtime.execution")
+
+
+def test_an_unchanged_record_that_only_shifts_is_moved_not_written() -> None:
+    first = _Record(identity="a", value=1)
+    second = _Record(identity="b", value=2)
+    previous = _State(records=(second,), groups=())
+    resulting = _State(records=(first, second), groups=())
+
+    for planned in (
+        _full_plan(previous, resulting),
+        _incremental_plan(previous, resulting),
+    ):
+        assert planned != "refused"
+        (records, summary) = planned
+        assert records.partition is ActorStatePartition.CONTEXT_OPERATION
+        assert summary.partition is ActorStatePartition.CONTEXT_METADATA
+        assert [str(record.record_key) for record in records.upserts] == ["a"]
+        assert [(str(move.record_key), move.ordinal) for move in records.moves] == [
+            ("b", 1)
+        ]

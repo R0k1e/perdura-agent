@@ -220,8 +220,9 @@ def _plan_projection[StateT: BaseModel](
                 _refuse_duplicate_key(record_key, ordinal)
         elif _retains_record(stored, ordinal, payload):
             continue
-        elif isinstance(payload, KeptRecord):
-            # Only its place changed; a kept record is never read to rewrite.
+        elif _only_moved(partition, stored, payload):
+            # Only its place changed: a kept record is never read to rewrite,
+            # and an unchanged one is not written again.
             moves.append(ActorStateRecordMove(record_key=record_key, ordinal=ordinal))
             continue
         upserts.append(
@@ -445,10 +446,17 @@ def plan_partition_delta(
         if force
         or not _retains_record(previous_by_key.get(record_key), ordinal, payload)
     )
+
+    def moved(record_key: ActorStateRecordKey, payload: BaseModel) -> bool:
+        stored = previous_by_key.get(record_key)
+        if force:
+            return stored is not None and isinstance(payload, KeptRecord)
+        return _only_moved(partition, stored, payload)
+
     moves = tuple(
         ActorStateRecordMove(record_key=record_key, ordinal=ordinal)
         for ordinal, record_key, payload in changed
-        if isinstance(payload, KeptRecord) and record_key in previous_by_key
+        if moved(record_key, payload)
     )
     upserts = tuple(
         ActorStateRecordValue.capture(
@@ -458,7 +466,7 @@ def plan_partition_delta(
             payload=payload,
         )
         for ordinal, record_key, payload in changed
-        if not (isinstance(payload, KeptRecord) and record_key in previous_by_key)
+        if not moved(record_key, payload)
     )
     deletes = tuple(
         sorted(
@@ -475,6 +483,26 @@ def plan_partition_delta(
         deletes=deletes,
         moves=moves,
     )
+
+
+def _only_moved(
+    partition: ActorStatePartition,
+    stored: tuple[int, BaseModel] | None,
+    payload: BaseModel,
+) -> bool:
+    """A record that keeps its content and changes only its ordinal.
+
+    Kinds of one partition share its ordinals, so a kind that grows moves
+    every record of the kinds after it. A Message's index row follows its
+    ordinal, so a Message that moves is written again.
+    """
+
+    if stored is None or partition is ActorStatePartition.CONTEXT_MESSAGE:
+        return False
+    if isinstance(payload, KeptRecord):
+        return True
+    stored_payload = stored[1]
+    return stored_payload is payload or stored_payload == payload
 
 
 def _retains_record(
