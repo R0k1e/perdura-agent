@@ -33,13 +33,13 @@ from perdura.cli.context import (
 if TYPE_CHECKING:
     from perdura.abi.json import JsonObject, JsonValue
     from perdura.abi.runtime_diagnostics import RuntimeDiagnosticRecord
-    from perdura.app.diagnostics_queries import DiagnosticsApplicationService
+    from perdura.app.diagnostics_queries import DiagnosticsQueries
     from perdura.primitive.identities import ContextId, InferenceAddress
 
 
 class RecordedDiagnosticServices(Protocol):
     @property
-    def diagnostics(self) -> DiagnosticsApplicationService: ...
+    def diagnostics(self) -> DiagnosticsQueries: ...
 
 
 @runtime_checkable

@@ -125,58 +125,6 @@ class CodeRunReadPort(Protocol):
     ) -> tuple[PositionedMessage, ...]: ...
 
 
-class CodeRunApplicationService(Protocol):
-    async def list_code_runs(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        *,
-        inference_id: InferenceAddress | None = None,
-        after: int | None = None,
-        limit: int = 100,
-    ) -> Result[DashboardCodeRunPage, BoundaryError]: ...
-
-    async def detail(
-        self, call: BoundaryCallContext, context_id: ContextId, code_run_id: str
-    ) -> Result[DashboardCodeRunDetailView, BoundaryError]: ...
-
-    async def prompt(
-        self, call: BoundaryCallContext, context_id: ContextId, code_run_id: str
-    ) -> Result[DashboardCodeRunPromptView, BoundaryError]: ...
-
-    async def namespace(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> Result[DashboardNamespaceView, BoundaryError]: ...
-
-    async def turns(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        inference_id: InferenceAddress,
-        *,
-        after: int | None = None,
-        limit: int = 50,
-    ) -> Result[DashboardInferenceTurnPage, BoundaryError]: ...
-
-    async def requests(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        inference_id: InferenceAddress,
-        *,
-        before: MessageId | None = None,
-        limit: int = 50,
-    ) -> Result[DashboardInferenceRequestPage, BoundaryError]: ...
-
-    async def request(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        inference_id: InferenceAddress,
-        request_id: MessageId,
-    ) -> Result[DashboardInferenceRequestView, BoundaryError]: ...
-
-
 def _require_limit(limit: int) -> None:
     if not 1 <= limit <= 500:
         raise ValueError("A page limit must be between 1 and 500")
@@ -560,4 +508,4 @@ def _turn_text(positioned: PositionedMessage) -> str | None:
     return completion.content.strip() or None
 
 
-__all__ = ["CodeRunApplicationService", "CodeRunQueries", "CodeRunReadPort"]
+__all__ = ["CodeRunQueries", "CodeRunReadPort"]

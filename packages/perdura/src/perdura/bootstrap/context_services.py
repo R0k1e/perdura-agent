@@ -20,7 +20,7 @@ from perdura.abi.plugin.permission import (
 from perdura.abi.plugin.ui import PluginUiUnavailable
 from perdura.abi.runtime_diagnostics import RuntimeDiagnosticRecord
 from perdura.app.app_command_ports import AppCommandDispatcher
-from perdura.app.channel_use_cases import ChannelApplicationService, ChannelUseCases
+from perdura.app.channel_use_cases import ChannelUseCases
 from perdura.app.code_run_queries import CodeRunQueries
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
 from perdura.app.config.service import ConfigService
@@ -34,7 +34,7 @@ from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_export_reads import ContextExportReads
 from perdura.app.context_exports import ContextExports
 from perdura.app.context_lifecycle_use_cases import (
-    ContextLifecycleApplicationService,
+    ContextLifecycleUseCases,
     ReclaimedWorkspaceMessages,
 )
 from perdura.app.context_live_permissions import ContextLivePermissions
@@ -44,11 +44,11 @@ from perdura.app.context_result_queries import ContextResultQueries
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.context_settings_use_cases import ContextSettingsUseCases
 from perdura.app.context_transport_preparation import ContextTransportPreparation
-from perdura.app.context_use_cases import ContextApplicationService, ContextUseCases
+from perdura.app.context_use_cases import ContextUseCases
 from perdura.app.dashboard_search import DashboardSearchUseCases
 from perdura.app.dashboard_search_sources import DashboardSearchSources
 from perdura.app.event_use_cases import EventUseCases
-from perdura.app.file_use_cases import FileApplicationService, FileUseCases
+from perdura.app.file_use_cases import FileUseCases
 from perdura.app.inbound_workspace_delivery import InboundWorkspaces
 from perdura.app.interaction_use_cases import (
     InteractionApplicationService,
@@ -138,13 +138,13 @@ from pydantic import BaseModel
 
 @dataclass(frozen=True)
 class ContextServices:
-    service: ContextApplicationService
+    service: ContextUseCases
     configurations: ContextRuntimeQueries
     actors: ContextSupervisor
     admission: ContextAdmissionCoordinator
-    files: FileApplicationService
+    files: FileUseCases
     runtime: ContextHostRuntime
-    channels: ChannelApplicationService
+    channels: ChannelUseCases
     interactions: InteractionApplicationService
     secret_interactions: SecretInteractionApplicationService
     events: EventUseCases
@@ -154,7 +154,7 @@ class ContextServices:
     memory: MemoryApplicationService
     code_runs: CodeRunQueries
     memory_runtimes: MemoryRuntimes
-    lifecycle: ContextLifecycleApplicationService
+    lifecycle: ContextLifecycleUseCases
     exports: ContextExports
     execution_authorities: ContextExecutionAuthorities
     observer_quarantine: ObserverQuarantine

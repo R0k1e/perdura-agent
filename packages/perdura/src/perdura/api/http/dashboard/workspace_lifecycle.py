@@ -72,7 +72,10 @@ async def list_workspaces(
 ) -> DashboardWorkspaceDirectoryView:
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
-        request, application.contexts.workspaces(call, include_home=include_home)
+        request,
+        application.contexts.read(
+            call, application.contexts.queries.workspaces, include_home=include_home
+        ),
     )
 
 
