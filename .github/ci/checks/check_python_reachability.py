@@ -36,11 +36,11 @@ is **declared** rather than inferred:
 - A plugin implementation module is reached by the reference that names it: a
   ``PluginImplementationReference(..., module="<dotted name>")`` whose module
   is a string literal is an edge from the module that constructs it, because
-  the plugin host imports exactly that name on first use. A CLI command's
-  ``CliCompositionReference(..., module="<dotted name>")`` is the same edge,
-  because the CLI resolution point imports exactly that name when the command
-  runs. A reference built from anything but a literal names no module this
-  check can follow.
+  the plugin host imports exactly that name on first use. A reference built
+  from anything but a literal names no module this check can follow.
+- A CLI ``CommandDeclaration`` names the module that is imported when its
+  command runs, and ``import_module("<dotted name>")`` imports the module it
+  names. A string literal in that position is an edge.
 - A ``PluginCallableReference`` names a module inside its package. Its literal
   module is resolved from the nearest ``plugin.json`` source root; captured
   namespace references retain their original source-module edge. The
@@ -99,12 +99,13 @@ PLUGIN_MANIFEST_EXTENSION_KEY = "dev.perdura"
 IMPLEMENTATION_REFERENCE_CALLS = frozenset(
     {
         "PluginImplementationReference",
-        "CliCompositionReference",
         "PluginCallableReference",
         "package_module_reference",
     }
 )
 IMPLEMENTATION_REFERENCE_MODULE_KEYWORD = "module"
+# Calls that import the module named by one positional string literal.
+POSITIONAL_MODULE_CALLS = {"CommandDeclaration": 1, "import_module": 0}
 
 
 def _module_name(path: Path, root: Path) -> str:
@@ -153,7 +154,7 @@ def _manifest_entrypoints() -> tuple[str, ...]:
 
 
 def _implementation_reference_module(node: ast.Call, source: Path) -> str | None:
-    """Resolve a literal implementation, composition or package reference."""
+    """Resolve a literal implementation, command or package reference."""
 
     function = node.func
     name = (
@@ -163,6 +164,11 @@ def _implementation_reference_module(node: ast.Call, source: Path) -> str | None
         if isinstance(function, ast.Attribute)
         else None
     )
+    if name in POSITIONAL_MODULE_CALLS:
+        literal = node.args[POSITIONAL_MODULE_CALLS[name] :][:1]
+        if literal and isinstance(literal[0], ast.Constant):
+            return str(literal[0].value)
+        return None
     if name not in IMPLEMENTATION_REFERENCE_CALLS:
         return None
     for keyword in node.keywords:
@@ -198,7 +204,7 @@ def _imported_names(path: Path, module: str, is_package: bool) -> set[str]:
 
     Both ``mod`` and ``mod.attr`` are emitted for a ``from mod import attr``,
     because the attribute may itself be a submodule; resolution decides which
-    reading is real. An implementation or composition reference counts as an
+    reading is real. An implementation or command reference counts as an
     import of the module it names.
     """
 
