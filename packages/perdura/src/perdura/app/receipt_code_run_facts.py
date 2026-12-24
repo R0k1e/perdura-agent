@@ -202,10 +202,17 @@ def receipt_code_run_facts(state: ContextState) -> tuple[ReceiptCodeRunFact, ...
         ReceiptCodeRunFact.from_record(state, record)
         for record in state.code_runs.records
     )
+    # A turn no CodeRun names is charged on its own: one that submitted no
+    # code, or an earlier model call of a released build's Step.
+    named = {
+        record.turn_message_id
+        for record in state.code_runs.records
+        if record.turn_message_id is not None
+    }
     facts.extend(
         ReceiptCodeRunFact.from_turn(turn)
         for turn in state.code_runs.turns
-        if turn.code_run_id is None
+        if turn.message_id not in named
     )
     return tuple(
         sorted(
