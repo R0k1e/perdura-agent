@@ -17,7 +17,6 @@ from perdura.abi.plugin.native_calls import (
 from perdura.abi.plugin.provider import (
     ModelAdditionalCall,
     ProviderError,
-    ProviderErrorCategory,
     ProviderErrorCode,
 )
 from perdura.abi.plugin.provider_finish_reason import normalize_finish_reason
@@ -27,6 +26,7 @@ from perdura.abi.plugin.upstream_error import (
     upstream_error_text,
 )
 from perdura.plugins.provider_http import retry_after_seconds
+from perdura.plugins.provider_inference import PROVIDER_ERROR_CATEGORY
 
 _SNAPSHOT_CHAR_LIMIT = 8000
 _INSTANT_INFERENCE_QUOTA_MARKER = "insufficient quota available for instant inference"
@@ -267,27 +267,20 @@ def provider_error_from_exception(
     normalized_name = error_name.casefold()
     unanswered: httpx.ConnectError | None = None
     if _is_instant_inference_quota_error(error):
-        category = ProviderErrorCategory.CAPACITY
         code = ProviderErrorCode.UNAVAILABLE
     elif isinstance(error, LiteLLMInvalidResponse):
-        category = ProviderErrorCategory.RESPONSE
         code = ProviderErrorCode.INVALID_RESPONSE
     elif isinstance(error, TimeoutError) or "timeout" in normalized_name:
-        category = ProviderErrorCategory.TRANSPORT
         code = ProviderErrorCode.TIMEOUT
     elif (unanswered := _connection_never_opened(error)) is not None:
-        category = ProviderErrorCategory.TRANSPORT
         code = ProviderErrorCode.TRANSPORT_FAILED
     elif "authentication" in normalized_name or "permission" in normalized_name:
-        category = ProviderErrorCategory.AUTHENTICATION
         code = ProviderErrorCode.AUTHENTICATION_FAILED
     elif "ratelimit" in normalized_name or "rate_limit" in normalized_name:
-        category = ProviderErrorCategory.CAPACITY
         code = ProviderErrorCode.RATE_LIMITED
     elif "contextwindowexceeded" in normalized_name or _is_context_overflow_error(
         error
     ):
-        category = ProviderErrorCategory.RESPONSE
         code = ProviderErrorCode.CONTEXT_OVERFLOW
     elif (
         "badrequest" in normalized_name
@@ -296,13 +289,10 @@ def provider_error_from_exception(
         or "contentpolicyviolation" in normalized_name
         or _is_client_error_rejection(error)
     ):
-        category = ProviderErrorCategory.CONFIGURATION
         code = ProviderErrorCode.INVALID_CONFIGURATION
     elif _answered_server_error(error):
-        category = ProviderErrorCategory.CAPACITY
         code = ProviderErrorCode.UNAVAILABLE
     else:
-        category = ProviderErrorCategory.TRANSPORT
         code = ProviderErrorCode.TRANSPORT_FAILED
 
     context: dict[str, JsonValue] = {
@@ -340,7 +330,7 @@ def provider_error_from_exception(
             status=status_code,
         ).as_details()
     return ProviderError(
-        category=category,
+        category=PROVIDER_ERROR_CATEGORY[code],
         code=code,
         summary=str(error) or error_name,
         location=location,
