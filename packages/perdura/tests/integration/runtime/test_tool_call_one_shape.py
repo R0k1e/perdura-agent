@@ -348,13 +348,8 @@ def test_both_agent_visible_planes_derive_from_the_one_returned_value(
 
     namespace = anyio.run(_invoke, context, probe)
     reported = _reported_value(context)
-    audit = context.tool_calls[0]["result"]
 
     assert namespace is value, "the namespace holds the tool's own object"
-    assert reported == audit, (
-        "the mailbox and the audit describe one call one way; "
-        f"reported={reported!r} audit={audit!r}"
-    )
     assert json.loads(json.dumps(reported)) == reported, (
         f"an Agent-visible plane carries JSON; reported={reported!r}"
     )

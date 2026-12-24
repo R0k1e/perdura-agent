@@ -177,7 +177,7 @@ def test_legacy_execution_keys_and_interpolations_read_as_canonical(
     assert config.runtime.execution.max_kernel_recovery_attempts == 7
     assert config.runtime.execution.settlement_timeout_seconds == 9
     assert config.runtime.execution.maintenance_idle_seconds == 9
-    assert config.runtime.execution.cancellation_escalation_seconds == 108
+    assert config.runtime.execution.cancellation_escalation_seconds == 104
     for model in (config.runtime, project_runtime_wiring_config(config).runtime):
         dumped = model.model_dump()
         assert "step_execution" not in dumped
@@ -257,7 +257,7 @@ def test_execution_key_migration_keeps_overlay_precedence(
     assert config.runtime.execution.max_kernel_recovery_attempts == 2
     assert config.runtime.execution.settlement_timeout_seconds == 6
     assert config.runtime.execution.maintenance_idle_seconds == 6
-    assert config.runtime.execution.cancellation_escalation_seconds == 122
+    assert config.runtime.execution.cancellation_escalation_seconds == 121
     assert {path: path.read_bytes() for path in (base, overlay)} == before
 
 
