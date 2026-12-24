@@ -14,13 +14,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from helpers.queued_inference import code_tool_turn, written_report_return
+from helpers.queued_inference import (
+    WAIT_FOR_RESULT_SECONDS,
+    code_tool_turn,
+    written_report_return,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     read_written_json_object,
     scripted_agent_host,
 )
+from perdura.app import code_run_submission
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -159,6 +164,7 @@ if not {measure!r}:
     ready = await web.download(
         {origin.url("ready")!r}, filename="ready.bin", timeout=120
     ).handle()""",
+        wait=WAIT_FOR_RESULT_SECONDS,
     )
 
 
@@ -166,6 +172,7 @@ _VERIFY_ORDERING = code_tool_turn(
     "Verify all streams started before releasing them.",
     """await ready
 streams_started = True""",
+    wait=WAIT_FOR_RESULT_SECONDS,
 )
 
 
@@ -179,6 +186,7 @@ def _report_program():
         """report = {"idle": idle, "busy": busy, "distinct": distinct, "streams_started": streams_started}
 """
         + written_report_return(),
+        wait=WAIT_FOR_RESULT_SECONDS,
     )
 
 
@@ -195,6 +203,8 @@ async def test_a_start_costs_the_same_while_transfers_run(
     monkeypatch: pytest.MonkeyPatch,
     measure: bool,
 ) -> None:
+    # Each program reads names the one before it bound, however long that took.
+    monkeypatch.setattr(code_run_submission, "DEFAULT_CODE_WAIT_SECONDS", 0.0)
     with _Origin(measure=measure) as origin:
         verification = () if measure else (_VERIFY_ORDERING,)
         async with scripted_agent_host(
