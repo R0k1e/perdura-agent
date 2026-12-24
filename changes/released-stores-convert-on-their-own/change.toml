@@ -1,0 +1,50 @@
+[change]
+schema_version = 2
+id = "released-stores-convert-on-their-own"
+
+[change.source]
+kind = "human_direction"
+summary = "Follow-up within the architecture consolidation plan approved 2026-12-23/24: one form per fact, by replacement. The conversion of stores released by v0.1.4 must stand on its own and leave released work as a plain restart of v0.1.4 would have left it."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized the core to keep one form per fact, by replacement and with no feature lost, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "2fe2a16b43598d864ad667aadae109ae3703fed0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A released Run that a restart of v0.1.4 would have continued goes on after the upgrade as an open Inference, with its open Step interrupted by the upgrade."
+acceptance = ["Its Agent reads once that the upgrade stopped its code and that it may go on.", "The approval card it waited on reads as unanswerable and raises no attention.", "The Dashboard shows the stopped CodeRun as interrupted.", "A Run with no restart left fails as v0.1.4 failed it."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Every public reader shows released work as v0.1.4 showed it."
+acceptance = ["A released Run that never asked a model keeps its start time in the Run list.", "The API, the CLI, the export, the Context page and the attention list read the same for every released capture before and after the upgrade, except where a decision says otherwise."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The conversion of inputs, execution, events and operations reads stored JSON with its own frozen shapes and builds no ContextState."
+acceptance = ["No conversion module imports the live partition definitions, the ContextState or a function that reads legacy Runs.", "Unknown fields and claim kinds that a released build cannot hold are refused by name.", "The comparison of public reads passes after each module is replaced."]
+
+[change.contract.autonomy]
+allowed = ["Choose the shapes and the order of the transforms", "Agree the hand-over with the row transform's owner"]
+requires_confirmation = ["A released Run converted to another form than the one it would take after a plain restart of v0.1.4", "Losing anything a person could read in v0.1.4"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Keep an unfinished released Run with a restart left open, settle its open Step as interrupted by the upgrade, and prove it on the released captures."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Keep the released start time and extend the comparison of public reads to every released capture."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-003"]
+action = "Replace each conversion module of inputs, execution, events and operations by one that reads frozen shapes, settled_inbox first."
