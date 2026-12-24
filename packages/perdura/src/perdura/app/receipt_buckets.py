@@ -18,14 +18,13 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from math import ceil, floor, inf
 
-from perdura.abi.plugin.provider import CostBasis, UsageMetrics
 from perdura.app.receipt_code_run_facts import (
     ReceiptCharge,
     ReceiptCodeRunFact,
     receipt_code_run_facts,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.usage import ModelPriceLookup, price_recorded_usage
+from perdura.kernel.execution.usage import UsageTally, UsageTotal
 from perdura.primitive.identities import InferenceAddress, WorkItemId
 from pydantic import BaseModel, ConfigDict
 
@@ -36,18 +35,8 @@ BUCKET_SECONDS = 900
 type Span = tuple[float, float]
 type Scope = tuple[WorkItemId, ...]
 type CodeRunRef = tuple[int, str]
-type UsageKey = tuple[str | None, CostBasis, bool, bool, bool]
 
 _ZERO = Fraction(0)
-_TOKEN_FIELDS = (
-    "input_tokens",
-    "cached_input_tokens",
-    "cache_write_input_tokens",
-    "output_tokens",
-    "total_tokens",
-    "reasoning_tokens",
-)
-_NO_TOKENS = (0, 0, 0, 0, 0, 0)
 
 
 def bucket_start(at: float) -> int:
@@ -90,144 +79,6 @@ class ActiveSpans(BaseModel):
         merged = merge_spans((*self.spans, *spans))
         return ActiveSpans.model_construct(
             spans=merged, seconds=sum(end - start for start, end in merged)
-        )
-
-
-def _usage_key(model_id: str | None, usage: UsageMetrics) -> UsageKey:
-    return (
-        model_id,
-        usage.cost_basis,
-        usage.input_tokens is not None,
-        usage.output_tokens is not None,
-        usage.cached_input_tokens is not None,
-    )
-
-
-def _key_order(key: UsageKey) -> tuple[bool, str, str, bool, bool, bool]:
-    model_id, basis, has_input, has_output, has_cached = key
-    return (
-        model_id is None,
-        model_id or "",
-        basis.value,
-        has_input,
-        has_output,
-        has_cached,
-    )
-
-
-class UsageTotal(BaseModel):
-    """Exact sums of the calls in one spend group."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    model_id: str | None = None
-    cost_basis: CostBasis = CostBasis.NONE
-    has_input: bool = False
-    has_output: bool = False
-    has_cached: bool = False
-    calls: int = 0
-    tokens: tuple[int, int, int, int, int, int] = _NO_TOKENS
-    # How many calls reported each token field; an unreported sum stays None.
-    reported: tuple[int, int, int, int, int, int] = _NO_TOKENS
-    cost: Fraction = _ZERO
-
-    @property
-    def key(self) -> UsageKey:
-        return (
-            self.model_id,
-            self.cost_basis,
-            self.has_input,
-            self.has_output,
-            self.has_cached,
-        )
-
-    def metrics(self) -> UsageMetrics:
-        values: dict[str, object] = {
-            name: total if count else None
-            for name, total, count in zip(
-                _TOKEN_FIELDS, self.tokens, self.reported, strict=True
-            )
-        }
-        # One unpriced call keeps its figure; a sum of unpriced calls has none.
-        priced = self.cost_basis is not CostBasis.NONE or self.calls == 1
-        values["total_cost"] = float(self.cost) if priced else 0.0
-        values["cost_basis"] = self.cost_basis
-        return UsageMetrics.model_construct(None, **values)
-
-
-@dataclass
-class _UsageSums:
-    calls: int = 0
-    tokens: list[int] = field(default_factory=lambda: [0] * 6)
-    reported: list[int] = field(default_factory=lambda: [0] * 6)
-    cost: Fraction = _ZERO
-
-
-@dataclass
-class UsageTally:
-    """Combine spend groups exactly, so any partition sums to one figure."""
-
-    groups: dict[UsageKey, _UsageSums] = field(default_factory=dict)
-
-    def _sums(self, key: UsageKey) -> _UsageSums:
-        sums = self.groups.get(key)
-        if sums is None:
-            sums = self.groups[key] = _UsageSums()
-        return sums
-
-    def add_calls(self, model_id: str | None, calls: Iterable[UsageMetrics]) -> None:
-        for usage in calls:
-            sums = self._sums(_usage_key(model_id, usage))
-            sums.calls += 1
-            for index, name in enumerate(_TOKEN_FIELDS):
-                value = getattr(usage, name)
-                if value is not None:
-                    sums.tokens[index] += value
-                    sums.reported[index] += 1
-            if usage.total_cost:
-                sums.cost += Fraction(usage.total_cost)
-
-    def add_totals(self, totals: Iterable[UsageTotal], sign: int = 1) -> None:
-        for total in totals:
-            sums = self._sums(total.key)
-            sums.calls += sign * total.calls
-            for index in range(6):
-                sums.tokens[index] += sign * total.tokens[index]
-                sums.reported[index] += sign * total.reported[index]
-            if total.cost:
-                sums.cost += total.cost if sign > 0 else -total.cost
-
-    def totals(self) -> tuple[UsageTotal, ...]:
-        return tuple(
-            UsageTotal.model_construct(
-                model_id=key[0],
-                cost_basis=key[1],
-                has_input=key[2],
-                has_output=key[3],
-                has_cached=key[4],
-                calls=sums.calls,
-                tokens=tuple(sums.tokens),
-                reported=tuple(sums.reported),
-                cost=sums.cost,
-            )
-            for key, sums in sorted(
-                self.groups.items(), key=lambda item: _key_order(item[0])
-            )
-            if sums.calls
-        )
-
-    @property
-    def models(self) -> set[str]:
-        return {
-            key[0]
-            for key, sums in self.groups.items()
-            if sums.calls and key[0] is not None
-        }
-
-    def priced(self, resolve_price: ModelPriceLookup) -> tuple[UsageMetrics, ...]:
-        return tuple(
-            price_recorded_usage(total.metrics(), total.model_id, resolve_price)
-            for total in self.totals()
         )
 
 
@@ -692,7 +543,7 @@ class ReceiptBuckets:
                 groups = (None, *((owner,) for owner in scope)) if scope else (None, ())
                 for charge in changes.charges:
                     for group in groups:
-                        usage[group].add_calls(charge.model_id, charge.calls)
+                        usage[group].add_calls(charge.calls)
         return usage
 
     def _cumulated(

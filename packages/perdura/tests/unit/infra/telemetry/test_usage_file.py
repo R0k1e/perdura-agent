@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from perdura.abi.plugin.provider import CostBasis, UsageMetrics
+from perdura.abi.plugin.provider import CostBasis, ProviderErrorCode, UsageMetrics
 from perdura.infra.telemetry.usage_file import (
     UsageLedger,
     read_lines,
@@ -84,3 +84,56 @@ def test_the_pair_stays_within_its_bound_and_drops_the_oldest_hours(
     assert len(read_lines(path)) <= 8
     kept = sorted(hour for _, hour in read_usage_buckets(path))
     assert kept[-4:] == [int(_START + hour * _HOUR) for hour in range(16, 20)]
+
+
+def test_a_bucket_counts_the_calls_that_failed_and_says_why(tmp_path: Path) -> None:
+    path = tmp_path / "usage.jsonl"
+    context = ContextId("context-a")
+    answered = _turn(0, _START + 10)
+    retried = answered.model_copy(
+        update={
+            "usages": (
+                UsageMetrics(input_tokens=40, output_tokens=1),
+                None,
+                *answered.usages,
+            ),
+            "failure_codes": (
+                ProviderErrorCode.TRANSPORT_FAILED,
+                ProviderErrorCode.TIMEOUT,
+            ),
+        }
+    )
+    ledger = _ledger(path)
+    ledger.visit(context, [retried], ModelPrices())
+    ledger.flush()
+
+    bucket = read_usage_buckets(path)[context, int(_START)]
+
+    assert (bucket.model_calls, bucket.input_tokens) == (3, 50)
+    assert (bucket.unmeasured_calls, bucket.unpriced_calls) == (1, 2)
+    assert bucket.failed_calls is not None
+    assert (bucket.failed_calls.call_count, bucket.failed_calls.input_tokens) == (2, 40)
+    assert {row.reason for row in bucket.failed_calls.by_reason} == {
+        ProviderErrorCode.TRANSPORT_FAILED,
+        ProviderErrorCode.TIMEOUT,
+    }
+
+
+def test_a_turn_recorded_without_reasons_states_its_failed_calls_as_unknown(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "usage.jsonl"
+    context = ContextId("context-a")
+    answered = _turn(0, _START + 10)
+    retried = answered.model_copy(update={"usages": (None, *answered.usages)})
+    refused = _turn(1, _START + 20).model_copy(
+        update={"usages": (None, None), "finish_reason": "error"}
+    )
+    ledger = _ledger(path)
+    ledger.visit(context, [retried, refused], ModelPrices())
+    ledger.flush()
+
+    failed = read_usage_buckets(path)[context, int(_START)].failed_calls
+
+    assert failed is not None
+    assert [(row.reason, row.call_count) for row in failed.by_reason] == [(None, 3)]

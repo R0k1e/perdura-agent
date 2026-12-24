@@ -376,7 +376,7 @@ answer after closure fails the Inference with the no-progress limit as its
 cause.
 
 Every model request is recorded once, with the usage of each provider call it
-made. A request that neither submitted code nor ended the inference, because
+made and the reason code of each failed one. A request that neither submitted code nor ended the inference, because
 its answer could not run, it failed, or a Host stop ended it between retries,
 commits `inference.request_recorded` under its turn. A Host that restarts an
 open Inference reads its committed turn records and continues from that

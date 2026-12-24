@@ -27,6 +27,7 @@ from perdura.abi.plugin.provider import (
 from perdura.abi.tool.results import ToolCallRecord
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.usage import (
+    ModelPrices,
     job_spend,
     run_compute_ms,
     step_execution_ms,
@@ -336,7 +337,7 @@ def test_a_job_priced_by_the_table_is_billed_the_sum_of_its_requests() -> None:
         ),
     )
 
-    spend = job_spend(state, _CONTEXT_ID)
+    spend = job_spend(state)
 
     assert spend.cost_basis is CostBasis.PRICE_TABLE
     assert spend.total_cost == 3.0
@@ -354,7 +355,7 @@ def test_a_job_holding_an_estimate_is_an_estimate_even_beside_a_billed_request()
         ),
     )
 
-    spend = job_spend(state, _CONTEXT_ID)
+    spend = job_spend(state)
 
     assert spend.cost_basis is CostBasis.ESTIMATED
     assert spend.total_cost == 3.0
@@ -371,7 +372,7 @@ def test_a_job_with_one_unpriced_request_has_an_unknown_cost_not_a_partial_sum()
         ),
     )
 
-    spend = job_spend(state, _CONTEXT_ID)
+    spend = job_spend(state)
 
     assert spend.cost_basis is CostBasis.NONE
     assert spend.total_cost is None
@@ -404,7 +405,7 @@ def test_a_job_estimate_includes_the_configured_rates_for_cached_input_and_write
         )
     }
 
-    spend = job_spend(state, _CONTEXT_ID, resolve_price=prices.get)
+    spend = job_spend(state, ModelPrices(prices))
 
     assert spend.cost_basis is CostBasis.ESTIMATED
     assert spend.total_cost == pytest.approx(1.00043)
@@ -438,7 +439,7 @@ def test_a_job_cannot_estimate_cost_without_usage_and_a_registered_model(
         )
     }
 
-    spend = job_spend(state, _CONTEXT_ID, resolve_price=prices.get)
+    spend = job_spend(state, ModelPrices(prices))
 
     assert spend.cost_basis is CostBasis.NONE
     assert spend.total_cost is None
@@ -455,7 +456,7 @@ def test_a_request_that_never_reached_a_provider_does_not_make_the_cost_unknown(
         ),
     )
 
-    spend = job_spend(state, _CONTEXT_ID)
+    spend = job_spend(state)
 
     assert spend.cost_basis is CostBasis.PRICE_TABLE
     assert spend.total_cost == 1.0
