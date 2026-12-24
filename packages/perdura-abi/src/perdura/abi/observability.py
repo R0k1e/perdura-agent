@@ -45,9 +45,44 @@ class OperationStatisticsRowView(BaseModel):
     p95_duration_ms: float = Field(ge=0.0)
 
 
+class FailedCallReasonView(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # Absent for a call recorded before reasons were kept.
+    reason: ProviderErrorCode | None = None
+    call_count: int = Field(ge=1)
+
+
+class FailedModelCallsView(BaseModel):
+    """The provider calls that did not give their request its answer.
+
+    A total beside this view already includes these calls. The reason is the
+    code the call was recorded with; not every one is a provider error.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    call_count: int = Field(default=0, ge=0)
+    # Calls whose provider reported no usage. Nothing is estimated for them.
+    unmeasured_call_count: int = Field(default=0, ge=0)
+    input_tokens: int = Field(default=0, ge=0)
+    cached_input_tokens: int = Field(default=0, ge=0)
+    cache_write_input_tokens: int = Field(default=0, ge=0)
+    output_tokens: int = Field(default=0, ge=0)
+    # The cost of the measured calls; absent when none was measured or one of
+    # them has no price.
+    total_cost: float | None = Field(default=None, ge=0.0)
+    cost_basis: CostBasis = CostBasis.NONE
+    by_reason: tuple[FailedCallReasonView, ...] = ()
+
+
 class UsageTotalsView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    # Every provider call, failed ones included, and so in each total below.
+    model_call_count: int = Field(default=0, ge=0)
+    unmeasured_call_count: int = Field(default=0, ge=0)
+    failed_calls: FailedModelCallsView = Field(default_factory=FailedModelCallsView)
     input_tokens: int = Field(ge=0)
     cached_input_tokens: int = Field(ge=0)
     cache_write_input_tokens: int = Field(default=0, ge=0)
@@ -160,7 +195,10 @@ class SpanRecord(BaseModel, frozen=True):
 class UsageSummaryView(BaseModel):
     model_config = ConfigDict(frozen=True)
 
+    # Every provider call, failed ones included, and so in each total below.
     model_call_count: int = 0
+    unmeasured_call_count: int = 0
+    failed_calls: FailedModelCallsView = Field(default_factory=FailedModelCallsView)
     cache_hit_count: int = 0
     total_input_tokens: int = 0
     total_cached_input_tokens: int = 0
@@ -178,6 +216,7 @@ class UsageHistoryBucketView(BaseModel):
 
     bucket_start: str
     model_call_count: int = 0
+    failed_call_count: int = 0
     cache_hit_count: int = 0
     input_tokens: int = 0
     cached_input_tokens: int = 0
@@ -193,6 +232,8 @@ class UsageModelRowView(BaseModel):
     provider: str = ""
     model_name: str = ""
     model_call_count: int = 0
+    unmeasured_call_count: int = 0
+    failed_calls: FailedModelCallsView = Field(default_factory=FailedModelCallsView)
     cache_hit_count: int = 0
     total_input_tokens: int = 0
     total_cached_input_tokens: int = 0
@@ -223,7 +264,12 @@ class InstanceUsageTotalsView(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    # Every provider call, failed ones included.
     model_call_count: int = Field(default=0, ge=0)
+    # Both are absent when an hour in the total was written before they were
+    # counted; that hour counts one call per request.
+    unmeasured_call_count: int | None = Field(default=None, ge=0)
+    failed_calls: FailedModelCallsView | None = None
     input_tokens: int = Field(default=0, ge=0)
     cached_input_tokens: int = Field(default=0, ge=0)
     cache_write_input_tokens: int = Field(default=0, ge=0)

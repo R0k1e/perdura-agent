@@ -467,7 +467,6 @@ def _setup_harness(tmp_path: Path) -> _SetupHarness:
     plugin_configs = _MemoryPluginConfigs()
     session_registry = GatewaySetupSessionRegistry()
     backend = SecretOperationBackend(
-        config_service.instance_dir / "setup-secret-operations.json",
         LocalSecretBackend(config_service.instance_dir / "setup-secrets.json"),
     )
     service = SetupService(

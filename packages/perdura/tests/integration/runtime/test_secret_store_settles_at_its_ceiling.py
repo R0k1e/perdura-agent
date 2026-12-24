@@ -23,12 +23,11 @@ from helpers.tool_sandbox_lane_support import (
 )
 from perdura.app.secret_operations import (
     SecretBindingKey,
-    SecretOperationReceipt,
 )
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
-from perdura.primitive.identities import CommandId
+from perdura.primitive.identities import CommandId, SecretRevision
 
 pytestmark = pytest.mark.contract_family("runtime.secrets")
 
@@ -73,19 +72,20 @@ def _stall_the_named_store(
     release: Event,
     entered: Event,
 ) -> None:
-    original_set_batch = SecretOperationBackend.set_batch
+    original_set = SecretOperationBackend.set
 
     def set_or_stall(
         self: SecretOperationBackend,
         command_id: CommandId,
-        fields: tuple[tuple[SecretBindingKey, str], ...],
-    ) -> tuple[SecretOperationReceipt, ...]:
-        if any(binding.name == _STALLING_NAME for binding, _value in fields):
+        binding: SecretBindingKey,
+        plaintext: str,
+    ) -> SecretRevision:
+        if binding.name == _STALLING_NAME:
             entered.set()
             release.wait()
-        return original_set_batch(self, command_id, fields)
+        return original_set(self, command_id, binding, plaintext)
 
-    monkeypatch.setattr(SecretOperationBackend, "set_batch", set_or_stall)
+    monkeypatch.setattr(SecretOperationBackend, "set", set_or_stall)
 
 
 @pytest.mark.anyio

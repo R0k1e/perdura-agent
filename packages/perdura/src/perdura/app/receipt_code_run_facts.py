@@ -20,7 +20,7 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.operation_history_index import recorded_model_id
 from perdura.kernel.execution.usage import (
-    InferenceUsageRecord,
+    ModelCall,
     ModelPriceLookup,
     RecordedInferenceCompletionInvalid,
     inference_usage_record,
@@ -28,8 +28,8 @@ from perdura.kernel.execution.usage import (
     step_execution_ms,
     step_inference_ms,
     total_usage,
+    turn_calls,
     turn_duration_ms,
-    turn_spend_usages,
 )
 from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.steps import StepProjection
@@ -41,16 +41,11 @@ class ReceiptCharge(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     terminal_at: float
-    model_id: str | None
-    calls: tuple[UsageMetrics, ...]
+    calls: tuple[ModelCall, ...]
 
-    @classmethod
-    def from_inference(cls, record: InferenceUsageRecord) -> ReceiptCharge:
-        return cls.model_construct(
-            terminal_at=record.terminal_at,
-            model_id=record.model_id,
-            calls=record.spend_usages(lambda _: None),
-        )
+    @property
+    def model_id(self) -> str | None:
+        return self.calls[0].model_id if self.calls else None
 
     @classmethod
     def from_operation(
@@ -61,10 +56,11 @@ class ReceiptCharge(BaseModel):
         except RecordedInferenceCompletionInvalid:
             return cls.model_construct(
                 terminal_at=float(operation.terminal_clock),
-                model_id=recorded_model_id(operation),
-                calls=(UsageMetrics(),),
+                calls=(ModelCall(model_id=recorded_model_id(operation)),),
             )
-        return None if record is None else cls.from_inference(record)
+        if record is None:
+            return None
+        return cls.model_construct(terminal_at=record.terminal_at, calls=record.calls)
 
 
 class ReceiptCodeRunFact(BaseModel):
@@ -184,9 +180,7 @@ class ReceiptCodeRunFact(BaseModel):
 
 def _turn_charge(turn: InferenceTurnRecord) -> ReceiptCharge:
     return ReceiptCharge.model_construct(
-        terminal_at=float(turn.completed_at),
-        model_id=turn.model_id,
-        calls=turn_spend_usages(turn, lambda _: None),
+        terminal_at=float(turn.completed_at), calls=turn_calls(turn)
     )
 
 
@@ -233,8 +227,13 @@ class ReceiptSpendInputs:
     ] = field(default_factory=lambda: defaultdict(list))
     models: set[str] = field(default_factory=set)
 
-    def add(self, model_id: str | None, calls: Iterable[UsageMetrics]) -> None:
-        for usage in calls:
+    def add(
+        self, model_id: str | None, calls: Iterable[ModelCall | UsageMetrics]
+    ) -> None:
+        for call in calls:
+            usage = (
+                call.usage or UsageMetrics() if isinstance(call, ModelCall) else call
+            )
             key = (
                 model_id,
                 usage.cost_basis,

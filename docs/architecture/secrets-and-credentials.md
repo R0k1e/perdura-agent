@@ -141,13 +141,13 @@ processes; readers see either complete published version.
 - [`perdura.bootstrap.application_host`](../../packages/perdura/src/perdura/bootstrap/application_host.py)
   selects and injects the configured backend.
 - [`perdura.infra.persistence.security.secrets.operation_backend`](../../packages/perdura/src/perdura/infra/persistence/security/secrets/operation_backend.py)
-  owns revision-addressed prepare, commit receipt, abort, and cleanup. Startup
-  captures the pending-operation identities before execution opens, then reads
-  structural Actor `CommandCommitReceipt` evidence one owner at a time. Later
-  Context residency advances reconcile only those startup identities, preserving
-  writes prepared by the live Host. `recover` finalizes the
-  commands it is told committed, aborts the ones it is told did not, and acts
-  on no other operation.
+  stores each value under an immutable revision and holds no record of which
+  revision is in force; committed Instance and Context state is the only one.
+  The revision is an HMAC of the command, binding and value, keyed by a random
+  secret of the same store, so repeating a command repeats its revision and
+  another value under that command is refused by its commit receipt.
+- [`perdura.infra.runtime.unreferenced_secrets`](../../packages/perdura/src/perdura/infra/runtime/unreferenced_secrets.py)
+  deletes, once per Host start, the values no committed state names.
 - [`perdura.infra.persistence.security.mcp_oauth_state`](../../packages/perdura/src/perdura/infra/persistence/security/mcp_oauth_state.py)
   owns the owner-local MCP OAuth attempt and grant document behind the
   `McpOAuthStatePort` application port; it stores only `OpaqueSecretRef` names.
@@ -170,12 +170,11 @@ later permission or metadata revision; a reused view cannot reuse an older
 execution's secret authority. A name absent at admission may additionally resolve through
 `SameRunSecretWrites`: the canonical latest successful own-execution
 `agents.store_secret` Operation must name the current Context and return the
-matching opaque reference. The shared stable command derivation must select a
-FINALIZED backend receipt with the same Context, name and revision, and the
-current own-Context declaration must still bind that revision. Missing,
+matching opaque reference. The current own-Context declaration must still bind
+the lifetime that the shared stable command derivation gives that write. Missing,
 disabled, removed or replaced bindings refuse resolution. The proof reads the
-existing resident canonical state and backend receipt; it holds no grant map
-and survives recovery only when those authorities survive. It neither changes
+existing resident canonical state; it holds no grant map
+and survives recovery only when that state survives. It neither changes
 consumer permissions nor refreshes admitted MCP or IM configuration.
 
 A secret reference may appear in any argument of a call the Host carries out.
@@ -208,8 +207,8 @@ and `browser.fill.value`. A sink that is not on the table still rejects a
 reference. Persisted fills resolve the exact secret revisions selected by the
 owning Context's effective configuration. The only binding owners are Instance
 and Context. An execution-local resolver can also observe a newly committed
-secret write from that same execution after checking its successful Operation,
-finalized secret receipt and current Context declaration; it does not confer
+secret write from that same execution after checking its successful Operation
+and current Context declaration; it does not confer
 another owner's secret authority.
 
 `web.request` also substitutes in `params`, `json`, `data`, `cookies`,
@@ -272,9 +271,13 @@ with the execution's own trust.
 Secret recovery is rotation or re-entry through the owning setup/configuration
 surface. A missing or unreadable credential produces a typed boundary failure;
 the Runtime does not guess another owner or log plaintext for diagnosis. A
-crash before Actor commitment aborts prepared revisions and retains the last
-committed revision; a crash after a structural command receipt finalizes the
-new revision and removes superseded material.
+crash before the commit leaves the last committed revision in force and at most
+an unreferenced value; a crash after the commit leaves the new revision in force
+and at most the superseded value. The next Host start deletes either one.
+Rotation and Instance removal delete the superseded value right after their
+commit. A Context binding that is disabled or removed keeps its value until the
+next Host start, because an execution admitted earlier resolves its exact
+revision.
 
 ## External prerequisites
 

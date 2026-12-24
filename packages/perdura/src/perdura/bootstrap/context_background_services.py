@@ -56,7 +56,6 @@ from perdura.infra.runtime.gateway.im_adapter_coordinator import (
 )
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
-from perdura.infra.runtime.secret_operation_recovery import SecretOperationRecovery
 from perdura.infra.runtime.webhook_delivery_supervisor import (
     DeferredCommittedWebhookIngressPlanner,
     WebhookDeliverySupervisor,
@@ -156,7 +155,6 @@ def compose_context_lifecycle_services(
     context_observers: ContextObserverSupervisor,
     shutdown_deadline: float,
     shutdown_clock: SharedStopClock | None = None,
-    secret_operation_recovery: SecretOperationRecovery,
     activity: LogAdvanceHub,
     runtime_diagnostic_sink: RuntimeDiagnosticSink,
     config: ConfigService,
@@ -233,7 +231,6 @@ def compose_context_lifecycle_services(
                 still_closed,
             )
         ),
-        secrets=secret_operation_recovery,
         subscribe=activity.subscribe,
         diagnostics=runtime_diagnostic_sink,
         cleanup_timeout_seconds=shutdown_deadline,
