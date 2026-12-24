@@ -147,7 +147,7 @@ def _reader(state: ContextState) -> NativeMemoryCaller:
         context_id=state.record.context_id,
         configuration=configuration,
         permission_goal_epoch=state.record.permission_goal_epoch,
-        security=configuration.security,
+        security=inference.request_flags,
         inference=inference,
     )
 

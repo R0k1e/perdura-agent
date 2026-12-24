@@ -549,7 +549,8 @@ async def web_request_execution(
             if download
             else WebRequestDriver(implementations=builtin_implementations("tool-web"))
         )
-        await driver.open_context(ctx.context_id)
+        if isinstance(driver, WebDownloadDriver):
+            await driver.open_context(ctx.context_id)
         prepared = None
         try:
             registration = next(item for item in driver.ops() if item.name == operation)
