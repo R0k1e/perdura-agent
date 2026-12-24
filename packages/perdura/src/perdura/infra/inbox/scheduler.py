@@ -1371,8 +1371,8 @@ class ContextLanes:
                                 )
                             )
                             continue
-                        started = False
-                        while not started:
+                        opened: ExecuteCodeRun | None = None
+                        while opened is None:
                             current: CurrentFilePolicy | None = None
                             try:
                                 state = await self._contexts.current(self.context_id)
@@ -1424,7 +1424,7 @@ class ContextLanes:
                                     self._code_residency_broken = False
                                 if await self._cancel_obsolete_code_claim(claim):
                                     break
-                                started = True
+                                opened = execute
                             except Exception as error:
                                 changed = await self._authority_changed_since(
                                     state, current
@@ -1452,14 +1452,14 @@ class ContextLanes:
                                     )
                                 )
                                 break
-                        if not started:
+                        if opened is None:
                             continue
                         active = _RunningCode(
                             claim=claim,
                             control_revision=control_revision,
                             policy=file_policy,
                             security=security,
-                            execute=execute,
+                            execute=opened,
                         )
                         self._code_running[claim.claim_id] = active
                         runs.start_soon(self._run_code, active, submission)
