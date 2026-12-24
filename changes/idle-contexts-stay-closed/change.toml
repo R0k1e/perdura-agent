@@ -12,7 +12,7 @@ recorded_at = 2026-12-24
 statement = "Authorized reducing what a Host opens at start and what each log advance reconciles, without a new durable index, without changing a decision constraint and without losing a wake-up, as a member of the approved architecture consolidation plan."
 
 [change.contract]
-version = 1
+version = 2
 approved_base = "a57e41fbbe4d0af7ad759179956b497d8c1b0c23" # pragma: allowlist secret
 
 [[change.contract.requirements]]
@@ -22,8 +22,8 @@ acceptance = ["After a restart, a CLOSED Context and its CLOSED children have no
 
 [[change.contract.requirements]]
 id = "REQ-002"
-outcome = "A log advance of one Context reconciles that Context, its ancestors and descendants, and the Contexts whose residency is unfinished; an advance that names no Context reconciles every Context."
-acceptance = ["A message to one Context visits no unrelated Context.", "A Context that failed to open, is closing, or is an open child Agent is visited again at every advance, as before."]
+outcome = "A log advance visits the Contexts it names, every Context whose last visit failed or that is still closing, and every open child Agent; it visits the descendants of a Context only when that Context's own record changed, and no ancestor. An Instance or Host change visits every Context."
+acceptance = ["A message to one Context visits no unrelated Context.", "A Context that failed to open, is closing, or is an open child Agent is visited again at every advance, as before.", "A closing Context that waits for its descendants closes at the advance of the descendant that closed last.", "The end of a delegated task reaches the delegator without a residency visit of the delegator."]
 
 [[change.contract.requirements]]
 id = "REQ-003"
