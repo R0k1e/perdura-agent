@@ -101,8 +101,8 @@ def decide_register_event_subscription(
 
     A fire is delivered to the owning Task, so a subscription whose owner has
     already succeeded, failed, or been cancelled has nobody to deliver to.
-    `close_subscriptions_of_ended_owners` closes the ones an owner held when it
-    ended; a registration that commits afterwards -- the runtime's default
+    A Context that closes stops observing the ones it held; a registration
+    that commits after its owner ended -- the runtime's default
     resident-content watch, submitted from the Job's log observer after it read
     the Task as live, or an Agent operation still in flight when its Task was
     cancelled -- is this decision's to close. It is recorded and cancelled in

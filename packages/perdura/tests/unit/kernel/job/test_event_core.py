@@ -79,7 +79,6 @@ from perdura.kernel.context.events.messages import (
     EVENT_SUBSCRIPTION_REGISTERED,
     EVENT_SUBSCRIPTION_RESUMED,
     EVENT_SUBSCRIPTION_UPDATED,
-    close_subscriptions_of_ended_owners,
     reduce_event_message,
 )
 from perdura.kernel.context.events.models import (
@@ -99,7 +98,6 @@ from perdura.kernel.context.scheduling.messages import (
 )
 from perdura.kernel.context.scheduling.models import (
     EventTimerTarget,
-    ScheduleCancelReason,
     SchedulePhase,
     SchedulePurpose,
     ScheduleRegistered,
@@ -409,62 +407,6 @@ def test_every_subscription_status_is_reachable_from_one_record() -> None:
     assert reported == frozenset(EventSubscriptionStatus)
 
 
-def test_an_ended_owner_leaves_none_of_its_subscriptions_active() -> None:
-    live = _subscription()
-    spent = _subscription(subscription_id="subscription-2")
-    sibling = _subscription(
-        subscription_id="subscription-3",
-        owner_context_id=ContextId("other-context"),
-    )
-    events = EventState(
-        subscriptions=(
-            EventSubscriptionRecord(
-                subscription=live,
-                registered_message_id=MessageId("registered-1"),
-            ),
-            EventSubscriptionRecord(
-                subscription=spent,
-                registered_message_id=MessageId("registered-2"),
-                fire_count=2,
-            ),
-            EventSubscriptionRecord(
-                subscription=sibling,
-                registered_message_id=MessageId("registered-3"),
-            ),
-        )
-    )
-    schedule_id = derive_event_schedule_id(live.subscription_id, FireOrdinal(1))
-    schedules = _timer_schedule_state(
-        schedule_id=schedule_id,
-        subscription_id=live.subscription_id,
-        fire_ordinal=FireOrdinal(1),
-        due_at=OccurredAt(15.0),
-    )
-
-    closed_events, closed_schedules = close_subscriptions_of_ended_owners(
-        events=events,
-        schedules=schedules,
-        ended_context_ids=frozenset({_OWNER_CONTEXT_ID}),
-    )
-
-    assert (
-        closed_events.require(live.subscription_id).status
-        is EventSubscriptionStatus.CANCELLED
-    )
-    # An ending it already reached is the one thing still worth reading.
-    assert (
-        closed_events.require(spent.subscription_id).status
-        is EventSubscriptionStatus.EXHAUSTED
-    )
-    assert (
-        closed_events.require(sibling.subscription_id).status
-        is EventSubscriptionStatus.ACTIVE
-    )
-    released = closed_schedules.require(schedule_id)
-    assert released.phase is SchedulePhase.CANCELLED
-    assert released.cancel_reason is ScheduleCancelReason.OWNER_CANCELLED
-
-
 @pytest.mark.parametrize("file_source", (False, True), ids=("timer", "file"))
 def test_a_registration_for_an_ended_owner_is_recorded_cancelled(
     tmp_path: Path,
@@ -472,9 +414,8 @@ def test_a_registration_for_an_ended_owner_is_recorded_cancelled(
 ) -> None:
     """A registration that commits after its owner ended is not left active.
 
-    `close_subscriptions_of_ended_owners` only sees Contexts that close, so a
-    registration landing afterwards is the decision's to
-    close. It is still recorded -- what was asked for stays readable -- and a
+    A Context that closes stops observing what it held, so a registration
+    landing afterwards is the decision's to close. It is still recorded -- what was asked for stays readable -- and a
     timer gets no schedule that would come due against it.
     """
 
@@ -508,25 +449,6 @@ def test_a_registration_for_an_ended_owner_is_recorded_cancelled(
         events.require(subscription.subscription_id).status
         is EventSubscriptionStatus.CANCELLED
     )
-
-
-def test_closing_ended_owners_twice_changes_nothing_the_second_time() -> None:
-    subscription = _subscription()
-    events = EventState().register(subscription, MessageId("registered"))
-
-    closed_events, closed_schedules = close_subscriptions_of_ended_owners(
-        events=events,
-        schedules=ScheduleState(),
-        ended_context_ids=frozenset({_OWNER_CONTEXT_ID}),
-    )
-    replayed_events, replayed_schedules = close_subscriptions_of_ended_owners(
-        events=closed_events,
-        schedules=closed_schedules,
-        ended_context_ids=frozenset({_OWNER_CONTEXT_ID}),
-    )
-
-    assert replayed_events == closed_events
-    assert replayed_schedules == closed_schedules
 
 
 @pytest.mark.anyio
