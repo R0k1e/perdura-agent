@@ -59,7 +59,6 @@ from perdura.abi.plugin.permission import (
     PermissionLevel,
     PermissionRequirement,
 )
-from perdura.abi.plugin.sandbox_bindings import ToolClassSpec
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.communication_message import (
@@ -97,7 +96,6 @@ from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.runtime_config_binding import (
     project_context_runtime_config,
 )
-from perdura.app.plugin_host.tool_links import link_map_for_tools
 from perdura.app.work_result_files import SubmissionFile
 from perdura.infra.coderun.context_operations import (
     CodeContextOperations,
@@ -1951,8 +1949,6 @@ class ContextCodeRuntimeFactory:
             selected = runtime.configurations.runtime_for(configuration)
             registry = selected.registry
             tool_docs = code_run_tool_docs(registry, configuration)
-            links = link_map_for_tools(tool_docs.tool_specs)
-            modules = registry.build_module_specs_for(links)
             provider_env_mutators = registry.provider_registry.sandbox_env_mutators(
                 chain=contribution_owner_chain(
                     context_lineage=tuple(
@@ -1997,10 +1993,9 @@ class ContextCodeRuntimeFactory:
                 host_environment=runtime.host_environment,
                 context_id=owner,
                 run_id=None,
-                builtin_module_specs=tuple(modules),
-                top_level_tool_specs=tuple(
-                    ToolClassSpec.model_validate(spec)
-                    for spec in registry.build_top_level_tool_specs_for(links)
+                builtin_module_specs=registry.sandbox_modules(tool_docs.tool_specs),
+                top_level_tool_specs=registry.sandbox_top_level_tools(
+                    tool_docs.tool_specs
                 ),
                 tool_docs_snapshot=tool_docs,
                 handle_classes=registry.handle_classes,

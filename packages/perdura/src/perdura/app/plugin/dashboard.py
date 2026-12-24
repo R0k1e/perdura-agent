@@ -366,7 +366,7 @@ def plugin_detail(
         ),
         hooks=tuple(
             _dashboard_plugin_hook_view(binding)
-            for binding in self._registry.list_plugin_hooks_for_owner(name)
+            for binding in self._registry.hook_registry.bindings_for_owner(name)
         ),
         tools=self._registry.list_plugin_tools_for_owner(name),
         handles=self._registry.list_plugin_handles_for_owner(name),
@@ -385,7 +385,7 @@ def plugin_detail(
         ),
         providers=tuple(
             _dashboard_plugin_provider_view(spec)
-            for spec in self._registry.list_plugin_providers_for_owner(name)
+            for spec in self._registry.provider_registry.specs_for_owner(name)
         ),
         data_plane=DashboardPluginDataPlaneView(
             contributions=tuple(

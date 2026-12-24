@@ -11,9 +11,6 @@ from perdura.abi.plugin.declaration_document import PluginDeclarationDocument
 from perdura.abi.plugin.manifest import PluginManifest
 from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.abi.plugin.surfaces import PluginSurfaceSet
-from perdura.app.plugin_host.activation import (
-    PluginActivationCallback,
-)
 from perdura.app.plugin_host.status import (
     PluginDiagnostic,
 )
@@ -21,9 +18,6 @@ from perdura.app.plugin_host.validation.model import Violation
 from perdura.primitive.identities import PluginContentDigest
 
 type PluginShutdownCallback = Callable[[], object]
-
-
-type PluginActivationCallbackFn = PluginActivationCallback
 
 
 class PluginNotFoundError(LookupError, ValueError):

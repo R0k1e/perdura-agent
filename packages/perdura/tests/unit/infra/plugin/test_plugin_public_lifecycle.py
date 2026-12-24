@@ -11,7 +11,7 @@ from hashlib import sha256
 from pathlib import Path
 
 import pytest
-from perdura.abi.context import ContextRevision
+from helpers.tool_surfaces import register_tool_classes
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.config_provider import PluginConfigProvider
 from perdura.abi.plugin.data_plane import (
@@ -39,11 +39,7 @@ from perdura.abi.plugin.module_reference import (
     PluginCallableReference,
     PluginModulePackage,
 )
-from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.abi.plugin.port import PluginPort, PluginPortAuth
-from perdura.abi.plugin.sandbox_bindings import (
-    ToolClassSpec,
-)
 from perdura.abi.plugin.surfaces import PluginSurface, plugin_surfaces_from_manifest
 from perdura.abi.plugin.ui import UiView
 from perdura.abi.tool.definition import Tool, tool_contract
@@ -53,7 +49,6 @@ from perdura.abi.tool.specification import (
     ToolReturnKind,
     ToolTier,
 )
-from perdura.app.plugin_host.activation import PluginActivationRuntimeContext
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.status import PluginLoadPhase, PluginLoadStatus
@@ -64,7 +59,6 @@ from perdura.infra.plugin.package_archive import build_canonical_plugin_package
 from perdura.infra.plugin.validator import validate_plugin_declarations
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.primitive.identities import (
-    ContextId,
     PluginContentDigest,
     PluginName,
     PluginVersion,
@@ -229,32 +223,6 @@ def test_owner_scope_controls_tool_visibility_and_unload() -> None:
     assert registry.iter_tool_specs() == ()
 
 
-@pytest.mark.anyio
-async def test_activation_and_shutdown_are_owner_scoped() -> None:
-    registry = PluginRegistry()
-    events: list[str] = []
-    registry.register_activation_callback(
-        lambda ctx: events.append(f"activate:{ctx.owner_id}"),
-        owner="owner-a",
-    )
-    registry.register_shutdown_callback(
-        lambda: events.append("shutdown"), owner="owner-a"
-    )
-    activation = PluginActivationRuntimeContext(
-        owner_kind=OwnerScopeKind.CONTEXT,
-        owner_id="context-1",
-        name="owner-a",
-        plugin_version="1.0.0",
-        context_origin=ContextRevision(context_id=ContextId("context-1"), revision=0),
-    )
-
-    await registry.activate_owner("owner-a", activation)
-    diagnostics = await registry.shutdown_owner("owner-a")
-
-    assert diagnostics == ()
-    assert events == ["activate:context-1", "shutdown"]
-
-
 class _SecondTool(Tool):
     contract = tool_contract(
         name="second",
@@ -355,18 +323,7 @@ def _declare_tools(
     module: str,
     tools: tuple[type[Tool], ...],
 ) -> None:
-    for tool in tools:
-        registry.register_tool_spec(
-            ToolClassSpec(
-                module=tool.__module__,
-                cls=tool.__name__,
-                contract=tool.contract,
-                is_async=False,
-                pass_context=False,
-            ),
-            module=module,
-            owner=owner,
-        )
+    register_tool_classes(registry, module, tools=tools, owner=owner)
 
 
 def _declare_full_surface(registry: PluginRegistry, context: PluginContext) -> None:
@@ -420,7 +377,6 @@ def test_every_declared_surface_is_discoverable_under_its_plugin_owner() -> None
         (owned.owner, owned.declaration.section_kind) for owned in declared
     ) == (("surface-owner", "alpha_guide"),)
     assert registry.require_gateway_spec("alphagram").platform == "alphagram"
-    assert registry.list_owned_gateway_providers("surface-owner") == ("alphagram",)
     assert (
         registry.plugin_config_provider_for_owner(
             "surface-owner",
@@ -469,7 +425,10 @@ def test_multiple_contributions_of_one_supported_family_stay_visible() -> None:
         owner=context.plugin_name,
     )
 
-    assert sorted(registry.discover_modules()) == ["alpha", "beta"]
+    assert sorted({spec.module for spec in registry.iter_tool_specs()}) == [
+        "alpha",
+        "beta",
+    ]
     assert sorted(spec.qualified_name for spec in registry.iter_tool_specs()) == [
         "alpha.visible",
         "beta.second",
@@ -508,7 +467,6 @@ def test_duplicate_public_gateway_name_fails_before_second_owner_is_visible() ->
             ),
         )
 
-    assert registry.list_owned_gateway_providers("owner-second") == ()
     assert registry.require_gateway_spec("shared").connect_tool_name == "shared_connect"
 
 
@@ -623,7 +581,7 @@ async def test_unload_removes_only_the_closed_owner_contributions() -> None:
     ) == ("gamma.query",)
     assert registry.list_plugin_ui_contributions() == ()
     assert registry.list_data_plane_surface_declarations(("closing-owner",)) == ()
-    assert registry.list_owned_gateway_providers("closing-owner") == ()
+    assert tuple(registry.gateway_providers) == ("gammagram",)
     assert registry.require_gateway_spec("gammagram").platform == "gammagram"
 
 
@@ -661,6 +619,6 @@ async def test_no_closed_owner_surface_remains_callable_after_unload() -> None:
         is None
     )
     assert registry.resolve_callable_owner("alpha.visible") is None
-    assert registry.list_plugin_port_names() == ()
+    assert registry.list_plugin_ports_for_owner("closing-owner") == ()
     with pytest.raises(ValueError, match="unknown platform"):
         registry.require_gateway_spec("alphagram")

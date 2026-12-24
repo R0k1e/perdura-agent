@@ -125,17 +125,21 @@ def test_plugin_registration_keeps_the_declared_replacement() -> None:
 )
 def test_active_skill_uses_the_context_snapshot(role, withdrawn, remaining):
     registry = PluginRegistry()
-    registry.register_skill_taught_passages(
-        (
-            SkillTaughtPassages(
-                skill="example",
-                passages=(
-                    TaughtPassage(module="example", passage="\noptional"),
-                    TaughtPassage(
-                        module="management", passage="\nmanager", availability=OWN_SPACE
+    registry.register_tool_surface(
+        PluginToolSurfaceDocument(
+            skill_taught_passages=(
+                SkillTaughtPassages(
+                    skill="example",
+                    passages=(
+                        TaughtPassage(module="example", passage="\noptional"),
+                        TaughtPassage(
+                            module="management",
+                            passage="\nmanager",
+                            availability=OWN_SPACE,
+                        ),
                     ),
                 ),
-            ),
+            )
         ),
         owner="example-owner",
     )

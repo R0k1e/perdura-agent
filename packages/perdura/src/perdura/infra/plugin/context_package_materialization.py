@@ -11,7 +11,6 @@ from types import TracebackType
 from typing import Protocol
 
 from anyio import Lock, move_on_after, to_thread
-from perdura.abi.context import ContextRevision
 from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.abi.plugin.ownership import (
     OwnerScopeKind,
@@ -21,7 +20,6 @@ from perdura.abi.plugin.ownership import (
 from perdura.abi.plugin.security import ContextSecretResolverFactory
 from perdura.abi.plugin.ui import PluginUiResolver
 from perdura.app.plugin.package import PortablePluginPackage
-from perdura.app.plugin_host.activation import PluginActivationRuntimeContext
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.registry_contracts import PluginPackage
@@ -198,7 +196,7 @@ class ContextPluginRuntime:
             resources = AsyncExitStack()
             packages: list[tuple[PluginBinding, PluginModulePackage]] = []
             try:
-                loaded = await to_thread.run_sync(
+                await to_thread.run_sync(
                     partial(
                         self._load,
                         configuration,
@@ -208,18 +206,6 @@ class ContextPluginRuntime:
                         packages=packages,
                     )
                 )
-                for key, origin in loaded:
-                    await registry.activate_owner(
-                        key.registry_key,
-                        PluginActivationRuntimeContext(
-                            owner_kind=key.owner_kind,
-                            owner_id=key.owner_id,
-                            name=key.name,
-                            plugin_version=key.plugin_version,
-                            context_origin=origin,
-                        ),
-                    )
-                    registry.mark_owner_loaded(key.registry_key)
             except BaseException as error:
                 try:
                     await self._close_resources(
@@ -361,8 +347,7 @@ class ContextPluginRuntime:
         drivers: RuntimeDriverRegistry,
         resources: AsyncExitStack,
         packages: list[tuple[PluginBinding, PluginModulePackage]],
-    ) -> tuple[tuple[PluginInstanceKey, ContextRevision], ...]:
-        loaded: list[tuple[PluginInstanceKey, ContextRevision]] = []
+    ) -> None:
         for selected in configuration.plugins:
             binding = selected.binding
             if binding is None:
@@ -396,10 +381,9 @@ class ContextPluginRuntime:
             resources.push_async_callback(
                 self._shutdown_owner, registry, key.registry_key
             )
-            loaded.append((key, selected.origin))
+            registry.mark_owner_loaded(key.registry_key)
             packages.append((binding, plugin.module))
         registry.validate_contract_references()
-        return tuple(loaded)
 
 
 __all__ = ["ContextPluginRuntime", "ContextPluginRuntimeView"]

@@ -459,7 +459,7 @@ no hook cancellation scope or diagnostic record.
 
 The registry separately answers a per-owner enumeration question — every hook
 binding a given plugin registered, across every phase — for the Dashboard
-Plugin detail page (`PluginRegistry.list_plugin_hooks_for_owner`). This is a
+Plugin detail page (`RuntimeHookRegistry.bindings_for_owner`). This is a
 distinct read path from the phase-scoped selection above; it does not change
 which hooks a `tool.pre_use`/`tool.post_use` call consults.
 

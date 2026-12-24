@@ -17,7 +17,6 @@ from perdura.abi.plugin.ownership import (
     OwnerScopeKind,
     PluginInstanceKey,
 )
-from perdura.app.plugin_host.activation import PluginActivationRuntimeContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.registry_contracts import (
     PluginPackage,
@@ -121,7 +120,6 @@ class PinnedPluginRuntimeLifecycle:
         try:
             shipped = self._shipped_package(name)
             phase = PluginActivationLoadPhase.ENTRYPOINT
-            registration_owner = owner_key.registry_key
             if shipped is not None and self.registry.has_owner(str(name)):
                 status = PluginStatus(
                     status=PluginLoadStatus.LOADED,
@@ -129,7 +127,6 @@ class PinnedPluginRuntimeLifecycle:
                     provided_surfaces=shipped.provided_surfaces,
                     diagnostics=shipped.validation_diagnostics,
                 )
-                registration_owner = str(name)
             else:
                 package = shipped or await to_thread.run_sync(
                     self._open_catalog_package, name
@@ -146,16 +143,6 @@ class PinnedPluginRuntimeLifecycle:
                 ):
                     known_agent_sentence = diagnostic.message
                 raise RuntimeError(f"{diagnostic.exception_type}: {diagnostic.message}")
-            phase = PluginActivationLoadPhase.CALLBACKS
-            await self.registry.activate_owner(
-                registration_owner,
-                PluginActivationRuntimeContext(
-                    owner_kind=OwnerScopeKind.INSTANCE,
-                    owner_id=owner_key.owner_id,
-                    name=str(name),
-                    plugin_version=str(binding.version),
-                ),
-            )
             self.registry.mark_owner_loaded(owner_key.registry_key)
         except Exception as error:
             await self.registry.shutdown_owner(owner_key.registry_key)

@@ -34,7 +34,7 @@ from perdura.abi.plugin.sandbox_bindings import (
 from perdura.abi.tool.definition import Tool
 from perdura.app.plugin_host.declaration_document import PluginDeclarationCollector
 from perdura.app.plugin_host.registry import PluginRegistry
-from perdura.app.plugin_host.tool_contract_binder import (
+from perdura.app.plugin_host.tool_admission import (
     handle_class_spec,
     validated_tool_class_spec,
 )
@@ -314,14 +314,7 @@ def _collect_declarations(
     registry = PluginRegistry()
     try:
         for declaration in document.tools:
-            for handle in declaration.handles:
-                registry.register_handle_spec(
-                    handle, owner=manifest.name, declaring_module=declaration.module
-                )
-            for tool in declaration.tools:
-                registry.register_tool_spec(
-                    tool, owner=manifest.name, module=declaration.module
-                )
+            registry.register_tool_surface(declaration, owner=manifest.name)
         registry.validate_contract_references()
     except (ValueError, TypeError) as exc:
         violations.append(_dangling_reference(exc, plugin_dir))

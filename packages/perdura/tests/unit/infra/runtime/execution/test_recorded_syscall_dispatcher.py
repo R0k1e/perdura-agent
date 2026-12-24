@@ -9,6 +9,7 @@ import pytest
 from helpers.long_context_history import long_context
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from helpers.python_values import InMemoryPythonValueRepository
+from helpers.tool_surfaces import register_tool_classes
 from perdura.abi.execution.context_operations import (
     ContextCreateReceipt,
     ContextHostOperation,
@@ -1420,9 +1421,11 @@ async def test_dispatch_records_only_declared_secret_values(
     name, arguments, expected
 ) -> None:
     registry = PluginRegistry()
-    registry.register_handle_class(AgentHandle, declaring_module="agents")
-    registry.register_tool(WorkspaceStoreSecretTool, module="workspace.secrets")
-    registry.register_handle_class(ShellSessionHandle, declaring_module="shell")
+    register_tool_classes(registry, "agents", handles=(AgentHandle,))
+    register_tool_classes(
+        registry, "workspace.secrets", tools=(WorkspaceStoreSecretTool,)
+    )
+    register_tool_classes(registry, "shell", handles=(ShellSessionHandle,))
     access = _Access()
     effect = _Effect(
         outcome=RecordedSyscallSuccess(result=SyscallResult(value=arguments))

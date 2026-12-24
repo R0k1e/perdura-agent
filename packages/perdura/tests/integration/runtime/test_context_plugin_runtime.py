@@ -110,8 +110,13 @@ class VersionedCallable(Protocol):
     def __call__(self) -> str: ...
 
 
+def _versioned_tool_class(registry: PluginRegistry) -> type:
+    (module, _) = registry.sandbox_modules(registry.iter_tool_specs())
+    return resolve_tool_class(module.tools[0])
+
+
 def _invoke_versioned_tool(registry: PluginRegistry) -> str:
-    tool = resolve_tool_class(registry.discover_modules()["versioned"][0])()
+    tool = _versioned_tool_class(registry)()
     if not isinstance(tool, VersionedCallable):
         raise TypeError("Package did not provide its callable Tool")
     return tool()
@@ -365,10 +370,7 @@ def register(ctx):
             configuration = resolve_context(ContextLineage(nodes=(record,)))
             await runtime.ensure(configuration)
             views.append(runtime.runtime_for(configuration))
-        tool_classes = [
-            resolve_tool_class(view.registry.discover_modules()["versioned"][0])
-            for view in views
-        ]
+        tool_classes = [_versioned_tool_class(view.registry) for view in views]
         assert tool_classes[0] is tool_classes[1]
 
         async def count(registry: PluginRegistry, context_id: str) -> int:
@@ -399,10 +401,7 @@ def register(ctx):
         changed_configuration = resolve_context(ContextLineage(nodes=(changed_record,)))
         await runtime.ensure(changed_configuration)
         replacement = runtime.runtime_for(changed_configuration)
-        assert (
-            resolve_tool_class(replacement.registry.discover_modules()["versioned"][0])
-            is tool_classes[0]
-        )
+        assert _versioned_tool_class(replacement.registry) is tool_classes[0]
         assert replacement.driver_registry is views[-1].driver_registry
         assert await count(replacement.registry, "second") == 3
         assert await count(views[1].registry, "second") == 4
@@ -539,10 +538,10 @@ def register(ctx):
             "1.0.0",
             "2.0.0",
         ]
-        assert [
-            view.registry.contract_registry.get_tool("versioned.inspect").description
-            for view in views
-        ] == ["Version 1.0.0", "Version 2.0.0"]
+        assert [view.registry.iter_tool_specs()[0].description for view in views] == [
+            "Version 1.0.0",
+            "Version 2.0.0",
+        ]
         assert [
             view.registry.handle_classes.resolve("VersionHandle").contract.description
             for view in views
