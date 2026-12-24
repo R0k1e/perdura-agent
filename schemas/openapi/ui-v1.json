@@ -18189,7 +18189,7 @@
       },
       "InputClaim": {
         "additionalProperties": false,
-        "description": "The one consumer that claimed an input, recorded with the claim.\n\n``consumer_id`` is the awaiting Operation, the subscription, or the Agent\nthe input was routed to, or the admitted Inference identity.",
+        "description": "The one consumer that claimed an input, recorded with the claim.\n\n``consumer_id`` is the awaiting Operation, the subscription, or the Agent\nthe input was routed to, the admitted Inference identity, or the Run that\nread it.",
         "properties": {
           "consumer_id": {
             "minLength": 1,
@@ -18213,7 +18213,8 @@
           "code",
           "subscription",
           "routed",
-          "inference"
+          "inference",
+          "run"
         ],
         "title": "InputClaimKind",
         "type": "string"

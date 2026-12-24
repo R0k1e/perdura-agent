@@ -1,7 +1,6 @@
 """The Context catalog declares visibility only for facts that enter an inbox."""
 
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
-from perdura.abi.notice.message_visibility import ProducingStepLane
 from perdura.kernel.context.change import CONTEXT_CHANGED
 from perdura.kernel.context.code_run_state import CODE_RUN_SETTLED
 from perdura.kernel.context.definitions import context_message_definitions
@@ -67,10 +66,3 @@ def test_context_run_step_and_code_facts_declare_their_visibility() -> None:
         assert definitions.has_visibility(name) is True, name
     assert definitions.resolve_current(CONTEXT_OPENED).name == CONTEXT_OPENED
     assert definitions.has_visibility(CONTEXT_OPENED) is False
-
-
-def test_a_step_report_keeps_the_lane_of_the_step_that_produced_it() -> None:
-    lane = _definitions().resolve_visibility(STEP_REPORT).lane
-
-    assert isinstance(lane, ProducingStepLane)
-    assert lane.step_field == "step_id"

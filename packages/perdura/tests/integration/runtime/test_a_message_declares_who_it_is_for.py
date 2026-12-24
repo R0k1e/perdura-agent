@@ -15,7 +15,6 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_visibility import (
-    ContextBroadcastAudience,
     WakeNever,
 )
 from perdura.kernel.context.change import CONTEXT_CHANGED
@@ -58,13 +57,13 @@ def _command(name, data, *, command_id: str) -> Command:
 def _delivery_ids(state) -> frozenset[MessageId]:
     """The inputs a native Context holds for its own Inference."""
 
-    return frozenset(item.message_id for item in state.conversation_inputs)
+    return frozenset(item.message_id for item in state.inbox.all_entries())
 
 
 def _wake_ids(state) -> frozenset[MessageId]:
     return frozenset(
         item.message_id
-        for item in state.conversation_inputs
+        for item in state.inbox.all_entries()
         if context_input_wakes(state, item.message_id, context_message_registry())
     )
 
@@ -135,7 +134,7 @@ async def test_a_context_broadcast_fact_reaches_only_its_context_without_waking(
         declaration = context_message_registry().resolve_visibility(CONTEXT_CHANGED)
         definitions = context_message_registry()
 
-    assert isinstance(declaration.audience, ContextBroadcastAudience)
+    assert declaration.inbox is False
     assert isinstance(declaration.wake, WakeNever)
     assert definitions.has_visibility(WORK_CREATED) is False
     assert change_id not in actor_after

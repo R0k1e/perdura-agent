@@ -79,11 +79,6 @@ from perdura.kernel.run.commands import (
     RunWait,
 )
 from perdura.kernel.run.idle import run_idle_view
-from perdura.kernel.run.inbox_lane import (
-    next_step_wake_message_ids,
-    pending_inbox_ids_for_mode,
-    pending_lane_from,
-)
 from perdura.kernel.run.messages import RUN_IDLE, RunIdle, StepExitRecorded
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
@@ -189,7 +184,6 @@ def _boundary(mode=StepMode.NORMAL, layer=AgentRole.PERSONAL):
         ),
         state,
     )
-    lane = pending_lane_from(definitions)
     state, _ = apply(
         "run.start_step",
         StartStep(
@@ -198,12 +192,8 @@ def _boundary(mode=StepMode.NORMAL, layer=AgentRole.PERSONAL):
             step_id=S,
             seq=StepSeq(0),
             attempt=1,
-            inbox_message_ids=pending_inbox_ids_for_mode(
-                state, run_by_id(state, R), mode, lane
-            ),
-            wake_message_ids=next_step_wake_message_ids(
-                state, run_by_id(state, R), lane, definitions
-            ),
+            inbox_message_ids=(),
+            wake_message_ids=(),
             mode=mode,
             message_id=MessageId("step-start"),
             occurred_at=OccurredAt(2),
@@ -254,12 +244,7 @@ def test_a_parking_step_idles_whatever_it_printed(text):
     reports = tuple(
         message for message in observations(batch) if message.meta.name == STEP_REPORT
     )
-    wake_ids = next_step_wake_message_ids(
-        settled,
-        run_by_id(settled, R),
-        pending_lane_from(_message_definitions()),
-        _message_definitions(),
-    )
+    wake_ids = ()
     if text:
         (reported,) = reports
         assert isinstance(reported.data, StepReport)
@@ -274,7 +259,7 @@ def test_a_parking_step_idles_whatever_it_printed(text):
         context_id=C, run_id=R, step_id=S, reason=RunIdleReason.WAITING
     )
     assert idle[0].meta.caused_by == MessageId("step-exit")
-    assert all(frame.meta.name != RUN_IDLE for frame in settled.inbox.frames)
+    assert all(frame.meta.name != RUN_IDLE for frame in settled.inbox.all_entries())
 
 
 def test_succeeded_idle_remains_completed_even_when_return_has_stdout():

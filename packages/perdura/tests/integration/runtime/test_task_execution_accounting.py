@@ -31,7 +31,6 @@ from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.run_wait_reason import RunWaitReason, RunWaitReasonKind
-from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
     StepOperationOrigin,
     SyscallRequest,
@@ -94,11 +93,6 @@ from perdura.kernel.run.commands import (
     RunWait,
 )
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
-from perdura.kernel.run.inbox_lane import (
-    next_step_wake_message_ids,
-    pending_inbox_ids_for_mode,
-    pending_lane_from,
-)
 from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_EXECUTION_STARTED,
@@ -265,9 +259,6 @@ async def start_native_run(opened, context_id, run_id, *, started_at=4):
     )
     state = await opened.contexts.snapshot(context_id)
     run = run_by_id(state, run_id)
-    lane = pending_lane_from(
-        opened.contexts.artifacts_for(context_id).message_definitions
-    )
     step_id = StepId(f"{run_id}:active-step")
     await opened.commands.submit(
         context_id,
@@ -280,15 +271,8 @@ async def start_native_run(opened, context_id, run_id, *, started_at=4):
                 step_id=step_id,
                 seq=state.next_step_seq(),
                 attempt=run.attempt,
-                inbox_message_ids=pending_inbox_ids_for_mode(
-                    state, run, StepMode.NORMAL, lane
-                ),
-                wake_message_ids=next_step_wake_message_ids(
-                    state,
-                    run,
-                    lane,
-                    opened.contexts.artifacts_for(context_id).message_definitions,
-                ),
+                inbox_message_ids=(),
+                wake_message_ids=(),
                 message_id=MessageId(f"{run_id}:step-started"),
                 occurred_at=OccurredAt(started_at + 1),
                 source=_source(),
@@ -305,9 +289,6 @@ async def _next_step(opened: NativeExternalRuns, run: _Run) -> StepId:
     assert record.attempt is not None
     index = state.next_step_seq()
     step_id = StepId(f"{run.context_id}:{run.run_id}:step:{index}")
-    lane = pending_lane_from(
-        opened.contexts.artifacts_for(run.context_id).message_definitions
-    )
     await _submit(
         opened,
         run,
@@ -319,15 +300,8 @@ async def _next_step(opened: NativeExternalRuns, run: _Run) -> StepId:
             step_id=step_id,
             seq=index,
             attempt=record.attempt,
-            inbox_message_ids=pending_inbox_ids_for_mode(
-                state, record, StepMode.NORMAL, lane
-            ),
-            wake_message_ids=next_step_wake_message_ids(
-                state,
-                record,
-                lane,
-                opened.contexts.artifacts_for(run.context_id).message_definitions,
-            ),
+            inbox_message_ids=(),
+            wake_message_ids=(),
             message_id=MessageId(f"started:{step_id}"),
             occurred_at=OccurredAt(100 + int(index) * 100),
             source=_source(),

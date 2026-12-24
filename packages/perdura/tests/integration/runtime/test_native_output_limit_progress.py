@@ -284,8 +284,8 @@ async def test_maintenance_preserves_rejected_answer_progress(
         rejected = [turn for turn in state.code_runs.turns if turn.progress is not None]
         assert len({turn.progress_chain for turn in rejected}) == 1
         (full,) = tuple(
-            InferenceContextFull.model_validate(frame.payload)
-            for frame in state.inbox.frames
+            InferenceContextFull.model_validate(frame.body)
+            for frame in state.inbox.all_entries()
             if frame.meta.name == INFERENCE_CONTEXT_FULL
         )
         assert full.progress_limited is closed

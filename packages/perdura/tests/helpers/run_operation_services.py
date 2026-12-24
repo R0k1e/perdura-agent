@@ -137,7 +137,7 @@ class IsolatedContextMessages:
         )
         if any(
             item.source_context_id != caller.context_id
-            for item in self.state.conversation_inputs
+            for item in self.state.inbox.all_entries()
         ):
             raise AssertionError("This operation cannot send to a foreign Context")
         return None

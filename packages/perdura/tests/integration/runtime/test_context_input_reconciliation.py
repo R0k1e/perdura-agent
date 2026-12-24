@@ -124,9 +124,8 @@ await me.get(request["message_id"]).reply("retained input handled")""",
             assert snapshot.steps == ()
             assert not snapshot.code_runs.records
             assert inference.request_count == 0
-            (pending,) = snapshot.conversation_inputs
+            (pending,) = snapshot.inbox.all_entries()
             assert str(pending.message_id) == message_id
-            assert pending.assigned_run_id is None
         assert inference.request_count == 0
         async with open_lane_host(root) as restarted:
             state = await restarted.http.get(f"/api/v1/contexts/{owner}/state")
@@ -235,10 +234,9 @@ async def test_a_paused_event_input_survives_restart_and_keeps_its_wake_provenan
             ).last_fired_message_id
             assert fire_id is not None
             assert len(inference_read_facts(fired)) == 1
-            pending = next(
-                item for item in fired.conversation_inputs if item.message_id == fire_id
+            next(
+                item for item in fired.inbox.all_entries() if item.message_id == fire_id
             )
-            assert pending.assigned_run_id is None
         async with open_lane_host(root) as restarted:
             current = await restarted.http.get(f"/api/v1/contexts/{owner}/state")
             resumed = await restarted.http.post(
@@ -274,9 +272,9 @@ async def test_a_paused_event_input_survives_restart_and_keeps_its_wake_provenan
             assert fact["message_id"] == str(fire_id)
             assert fact["body"]["source"]["path"] == "signal.txt"
             assert fact["body"]["subscription_id"] == subscription["event_id"]
-            frame = settled.inbox.frame(fire_id)
+            frame = settled.inbox.get(fire_id)
             assert frame.meta.name == EVENT_FIRED
-            wake = EventFired.model_validate(frame.payload)
+            wake = EventFired.model_validate(frame.body)
             assert wake.subscription_id == subscription["event_id"]
             assert inference.request_count == 3
 

@@ -102,18 +102,6 @@ class MessageDefinition(BaseModel):
             )
         return self.payload.json_schema()
 
-    def payload_field_names(self) -> frozenset[str]:
-        if isinstance(self.payload, type):
-            if not issubclass(self.payload, BaseModel):
-                raise ValueError("MessageDefinition.payload must be a model type")
-            return frozenset(self.payload.model_fields)
-        properties = self.payload.json_schema().get("properties", {})
-        if not isinstance(properties, dict):
-            raise ValueError(
-                "Stored Message payload schema must have object properties"
-            )
-        return frozenset(properties)
-
     def current_json(
         self,
         raw_payload: object,

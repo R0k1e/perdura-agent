@@ -40,8 +40,6 @@ from perdura.abi.notice.message_visibility import (
     MessageVisibility,
     MessageVisibilityCondition,
     MessageVisibilityContext,
-    OwnRunAudience,
-    ProducingStepLane,
     WakeWhen,
 )
 from perdura.abi.plugin.provider import ModelCompletion
@@ -116,7 +114,7 @@ def _report_is_not_a_completion(
 
 
 STEP_REPORT_VISIBILITY = MessageVisibility(
-    audience=OwnRunAudience(field="run_id"),
+    inbox=False,
     wake=WakeWhen(
         condition=MessageVisibilityCondition(
             predicate=_report_is_not_a_completion,
@@ -133,7 +131,6 @@ STEP_REPORT_VISIBILITY = MessageVisibility(
     # The report belongs to the lane of the Step that produced it, which keeps
     # a special Step's report out of the NORMAL lane; that special Step's exit
     # settles it there (task_inbox_lane.settle_special_step_output).
-    lane=ProducingStepLane(step_field="step_id"),
 )
 
 

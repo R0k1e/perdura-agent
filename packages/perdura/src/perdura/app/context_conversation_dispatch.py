@@ -82,11 +82,9 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.commands import (
     AdmitConversationInference,
     AdmitInference,
-    AssignConversationInput,
     ContextCommandRefused,
 )
 from perdura.kernel.context.conversation import (
-    ContextConversationInput,
     InferenceInvocation,
     RunCommunicationOrigin,
 )
@@ -98,15 +96,11 @@ from perdura.kernel.context.conversation_projection import (
 from perdura.kernel.context.definitions import (
     ADMIT_CONVERSATION_INFERENCE,
     ADMIT_INFERENCE,
-    ASSIGN_CONVERSATION_INPUT,
 )
 from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.execution_input import (
-    WakeReadinessEvidence,
     holds_input_to_judge,
     pending_context_event_origins,
-    pending_context_wake_deliveries,
-    prove_read_readiness,
 )
 from perdura.kernel.context.held_messages import RECENT_MESSAGES_PER_CHANNEL
 from perdura.kernel.context.inference_reading import controlled_inference
@@ -129,12 +123,10 @@ from perdura.kernel.context.work.records import (
     WorkCancellationReason,
     WorkItemRecord,
 )
-from perdura.kernel.inbox.entries import inbox_entry, require_inbox_entry
+from perdura.kernel.inbox.entries import require_inbox_entry
+from perdura.kernel.inbox.frame import RunInboxFrame
 from perdura.kernel.inbox.inputs import conversation_input
-from perdura.kernel.inbox.retained import (
-    retained_deliveries_of_message,
-    retained_run_consumed,
-)
+from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.wakes import context_input_wakes
 from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy.runs import run_position
@@ -148,9 +140,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_message_id,
 )
 from perdura.kernel.messaging.message_log import MessageLogPage
-from perdura.kernel.operation.records import NativeOperationState
 from perdura.kernel.run.final_failure import awaits_system_recovery, steps_ended
-from perdura.kernel.run.inbox_models import RunInboxFrame
 from perdura.kernel.run.maintenance_round import (
     idle_maintenance_inference_id,
     idle_maintenance_run_id,
@@ -195,14 +185,13 @@ def _needs_history(
     """Whether judging the pending input reads history current state lacks."""
 
     try:
-        pending_context_wake_deliveries(state, definitions)
         pending_context_event_origins(state, definitions)
     except ContextHistoryNotLoaded:
         return True
     return False
 
 
-def _goes_on(state: ContextState, item: ContextConversationInput) -> bool:
+def _goes_on(state: ContextState, item: InboxEntry) -> bool:
     """Whether a pending event hands on the work of an inference that ran full."""
 
     return continued_inference(state, item.message_id) is not None
@@ -210,7 +199,7 @@ def _goes_on(state: ContextState, item: ContextConversationInput) -> bool:
 
 def _message_may_be_admitted(
     state: ContextState,
-    item: ContextConversationInput,
+    item: InboxEntry,
     resume_wake: MessageId | None,
     definitions: EffectiveMessageDefinitionRegistry,
 ) -> bool:
@@ -242,7 +231,7 @@ def _message_may_be_admitted(
 
 def _claimed_beside(
     state: ContextState,
-    lead: ContextConversationInput,
+    lead: InboxEntry,
     resume_wake: MessageId | None,
     definitions: EffectiveMessageDefinitionRegistry,
 ) -> tuple[MessageId, ...]:
@@ -260,12 +249,11 @@ def _claimed_beside(
         for item in pending_context_event_origins(state, definitions)
         if item.message_id not in waiting and not _goes_on(state, item)
     }
+    # Each input it may claim is unclaimed, and so live.
     return tuple(
         item.message_id
-        for item in state.conversation_inputs
+        for item in state.inbox.entries
         if item.message_id != lead.message_id
-        and inbox_entry(state, item.message_id) is not None
-        and not retained_run_consumed(state, item.message_id)
         and (
             item.message_id in events
             if item.channel_id is None
@@ -284,7 +272,7 @@ def _waits_for_maintenance(state: ContextState) -> frozenset[MessageId]:
     requested = {request.request_id for request in state.context_sections.head.requests}
     return frozenset(
         item.message_id
-        for item in state.conversation_inputs
+        for item in state.inbox.entries
         if item.unowned
         and (full := continued_inference(state, item.message_id)) is not None
         and full.maintenance_request_id in requested
@@ -318,20 +306,6 @@ class ContextWakeActorPort(ContextDelegationActorPort, Protocol):
         after: LogPosition,
         limit: int,
     ) -> MessageLogPage: ...
-
-    async def read_result_read_evidence(
-        self,
-        context_id: ContextId,
-        through: LogPosition,
-        operation_ids: frozenset[OperationId],
-    ) -> NativeOperationState: ...
-
-    async def read_child_readiness_operations(
-        self,
-        context_id: ContextId,
-        through: LogPosition,
-        operation_ids: frozenset[OperationId],
-    ) -> NativeOperationState: ...
 
 
 @dataclass(frozen=True)
@@ -457,26 +431,19 @@ class ContextConversationDispatcher:
                 return
             if state.code_runs.active_inference() is not None:
                 return
-            deferred: tuple[ContextConversationInput, ...] = ()
+            deferred: tuple[InboxEntry, ...] = ()
             if not any(
                 run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
                 and state.code_runs.admission_for_legacy_run(run.invocation.run_id)
                 is None
                 for run in legacy_runs.retained_runs(state)
             ):
-                readiness: WakeReadinessEvidence | None = None
-                if isinstance(state, CurrentContextState) and holds_input_to_judge(
-                    state
+                if (
+                    isinstance(state, CurrentContextState)
+                    and holds_input_to_judge(state)
+                    and _needs_history(state, self._definitions(context_id))
                 ):
-                    readiness = await prove_read_readiness(
-                        state,
-                        self._contexts.read_result_read_evidence,
-                        self._contexts.read_child_readiness_operations,
-                    )
-                    if readiness is None and _needs_history(
-                        state, self._definitions(context_id)
-                    ):
-                        state = await self._contexts.snapshot(context_id)
+                    state = await self._contexts.snapshot(context_id)
                 elif (
                     not isinstance(state, CurrentContextState)
                     and not state.holds_whole_history
@@ -484,11 +451,6 @@ class ContextConversationDispatcher:
                 ):
                     # The owner holds its history with only some Messages.
                     state = await self._contexts.snapshot(context_id)
-                conversations = {
-                    item.message_id
-                    for item in state.conversation_inputs
-                    if item.channel_id is not None
-                }
                 triggered = {
                     run.invocation.wake_message_id
                     for run in legacy_runs.retained_runs(state)
@@ -498,19 +460,6 @@ class ContextConversationDispatcher:
                     for admission in state.code_runs.admissions
                 )
                 waiting = _waits_for_maintenance(state)
-                eligible = {
-                    item.message_id: item
-                    for item in pending_context_wake_deliveries(
-                        state,
-                        self._definitions(context_id),
-                        readiness=readiness,
-                    )
-                    if not retained_run_consumed(state, item.message_id)
-                    and item.message_id not in conversations | triggered | waiting
-                }
-                wake = min(
-                    eligible.values(), key=lambda item: int(item.position), default=None
-                )
                 opening = (
                     (state.record.creation_message_id or state.record.opened_message_id)
                     if not legacy_runs.retained_runs(state)
@@ -562,7 +511,7 @@ class ContextConversationDispatcher:
                         ),
                         resume,
                     )
-                    for item in state.conversation_inputs
+                    for item in state.inbox.entries
                 )
                 if (
                     resume is not None
@@ -601,12 +550,6 @@ class ContextConversationDispatcher:
                         failed.transitioned_at,
                         recovery_of=failed.invocation.run_id,
                     )
-                elif wake is not None:
-                    await self._admit_wake(
-                        state,
-                        wake.message_id,
-                        require_inbox_entry(state, wake.message_id).at,
-                    )
                 elif events := tuple(
                     item
                     for item in pending_context_event_origins(
@@ -643,7 +586,7 @@ class ContextConversationDispatcher:
                 state = await self._contexts.current(context_id)
             if state.code_runs.active_inference() is not None:
                 return
-            for pending in state.conversation_inputs:
+            for pending in state.inbox.entries:
                 if pending.channel_id is None or not pending.unowned:
                     continue
                 if state.communication.posted_message(
@@ -651,31 +594,19 @@ class ContextConversationDispatcher:
                 ).sender_endpoint_id == context_endpoint_id(context_id):
                     continue
                 current = await self._contexts.current(context_id)
-                actual = next(
-                    item
-                    for item in current.conversation_inputs
-                    if item.message_id == pending.message_id
-                )
-                if actual.channel_id is None or not actual.unowned:
+                actual = current.inbox.live(pending.message_id)
+                if actual is None or actual.channel_id is None or not actual.unowned:
                     continue
-                previous_runs = tuple(
-                    str(delivery.run_id)
-                    for delivery in retained_deliveries_of_message(
-                        current, actual.message_id
-                    )
-                )
                 posted = current.communication.posted_message(actual.source_message_id)
                 if is_completed_blocking_approval_reply(current, posted):
                     continue
-                candidates = conversation_candidate_runs(current, posted)
                 # A Context admits one execution at a time: an input that does
                 # not join the admitted one, such as a Maintenance, follows it.
-                if len(candidates) > 1 or (
-                    not candidates
-                    and any(
-                        run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
-                        for run in legacy_runs.retained_runs(current)
-                    )
+                # An input a live Run recorded before native execution would
+                # answer waits for that Run to end.
+                if conversation_candidate_runs(current, posted) or any(
+                    run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
+                    for run in legacy_runs.retained_runs(current)
                 ):
                     continue
                 origin = RunCommunicationOrigin(
@@ -697,7 +628,7 @@ class ContextConversationDispatcher:
                     )
                     else None
                 )
-                if not candidates and not conversation_origin_can_be_admitted(
+                if not conversation_origin_can_be_admitted(
                     current, origin, resume_wake
                 ):
                     continue
@@ -706,108 +637,75 @@ class ContextConversationDispatcher:
                     content_authority=MessageAuthority.RUNTIME,
                     component_id=RuntimeComponentId("context-conversation"),
                 )
-                if candidates:
-                    command_id = derive_downstream_command_id(
-                        actual.message_id, ASSIGN_CONVERSATION_INPUT
+                if not context_input_wakes(
+                    current, actual.message_id, self._definitions(context_id)
+                ):
+                    continue
+                endpoint_id = current.record.responsible_endpoint_id
+                if endpoint_id is None:
+                    raise ContextCommandRefused(
+                        "Conversation Context has no responsible endpoint"
                     )
-                    if previous_runs:
-                        command_id = CommandId(
-                            derive_intent_digest(
-                                "conversation-assignment",
-                                str(actual.message_id),
-                                *previous_runs,
-                            )
-                        )
-                    command = Command(
-                        command_id=command_id,
-                        name=ASSIGN_CONVERSATION_INPUT,
-                        data=AssignConversationInput(
-                            context_id=context_id,
-                            run_id=candidates[0].invocation.run_id,
-                            origin=origin,
-                            message_id=derive_message_id(command_id, 0),
-                            occurred_at=posted.occurred_at,
-                            source=source,
+                responsible = current.communication.endpoint(
+                    endpoint_id
+                ).endpoint.descriptor
+                if (
+                    not isinstance(responsible, ContextEndpointDescriptor)
+                    or responsible.context_id != context_id
+                ):
+                    raise ContextCommandRefused(
+                        "Conversation responsibility is not Context-owned"
+                    )
+                configuration = (
+                    await self._configurations.configuration_for_admission_held(
+                        current, input_message_id=origin.message_id
+                    )
+                )
+                identity = sha256(
+                    json.dumps(
+                        (
+                            "context-conversation",
+                            context_id,
+                            actual.channel_id,
+                            actual.message_id,
+                            # The Runs it was given to before native execution.
+                            (),
                         ),
-                    )
-                else:
-                    if not context_input_wakes(
-                        current, actual.message_id, self._definitions(context_id)
-                    ):
-                        continue
-                    endpoint_id = current.record.responsible_endpoint_id
-                    if endpoint_id is None:
-                        raise ContextCommandRefused(
-                            "Conversation Context has no responsible endpoint"
-                        )
-                    responsible = current.communication.endpoint(
-                        endpoint_id
-                    ).endpoint.descriptor
-                    if (
-                        not isinstance(responsible, ContextEndpointDescriptor)
-                        or responsible.context_id != context_id
-                    ):
-                        raise ContextCommandRefused(
-                            "Conversation responsibility is not Context-owned"
-                        )
-                    configuration = (
-                        await self._configurations.configuration_for_admission_held(
-                            current, input_message_id=origin.message_id
-                        )
-                    )
-                    identity = sha256(
-                        json.dumps(
-                            (
-                                "context-conversation",
-                                context_id,
-                                actual.channel_id,
-                                actual.message_id,
-                                previous_runs,
-                            ),
-                            ensure_ascii=False,
-                            separators=(",", ":"),
-                        ).encode()
-                    ).hexdigest()
-                    invocation = InferenceInvocation(
-                        context_id=context_id,
-                        operation_id=OperationId(f"conversation-{identity}"),
-                        communication_origin=origin,
-                        wake_message_id=resume_wake,
-                    )
-                    command_id = derive_downstream_command_id(
-                        actual.message_id, ADMIT_CONVERSATION_INFERENCE
-                    )
-                    if previous_runs:
-                        command_id = CommandId(
-                            derive_intent_digest(
-                                "conversation-admission",
-                                str(actual.message_id),
-                                *previous_runs,
-                            )
-                        )
-                    # The message's inference also reads every other input
-                    # pending now, so none of them wakes another inference.
-                    claimed = _claimed_beside(
-                        current, actual, resume_wake, self._definitions(context_id)
-                    )
-                    command = Command(
-                        command_id=command_id,
-                        name=ADMIT_CONVERSATION_INFERENCE,
-                        data=AdmitConversationInference(
-                            invocation=invocation,
-                            configuration=configuration,
-                            responsible=responsible,
-                            claimed_input_ids=claimed,
-                            message_id=derive_message_id(command_id, 0),
-                            occurred_at=posted.occurred_at,
-                            source=source,
-                        ),
-                    )
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    ).encode()
+                ).hexdigest()
+                invocation = InferenceInvocation(
+                    context_id=context_id,
+                    operation_id=OperationId(f"conversation-{identity}"),
+                    communication_origin=origin,
+                    wake_message_id=resume_wake,
+                )
+                command_id = derive_downstream_command_id(
+                    actual.message_id, ADMIT_CONVERSATION_INFERENCE
+                )
+                # The message's inference also reads every other input
+                # pending now, so none of them wakes another inference.
+                claimed = _claimed_beside(
+                    current, actual, resume_wake, self._definitions(context_id)
+                )
+                command = Command(
+                    command_id=command_id,
+                    name=ADMIT_CONVERSATION_INFERENCE,
+                    data=AdmitConversationInference(
+                        invocation=invocation,
+                        configuration=configuration,
+                        responsible=responsible,
+                        claimed_input_ids=claimed,
+                        message_id=derive_message_id(command_id, 0),
+                        occurred_at=posted.occurred_at,
+                        source=source,
+                    ),
+                )
                 await self._commands.submit_held(
                     context_id, command, deadline=self._deadline()
                 )
-                if command.name == ADMIT_CONVERSATION_INFERENCE:
-                    return
+                return
             if deferred:
                 state = await self._contexts.current(context_id)
                 if state.code_runs.active_inference() is None and (
@@ -1392,11 +1290,7 @@ class ContextConversationDispatcher:
                 continue
             if receiver.record.lifecycle is not ContextLifecycle.OPEN:
                 return
-            if any(
-                item.source_context_id == source_context_id
-                and item.source_message_id == posted.message_id
-                for item in receiver.conversation_inputs
-            ):
+            if receiver.inbox.received_from(source_context_id, posted.message_id):
                 continue
             await self._configurations.require_context_access_held(receiver_id)
             if await self._project_delegated_reply(state, receiver, posted):
@@ -1561,7 +1455,7 @@ class ContextConversationDispatcher:
         return state.communication.endpoint(endpoint_id).registered_at
 
     async def _admit_events(
-        self, state: ContextState, events: tuple[ContextConversationInput, ...]
+        self, state: ContextState, events: tuple[InboxEntry, ...]
     ) -> None:
         """Admit one inference that reads every one of these waking events."""
 

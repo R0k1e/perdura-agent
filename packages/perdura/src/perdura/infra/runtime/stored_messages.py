@@ -24,6 +24,7 @@ from perdura.kernel.communication.stored_messages import (
     StoredMessage,
     UnreadTally,
 )
+from perdura.kernel.inbox.models import InboxEntry, SettledKey
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -65,6 +66,14 @@ class SupervisedStoredMessages:
         if not wanted:
             return {}
         return await self._read(lambda queries: queries.by_id(wanted))
+
+    async def settled_inputs(
+        self, keys: Iterable[SettledKey]
+    ) -> tuple[InboxEntry, ...]:
+        wanted = tuple(keys)
+        if not wanted:
+            return ()
+        return await self._read(lambda queries: queries.settled_inputs(wanted))
 
     async def channel_page(
         self,

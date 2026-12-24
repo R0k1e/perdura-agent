@@ -18,10 +18,7 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
-from perdura.kernel.context.conversation import (
-    ContextConversationInput,
-    InferenceInvocation,
-)
+from perdura.kernel.context.conversation import InferenceInvocation
 from perdura.kernel.context.inference_reading import controlled_inference
 from perdura.kernel.context.models import retain_definition_pins
 from perdura.kernel.context.resolution import ResolvedContext
@@ -33,6 +30,7 @@ from perdura.kernel.context.unread_configuration import (
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.inbox.entries import inbox_entry, inbox_entry_named
 from perdura.kernel.inbox.inputs import conversation_input, inbox_id, is_opening_input
+from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy.runs import original_invocation, run_by_id, run_position
 from perdura.kernel.messaging.command import (
@@ -95,7 +93,8 @@ def inputs_left_by_failed_inferences(
         state, input_id if continued is None else continued.input_message_id
     )
     left: list[MessageId] = []
-    for entry in state.conversation_inputs:
+    # Inputs that ended stay in the order they arrived among the live ones.
+    for entry in state.inbox.all_entries():
         if entry.message_id == work:
             return tuple(left)
         claim = entry.claimed_by
@@ -112,9 +111,7 @@ def inputs_left_by_failed_inferences(
     return tuple(left)
 
 
-def _left_by_failed_inference(
-    state: ContextState, entry: ContextConversationInput
-) -> bool:
+def _left_by_failed_inference(state: ContextState, entry: InboxEntry) -> bool:
     """Whether an Inference that failed still holds this input.
 
     A failed Inference another one continued handed its input on already.
@@ -491,7 +488,7 @@ def project_inference_admission(
         input_ids = frozenset((input_id, *admission.additional_input_ids))
         selected = tuple(
             entry
-            for entry in state.conversation_inputs
+            for entry in state.inbox.all_entries()
             if entry.message_id in input_ids
         )
         predecessors: set[str] = set()
@@ -540,14 +537,19 @@ def project_inference_admission(
                 kind=InputClaimKind.INFERENCE,
                 consumer_id=str(admission.origin.operation_id),
             )
+            # Each input it takes is unclaimed or held by an Inference that
+            # failed, and so live.
             state = state.model_copy(
                 update={
-                    "conversation_inputs": tuple(
-                        entry.model_copy(update={"claimed_by": claim})
-                        if entry.message_id in input_ids
-                        and (not entry.claimed or entry.message_id in handed_on)
-                        else entry
-                        for entry in state.conversation_inputs
+                    "inbox": state.inbox.replaced(
+                        {
+                            entry.message_id: entry.model_copy(
+                                update={"claimed_by": claim}
+                            )
+                            for entry in state.inbox.entries
+                            if entry.message_id in input_ids
+                            and (not entry.claimed or entry.message_id in handed_on)
+                        }
                     )
                 }
             )

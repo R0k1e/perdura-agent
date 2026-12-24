@@ -151,6 +151,12 @@ class DeliveryRecord(BaseModel):
     provider_receipt: ProviderReceipt | None = None
     last_error: DeliveryError | None = None
     abandon_reason: DeliveryAbandonReason | None = None
+    # When the notice of this send's failure arrived as the Context's input,
+    # and whether a consumer has taken that input in since.
+    abandoned_at: OccurredAt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    failure_read: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def _validate_phase_evidence(self) -> Self:

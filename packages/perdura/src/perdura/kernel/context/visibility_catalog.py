@@ -15,11 +15,9 @@ from perdura.abi.notice.message_transform import (
     MessagePresentationRegistration,
 )
 from perdura.abi.notice.message_visibility import (
-    ContextBroadcastAudience,
     MessageVisibility,
     MessageVisibilityCondition,
     MessageVisibilityContext,
-    OwnRunAudience,
     WakeAlways,
 )
 from perdura.kernel.communication.message_posted_visibility import (
@@ -90,9 +88,7 @@ from perdura.kernel.run.special_requests import (
     RUN_MAINTENANCE_REQUESTED,
 )
 
-HANDLE_READY_VISIBILITY = MessageVisibility(
-    audience=OwnRunAudience(field="owner_run_id"), wake=WakeAlways()
-)
+HANDLE_READY_VISIBILITY = MessageVisibility(inbox=False, wake=WakeAlways())
 
 
 def _admits_code_outcome(message: Message, context: MessageVisibilityContext) -> bool:
@@ -121,7 +117,7 @@ def _own_context_input(
     predicate: Callable[[Message, MessageVisibilityContext], bool], rule: str
 ) -> MessageVisibility:
     return MessageVisibility(
-        audience=ContextBroadcastAudience(),
+        inbox=True,
         admit=MessageVisibilityCondition(predicate=predicate, rule=rule),
         wake=WakeAlways(),
     )

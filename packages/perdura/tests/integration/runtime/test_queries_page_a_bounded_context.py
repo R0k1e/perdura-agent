@@ -136,7 +136,6 @@ def _idle(state: ContextState) -> bool:
         )
         and not state.code_runs.pending
         and not state.code_runs.running
-        and not any(delivery.phase == "pending" for delivery in state.inbox.deliveries)
         and not state.delivery.unsettled()
     )
 

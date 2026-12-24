@@ -42,7 +42,7 @@ from perdura.primitive.identities import (
 )
 
 
-def test_a_first_event_input_is_retained_and_reserved_by_the_fresh_execution() -> None:
+def test_a_first_event_input_is_retained_for_the_context_past_a_run_admission() -> None:
     owner = ContextId("event-owner")
     subscription = EventSubscription(
         filesystem_source=None,
@@ -109,12 +109,9 @@ def test_a_first_event_input_is_retained_and_reserved_by_the_fresh_execution() -
     (retained_subscription,) = retained.events.subscriptions
     assert "code_goal_revision" not in retained_subscription.model_dump(mode="json")
     assert retained.runs == ()
-    assert retained.inbox.deliveries == ()
-    (pending,) = retained.conversation_inputs
+    (pending,) = retained.inbox.all_entries()
     assert pending.message_id == fire.meta.id
-    assert pending.assigned_run_id is None
-    assert retained.inbox.frame(pending.message_id).meta == fire.meta
-    # Admission uses the same writer and mailbox fold as all other wakes.
+    assert retained.inbox.get(pending.message_id).meta == fire.meta
     request = AdmitRun(
         invocation=RunInvocation(
             context_id=owner,
@@ -138,7 +135,7 @@ def test_a_first_event_input_is_retained_and_reserved_by_the_fresh_execution() -
         if item.name == ADMIT_RUN
     )
     admitted = project_context_batch(retained, definition.decision(request, retained))
-    (delivery,) = admitted.inbox.deliveries
-    assert delivery.message_id == fire.meta.id
-    assert delivery.run_id == request.invocation.run_id
-    assert admitted.conversation_inputs[0].assigned_run_id == request.invocation.run_id
+    # A Run is given no input: the event stays the Context's own.
+    (kept,) = admitted.inbox.entries
+    assert kept.message_id == fire.meta.id
+    assert not kept.claimed

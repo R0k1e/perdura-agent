@@ -125,7 +125,7 @@ async def test_a_question_read_by_code_wakes_no_second_inference(
             assert first.lifecycle is not None
             (read,) = [
                 item
-                for item in state.conversation_inputs
+                for item in state.inbox.all_entries()
                 if item.source_message_id == question
             ]
             assert read.claimed_by is not None

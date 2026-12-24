@@ -126,7 +126,8 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     pending = next(
         (
             item
-            for item in context.conversation_inputs
+            # A settled input was taken: only a live one can be pending.
+            for item in context.inbox.entries
             if item.source_message_id == command.routed.input_message_id
         ),
         None,
@@ -207,7 +208,8 @@ def _decide_claim(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     pending = next(
         (
             item
-            for item in context.conversation_inputs
+            # A settled input was taken: only a live one can be pending.
+            for item in context.inbox.entries
             if item.message_id == command.input_message_id
         ),
         None,

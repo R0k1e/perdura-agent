@@ -103,13 +103,14 @@ from perdura.kernel.execution.step_prompt_record import (
     recorded_definition_segment,
 )
 from perdura.kernel.execution.step_prompt_state import StepPromptState
+from perdura.kernel.inbox.frame import RunInboxFrame
+from perdura.kernel.inbox.models import InboxEntry, InboxState
 from perdura.kernel.operation.records import (
     NativeOperationRecord as OperationRecord,
 )
 from perdura.kernel.operation.records import (
     NativeOperationState as OperationState,
 )
-from perdura.kernel.run.inbox_models import RunInboxFrame, RunInboxState
 from perdura.kernel.run.models import (
     RunInvocation,
     RunNameEntry,
@@ -805,6 +806,17 @@ def personal_run_naming_history(*, runs: int) -> LongContext:
         )
         for index, message in enumerate(messages)
     )
+    # Each Run has ended, so every input it answered has settled.
+    settled = tuple(
+        InboxEntry(
+            message_id=frame.message_id,
+            position=LogPosition(index + 1),
+            source_context_id=LONG_CONTEXT_ID,
+            source_message_id=frame.message_id,
+            frame=frame,
+        )
+        for index, frame in enumerate(frames)
+    )
     invocations: list[RunRecord] = []
     names: list[RunNameEntry] = []
     for index, run in enumerate(state.runs):
@@ -842,7 +854,7 @@ def personal_run_naming_history(*, runs: int) -> LongContext:
             update={
                 "runs": tuple(invocations),
                 "run_names": tuple(names),
-                "inbox": RunInboxState(frames=frames),
+                "inbox": InboxState(settled=settled),
             }
         ),
         log=fixture.log,

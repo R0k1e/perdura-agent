@@ -9,6 +9,7 @@ from typing import TypedDict
 from perdura.abi.context_reference import ReferenceRecord
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.notice.message_definition import MessageScope
+from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.plugin.permission import PermissionConfiguration
 from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.code_run_state import (
@@ -18,7 +19,6 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
 )
 from perdura.kernel.context.context_sections import ContextSections, assemble_sections
-from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.conversation_lineage import ConversationLineage
 from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.events.models import EventState
@@ -68,9 +68,8 @@ from perdura.kernel.context.partitions.delivery import (
     CONTEXT_DELIVERY_CIRCUIT,
 )
 from perdura.kernel.context.partitions.inbox import (
-    CONTEXT_CONVERSATION_INPUT,
-    CONTEXT_RUN_INBOX_DELIVERY,
-    CONTEXT_RUN_INBOX_FRAME,
+    CONTEXT_INBOX_ENTRY,
+    CONTEXT_INBOX_SETTLED,
 )
 from perdura.kernel.context.partitions.inference import (
     CONTEXT_INFERENCE_ADMISSION,
@@ -80,6 +79,8 @@ from perdura.kernel.context.partitions.inference import (
 from perdura.kernel.context.partitions.legacy_execution import (
     CONTEXT_CONVERSATION,
     CONTEXT_CURRENT_STEP,
+    CONTEXT_GOAL_RESULT_PUBLICATION,
+    CONTEXT_GOAL_RESULT_VERSION,
     CONTEXT_MAINTAINED_HISTORY,
     CONTEXT_PROMPT_DEFINITION,
     CONTEXT_RUN,
@@ -117,7 +118,8 @@ from perdura.kernel.context.partitions.subscription import (
 from perdura.kernel.context.partitions.value import CONTEXT_VALUE
 from perdura.kernel.context.partitions.work import (
     CONTEXT_DELEGATION,
-    CONTEXT_RESULT_STORE,
+    CONTEXT_RESULT_PUBLICATION,
+    CONTEXT_RESULT_VERSION,
     CONTEXT_WORK_ITEM,
 )
 from perdura.kernel.context.resolution import ResolvedContext
@@ -131,7 +133,7 @@ from perdura.kernel.context.unread_configuration import (
     UnreadRunConfiguration,
 )
 from perdura.kernel.context.value_index import ValueIndex
-from perdura.kernel.context.work.publications import ResultStore
+from perdura.kernel.context.work.publications import ResultStore, restored_results
 from perdura.kernel.context.work.records import WorkState
 from perdura.kernel.delivery.models import DeliveryState
 from perdura.kernel.execution.grounded_write_gate import GroundedWriteVersion
@@ -139,6 +141,7 @@ from perdura.kernel.execution.models import StepExecutionRecord
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
 from perdura.kernel.execution.prompt_definition_state import PromptDefinitionState
 from perdura.kernel.execution.step_prompt_state import StepPromptState
+from perdura.kernel.inbox.models import InboxState
 from perdura.kernel.messaging.actor_current_state import (
     ActorCurrentStateMaterialization,
     ActorStateCommitPlan,
@@ -165,7 +168,6 @@ from perdura.kernel.run.configuration_parts import (
     restored_configurations,
 )
 from perdura.kernel.run.configuration_storage import StoredRun
-from perdura.kernel.run.inbox_models import RunInboxState
 from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunNameEntry, RunRecord
 from perdura.kernel.run.projections import StepProjection
@@ -359,6 +361,13 @@ CONTEXT_HISTORY_LEGACY_KINDS: frozenset[str] = frozenset(
     for contract in (CONTEXT_PROMPT_DEFINITION, CONTEXT_STEP, CONTEXT_STEP_PROMPT)
 )
 
+# The kinds of each partition a Context opens without: history only a read
+# of history needs.
+CONTEXT_HISTORY_KINDS: dict[ActorStatePartition, frozenset[str]] = {
+    CONTEXT_RUN.partition: CONTEXT_HISTORY_LEGACY_KINDS,
+    CONTEXT_INBOX_SETTLED.partition: frozenset((str(CONTEXT_INBOX_SETTLED.kind),)),
+}
+
 
 def read_context_metadata(
     materialization: ActorCurrentStateMaterialization,
@@ -421,7 +430,6 @@ class _CurrentFields(TypedDict):
     record: ContextRecord
     reclaimed_close_archived: bool
     workspace_grants: tuple[AlwaysAllowEntry, ...]
-    conversation_inputs: tuple[ContextConversationInput, ...]
     runs: tuple[RunRecord, ...]
     stored_configurations: StoredConfigurations
     namespace_head: NamespaceLineageEntry | None
@@ -432,7 +440,7 @@ class _CurrentFields(TypedDict):
     context_sections: ContextSections
     events: EventState
     pending_event_firings: tuple[PendingEventFiring, ...]
-    inbox: RunInboxState
+    inbox: InboxState
     results: ResultStore
     work: WorkState
     delegations: tuple[DelegationRecord, ...]
@@ -500,7 +508,6 @@ def _current_fields(
             for grants in CONTEXT_WORKSPACE_GRANTS.payloads(materialization)
             for entry in grants.entries
         ),
-        "conversation_inputs": CONTEXT_CONVERSATION_INPUT.payloads(materialization),
         "runs": tuple(
             run.hydrate(configurations[run.configuration_ref.sha256])
             for run in stored_runs
@@ -553,14 +560,16 @@ def _current_fields(
         "events": EventState(
             subscriptions=CONTEXT_EVENT_SUBSCRIPTION.payloads(materialization)
         ),
-        "inbox": RunInboxState(
-            frames=CONTEXT_RUN_INBOX_FRAME.payloads(materialization),
-            deliveries=CONTEXT_RUN_INBOX_DELIVERY.payloads(materialization),
-        ),
-        "results": (
-            CONTEXT_RESULT_STORE.singleton(materialization)
-            if CONTEXT_RESULT_STORE.holds_records(materialization)
-            else ResultStore()
+        "inbox": _inbox(materialization),
+        "results": restored_results(
+            (
+                *CONTEXT_RESULT_VERSION.payloads(materialization),
+                *CONTEXT_GOAL_RESULT_VERSION.payloads(materialization),
+            ),
+            (
+                *CONTEXT_RESULT_PUBLICATION.payloads(materialization),
+                *CONTEXT_GOAL_RESULT_PUBLICATION.payloads(materialization),
+            ),
         ),
         "work": WorkState(items=CONTEXT_WORK_ITEM.payloads(materialization)),
         "delegations": CONTEXT_DELEGATION.payloads(materialization),
@@ -583,6 +592,35 @@ def _current_fields(
             export_heads=CONTEXT_RESOURCE_EXPORT.payloads(materialization),
         ),
     }
+
+
+def _inbox(materialization: ActorCurrentStateMaterialization) -> InboxState:
+    """The live entries; the settled ones too when the read included them."""
+
+    entries = CONTEXT_INBOX_ENTRY.payloads(materialization)
+    if any(
+        partial.partition is CONTEXT_INBOX_SETTLED.partition
+        for partial in materialization.partial_partitions
+    ):
+        return InboxState(
+            entries=entries,
+            history_loaded=False,
+            settled_keys=frozenset(
+                (
+                    MessageId(message_id),
+                    ContextId(source_context_id),
+                    MessageId(source_message_id),
+                    parse_message_name(name),
+                )
+                for key in CONTEXT_INBOX_SETTLED.record_keys(materialization)
+                for message_id, source_context_id, source_message_id, name in (
+                    CONTEXT_INBOX_SETTLED.key_parts(key),
+                )
+            ),
+        )
+    return InboxState(
+        entries=entries, settled=CONTEXT_INBOX_SETTLED.payloads(materialization)
+    )
 
 
 def _communication(
@@ -646,7 +684,7 @@ def message_pin_sources(
         )
 
     return MessagePinSources(
-        conversation_inputs=decoded(CONTEXT_CONVERSATION_INPUT),
+        inbox_entries=decoded(CONTEXT_INBOX_ENTRY),
         deliveries=decoded(CONTEXT_DELIVERY),
         current_operations=decoded(CONTEXT_CURRENT_OPERATION),
         permission_rules=decoded(CONTEXT_PERMISSION_RULE),

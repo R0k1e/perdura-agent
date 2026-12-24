@@ -8,7 +8,6 @@ from perdura.kernel.communication.message_commands import PostCommunicationMessa
 from perdura.kernel.communication.models import ContextEndpointDescriptor
 from perdura.kernel.context.conversation import (
     InferenceInvocation,
-    RunCommunicationOrigin,
 )
 from perdura.kernel.context.initial_skill import InitialRunSkill
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
@@ -18,7 +17,6 @@ from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
-    RunId,
 )
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -93,16 +91,6 @@ class AdmitConversationInference(BaseModel):
     claimed_input_ids: tuple[MessageId, ...] = ()
     initial_skills: tuple[InitialRunSkill, ...] = ()
     responsible: ContextEndpointDescriptor
-    message_id: MessageId
-    occurred_at: OccurredAt
-    source: MessageSource
-
-
-class AssignConversationInput(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    context_id: ContextId
-    run_id: RunId
-    origin: RunCommunicationOrigin
     message_id: MessageId
     occurred_at: OccurredAt
     source: MessageSource

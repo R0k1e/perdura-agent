@@ -58,6 +58,7 @@ from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.delegation import DELEGATION_SETTLED
 from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
+from perdura.kernel.inbox.entries import inbox_entries_named
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId, PrincipalId, RequestId
 from perdura.sdk import ChannelId as RemoteChannelId
@@ -441,7 +442,7 @@ async def test_sdk_context_controls_queue_a_message_until_the_context_resumes(
                 context_id=context_id,
                 predicate=lambda state: any(
                     str(item.message_id) == str(message.message_id)
-                    for item in state.conversation_inputs
+                    for item in state.inbox.all_entries()
                 ),
                 what="the paused Context to commit the SDK message",
             )
@@ -527,7 +528,7 @@ async def test_paused_inputs_queue_through_restart_until_context_resume(
             queued = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda snapshot: bool(snapshot.conversation_inputs),
+                predicate=lambda snapshot: bool(snapshot.inbox.all_entries()),
                 what="the paused Context to retain its input",
             )
             assert queued.record.paused
@@ -735,8 +736,8 @@ await setup.complete(title="Other result", files=[str(me.agentdir / "other.md")]
                 assert code.outcome is CodeRunOutcome.SUCCEEDED, (
                     code.traceback or code.detail
                 )
-            assert len(parent.inbox.frames_named(DELEGATION_SETTLED)) == 1
-            assert not parent.inbox.frames_named(CONTEXT_RESULT_DELIVERED)
+            assert len(inbox_entries_named(parent, DELEGATION_SETTLED)) == 1
+            assert not inbox_entries_named(parent, CONTEXT_RESULT_DELIVERED)
             setup_events = (
                 await host.http.get(f"/ui-api/v1/contexts/{child_id}/events")
             ).json()
@@ -797,8 +798,8 @@ await me.dashboard.send("Updated setup observed")""",
                 code.outcome is CodeRunOutcome.SUCCEEDED
                 for code in observed.code_runs.settled
             ), observed.code_runs.settled
-            assert len(observed.inbox.frames_named(DELEGATION_SETTLED)) == 2
-            assert not observed.inbox.frames_named(CONTEXT_RESULT_DELIVERED)
+            assert len(inbox_entries_named(observed, DELEGATION_SETTLED)) == 2
+            assert not inbox_entries_named(observed, CONTEXT_RESULT_DELIVERED)
             revised = await wait_for_context_state(
                 server,
                 context_id=child_id,
@@ -990,8 +991,8 @@ await checks.complete(result='checked', title='Shared-file check', files=[str(me
                 code.outcome is CodeRunOutcome.SUCCEEDED
                 for code in final.code_runs.settled
             ), final.code_runs.settled
-            assert len(final.inbox.frames_named(DELEGATION_SETTLED)) == 1
-            assert not final.inbox.frames_named(CONTEXT_RESULT_DELIVERED)
+            assert len(inbox_entries_named(final, DELEGATION_SETTLED)) == 1
+            assert not inbox_entries_named(final, CONTEXT_RESULT_DELIVERED)
             directory = _agent_directory(host)
             (workspace_row,) = [
                 row for row in directory if row["parent_context_id"] == personal
@@ -1016,8 +1017,8 @@ await checks.complete(result='checked', title='Shared-file check', files=[str(me
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="worker to deliver its delegated check",
             )
-            assert len(workspace_state.inbox.frames_named(DELEGATION_SETTLED)) == 1
-            assert not workspace_state.inbox.frames_named(CONTEXT_RESULT_DELIVERED)
+            assert len(inbox_entries_named(workspace_state, DELEGATION_SETTLED)) == 1
+            assert not inbox_entries_named(workspace_state, CONTEXT_RESULT_DELIVERED)
             for state, count in ((workspace_state, 3), (worker, 1)):
                 assert len(state.code_runs.settled) == count
                 assert all(

@@ -8,7 +8,6 @@ and later prompts do not.
 
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.abi.notice.message_visibility import (
-    ContextBroadcastAudience,
     MessageVisibility,
     MessageVisibilityCondition,
     MessageVisibilityContext,
@@ -37,7 +36,7 @@ def _addresses_instructions_revision(
 
 
 CONTEXT_METADATA_CHANGED_VISIBILITY = MessageVisibility(
-    audience=ContextBroadcastAudience(),
+    inbox=True,
     admit=MessageVisibilityCondition(
         predicate=_addresses_instructions_revision,
         rule=(

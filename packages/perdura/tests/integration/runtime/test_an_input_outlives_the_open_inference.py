@@ -119,10 +119,9 @@ async def test_a_delegated_result_is_answered_when_it_arrives_during_an_inferenc
                 return sum(
                     admission.lifecycle is not None
                     and admission.lifecycle.phase is not InferencePhase.QUEUED
-                    and state.inbox.has_frame(
-                        inbox_id(state, admission.request_message_id)
-                    )
-                    and state.inbox.frame(
+                    and state.inbox.get(inbox_id(state, admission.request_message_id))
+                    is not None
+                    and state.inbox.get(
                         inbox_id(state, admission.request_message_id)
                     ).meta.name
                     == DELEGATION_SETTLED

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
-from helpers.context_definitions import context_commands, context_message_registry
+from helpers.context_definitions import context_commands
 from helpers.context_execution import bind_responsible, read_responsible
 from helpers.historical_step_commands import (
     START_RUN,
@@ -26,7 +26,6 @@ from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
-from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -59,11 +58,6 @@ from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.run.commands import CancelRun, FailRun
 from perdura.kernel.run.definitions import CANCEL_RUN, FAIL_RUN
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
-from perdura.kernel.run.inbox_lane import (
-    next_step_wake_message_ids,
-    pending_inbox_ids_for_mode,
-    pending_lane_from,
-)
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
     CommandId,
@@ -351,8 +345,7 @@ async def test_running_cancel_waits_for_step_settlement_before_reporting_termina
         await _admit_command(opened, _owned_invocation("first"), identity="admit:first")
         await _start_command(opened, "first")
         started = await opened.contexts.snapshot(OWNER)
-        run = run_by_id(started, RunId("first"))
-        pending_lane = pending_lane_from(context_message_registry())
+        run_by_id(started, RunId("first"))
         await opened.commands.submit(
             OWNER,
             Command(
@@ -364,12 +357,8 @@ async def test_running_cancel_waits_for_step_settlement_before_reporting_termina
                     step_id=StepId("first:step"),
                     seq=StepSeq(0),
                     attempt=1,
-                    inbox_message_ids=pending_inbox_ids_for_mode(
-                        started, run, StepMode.NORMAL, pending_lane
-                    ),
-                    wake_message_ids=next_step_wake_message_ids(
-                        started, run, pending_lane, context_message_registry()
-                    ),
+                    inbox_message_ids=(),
+                    wake_message_ids=(),
                     message_id=MessageId("first:step-started"),
                     occurred_at=OccurredAt(7),
                     source=SOURCE,

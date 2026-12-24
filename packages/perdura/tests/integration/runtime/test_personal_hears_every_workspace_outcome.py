@@ -17,6 +17,7 @@ from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.delegation import DELEGATION_SETTLED, DelegationSettled
 from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
+from perdura.kernel.inbox.entries import inbox_entries_named
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
@@ -109,8 +110,8 @@ async def test_a_workspace_that_delivers_and_keeps_waiting_reaches_personal(
             assert [version.ref.name for version in workspace.results.versions] == [
                 "tracker.html"
             ]
-            (notice,) = personal.inbox.frames_named(DELEGATION_SETTLED)
-            delivered = DelegationSettled.model_validate(notice.payload)
+            (notice,) = inbox_entries_named(personal, DELEGATION_SETTLED)
+            delivered = DelegationSettled.model_validate(notice.body)
             assert str(delivered.receiver_context_id) == workspace_id
             latest = personal.code_runs.admissions[-1]
             assert notice.message_id in (
@@ -119,7 +120,7 @@ async def test_a_workspace_that_delivers_and_keeps_waiting_reaches_personal(
             )
             assert inference_read_facts(personal)[-1].phase is RunPhase.SUCCEEDED
             assert len(inference_read_facts(personal)) == 2
-            assert personal.inbox.frames_named(CONTEXT_RESULT_DELIVERED) == ()
+            assert inbox_entries_named(personal, CONTEXT_RESULT_DELIVERED) == ()
             (receipt,) = (
                 message
                 for message in personal.communication.all_messages()

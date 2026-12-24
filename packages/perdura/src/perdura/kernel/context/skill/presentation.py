@@ -11,11 +11,10 @@ from __future__ import annotations
 
 from perdura.abi.notice.message_visibility import (
     MessageVisibility,
-    OwnRunAudience,
     WakeAlways,
 )
 
 SKILL_CHANGE_VISIBILITY = MessageVisibility(
-    audience=OwnRunAudience(field="run_id"),
+    inbox=False,
     wake=WakeAlways(),
 )

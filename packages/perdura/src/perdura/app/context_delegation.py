@@ -65,7 +65,6 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_state import CodeRunId, InferencePhase
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.delegation import (
     DELEGATION_OWNER_LOST,
     RECEIVE_DELEGATION,
@@ -120,8 +119,9 @@ from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.inbox.entries import (
     inbox_entries_named,
     inbox_entry,
-    inbox_entry_named,
 )
+from perdura.kernel.inbox.frame import RunInboxFrame
+from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.instance.context_provisioning import ContextDeletedError
 from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.messaging.command import Command
@@ -129,7 +129,6 @@ from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
     derive_message_id,
 )
-from perdura.kernel.run.inbox_models import RunInboxFrame
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
@@ -303,10 +302,7 @@ def idle_work_reminder(state: ContextState) -> Command | None:
         woken_by = last.invocation.wake_message_id
     else:
         return None
-    if (
-        woken_by is not None
-        and inbox_entry_named(state, woken_by, WORK_IDLE_REMINDED) is not None
-    ):
+    if woken_by is not None and state.inbox.name_of(woken_by) == WORK_IDLE_REMINDED:
         return None
     forgotten = tuple(
         item.work_item_id
@@ -933,7 +929,7 @@ class ContextDelegations:
             return
         operator = operator_channel_id(personal_id)
         person = dashboard_endpoint_id(personal_id)
-        for pending in personal.conversation_inputs:
+        for pending in personal.inbox.entries:
             if pending.channel_id != operator or not pending.unowned:
                 continue
             posted = personal.communication.posted_message(pending.source_message_id)
@@ -976,7 +972,7 @@ class ContextDelegations:
     async def _deliver_routed(
         self,
         personal: ContextState,
-        pending: ContextConversationInput,
+        pending: InboxEntry,
         posted: PostedCommunicationMessage,
         record: DelegationRecord,
     ) -> str | None:
@@ -1003,11 +999,7 @@ class ContextDelegations:
             channel_id, context_endpoint_id(receiver_id)
         ):
             return "The Agent that owns this request no longer shares its channel"
-        if any(
-            received.source_context_id == personal_id
-            and received.source_message_id == posted.message_id
-            for received in receiver.conversation_inputs
-        ):
+        if receiver.inbox.received_from(personal_id, posted.message_id):
             return None
         positioned = await self._contexts.get_message(personal_id, posted.message_id)
         if positioned is None or positioned[2].meta.name != MESSAGE_POSTED:
@@ -1117,7 +1109,7 @@ class ContextDelegations:
         if not subscriptions or state.record.paused:
             return
         own = context_endpoint_id(context_id)
-        for pending in state.conversation_inputs:
+        for pending in state.inbox.entries:
             if pending.channel_id is None or not pending.unowned:
                 continue
             posted = state.communication.posted_message(pending.source_message_id)

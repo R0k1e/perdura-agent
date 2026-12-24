@@ -4,7 +4,8 @@ A store written as revision 2 wrote every current Step with its execution
 record and every payload as text. The registered step rewrites that store in
 place: the immutable log and every record payload stay byte-identical once
 unpacked, settled current Steps lose their execution, and the file holds no
-free pages. The Step records come from a store the Step runtime wrote
+free pages. Revision 6 then turns each input, with its frame and Run
+deliveries, into one Inbox entry. The Step records come from a store the Step runtime wrote
 (`fixtures/persisted/context_step_history_1`). A running native Context
 writes packed payloads, and a restart reads back the state it derived.
 """
@@ -45,12 +46,23 @@ from perdura.infra.persistence.message_log.schema import (
     CURRENT_MESSAGE_LOG_GENERATION,
     read_store_generation,
 )
+from perdura.kernel.context.partitions.inbox import (
+    CONTEXT_INBOX_ENTRY,
+    CONTEXT_INBOX_SETTLED,
+)
 from perdura.kernel.context.partitions.legacy_execution import CONTEXT_CURRENT_STEP
 from perdura.kernel.context.partitions.resource import CONTEXT_GROUNDED_WRITE_VERSION
 
 pytestmark = [pytest.mark.anyio, pytest.mark.no_dashboard_release_input]
 
 _CURRENT_STEP = stored_under(CONTEXT_CURRENT_STEP)
+# A received input, or a fact only a Run received, keyed by its id.
+_INPUTS = frozenset(("context.conversation_input", "context.run_inbox_frame"))
+# Revision 6 replaces these with Inbox entries and Work results.
+_REPLACED = _INPUTS | {"context.run_inbox_delivery", "context.result_store"}
+_INBOX = frozenset(
+    (stored_under(CONTEXT_INBOX_ENTRY), stored_under(CONTEXT_INBOX_SETTLED))
+)
 # Two decided wakes whose current Steps kept their execution, as revision 2 did.
 _HELD_STEPS = (
     Path(__file__).parents[3]
@@ -151,6 +163,12 @@ async def test_the_upgrade_packs_a_revision_two_store_without_changing_a_record(
 
     assert read_store_generation(database) == CURRENT_MESSAGE_LOG_GENERATION
     after = _records(database, merged=True)
+    # Inputs, their frames and Run deliveries become one Inbox entry each.
+    inputs = {key[1] for key in before if key[0] in _INPUTS}
+    before = {key: value for key, value in before.items() if key[0] not in _REPLACED}
+    entries = {key for key in after if key[0] in _INBOX}
+    assert {key[1].split("\0", 1)[0] for key in entries} == inputs
+    after = {key: value for key, value in after.items() if key not in entries}
     assert after.keys() == before.keys()
     changed = {key for key in after if after[key] != before[key]}
     assert changed == set(held)

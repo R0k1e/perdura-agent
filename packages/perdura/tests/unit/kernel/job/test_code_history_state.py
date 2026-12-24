@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-from helpers.context_definitions import context_message_registry
 from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.declared_waker_fixtures import (
     CONTEXT_ID,
@@ -51,11 +50,6 @@ from perdura.kernel.execution.models import (
 from perdura.kernel.execution.step_interruption import StepFailureOrigin
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.commands import RecordStepExit, RunContinue
-from perdura.kernel.run.inbox_lane import (
-    next_step_wake_message_ids,
-    pending_inbox_ids_for_mode,
-    pending_lane_from,
-)
 from perdura.kernel.run.projections import StepProjection
 from perdura.kernel.run.special_requests import RequestRunCompression
 from perdura.primitive.identities import (
@@ -240,7 +234,6 @@ def _start_next(
 ) -> ContextState:
     run = run_by_id(state, RUN_ID)
     index = state.next_step_seq()
-    lane = pending_lane_from(context_message_registry())
     return _apply(
         state,
         "run.start_step",
@@ -250,10 +243,8 @@ def _start_next(
             step_id=StepId(f"step-{int(index)}"),
             seq=index,
             attempt=run.attempt,
-            inbox_message_ids=pending_inbox_ids_for_mode(state, run, mode, lane),
-            wake_message_ids=next_step_wake_message_ids(
-                state, run, lane, context_message_registry()
-            ),
+            inbox_message_ids=(),
+            wake_message_ids=(),
             mode=mode,
             retained_turn_window=window,
             code_history_compaction=plan,
@@ -308,32 +299,6 @@ def test_compression_request_rejects_foreign_task_lineage() -> None:
         command.model_copy(update={"context_id": ContextId("foreign-context")}), state
     )
     assert state.model_dump(mode="python") == original
-
-
-def test_compression_request_rejects_ambiguous_direct_and_lineage_requests() -> None:
-    state = _ended_context(1)
-    command = RequestRunCompression(
-        context_id=CONTEXT_ID,
-        run_id=RUN_ID,
-        plan=_compression_plan(),
-        message_id=MessageId("compression-request"),
-        occurred_at=OccurredAt(20),
-        source=SOURCE,
-    )
-    pending = _apply(state, "run.request_compression", command)
-    original = pending.model_dump(mode="python")
-    with pytest.raises(ValueError, match="already has this special request pending"):
-        _apply(
-            pending,
-            "run.request_compression",
-            command.model_copy(
-                update={
-                    "message_id": MessageId("second-request"),
-                    "plan": command.plan.model_copy(update={"keep_steps": 1}),
-                }
-            ),
-        )
-    assert pending.model_dump(mode="python") == original
 
 
 def test_completed_compaction_step_atomically_replaces_the_persisted_prefix() -> None:
