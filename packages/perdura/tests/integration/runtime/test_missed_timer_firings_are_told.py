@@ -14,6 +14,7 @@ from time import time
 
 import anyio
 import pytest
+from helpers.context_view import ContextView
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
@@ -27,7 +28,6 @@ from perdura.abi.plugin.events import EventSubscriptionStatus, TimerEventValue
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.kernel.context.events.models import EventFired, EventTimerMissed
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.primitive.identities import OccurredAt
 from perdura.sdk import (
@@ -95,35 +95,34 @@ async def _create(host: LaneHost, key: str) -> str:
 
 
 async def _settled(
-    host: LaneHost, context_id: str, holds: Callable[[ContextState], bool], note: str
-) -> ContextState:
+    host: LaneHost, context_id: str, holds: Callable[[ContextView], bool], note: str
+) -> ContextView:
     return await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
         predicate=lambda state: any(
-            event.subscription.origin.value == "agent"
-            for event in state.events.subscriptions
+            event.subscription.origin.value == "agent" for event in state.subscriptions
         )
         and holds(state)
-        and any(item.text == note for item in state.code_runs.notes),
+        and any(item.text == note for item in state.notes),
         what=f"the inference to end with {note!r}",
     )
 
 
-def _record(state: ContextState):
+def _record(state: ContextView):
     (record,) = (
         event
-        for event in state.events.subscriptions
+        for event in state.subscriptions
         if event.subscription.origin.value == "agent"
     )
     return record
 
 
-def _next_due(state: ContextState) -> float:
+def _next_due(state: ContextView) -> float:
     record = _record(state)
     (pending,) = (
         schedule
-        for schedule in state.schedules.pending()
+        for schedule in state.pending_schedules
         if getattr(schedule.target, "subscription_id", None)
         == record.subscription.subscription_id
     )
@@ -304,7 +303,7 @@ async def test_a_waited_one_off_timer_that_passed_is_told_instead_of_fired(
                 host,
                 context_id,
                 lambda state: any(
-                    item.phase is WorkPhase.ACTIVE for item in state.work.items
+                    item.phase is WorkPhase.ACTIVE for item in state.work_items
                 ),
                 "Waiting for the hour.",
             )
@@ -313,8 +312,8 @@ async def test_a_waited_one_off_timer_that_passed_is_told_instead_of_fired(
             completed = await _settled(
                 host,
                 context_id,
-                lambda state: len(state.code_runs.settled) == 2
-                and all(item.phase is WorkPhase.COMPLETED for item in state.work.items),
+                lambda state: len(state.code_run_ends) == 2
+                and all(item.phase is WorkPhase.COMPLETED for item in state.work_items),
                 "The wait has ended.",
             )
             assert _record(completed).fire_count == 0
@@ -325,9 +324,7 @@ async def test_a_waited_one_off_timer_that_passed_is_told_instead_of_fired(
             assert first == continued
             assert inference.request_count == 4
             (ending_note,) = [
-                note
-                for note in completed.code_runs.notes
-                if note.text == "The wait has ended."
+                note for note in completed.notes if note.text == "The wait has ended."
             ]
             assert str(ending_note.input_message_id) == first["message_id"]
             notice = EventTimerMissed.model_validate(first["body"])

@@ -15,9 +15,7 @@ from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.delegation import DELEGATION_SETTLED, DelegationSettled
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
-from perdura.kernel.inbox.entries import inbox_entries_named
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
@@ -64,19 +62,17 @@ async def test_a_workspace_that_delivers_and_keeps_waiting_reaches_personal(
             opened = await wait_for_context_state(
                 server,
                 context_id=personal_id,
-                predicate=lambda state: bool(inference_read_facts(state))
-                and inference_read_facts(state)[-1].phase
+                predicate=lambda state: bool(state.inference_facts)
+                and state.inference_facts[-1].phase
                 in {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED},
                 what="Personal's initial inference to finish before the delegated result arrives",
             )
-            assert inference_read_facts(opened)[-1].phase is RunPhase.SUCCEEDED
-            (opening_code,) = opened.code_runs.settled
+            assert opened.inference_facts[-1].phase is RunPhase.SUCCEEDED
+            (opening_code,) = opened.code_run_ends
             assert opening_code.outcome is CodeRunOutcome.SUCCEEDED, (
                 opening_code.traceback
             )
-            assert any(
-                note.text == "The app is delegated." for note in opened.code_runs.notes
-            )
+            assert any(note.text == "The app is delegated." for note in opened.notes)
             (workspace_id,) = (
                 str(entry.intent.context_id)
                 for entry in server.services.runtime.state.contexts.entries
@@ -89,8 +85,7 @@ async def test_a_workspace_that_delivers_and_keeps_waiting_reaches_personal(
                 server,
                 context_id=personal_id,
                 predicate=lambda state: any(
-                    note.text == "I read the delivered result."
-                    for note in state.code_runs.notes
+                    note.text == "I read the delivered result." for note in state.notes
                 )
                 and bool(state.delegations and state.delegations[0].outcome),
                 what="Personal's inference that reads the delivered result",
@@ -98,32 +93,31 @@ async def test_a_workspace_that_delivers_and_keeps_waiting_reaches_personal(
             workspace = await wait_for_context_state(
                 server,
                 context_id=workspace_id,
-                predicate=lambda state: bool(state.results.versions)
-                and not state.code_runs.pending
+                predicate=lambda state: bool(state.results)
+                and not state.open_code_runs
                 and all(
-                    run.phase is RunPhase.SUCCEEDED
-                    for run in inference_read_facts(state)
+                    run.phase is RunPhase.SUCCEEDED for run in state.inference_facts
                 ),
                 what="the workspace to have delivered the file and gone idle",
             )
             assert workspace.record.lifecycle is ContextLifecycle.OPEN
-            assert [version.ref.name for version in workspace.results.versions] == [
+            assert [version.ref.name for version in workspace.results] == [
                 "tracker.html"
             ]
-            (notice,) = inbox_entries_named(personal, DELEGATION_SETTLED)
+            (notice,) = personal.inputs_named(DELEGATION_SETTLED)
             delivered = DelegationSettled.model_validate(notice.body)
             assert str(delivered.receiver_context_id) == workspace_id
-            latest = personal.code_runs.admissions[-1]
+            latest = personal.inferences[-1]
             assert notice.message_id in (
                 latest.origin.input_message_id,
                 *latest.additional_input_ids,
             )
-            assert inference_read_facts(personal)[-1].phase is RunPhase.SUCCEEDED
-            assert len(inference_read_facts(personal)) == 2
-            assert inbox_entries_named(personal, CONTEXT_RESULT_DELIVERED) == ()
+            assert personal.inference_facts[-1].phase is RunPhase.SUCCEEDED
+            assert len(personal.inference_facts) == 2
+            assert personal.inputs_named(CONTEXT_RESULT_DELIVERED) == ()
             (receipt,) = (
                 message
-                for message in personal.communication.all_messages()
+                for message in personal.messages
                 if str(message.reply_to) == request_id and message.code_run_id is None
             )
             assert isinstance(receipt.content, TextMessageContent)

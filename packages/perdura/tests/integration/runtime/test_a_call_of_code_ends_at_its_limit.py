@@ -17,6 +17,7 @@ from threading import Event
 
 import anyio
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -45,7 +46,6 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -95,10 +95,10 @@ def _program(call: str, *, operation_timeout: float | None = None) -> str:
     return "\n".join(lines)
 
 
-def _asking(state: ContextState) -> tuple[MessageId, ...]:
+def _asking(state: ContextView) -> tuple[MessageId, ...]:
     return tuple(
         card
-        for operation in state.current_operations.operations
+        for operation in state.recent_operations
         if operation.authorization is not None
         and operation.authorization.state is OperationAuthorizationState.AWAITING
         and operation.phase is OperationPhase.REQUEST_COMMITTED
@@ -119,19 +119,17 @@ async def _allow_once(host: LaneHost, context: str, card: MessageId) -> None:
     assert answered.status_code == 200, answered.text
 
 
-async def _settled(host: LaneHost, context: str, what: str) -> ContextState:
+async def _settled(host: LaneHost, context: str, what: str) -> ContextView:
     return await wait_for_context_state(
         host_server_state(host.app),
         context_id=context,
-        predicate=lambda current: bool(current.code_runs.settled),
+        predicate=lambda current: bool(current.code_run_ends),
         what=what,
     )
 
 
-def _call(state: ContextState, name: str) -> OperationRecord:
-    (operation,) = (
-        item for item in state.operations.operations if item.request.name == name
-    )
+def _call(state: ContextView, name: str) -> OperationRecord:
+    (operation,) = (item for item in state.operations if item.request.name == name)
     return operation
 
 
@@ -200,7 +198,7 @@ def _hold_its_admission(monkeypatch: pytest.MonkeyPatch, operation: str) -> None
 
 async def _run_held(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: str
-) -> tuple[ContextState, dict[str, object]]:
+) -> tuple[ContextView, dict[str, object]]:
     turns = (code_tool_turn("Store it.", code), *["Stored."] * 4)
     async with scripted_inference(tmp_path, monkeypatch, turns):
         async with open_lane_host(tmp_path) as host:
@@ -224,7 +222,7 @@ async def test_a_running_call_ends_at_the_tools_default(
     assert call.outcome is OperationOutcome.OUTCOME_UNKNOWN
     assert call.error is not None
     assert call.error.details["allowed_seconds"] == _SETTLE_DEFAULT
-    assert state.code_runs.settled[0].outcome is CodeRunOutcome.SUCCEEDED
+    assert state.code_run_ends[0].outcome is CodeRunOutcome.SUCCEEDED
 
 
 async def test_a_running_call_ends_at_the_agents_operation_timeout(

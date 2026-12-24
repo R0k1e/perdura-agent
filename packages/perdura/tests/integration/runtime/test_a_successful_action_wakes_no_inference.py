@@ -16,6 +16,7 @@ import anyio
 import httpx
 import pytest
 from helpers.config_service import build_test_secret_backend
+from helpers.context_view import ContextView
 from helpers.conversation_runs import permitted_workspace_context, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -24,7 +25,6 @@ from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.kernel.context.code_run_state import CodeRunOrigin, CodeRunOutcome
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -58,15 +58,15 @@ await events.subscribe(events.source.timer.after(3), quiet)""",
     )
 
 
-def _action_outcomes(state: ContextState) -> list[CodeRunOutcome]:
+def _action_outcomes(state: ContextView) -> list[CodeRunOutcome]:
     actions = {
         record.code_run_id
-        for record in state.code_runs.records
+        for record in state.code_runs
         if record.origin is CodeRunOrigin.SUBSCRIPTION
     }
     return [
         item.outcome
-        for item in state.code_runs.settled
+        for item in state.code_run_ends
         if item.claim.code_run_id in actions
     ]
 
@@ -85,7 +85,7 @@ async def test_timer_file_and_webhook_actions_wake_no_inference(
                 server,
                 context_id=context,
                 predicate=lambda current: any(
-                    note.text == "Watching." for note in current.code_runs.notes
+                    note.text == "Watching." for note in current.notes
                 )
                 and any(
                     target.context_id == ContextId(context)

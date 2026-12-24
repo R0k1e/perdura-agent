@@ -12,7 +12,6 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.kernel.context.code_run_state import CodeRunRecord
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ChannelId,
@@ -69,9 +68,9 @@ async def test_a_step_timeline_band_tracks_measured_compute_for_one_context(
                 wait_for_context_state,
                 state,
                 context_id=context_id,
-                predicate=lambda current: bool(inference_read_facts(current))
-                and len(current.code_runs.notes) == 1
-                and len(current.code_runs.settled) == 1,
+                predicate=lambda current: bool(current.inference_facts)
+                and len(current.notes) == 1
+                and len(current.code_run_ends) == 1,
                 what="first code and inference to settle",
             )
             first_wake = await host.sdk.channels.send_message(
@@ -85,8 +84,8 @@ async def test_a_step_timeline_band_tracks_measured_compute_for_one_context(
                 wait_for_context_state,
                 state,
                 context_id=context_id,
-                predicate=lambda current: len(current.code_runs.notes) == 2
-                and len(current.code_runs.settled) == 2,
+                predicate=lambda current: len(current.notes) == 2
+                and len(current.code_run_ends) == 2,
                 what="second code and inference to settle",
             )
             second_wake = await host.sdk.channels.send_message(
@@ -99,7 +98,7 @@ async def test_a_step_timeline_band_tracks_measured_compute_for_one_context(
             completed = await wait_for_context_state(
                 state,
                 context_id=context_id,
-                predicate=lambda current: len(current.code_runs.notes) == 3,
+                predicate=lambda current: len(current.notes) == 3,
                 what="the third inference to conclude",
             )
             report = run_outcome(completed)
@@ -107,7 +106,7 @@ async def test_a_step_timeline_band_tracks_measured_compute_for_one_context(
             assert report.output == "two"
             assert report.error is None
 
-            records = completed.code_runs.records
+            records = completed.code_runs
 
             assert len(records) == 3
             assert all(record.settled_at is not None for record in records)

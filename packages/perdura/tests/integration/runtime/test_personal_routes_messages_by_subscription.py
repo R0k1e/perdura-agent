@@ -81,20 +81,19 @@ async def test_twenty_messages_claimed_by_a_subscription_wake_personal_once_for_
             subscribed = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda state: bool(state.code_runs.settled)
+                predicate=lambda state: bool(state.code_run_ends)
                 and any(
-                    record.status.value == "active"
-                    for record in state.events.subscriptions
+                    record.status.value == "active" for record in state.subscriptions
                 ),
                 what="Personal to subscribe its Dashboard channel",
             )
-            (registration,) = subscribed.code_runs.settled
+            (registration,) = subscribed.code_run_ends
             assert registration.outcome is CodeRunOutcome.SUCCEEDED, (
                 registration.detail,
                 registration.traceback,
             )
             requests = await _requests_settle(inference)
-            before = len(subscribed.code_runs.settled)
+            before = len(subscribed.code_run_ends)
 
             for index in range(_MAILS):
                 await post_directed_message(
@@ -103,10 +102,10 @@ async def test_twenty_messages_claimed_by_a_subscription_wake_personal_once_for_
             filed = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda state: len(state.code_runs.settled) >= before + _MAILS,
+                predicate=lambda state: len(state.code_run_ends) >= before + _MAILS,
                 what="every mail to run the filing action",
             )
-            actions = filed.code_runs.settled[before:]
+            actions = filed.code_run_ends[before:]
             assert [settled.outcome for settled in actions] == [
                 CodeRunOutcome.SUCCEEDED
             ] * _MAILS
@@ -114,7 +113,7 @@ async def test_twenty_messages_claimed_by_a_subscription_wake_personal_once_for_
             assert inference.request_count == requests
             claimed = [
                 item
-                for item in filed.inbox.all_entries()
+                for item in filed.inputs
                 if item.claimed_by is not None
                 and item.claimed_by.kind.value == "subscription"
             ]
@@ -125,13 +124,10 @@ async def test_twenty_messages_claimed_by_a_subscription_wake_personal_once_for_
             decided = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda state: len(state.code_runs.settled)
-                >= before + _MAILS + 1,
+                predicate=lambda state: len(state.code_run_ends) >= before + _MAILS + 1,
                 what="the urgent mail's action to hand it over",
             )
-            assert (
-                decided.code_runs.settled[-1].outcome is CodeRunOutcome.NEEDS_DECISION
-            )
+            assert decided.code_run_ends[-1].outcome is CodeRunOutcome.NEEDS_DECISION
             assert await _requests_settle(inference) == requests + 1
             woken = str(inference.received_payloads[-1]["messages"])
             assert "This mail is marked urgent" in woken

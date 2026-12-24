@@ -9,6 +9,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -24,7 +25,6 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import create_agent_context
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import OperationId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -93,20 +93,20 @@ def _start_download(url: str):
     )
 
 
-def _assert_one_wake(state: ContextState, inference: QueuedInferenceServer) -> None:
+def _assert_one_wake(state: ContextView, inference: QueuedInferenceServer) -> None:
     assert inference.request_count == 3
     assert inference.exhausted_requests == 0
-    (settled,) = state.code_runs.settled
+    (settled,) = state.code_run_ends
     assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
     operation_id, contents = literal_eval(settled.value_excerpt)
     assert contents.encode("utf-8") == _BODY
-    operation = state.operations.get(OperationId(operation_id))
+    operation = state.find_operation(OperationId(operation_id))
     assert operation is not None and operation.outcome is OperationOutcome.SUCCEEDED
     (notification,) = [
         item for item in native_current_inputs(inference) if "code_run_settled" in item
     ]
     assert notification["code_run_settled"] == str(settled.claim.code_run_id)
-    notes = state.code_runs.notes
+    notes = state.notes
     assert len(notes) == 2
     assert notes[0].input_message_id != notes[1].input_message_id
 
@@ -135,22 +135,18 @@ async def test_background_settlement_arriving_while_inference_is_idle_wakes_once
                 waiting = await wait_for_context_state(
                     server,
                     context_id=context,
-                    predicate=lambda state: bool(state.code_runs.running)
-                    and any(
-                        note.text == "The transfer runs."
-                        for note in state.code_runs.notes
-                    ),
+                    predicate=lambda state: bool(state.running_code)
+                    and any(note.text == "The transfer runs." for note in state.notes),
                     what="the starting inference to end",
                 )
-                assert not waiting.code_runs.settled
+                assert not waiting.code_run_ends
                 assert inference.request_count == 2
                 origin.release.set()
                 woken = await wait_for_context_state(
                     server,
                     context_id=context,
                     predicate=lambda state: any(
-                        note.text == "One transfer is ready."
-                        for note in state.code_runs.notes
+                        note.text == "One transfer is ready." for note in state.notes
                     ),
                     what="the readiness to wake one new inference",
                 )
@@ -201,12 +197,12 @@ async def test_background_settlement_during_an_inference_wakes_once_after_it_end
                     landed = await wait_for_context_state(
                         server,
                         context_id=context,
-                        predicate=lambda state: len(state.code_runs.settled) == 1,
+                        predicate=lambda state: len(state.code_run_ends) == 1,
                         what="background settlement while the final inference response is held",
                     )
-                    assert len(landed.code_runs.settled) == 1
-                    assert landed.code_runs.settled[0].wakes
-                    assert not landed.code_runs.notes
+                    assert len(landed.code_run_ends) == 1
+                    assert landed.code_run_ends[0].wakes
+                    assert not landed.notes
                     assert inference.request_count == 2
                     inference.release_return.set()
                     returned = await wait_for_context_state(
@@ -214,7 +210,7 @@ async def test_background_settlement_during_an_inference_wakes_once_after_it_end
                         context_id=context,
                         predicate=lambda state: any(
                             note.text == "One transfer is ready."
-                            for note in state.code_runs.notes
+                            for note in state.notes
                         ),
                         what="one readiness wake after the held inference ends",
                     )

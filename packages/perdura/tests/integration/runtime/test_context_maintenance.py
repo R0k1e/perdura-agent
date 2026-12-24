@@ -8,6 +8,7 @@ from time import time
 
 import anyio
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
     answered,
     converse,
@@ -74,7 +75,6 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
@@ -137,14 +137,14 @@ _PROGRESS_THEN_WAIT = (
 )
 
 
-def _read_and_ended(state: ContextState, message_id: MessageId) -> bool:
+def _read_and_ended(state: ContextView, message_id: MessageId) -> bool:
     """Whether an Inference that took this message as its input has ended."""
 
     return any(
         message_id in (item.origin.input_message_id, *item.additional_input_ids)
         and item.lifecycle is not None
         and item.lifecycle.phase is not InferencePhase.QUEUED
-        for item in state.code_runs.admissions
+        for item in state.inferences
     )
 
 
@@ -167,16 +167,14 @@ async def test_default_instruction_edits_keep_the_legacy_partition_catalog(
             ("title-only", {"title": "Invoice review"}),
             ("second-instructions", {"instructions": "Check invoice 43"}),
         ):
-            state = await runtime.contexts.current(owner)
+            state = await view_context(runtime.contexts, owner)
             changed = await host.http.patch(
                 f"/ui-api/v1/contexts/{owner}",
                 json={"expected_revision": state.record.revision, **edit},
                 headers={"Idempotency-Key": key},
             )
             assert changed.status_code == 200, changed.text
-        assert (
-            await runtime.contexts.current(owner)
-        ).code_runs.goal_revision.value == 2
+        assert (await view_context(runtime.contexts, owner)).goal_revision == 2
 
     materialization = read_current_state_partitions(
         context_store_path(tmp_path, owner),
@@ -190,9 +188,9 @@ async def test_default_instruction_edits_keep_the_legacy_partition_catalog(
     async with open_lane_host(tmp_path) as host:
         runtime = host_server_state(host.app).services.runtime
         assert isinstance(runtime, ContextHostRuntime)
-        reopened = await runtime.contexts.current(owner)
+        reopened = await view_context(runtime.contexts, owner)
         assert reopened.record.instructions == "Check invoice 43"
-        assert reopened.code_runs.goal_revision.value == 2
+        assert reopened.goal_revision == 2
 
 
 @pytest.mark.anyio
@@ -242,16 +240,14 @@ async def test_native_idle_schedule_maintains_the_context_once(
                 )
                 is None
             )
-            assert not runtime.resident_state(context).code_runs.admissions
-            assert runtime.resident_state(context).runs == ()
+            assert not (await view_context(runtime, context)).inferences
             await converse(
                 host, context_id, worth_folding("Leave some names to maintain")
             )
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await armed.wait()
-            waiting = await runtime.snapshot(context)
-            assert waiting.steps == ()
-            (normal_admission,) = waiting.code_runs.admissions
+            waiting = await view_context(runtime, context)
+            (normal_admission,) = waiting.inferences
             assert normal_admission.lifecycle is not None
             assert normal_admission.lifecycle.phase is InferencePhase.SUCCEEDED
             settled_at = normal_admission.lifecycle.settled_at
@@ -275,7 +271,7 @@ async def test_native_idle_schedule_maintains_the_context_once(
                     )
                     is None
                 )
-                assert len(runtime.resident_state(context).code_runs.admissions) == 1
+                assert len((await view_context(runtime, context)).inferences) == 1
                 return
 
             assert (
@@ -284,7 +280,7 @@ async def test_native_idle_schedule_maintains_the_context_once(
                 )
                 == deadline
             )
-            assert len(runtime.resident_state(context).code_runs.admissions) == 1
+            assert len((await view_context(runtime, context)).inferences) == 1
             owner = PublicContextId(context_id)
             before = (await host.sdk.contexts.state(owner)).unwrap()
             inference.load(("Maintained.",))
@@ -296,9 +292,9 @@ async def test_native_idle_schedule_maintains_the_context_once(
                 )
                 during = (await host.sdk.contexts.state(owner)).unwrap()
                 assert during.status is before.status
-                current = runtime.resident_state(context)
+                current = await view_context(runtime, context)
                 # Any view holds the newest Message.
-                boundary = current.communication.latest_message()
+                boundary = current.messages[-1]
                 assert boundary is not None
                 late_message = MessageId("maintenance-concurrent-message")
                 await runtime.commands.submit(
@@ -327,19 +323,15 @@ async def test_native_idle_schedule_maintains_the_context_once(
             settled = await wait_for_context_state(
                 state,
                 context_id=context_id,
-                predicate=lambda snapshot: len(snapshot.code_runs.admissions) == 2
-                and snapshot.code_runs.active_inference() is None,
+                predicate=lambda snapshot: len(snapshot.inferences) == 2
+                and snapshot.active_inference is None,
                 what="the idle Maintenance execution to settle",
             )
-            assert settled.communication.posted_message(boundary.message_id) == boundary
-            assert settled.communication.posted_message(
-                late_message
-            ).content == TextMessageContent(
+            assert settled.message(boundary.message_id) == boundary
+            assert settled.message(late_message).content == TextMessageContent(
                 kind=MessageContentKind.TEXT, text="Arrived during Maintenance"
             )
-            assert (await runtime.snapshot(context)).steps == ()
-            assert settled.runs == ()
-            maintenance_admission = settled.code_runs.admissions[-1]
+            maintenance_admission = settled.inferences[-1]
             assert maintenance_admission.maintenance
             assert maintenance_admission.lifecycle is not None
             assert maintenance_admission.lifecycle.phase is InferencePhase.SUCCEEDED
@@ -353,7 +345,7 @@ async def test_native_idle_schedule_maintains_the_context_once(
                 )
                 is None
             )
-            assert len(runtime.resident_state(context).code_runs.admissions) == 2
+            assert len((await view_context(runtime, context)).inferences) == 2
 
 
 @pytest.mark.anyio
@@ -371,8 +363,8 @@ async def test_a_message_behind_a_queued_native_maintenance_follows_it(
             await wait_for_context_state(
                 state,
                 context_id=context_id,
-                predicate=lambda snapshot: bool(snapshot.code_runs.admissions)
-                and snapshot.code_runs.active_inference() is None,
+                predicate=lambda snapshot: bool(snapshot.inferences)
+                and snapshot.active_inference is None,
                 what="the conversation to finish before Maintenance",
             )
             inference.load(("Maintained.", "The answer."))
@@ -385,11 +377,11 @@ async def test_a_message_behind_a_queued_native_maintenance_follows_it(
                 await runtime.conversations.dispatch_pending_context_conversation(
                     context
                 )
-                resident = runtime.resident_state(context)
-                queued = resident.code_runs.active_inference()
+                resident = await view_context(runtime, context)
+                queued = resident.active_inference
                 assert queued is not None and queued.maintenance
                 assert queued.origin.run_id is None
-                staged = resident.context_sections.head.maintenance
+                staged = resident.sections.head.maintenance
                 assert staged is not None
                 assert staged.inference_id == queued.origin.operation_id
                 assert staged.run_id is None
@@ -402,12 +394,11 @@ async def test_a_message_behind_a_queued_native_maintenance_follows_it(
             answered = await wait_for_context_state(
                 state,
                 context_id=context_id,
-                predicate=lambda snapshot: len(snapshot.code_runs.admissions) == 3
-                and snapshot.code_runs.active_inference() is None,
+                predicate=lambda snapshot: len(snapshot.inferences) == 3
+                and snapshot.active_inference is None,
                 what="the message to be answered after Maintenance",
             )
-            assert answered.runs == ()
-            terminal = answered.code_runs.admissions[-1].lifecycle
+            terminal = answered.inferences[-1].lifecycle
             assert terminal is not None and terminal.phase is InferencePhase.SUCCEEDED
 
 
@@ -443,10 +434,10 @@ async def test_native_code_restores_the_committed_context_namespace(
             kept = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda snapshot: snapshot.namespace_head is not None,
+                predicate=lambda snapshot: snapshot.namespace is not None,
                 what="the first CodeRun to commit its namespace",
             )
-            (first,) = kept.code_runs.settled
+            (first,) = kept.code_run_ends
             first_claim_id = first.claim.claim_id
 
         async with open_lane_host(tmp_path) as host:
@@ -455,33 +446,33 @@ async def test_native_code_restores_the_committed_context_namespace(
                 host_server_state(host.app),
                 context_id=context,
                 predicate=lambda snapshot: (
-                    len(snapshot.code_runs.settled) == 2
+                    len(snapshot.code_run_ends) == 2
                     and all(
                         fact.phase in SETTLED_RUN_PHASES
-                        for fact in inference_read_facts(snapshot)
+                        for fact in snapshot.inference_facts
                     )
                 ),
                 what="native CodeRun to settle after reading the restored namespace",
             )
-            code = observed.code_runs.settled[-1]
+            code = observed.code_run_ends[-1]
             assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
             assert code.value_excerpt == "50"
             assert code.namespace_commit is not None
             assert code.namespace_commit.predecessor is not None
             assert code.namespace_commit.predecessor.code_run_claim_id == first_claim_id
             second_claim_id = code.claim.claim_id
-            assert observed.namespace_head is not None
-            assert observed.namespace_head.code_run_claim_id == second_claim_id
+            assert observed.namespace is not None
+            assert observed.namespace.code_run_claim_id == second_claim_id
 
         async with open_lane_host(tmp_path) as host:
             await post_directed_message(host, context, "Read the updated total")
             observed = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 3,
+                predicate=lambda snapshot: len(snapshot.code_run_ends) == 3,
                 what="native CodeRun to settle after a second Host restart",
             )
-            third = observed.code_runs.settled[-1]
+            third = observed.code_run_ends[-1]
             assert third.outcome is CodeRunOutcome.SUCCEEDED, third.traceback
             assert third.value_excerpt == "50"
             assert third.namespace_commit is not None
@@ -533,14 +524,14 @@ async def test_native_download_waits_for_the_body_without_blocking_conversation(
                         any(
                             record.request.name == "operation.result.read"
                             and record.phase is OperationPhase.EXECUTING
-                            for record in state.operations.operations
+                            for record in state.operations
                         )
                         and answered(state, anchor)
                     )
-                    or bool(state.code_runs.settled),
+                    or bool(state.code_run_ends),
                     what="the managed Python download to wait for its file",
                 )
-                assert waiting.code_runs.running, waiting.code_runs.settled
+                assert waiting.running_code, waiting.code_run_ends
                 progress = await host.http.get(
                     f"/ui-api/v1/contexts/{context}/progress"
                 )
@@ -574,15 +565,15 @@ async def test_native_download_waits_for_the_body_without_blocking_conversation(
                     predicate=lambda state: answered(state, other),
                     what="the Agent to reply while the download origin holds the body",
                 )
-                assert concurrent.code_runs.running[0] == waiting.code_runs.running[0]
+                assert concurrent.running_code[0] == waiting.running_code[0]
                 origin.release.set()
                 settled = await wait_for_context_state(
                     server,
                     context_id=context,
-                    predicate=lambda state: bool(state.code_runs.settled),
+                    predicate=lambda state: bool(state.code_run_ends),
                     what="the managed Python download to return its file",
                 )
-                (completed,) = settled.code_runs.settled
+                (completed,) = settled.code_run_ends
                 assert completed.outcome is CodeRunOutcome.SUCCEEDED
                 assert completed.value_excerpt == "131072"
 
@@ -634,11 +625,11 @@ async def test_native_download_resolves_an_opaque_credential(
                 state = await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=context,
-                    predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                    predicate=lambda snapshot: bool(snapshot.code_run_ends),
                     what="the credentialed download to settle",
                 )
-                assert state.code_runs.settled[0].outcome is CodeRunOutcome.SUCCEEDED, (
-                    state.code_runs.settled[0].traceback
+                assert state.code_run_ends[0].outcome is CodeRunOutcome.SUCCEEDED, (
+                    state.code_run_ends[0].traceback
                 )
                 assert (
                     dict(origin.only_request_for("/fixture").headers)["authorization"]
@@ -694,12 +685,12 @@ async def test_native_download_cancellation_reaches_the_awaiting_python(
                     predicate=lambda state: any(
                         op.request.name == AWAIT_MESSAGE_REPLY
                         and op.phase is OperationPhase.EXECUTING
-                        for op in state.operations.operations
+                        for op in state.operations
                     )
-                    or bool(state.code_runs.settled),
+                    or bool(state.code_run_ends),
                     what="the CodeRun to wait for the cancellation message",
                 )
-                assert waiting.code_runs.running, waiting.code_runs.settled
+                assert waiting.running_code, waiting.code_run_ends
                 assert await anyio.to_thread.run_sync(
                     origin.first_block_written.wait, 10
                 )
@@ -713,14 +704,14 @@ async def test_native_download_cancellation_reaches_the_awaiting_python(
                 state = await wait_for_context_state(
                     server,
                     context_id=context,
-                    predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                    predicate=lambda snapshot: bool(snapshot.code_run_ends),
                     what="the CodeRun to observe its cancelled download",
                 )
-                assert state.code_runs.settled[0].value_excerpt == "1"
+                assert state.code_run_ends[0].value_excerpt == "1"
                 assert any(
                     op.request.name == "web.download"
                     and op.outcome is OperationOutcome.CANCELLED
-                    for op in state.operations.operations
+                    for op in state.operations
                 )
 
 
@@ -753,15 +744,15 @@ async def test_code_run_cannot_await_an_unowned_download(
             settled = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                predicate=lambda snapshot: bool(snapshot.code_run_ends),
                 what="the CodeRun to receive a refusal for the unknown download",
             )
-            assert settled.code_runs.settled[0].value_excerpt == "1", (
-                settled.code_runs.settled[0].traceback
-            )
+            assert settled.code_run_ends[0].value_excerpt == "1", settled.code_run_ends[
+                0
+            ].traceback
             operation = next(
                 item
-                for item in settled.operations.operations
+                for item in settled.operations
                 if item.request.name == "operation.result.read"
             )
             assert operation.error is not None
@@ -813,11 +804,11 @@ async def test_matching_followup_resumes_the_same_code_run(
             waiting = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda snapshot: bool(snapshot.code_runs.running)
+                predicate=lambda snapshot: bool(snapshot.running_code)
                 and any(
                     item.request.name == AWAIT_MESSAGE_REPLY
                     and item.phase is OperationPhase.EXECUTING
-                    for item in snapshot.operations.operations
+                    for item in snapshot.operations
                 ),
                 what="the original CodeRun to await its anchored reply",
             )
@@ -828,7 +819,7 @@ async def test_matching_followup_resumes_the_same_code_run(
                 predicate=lambda snapshot: answered(snapshot, other),
                 what="the independent response to a message outside the awaited thread",
             )
-            assert still_waiting.code_runs.running[0] == waiting.code_runs.running[0]
+            assert still_waiting.running_code[0] == waiting.running_code[0]
             channel = operator_channel_id(ContextId(context))
             posted = await host.http.post(
                 f"/api/v1/contexts/{context}/channels/{channel}/messages",
@@ -839,20 +830,19 @@ async def test_matching_followup_resumes_the_same_code_run(
             settled = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                predicate=lambda snapshot: bool(snapshot.code_run_ends),
                 what="the direct reply to resume the waiting CodeRun",
             )
-            (run,) = settled.code_runs.settled
-            assert run.claim == waiting.code_runs.running[0]
+            (run,) = settled.code_run_ends
+            assert run.claim == waiting.running_code[0]
             assert run.outcome is CodeRunOutcome.SUCCEEDED
             assert run.value_excerpt == "11"
             assert run.namespace_commit is not None
             followup = next(
                 msg.message_id
-                for msg in settled.communication.all_messages()
+                for msg in settled.messages
                 if msg.reply_to == anchor
-                and msg.sender_endpoint_id
-                == settled.communication.posted_message(anchor).sender_endpoint_id
+                and msg.sender_endpoint_id == settled.message(anchor).sender_endpoint_id
             )
             barrier = await post_directed_message(host, context, "Are you ready?")
             completed = await wait_for_context_state(
@@ -861,10 +851,7 @@ async def test_matching_followup_resumes_the_same_code_run(
                 predicate=lambda snapshot: answered(snapshot, barrier),
                 what="ordinary conversation after the CodeRun reply",
             )
-            assert not any(
-                msg.reply_to == followup
-                for msg in completed.communication.all_messages()
-            )
+            assert not any(msg.reply_to == followup for msg in completed.messages)
 
 
 @pytest.mark.anyio
@@ -895,22 +882,22 @@ async def test_code_exception_preserves_the_resident_namespace(
             failed = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                predicate=lambda snapshot: bool(snapshot.code_run_ends),
                 what="the failed CodeRun to settle",
             )
-            assert failed.code_runs.settled[0].outcome is CodeRunOutcome.FAILED
+            assert failed.code_run_ends[0].outcome is CodeRunOutcome.FAILED
             # The live namespace keeps what the failed CodeRun bound, and each
             # settlement commits it.
-            assert failed.namespace_head is not None
+            assert failed.namespace is not None
 
             await converse(host, context, "Retry using the saved values")
             settled = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 2,
+                predicate=lambda snapshot: len(snapshot.code_run_ends) == 2,
                 what="the retry to settle in the resident process",
             )
-            retry = settled.code_runs.settled[-1]
+            retry = settled.code_run_ends[-1]
             assert retry.outcome is CodeRunOutcome.SUCCEEDED
             assert retry.value_excerpt == "42"
             assert retry.namespace_commit is not None
@@ -939,26 +926,23 @@ async def test_host_runs_code_submissions_in_the_native_context_sandbox(
             observed = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda snapshot: bool(snapshot.code_runs.settled)
+                predicate=lambda snapshot: bool(snapshot.code_run_ends)
                 and all(
                     fact.phase in SETTLED_RUN_PHASES
-                    for fact in inference_read_facts(snapshot)
+                    for fact in snapshot.inference_facts
                 ),
                 what="the CodeRun and its inference to end on the production Host",
             )
-            (code,) = observed.code_runs.settled
+            (code,) = observed.code_run_ends
             assert code.outcome is CodeRunOutcome.SUCCEEDED
             assert code.value_excerpt == "12"
-            effects = observed.operations.recent_of_code_run(
-                code.claim.claim_id, limit=16
-            )
+            effects = observed.operations_of(code.claim.claim_id)
             assert any(
                 "write" in effect.request.name
                 and effect.outcome is OperationOutcome.SUCCEEDED
                 and "native-progress.txt" in str(effect.request.arguments)
                 for effect in effects
             )
-            assert not observed.steps
 
 
 @local_launch_effect(
@@ -994,10 +978,10 @@ def _reply_program(channel_id: str, text: str, handoff_id: str) -> str:
     )
 
 
-def noted(state: ContextState, text: str) -> bool:
+def noted(state: ContextView, text: str) -> bool:
     """Whether an inference of this Context ended with ``text``, its own note."""
 
-    return any(note.text == text for note in state.code_runs.notes)
+    return any(note.text == text for note in state.notes)
 
 
 async def _opened_workspace(host: LaneHost, *, instructions: str, key: str) -> str:
@@ -1016,8 +1000,8 @@ async def _opened_workspace(host: LaneHost, *, instructions: str, key: str) -> s
     await wait_for_context_state(
         host_server_state(host.app),
         context_id=workspace,
-        predicate=lambda state: bool(inference_read_facts(state))
-        and inference_read_facts(state)[-1].phase in SETTLED_RUN_PHASES,
+        predicate=lambda state: bool(state.inference_facts)
+        and state.inference_facts[-1].phase in SETTLED_RUN_PHASES,
         what="the Workspace to finish opening",
     )
     return workspace
@@ -1066,8 +1050,8 @@ async def test_two_handoffs_to_one_workspace_have_distinct_delivery_ids(
             await wait_for_context_state(
                 server,
                 context_id=workspace,
-                predicate=lambda snapshot: bool(inference_read_facts(snapshot))
-                and inference_read_facts(snapshot)[-1].phase in SETTLED_RUN_PHASES,
+                predicate=lambda snapshot: bool(snapshot.inference_facts)
+                and snapshot.inference_facts[-1].phase in SETTLED_RUN_PHASES,
                 what="the Workspace to complete opening",
             )
             recipient = ContextId(workspace)
@@ -1086,18 +1070,18 @@ async def test_two_handoffs_to_one_workspace_have_distinct_delivery_ids(
             settled = await wait_for_context_state(
                 server,
                 context_id=personal,
-                predicate=lambda snapshot: bool(snapshot.code_runs.settled)
+                predicate=lambda snapshot: bool(snapshot.code_run_ends)
                 and all(
                     fact.phase in SETTLED_RUN_PHASES
-                    for fact in inference_read_facts(snapshot)
+                    for fact in snapshot.inference_facts
                 ),
                 what="the CodeRun to submit both deliveries",
             )
-            (run,) = settled.code_runs.settled
+            (run,) = settled.code_run_ends
             assert run.outcome is CodeRunOutcome.SUCCEEDED
             runtime = server.services.runtime
             assert isinstance(runtime, ContextHostRuntime)
-            messages = runtime.resident_state(recipient).communication.all_messages()
+            messages = (await view_context(runtime, recipient)).messages
             (invoice, payment) = tuple(
                 message
                 for message in messages
@@ -1120,14 +1104,14 @@ async def test_two_handoffs_to_one_workspace_have_distinct_delivery_ids(
             await wait_for_context_state(
                 server,
                 context_id=personal,
-                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 2
+                predicate=lambda snapshot: len(snapshot.code_run_ends) == 2
                 and all(
                     fact.phase in SETTLED_RUN_PHASES
-                    for fact in inference_read_facts(snapshot)
+                    for fact in snapshot.inference_facts
                 ),
                 what="the second Personal request to complete its delegation",
             )
-            items = runtime.resident_state(recipient).work.items
+            items = (await view_context(runtime, recipient)).work_items
             assert [item.goal for item in items] == [
                 "Check invoice 42",
                 "Check its payment receipt",
@@ -1158,9 +1142,9 @@ async def test_two_handoffs_to_one_workspace_have_distinct_delivery_ids(
             }
             assert not any(
                 message.reply_to in {first_request, second_request}
-                for message in runtime.resident_state(
-                    ContextId(personal)
-                ).communication.all_messages()
+                for message in (
+                    await view_context(runtime, ContextId(personal))
+                ).messages
             )
 
             # The person cancels one task under its own request only.
@@ -1183,7 +1167,7 @@ async def test_two_handoffs_to_one_workspace_have_distinct_delivery_ids(
                 assert response.status_code == 204, response.text
             assert [
                 item.phase.value
-                for item in (await runtime.current(recipient)).work.items
+                for item in (await view_context(runtime, recipient)).work_items
             ] == ["cancelled", items[1].phase.value, items[2].phase.value]
 
 
@@ -1225,8 +1209,8 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                 await wait_for_context_state(
                     server,
                     context_id=workspace,
-                    predicate=lambda state: bool(inference_read_facts(state))
-                    and inference_read_facts(state)[-1].phase in SETTLED_RUN_PHASES,
+                    predicate=lambda state: bool(state.inference_facts)
+                    and state.inference_facts[-1].phase in SETTLED_RUN_PHASES,
                     what="the Workspace to finish opening",
                 )
                 inference.load(
@@ -1254,19 +1238,17 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                     predicate=lambda state: any(
                         op.request.name == "operation.result.read"
                         and op.phase is OperationPhase.EXECUTING
-                        for op in state.current_operations.operations
+                        for op in state.recent_operations
                     )
-                    or bool(state.code_runs.settled),
+                    or bool(state.code_run_ends),
                     what="the Workspace to start its delegated WorkItem",
                 )
-                assert workspace_waiting.code_runs.running, (
-                    workspace_waiting.code_runs.settled
-                )
-                (child_item,) = workspace_waiting.work.items
+                assert workspace_waiting.running_code, workspace_waiting.code_run_ends
+                (child_item,) = workspace_waiting.work_items
                 assert child_item.goal == "Check invoice 42"
                 forwarded = next(
                     msg
-                    for msg in workspace_waiting.communication.all_messages()
+                    for msg in workspace_waiting.messages
                     if isinstance(msg.content, TextMessageContent)
                     and msg.content.text == "Check invoice 42"
                 )
@@ -1285,21 +1267,21 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                     predicate=lambda state: any(
                         op.request.name == "work.await_completion"
                         and op.phase is OperationPhase.EXECUTING
-                        for op in state.current_operations.operations
+                        for op in state.recent_operations
                     )
-                    or bool(state.code_runs.settled),
+                    or bool(state.code_run_ends),
                     what="Personal to wait on the active Workspace WorkItem",
                 )
-                assert waiting.code_runs.running, waiting.code_runs.settled
+                assert waiting.running_code, waiting.code_run_ends
                 origin.release.set()
                 done = await wait_for_context_state(
                     server,
                     context_id=personal,
-                    predicate=lambda state: bool(state.code_runs.settled),
+                    predicate=lambda state: bool(state.code_run_ends),
                     what="the same Personal CodeRun to receive the Workspace terminal",
                 )
-                assert done.code_runs.settled[-1].claim == waiting.code_runs.running[0]
-                assert done.code_runs.settled[-1].value_excerpt == "'completed'"
+                assert done.code_run_ends[-1].claim == waiting.running_code[0]
+                assert done.code_run_ends[-1].value_excerpt == "'completed'"
                 # Each settled CodeRun wakes its Context for one closing reply;
                 # those wakes are admitted after the CodeRun settles.
                 await inference.await_script_consumed()
@@ -1307,11 +1289,11 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                     await wait_for_context_state(
                         server,
                         context_id=context_id,
-                        predicate=lambda state: not state.code_runs.running
-                        and bool(inference_read_facts(state))
+                        predicate=lambda state: not state.running_code
+                        and bool(state.inference_facts)
                         and all(
                             fact.phase in SETTLED_RUN_PHASES
-                            for fact in inference_read_facts(state)
+                            for fact in state.inference_facts
                         ),
                         what="the delegation's Runs to settle",
                     )
@@ -1324,10 +1306,10 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                 await wait_for_context_state(
                     server,
                     context_id=personal,
-                    predicate=lambda state: bool(inference_read_facts(state))
+                    predicate=lambda state: bool(state.inference_facts)
                     and all(
                         fact.phase in SETTLED_RUN_PHASES
-                        for fact in inference_read_facts(state)
+                        for fact in state.inference_facts
                     ),
                     what="the verdict conversation to finish before Maintenance",
                 )
@@ -1352,18 +1334,17 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                 maintained = await wait_for_context_state(
                     server,
                     context_id=personal,
-                    predicate=lambda state: state.context_sections.head.published_version
-                    > 0,
+                    predicate=lambda state: state.sections.head.published_version > 0,
                     what="Maintenance to curate the delegation's conversation",
                 )
                 assert any(
                     entry.text == "Invoice 42 verified."
-                    for entry in maintained.context_sections.history
+                    for entry in maintained.sections.history
                 )
                 assert any(
-                    outcome.claim == waiting.code_runs.running[0]
+                    outcome.claim == waiting.running_code[0]
                     and outcome.value_excerpt == "'completed'"
-                    for outcome in maintained.code_runs.settled
+                    for outcome in maintained.code_run_ends
                 )
 
 
@@ -1383,9 +1364,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
             return
         if context_id == delayed_reply_owner and any(
             getattr(message.content, "text", None) == second_report
-            for message in runtime.resident_state(
-                context_id
-            ).communication.all_messages()
+            for message in (await view_context(runtime, context_id)).messages
         ):
             return
         await dispatch(dispatcher, context_id)
@@ -1419,8 +1398,8 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
             await wait_for_context_state(
                 server,
                 context_id=workspace,
-                predicate=lambda snapshot: bool(inference_read_facts(snapshot))
-                and inference_read_facts(snapshot)[-1].phase in SETTLED_RUN_PHASES,
+                predicate=lambda snapshot: bool(snapshot.inference_facts)
+                and snapshot.inference_facts[-1].phase in SETTLED_RUN_PHASES,
                 what="the Workspace to complete opening",
             )
             permission_path = f"/ui-api/v1/contexts/{workspace}/permissions"
@@ -1447,7 +1426,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 predicate=lambda snapshot: answered(snapshot, move_id),
                 what="the Workspace Python process to change its working directory",
             )
-            changed_directory = moved.code_runs.settled[-1]
+            changed_directory = moved.code_run_ends[-1]
             assert changed_directory.outcome is CodeRunOutcome.SUCCEEDED
             assert changed_directory.value_excerpt == "'invoices'"
             assert (
@@ -1471,10 +1450,10 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
             await wait_for_context_state(
                 server,
                 context_id=personal,
-                predicate=lambda snapshot: bool(snapshot.code_runs.settled)
+                predicate=lambda snapshot: bool(snapshot.code_run_ends)
                 and all(
                     fact.phase in SETTLED_RUN_PHASES
-                    for fact in inference_read_facts(snapshot)
+                    for fact in snapshot.inference_facts
                 ),
                 what="Personal to delegate and end its inference",
             )
@@ -1484,11 +1463,11 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 and "Review invoices" in str(message.get("content"))
                 for message in provider_messages
             )
-            delegated = runtime.resident_state(ContextId(workspace))
-            (delegated_item,) = delegated.work.items
+            delegated = await view_context(runtime, ContextId(workspace))
+            (delegated_item,) = delegated.work_items
             (handoff,) = tuple(
                 message
-                for message in delegated.communication.all_messages()
+                for message in delegated.messages
                 if getattr(message.content, "text", None) == "Check invoice 42"
             )
             inference.load(
@@ -1519,17 +1498,16 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 predicate=lambda snapshot: noted(snapshot, "I reported the check.")
                 and any(
                     getattr(message.content, "text", None) == "Invoice 42 was checked."
-                    for message in snapshot.communication.all_messages()
+                    for message in snapshot.messages
                 ),
                 what="Workspace inference to answer the handoff",
             )
             assert any(
                 message.reply_to == handoff.message_id
                 and getattr(message.content, "text", None) == "Invoice 42 was checked."
-                for message in target.communication.all_messages()
+                for message in target.messages
             )
-            assert not target.steps
-            (work_from_code,) = target.work.items
+            (work_from_code,) = target.work_items
             assert work_from_code.phase.value == "completed"
             observed = await wait_for_context_state(
                 server,
@@ -1538,23 +1516,23 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                     message.reply_to == anchor
                     and getattr(message.content, "text", None)
                     == "Invoice 42 was checked."
-                    for message in snapshot.communication.all_messages()
+                    for message in snapshot.messages
                 )
                 == 1
                 and any(
                     message.reply_to == anchor and message.attachments
-                    for message in snapshot.communication.all_messages()
+                    for message in snapshot.messages
                 )
                 and all(
                     fact.phase in SETTLED_RUN_PHASES
-                    for fact in inference_read_facts(snapshot)
+                    for fact in snapshot.inference_facts
                 )
-                and bool(snapshot.code_runs.settled),
+                and bool(snapshot.code_run_ends),
                 what="the forwarded Workspace reply and the settled handoff",
             )
             (managed_delivery,) = tuple(
                 message
-                for message in observed.communication.all_messages()
+                for message in observed.messages
                 if message.reply_to == anchor and message.attachments
             )
             (managed_attachment,) = managed_delivery.attachments
@@ -1567,10 +1545,9 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 )
                 == b"Invoice 42 verified by Python."
             )
-            (delegation,) = observed.code_runs.settled
+            (delegation,) = observed.code_run_ends
             assert delegation.outcome is CodeRunOutcome.SUCCEEDED
             assert delegation.conversation_reply_to == anchor
-            assert not observed.steps
 
             inference.load(("The latest conversation is separate.",))
             later_anchor = await post_directed_message(
@@ -1637,8 +1614,8 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
             await wait_for_context_state(
                 server,
                 context_id=str(second_owner),
-                predicate=lambda snapshot: bool(inference_read_facts(snapshot))
-                and inference_read_facts(snapshot)[-1].phase in SETTLED_RUN_PHASES,
+                predicate=lambda snapshot: bool(snapshot.inference_facts)
+                and snapshot.inference_facts[-1].phase in SETTLED_RUN_PHASES,
                 what="the second Workspace to complete opening",
             )
             delayed_reply_owner = second_owner
@@ -1663,12 +1640,10 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
             )
             (second_handoff,) = tuple(
                 message.message_id
-                for message in runtime.resident_state(
-                    second_owner
-                ).communication.all_messages()
+                for message in (await view_context(runtime, second_owner)).messages
                 if getattr(message.content, "text", None) == "Check invoice 42"
             )
-            (second_item,) = runtime.resident_state(second_owner).work.items
+            (second_item,) = (await view_context(runtime, second_owner)).work_items
             # The held turn was counted before the script that answers it.
             held_requests = inference.request_count
             inference.load(
@@ -1692,23 +1667,23 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 context_id=str(second_owner),
                 predicate=lambda snapshot: any(
                     getattr(message.content, "text", None) == second_report
-                    for message in snapshot.communication.all_messages()
+                    for message in snapshot.messages
                 ),
                 what="the second Workspace to persist its reply",
             )
             assert not any(
                 getattr(message.content, "text", None) == second_report
-                for message in runtime.resident_state(
-                    ContextId(personal)
-                ).communication.all_messages()
+                for message in (
+                    await view_context(runtime, ContextId(personal))
+                ).messages
             )
             # Its follow-up turn ends before the restart; a host stop would
             # otherwise end that turn without consuming its scripted answer.
             await wait_for_context_state(
                 server,
                 context_id=str(second_owner),
-                predicate=lambda snapshot: bool(inference_read_facts(snapshot))
-                and inference_read_facts(snapshot)[-1].phase in SETTLED_RUN_PHASES,
+                predicate=lambda snapshot: bool(snapshot.inference_facts)
+                and snapshot.inference_facts[-1].phase in SETTLED_RUN_PHASES,
                 what="the second Workspace to end its turn",
             )
 
@@ -1754,13 +1729,13 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 predicate=lambda snapshot: any(
                     message.reply_to == second_anchor
                     and getattr(message.content, "text", None) == second_report
-                    for message in snapshot.communication.all_messages()
+                    for message in snapshot.messages
                 )
                 and any(
                     message.reply_to == anchor
                     and getattr(message.content, "text", None)
                     == "Attached invoice evidence"
-                    for message in snapshot.communication.all_messages()
+                    for message in snapshot.messages
                 ),
                 what="the background result on the original Personal request",
             )
@@ -1772,19 +1747,19 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
             await runtime.conversations.dispatch_pending_context_conversation(
                 second_owner
             )
-            projected = runtime.resident_state(ContextId(personal))
+            projected = await view_context(runtime, ContextId(personal))
             for title, expected_anchor in (
                 (second_report, second_anchor),
                 ("Attached invoice evidence", anchor),
             ):
                 assert [
                     message.reply_to
-                    for message in projected.communication.all_messages()
+                    for message in projected.messages
                     if getattr(message.content, "text", None) == title
                 ] == [expected_anchor]
             evidence_reply = next(
                 message
-                for message in projected.communication.all_messages()
+                for message in projected.messages
                 if getattr(message.content, "text", None) == "Attached invoice evidence"
             )
             (evidence,) = evidence_reply.attachments
@@ -1802,10 +1777,10 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 predicate=lambda snapshot: all(
                     record.outcome is not None for record in snapshot.delegations
                 )
-                and not snapshot.code_runs.pending
+                and not snapshot.open_code_runs
                 and all(
                     fact.phase in SETTLED_RUN_PHASES
-                    for fact in inference_read_facts(snapshot)
+                    for fact in snapshot.inference_facts
                 )
                 and held_requests + inference.request_count >= 5,
                 what="Personal to take the settled task",
@@ -1840,15 +1815,15 @@ async def test_native_host_replies_during_code_and_recovers_its_interrupted_clai
             running = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda snapshot: bool(snapshot.code_runs.running)
+                predicate=lambda snapshot: bool(snapshot.running_code)
                 and any(
                     str(operation.request.name) == "work.create"
                     and operation.outcome is OperationOutcome.SUCCEEDED
-                    for operation in snapshot.operations.operations
+                    for operation in snapshot.operations
                 ),
                 what="committed progress from the live Python process",
             )
-            claim = running.code_runs.running[0]
+            claim = running.running_code[0]
             assert claim is not None
             follow_up = await post_directed_message(host, context, "Can you reply now?")
             replied = await wait_for_context_state(
@@ -1857,28 +1832,25 @@ async def test_native_host_replies_during_code_and_recovers_its_interrupted_clai
                 predicate=lambda snapshot: answered(snapshot, follow_up),
                 what="an independent inference while the CodeRun waits",
             )
-            assert replied.code_runs.running[0] == claim
+            assert replied.running_code[0] == claim
 
         async with open_lane_host(tmp_path) as host:
             (await host.sdk.contexts.state(PublicContextId(context))).unwrap()
             recovered = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda snapshot: bool(snapshot.code_runs.settled)
-                and len(inference_read_facts(snapshot))
-                > len(inference_read_facts(replied))
+                predicate=lambda snapshot: bool(snapshot.code_run_ends)
+                and len(snapshot.inference_facts) > len(replied.inference_facts)
                 and all(
                     fact.phase in SETTLED_RUN_PHASES
-                    for fact in inference_read_facts(snapshot)
+                    for fact in snapshot.inference_facts
                 ),
                 what="the recovered CodeRun outcome to wake an inference",
             )
-            (settlement,) = recovered.code_runs.settled
+            (settlement,) = recovered.code_run_ends
             assert settlement.outcome is CodeRunOutcome.INTERRUPTED
             assert settlement.claim == claim
-            (progress,) = running.operations.recent_of_code_run(
-                claim.claim_id, limit=16
-            )
+            (progress,) = running.operations_of(claim.claim_id)
             assert progress.request.name == "work.create"
             assert progress.outcome is OperationOutcome.SUCCEEDED
             assert any(
@@ -1887,8 +1859,7 @@ async def test_native_host_replies_during_code_and_recovers_its_interrupted_clai
                 # The three requests before it went to the first Host.
                 for message in inference.received_payloads[3]["messages"]
             )
-            assert not recovered.code_runs.running
-            assert not recovered.steps
+            assert not recovered.running_code
 
 
 @pytest.mark.anyio
@@ -1946,18 +1917,18 @@ async def test_context_cancel_stops_live_code_and_allows_a_new_submission(
             running = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda snapshot: bool(snapshot.code_runs.running)
+                predicate=lambda snapshot: bool(snapshot.running_code)
                 and (
                     coalesced
                     or any(
                         operation.request.name == "work.create"
                         and operation.outcome is OperationOutcome.SUCCEEDED
-                        for operation in snapshot.operations.operations
+                        for operation in snapshot.operations
                     )
                 ),
                 what="the active CodeRun before Context control",
             )
-            cancelled_inference = running.code_runs.active_inference()
+            cancelled_inference = running.active_inference
             assert cancelled_inference is not None
             owner = PublicContextId(context)
             try:
@@ -1997,10 +1968,10 @@ async def test_context_cancel_stops_live_code_and_allows_a_new_submission(
                 predicate=lambda snapshot: noted(snapshot, "The job was cancelled."),
                 what="the cancelled CodeRun's reply",
             )
-            (stopped_code,) = stopped.code_runs.settled
+            (stopped_code,) = stopped.code_run_ends
             assert stopped_code.outcome is CodeRunOutcome.CANCELLED
-            assert stopped_code.claim == running.code_runs.running[0]
-            stopped_inference = stopped.code_runs.inference_admission(
+            assert stopped_code.claim == running.running_code[0]
+            stopped_inference = stopped.find_inference(
                 cancelled_inference.origin.operation_id
             )
             assert (
@@ -2022,10 +1993,8 @@ async def test_context_cancel_stops_live_code_and_allows_a_new_submission(
                 predicate=lambda snapshot: noted(snapshot, "The new result is 42."),
                 what="the next CodeRun to start in a new Python residency and finish",
             )
-            assert completed.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
-            assert completed.code_runs.settled[-1].value_excerpt == "42"
-            assert completed.runs == ()
-            assert not completed.steps
+            assert completed.code_run_ends[-1].outcome is CodeRunOutcome.SUCCEEDED
+            assert completed.code_run_ends[-1].value_excerpt == "42"
 
 
 @local_launch_effect(
@@ -2118,11 +2087,11 @@ async def test_native_work_item_wait_releases_on_durable_completion(
                 predicate=lambda snapshot: any(
                     operation.request.name == "work.await_completion"
                     and operation.outcome is None
-                    for operation in snapshot.operations.operations
+                    for operation in snapshot.operations
                 ),
                 what="the live CodeRun to await the committed WorkItem",
             )
-            assert waiting.code_runs.running
+            assert waiting.running_code
             completion = CompleteWorkItem(
                 work_item_id=work,
                 message_id=MessageId("complete-operator-review"),
@@ -2163,16 +2132,15 @@ async def test_native_work_item_wait_releases_on_durable_completion(
                 predicate=lambda snapshot: noted(snapshot, "The review is complete."),
                 what="the result of awaiting a completed WorkItem",
             )
-            (code,) = settled.code_runs.settled
+            (code,) = settled.code_run_ends
             assert code.outcome is CodeRunOutcome.SUCCEEDED, (
                 code.detail,
                 code.traceback,
             )
             assert code.value_excerpt == "'completed'"
-            assert settled.work.require(work).phase.value == (
+            assert settled.work_item(work).phase.value == (
                 "active" if reopen else "completed"
             )
-            assert not settled.steps
 
             await post_directed_message(host, context, "Check the foreign wait")
             refused = await wait_for_context_state(
@@ -2183,10 +2151,10 @@ async def test_native_work_item_wait_releases_on_durable_completion(
                 ),
                 what="the foreign WorkItem receiver to be refused",
             )
-            assert refused.code_runs.settled[-1].outcome is CodeRunOutcome.FAILED
+            assert refused.code_run_ends[-1].outcome is CodeRunOutcome.FAILED
             assert (
                 "WorkItem is unavailable in this Context"
-                in refused.code_runs.settled[-1].detail
+                in refused.code_run_ends[-1].detail
             )
 
 
@@ -2266,12 +2234,12 @@ async def test_a_queued_native_firing_outlives_an_instructions_revision_and_a_re
                 ),
                 what="the registration",
             )
-            (registration,) = opening.code_runs.settled
+            (registration,) = opening.code_run_ends
             assert registration.outcome is CodeRunOutcome.SUCCEEDED, (
                 registration.detail,
                 registration.traceback,
             )
-            (event,) = opening.events.subscriptions
+            (event,) = opening.subscriptions
             assert event.subscription.name == "Invoice calculation"
             paused = (
                 await host.sdk.contexts.pause(
@@ -2297,18 +2265,18 @@ async def test_a_queued_native_firing_outlives_an_instructions_revision_and_a_re
                     fire,
                     deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
                 )
-            queued = runtime.resident_state(owner)
-            assert not queued.code_runs.pending
-            (queued_firing,) = queued.pending_event_firings
+            queued = await view_context(runtime, owner)
+            assert not queued.open_code_runs
+            (queued_firing,) = queued.pending_firings
             assert queued_firing.subscription_id == event.subscription.subscription_id
             assert (
                 queued_firing.message_id
-                == queued.events.require(
+                == queued.subscription(
                     queued_firing.subscription_id
                 ).last_fired_message_id
             )
             if revise_goal:
-                previous = runtime.resident_state(owner)
+                previous = await view_context(runtime, owner)
                 await runtime.commands.submit(
                     owner,
                     Command(
@@ -2329,8 +2297,8 @@ async def test_a_queued_native_firing_outlives_an_instructions_revision_and_a_re
                     ),
                     deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
                 )
-                assert runtime.resident_state(owner).code_runs.goal_revision.value == 1
-                assert runtime.resident_state(owner).pending_event_firings == (
+                assert (await view_context(runtime, owner)).goal_revision == 1
+                assert (await view_context(runtime, owner)).pending_firings == (
                     queued_firing,
                 )
 
@@ -2345,8 +2313,8 @@ async def test_a_queued_native_firing_outlives_an_instructions_revision_and_a_re
                 what="the paused Context and outstanding firing to reopen",
             )
             assert read_store_generation(database) == CURRENT_MESSAGE_LOG_GENERATION
-            assert restored.pending_event_firings == ((queued_firing,))
-            assert not restored.code_runs.pending
+            assert restored.pending_firings == ((queued_firing,))
+            assert not restored.open_code_runs
             (
                 await host.sdk.contexts.resume(
                     PublicContextId(context),
@@ -2367,15 +2335,14 @@ async def test_a_queued_native_firing_outlives_an_instructions_revision_and_a_re
             observed = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 2,
+                predicate=lambda snapshot: len(snapshot.code_run_ends) == 2,
                 what="the retained event CodeRun to settle after restart",
             )
-            original, code = observed.code_runs.settled
+            original, code = observed.code_run_ends
             assert original == registration
             assert code.outcome is CodeRunOutcome.SUCCEEDED
             assert code.value_excerpt == "42"
-            assert not observed.pending_event_firings
-            assert not observed.steps
+            assert not observed.pending_firings
             activity = await host.http.get(
                 f"/ui-api/v1/contexts/{context}/events/activity"
             )
@@ -2455,7 +2422,7 @@ async def test_native_work_item_event_continues_after_restart(
                 ),
                 what="the subscription",
             )
-            (registration,) = opening.code_runs.settled
+            (registration,) = opening.code_run_ends
             assert registration.outcome is CodeRunOutcome.SUCCEEDED, (
                 registration.detail,
                 registration.traceback,
@@ -2492,7 +2459,7 @@ async def test_native_work_item_event_continues_after_restart(
                     terminal,
                     deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
                 )
-            assert not runtime.resident_state(owner).code_runs.pending
+            assert not (await view_context(runtime, owner)).open_code_runs
 
         async with open_lane_host(tmp_path) as host:
             (
@@ -2507,10 +2474,10 @@ async def test_native_work_item_event_continues_after_restart(
             observed = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 2,
+                predicate=lambda snapshot: len(snapshot.code_run_ends) == 2,
                 what="the WorkItem continuation after restart",
             )
-            assert observed.code_runs.settled[-1].value_excerpt == repr(terminal_id)
+            assert observed.code_run_ends[-1].value_excerpt == repr(terminal_id)
             response = await host.http.get(
                 f"/ui-api/v1/contexts/{context}/events/activity"
             )
@@ -2584,23 +2551,22 @@ async def test_managed_python_creates_and_completes_its_work_item(
             settled = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                predicate=lambda snapshot: bool(snapshot.code_run_ends),
                 what="the native WorkItem mutations to settle",
             )
-            (code,) = settled.code_runs.settled
+            (code,) = settled.code_run_ends
             assert code.outcome is CodeRunOutcome.SUCCEEDED, code.detail
             assert code.value_excerpt == "'completed'"
-            (item,) = settled.work.items
+            (item,) = settled.work_items
             assert item.phase.value == "completed"
             assert item.origin is WorkItemOrigin.AGENT
             assert item.refs == ()
-            assert not settled.results.versions
+            assert not settled.results
             assert any(
                 op.request.name == "work.complete"
                 and op.outcome is OperationOutcome.FAILED
-                for op in settled.operations.operations
+                for op in settled.operations
             )
-            assert not settled.steps
             for instruction, reply in (
                 ("Check invoice 42 again", "I checked it again."),
                 ("Record a separate purchase", "I recorded the separate purchase."),
@@ -2623,8 +2589,8 @@ async def test_managed_python_creates_and_completes_its_work_item(
                 ),
                 what="the WorkItem-specific history query to finish",
             )
-            assert read.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
-            assert read.code_runs.settled[-1].value_excerpt == "'succeeded'"
+            assert read.code_run_ends[-1].outcome is CodeRunOutcome.SUCCEEDED
+            assert read.code_run_ends[-1].value_excerpt == "'succeeded'"
 
 
 @pytest.mark.anyio
@@ -2653,13 +2619,12 @@ async def test_managed_judgment_runs_without_another_user_message(
                 predicate=lambda snapshot: noted(snapshot, final_text),
                 what="an automatic judgment and its result on the original request",
             )
-            judgment, continuation = settled.code_runs.settled
+            judgment, continuation = settled.code_run_ends
             assert judgment.outcome is CodeRunOutcome.NEEDS_DECISION
             assert judgment.decision is not None
             assert judgment.decision.reason == "Choose the approved invoice amount"
             assert continuation.outcome is CodeRunOutcome.SUCCEEDED
             assert continuation.value_excerpt == "42"
-            assert not settled.steps
             assert inference.request_count == 3
             decision_messages = inference.received_payloads[1]["messages"]
             assert any(
@@ -2670,13 +2635,10 @@ async def test_managed_judgment_runs_without_another_user_message(
         async with open_lane_host(tmp_path) as host:
             runtime = host_server_state(host.app).services.runtime
             assert isinstance(runtime, ContextHostRuntime)
-            retained = await runtime.snapshot(ContextId(context))
-            assert retained.code_runs.settled == (judgment, continuation)
+            retained = await view_context(runtime, ContextId(context))
+            assert retained.code_run_ends == (judgment, continuation)
             assert noted(retained, final_text)
-            assert not any(
-                message.reply_to == anchor
-                for message in retained.communication.all_messages()
-            )
+            assert not any(message.reply_to == anchor for message in retained.messages)
             assert inference.request_count == 3
 
 
@@ -2721,7 +2683,7 @@ async def test_policy_change_replaces_idle_code_residency(
             await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda snapshot: snapshot.namespace_head is not None,
+                predicate=lambda snapshot: snapshot.namespace is not None,
                 what="the original CodeRun namespace to commit",
             )
             changed = True
@@ -2729,10 +2691,10 @@ async def test_policy_change_replaces_idle_code_residency(
             after = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 2,
+                predicate=lambda snapshot: len(snapshot.code_run_ends) == 2,
                 what="code under the changed policy to settle",
             )
-            latest = after.code_runs.settled[-1]
+            latest = after.code_run_ends[-1]
             assert latest.outcome is CodeRunOutcome.SUCCEEDED
             assert latest.value_excerpt == "42"
 
@@ -2765,7 +2727,7 @@ async def test_native_conversation_stays_native_after_instruction_edit(
             before = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda snapshot: snapshot.namespace_head is not None
+                predicate=lambda snapshot: snapshot.namespace is not None
                 and noted(snapshot, "The amount is 42."),
                 what="the original CodeRun namespace to commit",
             )
@@ -2792,27 +2754,23 @@ async def test_native_conversation_stays_native_after_instruction_edit(
                 ),
                 deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
             )
-            revised = await wait_for_context_state(
+            await wait_for_context_state(
                 server,
                 context_id=context,
                 predicate=lambda snapshot: _read_and_ended(
                     snapshot, MessageId("idle-invoice-goal")
-                )
-                or bool(snapshot.steps),
-                what="the goal revision to settle without a legacy Step",
+                ),
+                what="the goal revision to settle",
             )
-            assert not revised.steps
             await post_directed_message(host, context, "Check the posted amount")
             after = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 2
-                or bool(snapshot.steps),
+                predicate=lambda snapshot: len(snapshot.code_run_ends) == 2,
                 what="code under the changed policy to settle",
             )
-            assert not after.steps
-            assert len(after.code_runs.settled) == 2
-            latest = after.code_runs.settled[-1]
+            assert len(after.code_run_ends) == 2
+            latest = after.code_run_ends[-1]
             assert latest.outcome is CodeRunOutcome.SUCCEEDED, (
                 latest.detail,
                 latest.traceback,
@@ -2861,26 +2819,26 @@ async def test_parent_instruction_change_leaves_workspace_code_running(
             await wait_for_context_state(
                 server,
                 context_id=workspace,
-                predicate=lambda snapshot: bool(inference_read_facts(snapshot))
-                and inference_read_facts(snapshot)[-1].phase in SETTLED_RUN_PHASES,
+                predicate=lambda snapshot: bool(snapshot.inference_facts)
+                and snapshot.inference_facts[-1].phase in SETTLED_RUN_PHASES,
                 what="the Workspace to finish opening",
             )
             await post_directed_message(host, workspace, "Begin the check")
             active = await wait_for_context_state(
                 server,
                 context_id=workspace,
-                predicate=lambda snapshot: bool(snapshot.code_runs.running)
-                and (claim := snapshot.code_runs.running[0]) is not None
+                predicate=lambda snapshot: bool(snapshot.running_code)
+                and (claim := snapshot.running_code[0]) is not None
                 and any(
                     op.origin == CodeRunOperationOrigin(claim_message_id=claim.claim_id)
                     and op.request.name == "work.create"
                     and op.outcome is OperationOutcome.SUCCEEDED
-                    for op in snapshot.operations.operations
+                    for op in snapshot.operations
                 ),
                 what="the Workspace to reach its live code wait",
             )
             assert active.record.parent_context_id == parent
-            previous = await runtime.contexts.current(parent)
+            previous = await view_context(runtime.contexts, parent)
             await runtime.commands.submit(
                 parent,
                 Command(
@@ -2901,18 +2859,17 @@ async def test_parent_instruction_change_leaves_workspace_code_running(
                 ),
                 deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
             )
-            revised = await runtime.contexts.current(parent)
+            revised = await view_context(runtime.contexts, parent)
             assert revised.record.instructions == "Review all approved invoices"
             # The revision reaches the Workspace's admission before it is read.
             await post_directed_message(host, workspace, "Keep going")
             current = await wait_for_context_state(
                 server,
                 context_id=workspace,
-                predicate=lambda snapshot: len(snapshot.inbox.all_entries())
-                > len(active.inbox.all_entries()),
+                predicate=lambda snapshot: len(snapshot.inputs) > len(active.inputs),
                 what="a later input to reach the Workspace",
             )
-            assert current.code_runs.running == active.code_runs.running
+            assert current.running_code == active.running_code
 
 
 @pytest.mark.anyio
@@ -2944,15 +2901,15 @@ async def test_changed_authority_cancels_an_active_code_run(
             running = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda snapshot: bool(snapshot.code_runs.running)
+                predicate=lambda snapshot: bool(snapshot.running_code)
                 and any(
                     operation.request.name == "work.create"
                     and operation.outcome is OperationOutcome.SUCCEEDED
-                    for operation in snapshot.operations.operations
+                    for operation in snapshot.operations
                 ),
                 what="the old code to reach its asynchronous wait",
             )
-            assert running.code_runs.running
+            assert running.running_code
             runtime = server.services.runtime
             assert isinstance(runtime, ContextHostRuntime)
             if change_goal:
@@ -2986,19 +2943,19 @@ async def test_changed_authority_cancels_an_active_code_run(
             stopped = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                predicate=lambda snapshot: bool(snapshot.code_run_ends),
                 what="the superseded CodeRun to stop without an operator cancel",
             )
-            (settled,) = stopped.code_runs.settled
-            assert settled.claim == running.code_runs.running[0]
+            (settled,) = stopped.code_run_ends
+            assert settled.claim == running.running_code[0]
             assert settled.outcome is CodeRunOutcome.CANCELLED
             assert settled.detail == (
                 "The Context goal changed during this CodeRun"
                 if change_goal
                 else "The Context execution authority changed during this CodeRun"
             )
-            assert not stopped.code_runs.pending
-            assert stopped.namespace_head is None
+            assert not stopped.open_code_runs
+            assert stopped.namespace is None
             if not change_goal:
                 await wait_for_context_state(
                     server,

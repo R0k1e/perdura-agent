@@ -19,6 +19,7 @@ from tempfile import TemporaryDirectory
 import httpx
 import pytest
 from helpers.config_service import build_test_secret_backend
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import permitted_workspace_context, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
@@ -40,7 +41,6 @@ from perdura.infra.runtime.execution import run_event_operations
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOrigin, CodeRunOutcome
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, MessageId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -76,23 +76,23 @@ await events.subscribe(events.source.webhook(endpoint["endpoint_id"]), note_orde
 endpoint["endpoint_id"]"""
 
 
-def _subscription_runs(state: ContextState) -> list[CodeRunOutcome | None]:
+def _subscription_runs(state: ContextView) -> list[CodeRunOutcome | None]:
     """How each CodeRun a subscription submitted settled, in order."""
 
-    settled = {item.claim.code_run_id: item.outcome for item in state.code_runs.settled}
+    settled = {item.claim.code_run_id: item.outcome for item in state.code_run_ends}
     return [
         settled.get(record.code_run_id)
-        for record in state.code_runs.records
+        for record in state.code_runs
         if record.origin is CodeRunOrigin.SUBSCRIPTION
     ]
 
 
-def _asking(state: ContextState) -> dict[MessageId, str]:
+def _asking(state: ContextView) -> dict[MessageId, str]:
     """The unanswered cards of calls of code, with the operation each is for."""
 
     return {
         card: str(operation.request.name)
-        for operation in state.current_operations.operations
+        for operation in state.recent_operations
         if operation.authorization is not None
         and operation.authorization.state is OperationAuthorizationState.AWAITING
         and operation.phase is OperationPhase.REQUEST_COMMITTED
@@ -115,17 +115,17 @@ async def _answer(host: LaneHost, context: str, card: MessageId, decision: str) 
 
 async def _settled_code(
     host: LaneHost, context: str, count: int, *, allow: bool = True
-) -> tuple[ContextState, dict[MessageId, str]]:
+) -> tuple[ContextView, dict[MessageId, str]]:
     """Wait for this many model CodeRuns to settle, answering every card."""
 
     asked: dict[MessageId, str] = {}
 
-    def submitted(current: ContextState) -> int:
+    def submitted(current: ContextView) -> int:
         return sum(
             1
-            for item in current.code_runs.settled
-            if current.code_runs.record(item.claim.code_run_id) is not None
-            and current.code_runs.record(item.claim.code_run_id).origin
+            for item in current.code_run_ends
+            if current.code_run(item.claim.code_run_id) is not None
+            and current.code_run(item.claim.code_run_id).origin
             is CodeRunOrigin.INFERENCE
         )
 
@@ -147,10 +147,10 @@ async def _settled_code(
 
 async def _subscription_ran(
     host: LaneHost, context: str, count: int, what: str
-) -> ContextState:
+) -> ContextView:
     server = host_server_state(host.app)
     # A restarted Host holds a Context in memory once something reads it.
-    await server.services.runtime.current(ContextId(context))
+    await view_context(server.services.runtime, ContextId(context))
     state = await wait_for_context_state(
         server,
         context_id=context,
@@ -161,7 +161,7 @@ async def _subscription_ran(
         what=what,
     )
     assert _subscription_runs(state)[count - 1] is CodeRunOutcome.SUCCEEDED, [
-        (item.outcome, item.detail) for item in state.code_runs.settled
+        (item.outcome, item.detail) for item in state.code_run_ends
     ]
     return state
 
@@ -175,7 +175,7 @@ async def test_a_watch_code_registered_fires_after_a_restart(
             context = await permitted_workspace_context(host)
             await post_directed_message(host, context, "Watch the inbox")
             state, asked = await _settled_code(host, context, 1)
-    registered = state.code_runs.settled[0]
+    registered = state.code_run_ends[0]
     assert registered.outcome is CodeRunOutcome.SUCCEEDED, registered.detail
     assert asked == {}
     inbox = context_workspace_root(tmp_path, ContextId(context)) / "inbox"
@@ -198,7 +198,7 @@ async def test_a_webhook_code_registered_runs_its_function(
             context = await permitted_workspace_context(host)
             await post_directed_message(host, context, "Listen for orders")
             state, _asked = await _settled_code(host, context, 1)
-            registered = state.code_runs.settled[0]
+            registered = state.code_run_ends[0]
             assert registered.outcome is CodeRunOutcome.SUCCEEDED, registered.detail
             workspace = context_workspace_root(tmp_path, ContextId(context))
             endpoint = json.loads((workspace / "endpoint.json").read_text())
@@ -286,7 +286,7 @@ async def test_a_webhook_registered_after_the_network_is_turned_off_is_refused(
             context = await permitted_workspace_context(host)
             await post_directed_message(host, context, "Listen for orders")
             state, _asked = await _settled_code(host, context, 1)
-            assert state.code_runs.settled[0].outcome is CodeRunOutcome.SUCCEEDED
+            assert state.code_run_ends[0].outcome is CodeRunOutcome.SUCCEEDED
 
             await _turn_the_network_off(host)
             await post_directed_message(host, context, "Listen for refunds")
@@ -304,7 +304,7 @@ async def test_a_webhook_registered_after_the_network_is_turned_off_is_refused(
     # The record states why: the network, refused or declined on its card.
     refused = [
         operation
-        for operation in state.operations.operations
+        for operation in state.operations
         if str(operation.request.name) == "webhook.register"
         and operation.outcome is not OperationOutcome.SUCCEEDED
     ]
@@ -358,12 +358,12 @@ _UNSUBSCRIBE = """for row in await events.list_subscriptions():
 """
 
 
-def _watch_cards(state: ContextState, folder: Path) -> list[MessageId]:
+def _watch_cards(state: ContextView, folder: Path) -> list[MessageId]:
     """The cards that asked to watch the folder."""
 
     return [
         message.message_id
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(request := message.content.request, ApprovalRequest)
         and [(item.kind, item.target) for item in request.always_allow]
@@ -387,7 +387,7 @@ async def test_allow_once_covers_the_firings_of_the_watch_it_was_given_for(
             context = await permitted_workspace_context(host)
             await post_directed_message(host, context, "Watch the drops")
             state, asked = await _settled_code(host, context, 1)
-    assert state.code_runs.settled[0].outcome is CodeRunOutcome.SUCCEEDED
+    assert state.code_run_ends[0].outcome is CodeRunOutcome.SUCCEEDED
     assert list(asked) == _watch_cards(state, protected_folder)
     (protected_folder / "one.txt").write_text("dropped while the Host is down")
 
@@ -416,7 +416,7 @@ async def test_allow_once_covers_the_firings_of_the_watch_it_was_given_for(
             await post_directed_message(host, context, "Read the drop")
             state, asked = await _settled_code(host, context, 2, allow=False)
             assert not set(asked) & set(_watch_cards(state, protected_folder))
-            values = [item.value_excerpt for item in state.code_runs.settled]
+            values = [item.value_excerpt for item in state.code_run_ends]
             assert repr("dropped while the Host is down") not in values
             assert repr("PermissionError") in values
 
@@ -426,7 +426,7 @@ async def test_allow_once_covers_the_firings_of_the_watch_it_was_given_for(
             assert list(asked) == _watch_cards(state, protected_folder)[1:]
             assert sorted(
                 record.status
-                for record in state.events.subscriptions
+                for record in state.subscriptions
                 if record.subscription.origin is EventSubscriptionOrigin.AGENT
             ) == [EventSubscriptionStatus.ACTIVE, EventSubscriptionStatus.CANCELLED]
 
@@ -481,7 +481,7 @@ async def test_a_host_killed_after_recording_an_allowed_once_watch_recovers_it(
                 context_id=context,
                 predicate=lambda current: not [
                     operation
-                    for operation in current.current_operations.operations
+                    for operation in current.recent_operations
                     if str(operation.request.name) == "event.register_subscription"
                 ],
                 what="the registration to settle",
@@ -495,7 +495,7 @@ async def test_a_host_killed_after_recording_an_allowed_once_watch_recovers_it(
     # The watch holds the one grant its card gave, once.
     [watch] = [
         record
-        for record in state.events.subscriptions
+        for record in state.subscriptions
         if record.subscription.origin is EventSubscriptionOrigin.AGENT
     ]
     assert watch.status is EventSubscriptionStatus.ACTIVE
@@ -505,7 +505,7 @@ async def test_a_host_killed_after_recording_an_allowed_once_watch_recovers_it(
     # Recovery settled the call that lost its reply.
     [registration] = [
         operation
-        for operation in state.operations.operations
+        for operation in state.operations
         if str(operation.request.name) == "event.register_subscription"
     ]
     assert registration.phase is OperationPhase.SETTLED

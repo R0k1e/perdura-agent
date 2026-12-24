@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
+from helpers.context_view import ContextView
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
@@ -21,7 +22,6 @@ from helpers.queued_inference import (
 from perdura.abi.execution.run_owned_operations import PluginOperation
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
 
@@ -41,12 +41,12 @@ else:
 None"""
 
 
-async def _held(host: LaneHost, context_id: str) -> ContextState:
-    def held(snapshot: ContextState) -> bool:
-        assert not snapshot.code_runs.settled, snapshot.code_runs.settled
-        return len(snapshot.code_runs.running) == 1 and any(
+async def _held(host: LaneHost, context_id: str) -> ContextView:
+    def held(snapshot: ContextView) -> bool:
+        assert not snapshot.code_run_ends, snapshot.code_run_ends
+        return len(snapshot.running_code) == 1 and any(
             message.content.kind.value == "interaction_request"
-            for message in snapshot.communication.all_messages()
+            for message in snapshot.messages
         )
 
     return await wait_for_context_state(
@@ -59,7 +59,7 @@ async def _held(host: LaneHost, context_id: str) -> ContextState:
 
 async def _settled(
     host: LaneHost, context_id: str, inference: QueuedInferenceServer
-) -> ContextState:
+) -> ContextView:
     state = await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
@@ -68,9 +68,8 @@ async def _settled(
     )
     assert run_outcome(state).status is RunOutcomeStatus.RETURNED, run_outcome(state)
     assert all(
-        settled.outcome is CodeRunOutcome.SUCCEEDED
-        for settled in state.code_runs.settled
-    ), state.code_runs.settled
+        settled.outcome is CodeRunOutcome.SUCCEEDED for settled in state.code_run_ends
+    ), state.code_run_ends
     return state
 
 
@@ -170,12 +169,12 @@ assert installed["name"] == {_NAME!r}""",
             assert facts["content_digest"]
             failed_installs = [
                 operation
-                for operation in first.operations.operations
+                for operation in first.operations
                 if str(operation.request.name) == PluginOperation.INSTALL.value
             ]
             assert len(failed_installs) == 1
             assert failed_installs[0].error is None
-            assert first.code_runs.running
+            assert first.running_code
             catalog = await host.http.get("/ui-api/v1/plugins/catalog")
             assert catalog.status_code == 200, catalog.text
             assert all(

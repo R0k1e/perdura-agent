@@ -30,8 +30,6 @@ from helpers.tool_sandbox_lane_support import (
     scripted_agent_host,
 )
 from helpers.wire_recording_origin import WireRecordingOrigin
-from perdura.kernel.communication.attention_queries import pending_owned_interaction
-from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     AddressableChannelInteractionRequestData,
@@ -64,12 +62,7 @@ _SEATBELT = platform.system() == "Darwin" and shutil.which("sandbox-exec") is no
 def _no_pending_request(report: RunOutcome) -> bool:
     """The Context left no interaction request waiting on the person."""
 
-    return (
-        pending_owned_interaction(
-            report.state.communication, report.context_id, run_id=None
-        )
-        is None
-    )
+    return report.state.request_waiting_on_the_person is None
 
 
 @local_launch_effect(
@@ -228,12 +221,12 @@ async def test_a_default_sandboxed_host_writes_only_its_roots(
             assert isinstance(completed, Success), completed
             report = completed.unwrap()
             if (
-                context_execution_status(report.state).value not in {"idle", "waiting"}
+                report.state.status.value not in {"idle", "waiting"}
                 or report.error is not None
             ):
                 raise AssertionError(
                     "outside write did not finish after deny; "
-                    f"status={context_execution_status(report.state).value} "
+                    f"status={report.state.status.value} "
                     f"error={report.error!r}"
                 )
             observed = await read_written_json_object(
@@ -474,12 +467,12 @@ async def test_network_off_on_request_asks_and_does_not_connect(
             assert isinstance(completed, Success), completed
             report = completed.unwrap()
             if (
-                context_execution_status(report.state).value not in {"idle", "waiting"}
+                report.state.status.value not in {"idle", "waiting"}
                 or report.error is not None
             ):
                 raise AssertionError(
                     "network off on-request did not finish after deny; "
-                    f"status={context_execution_status(report.state).value} "
+                    f"status={report.state.status.value} "
                     f"error={report.error!r}"
                 )
             observed = await read_written_json_object(

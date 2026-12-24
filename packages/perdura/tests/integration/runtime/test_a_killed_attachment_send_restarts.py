@@ -85,7 +85,7 @@ async def test_committed_attachment_is_delivered_once_after_restart(
                 context_id=context_id,
                 predicate=lambda state: any(
                     delivery.phase is DeliveryPhase.SUCCEEDED
-                    for delivery in state.delivery.deliveries
+                    for delivery in state.deliveries
                 ),
                 what="the pending message to be delivered after restart",
             )
@@ -105,7 +105,7 @@ async def test_committed_attachment_is_delivered_once_after_restart(
             assert resource.text == "# Inspection notes"
             (delivery,) = [
                 delivery
-                for delivery in state.delivery.deliveries
+                for delivery in state.deliveries
                 if delivery.message_id == sent["message_id"]
             ]
             assert delivery.completed_attempts == 1

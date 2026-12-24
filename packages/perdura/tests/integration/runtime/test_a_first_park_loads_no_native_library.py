@@ -79,14 +79,12 @@ def _host_reports(store_root: str, connection: Connection) -> None:
                 context_id=created.context_id,
                 predicate=lambda snapshot: any(
                     note.text == "Reported the imported modules."
-                    for note in snapshot.code_runs.notes
+                    for note in snapshot.notes
                 ),
                 what="the timer-woken inference to report native libraries",
             )
             assert [
-                record.fire_count
-                for record in state.events.subscriptions
-                if record.fire_count
+                record.fire_count for record in state.subscriptions if record.fire_count
             ] == [1]
             parked = run_outcome(state)
             host_after_first_park = {

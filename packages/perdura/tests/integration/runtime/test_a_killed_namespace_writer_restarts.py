@@ -152,7 +152,7 @@ def _namespace_host_at_cut(root: Path, connection: Connection, cut: str) -> None
                     context_id=str(context_id),
                     predicate=lambda state: run_outcome(state).status
                     is not RunOutcomeStatus.PENDING
-                    and state.code_runs.active_inference() is None,
+                    and state.active_inference is None,
                     what="the seeded Context's Inference to settle",
                 )
                 first = run_outcome(snapshot)
@@ -303,12 +303,11 @@ async def test_a_killed_namespace_writer_restores_only_committed_values(
                     host_server_state(app),
                     context_id=evidence.context_id,
                     predicate=lambda state: any(
-                        item.claim.claim_id == claim_id
-                        for item in state.code_runs.settled
+                        item.claim.claim_id == claim_id for item in state.code_run_ends
                     )
                     and inference.unserved_turns == 0
                     and run_outcome(state).status is RunOutcomeStatus.RETURNED
-                    and state.code_runs.active_inference() is None,
+                    and state.active_inference is None,
                     what="the interrupted CodeRun and recovery inference to settle",
                 )
                 # A kill after a committed settlement preserves that generation;
@@ -341,7 +340,7 @@ async def test_a_killed_namespace_writer_restores_only_committed_values(
                 assert report["pid"] != os.getpid()
                 (interrupted_code,) = (
                     item
-                    for item in snapshot.code_runs.settled
+                    for item in snapshot.code_run_ends
                     if item.claim.claim_id == evidence.code_claim_id
                 )
                 assert interrupted_code.outcome is (
@@ -355,7 +354,7 @@ async def test_a_killed_namespace_writer_restores_only_committed_values(
                         interrupted_code.namespace_commit.generation.step_terminal_message_id
                         == evidence.terminal_message_id
                     )
-                assert len(snapshot.code_runs.records) == 3
+                assert len(snapshot.code_runs) == 3
                 if cut != "after-terminal":
                     assert not published.exists()
                 if staging is not None:

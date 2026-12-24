@@ -17,6 +17,7 @@ import httpx
 import pytest
 from helpers.codex_marketplace import _codex_repository, codex_marketplace_transport
 from helpers.context_completion import RunOutcome
+from helpers.context_view import view_context
 from helpers.conversation_runs import converse, personal_context_id
 from helpers.host_context_observation import PARK_PROGRAM, wait_for_context_state
 from helpers.host_context_observation import parked as _parked
@@ -65,7 +66,6 @@ from perdura.infra.plugin.external_catalog.installed_cli_source import (
 from perdura.infra.process.host_cli import HostCliExecutableUnavailable
 from perdura.infra.runtime.sandbox.held_filesystem_view import HostFilesystemResources
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
@@ -739,10 +739,10 @@ async def test_a_context_keeps_its_plugin_permission_across_restart_and_removes_
                     first_state,
                     context_id=owner,
                     predicate=lambda state: _parked(state)
-                    and len(state.code_runs.settled) == 1,
+                    and len(state.code_run_ends) == 1,
                     what="the installation execution to park",
                 )
-                first_inferences = inference_read_facts(parked)
+                first_inferences = parked.inference_facts
         second_app = create_test_http_app(store_root)
         async with second_app.router.lifespan_context(second_app):
             second_state = host_server_state(second_app)
@@ -766,7 +766,7 @@ async def test_a_context_keeps_its_plugin_permission_across_restart_and_removes_
                 ]
                 assert binding_rule.level.value == "read_write"
                 assert binding_rule.lifetime.value == "continuing"
-                restored = await second_state.services.runtime.context_snapshot(owner)
+                restored = await view_context(second_state.services.runtime, owner)
                 # Startup copies a leaving rule into always-allow and does not
                 # keep that rule as a second authority. Removal still uses the
                 # stored plugin-change grant.
@@ -800,13 +800,13 @@ async def test_a_context_keeps_its_plugin_permission_across_restart_and_removes_
                     second_state,
                     context_id=owner,
                     predicate=lambda state: _parked(state)
-                    and len(state.code_runs.settled) == 3,
+                    and len(state.code_run_ends) == 3,
                     what="the removal and its report to settle",
                 )
                 assert all(
                     item.outcome is CodeRunOutcome.SUCCEEDED
-                    for item in settled.code_runs.settled
-                ), settled.code_runs.settled
+                    for item in settled.code_run_ends
+                ), settled.code_run_ends
                 # Removing from the shared catalog changes the instance, which
                 # only Personal does on the person's card.
                 removed = await read_written_json_object(
@@ -814,7 +814,7 @@ async def test_a_context_keeps_its_plugin_permission_across_restart_and_removes_
                 )
                 assert set(removed) == {"refused"}, removed
                 # The message woke new inferences; the parked ones stay as they ended.
-                later = inference_read_facts(settled)
+                later = settled.inference_facts
                 assert later[: len(first_inferences)] == first_inferences
                 assert len(later) > len(first_inferences)
                 interactions = await client.channels.list_messages(
@@ -1194,8 +1194,8 @@ async def test_bare_skill_directory_reaches_subsequent_step_activation(
                     store_root, completed, context="bare Skill installation output"
                 )
                 owner = ContextId(completed.context_id)
-                before = state.services.runtime.resident_state(owner)
-                first_execution = inference_read_facts(before)[-1].inference_id
+                before = await view_context(state.services.runtime, owner)
+                first_execution = before.inference_facts[-1].inference_id
                 listed = await client.channels.list_channels(SdkContextId(str(owner)))
                 assert isinstance(listed, Success), listed
                 channel = next(item for item in listed.unwrap().root if item.is_default)
@@ -1211,15 +1211,12 @@ async def test_bare_skill_directory_reaches_subsequent_step_activation(
                 after = await wait_for_context_state(
                     state,
                     context_id=owner,
-                    predicate=lambda current: len(inference_read_facts(current)) == 2
-                    and inference_read_facts(current)[-1].phase is RunPhase.SUCCEEDED,
+                    predicate=lambda current: len(current.inference_facts) == 2
+                    and current.inference_facts[-1].phase is RunPhase.SUCCEEDED,
                     what="the next execution to use the newly effective Skill",
                 )
-                assert inference_read_facts(after)[-1].inference_id != first_execution
-                assert (
-                    len({record.inference_id for record in after.code_runs.records})
-                    == 2
-                )
+                assert after.inference_facts[-1].inference_id != first_execution
+                assert len({record.inference_id for record in after.code_runs}) == 2
                 package = json_field(
                     installed, "installed", context="bare Skill installation"
                 )

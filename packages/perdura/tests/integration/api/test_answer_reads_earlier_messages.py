@@ -78,10 +78,10 @@ async def test_answer_reads_the_messages_before_its_request(
                 wait_for_context_state,
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda snapshot: bool(snapshot.code_runs.running)
+                predicate=lambda snapshot: bool(snapshot.running_code)
                 and any(
                     getattr(message.content, "text", None) == "After the question"
-                    for message in snapshot.communication.all_messages()
+                    for message in snapshot.messages
                 ),
                 what="the running code to mint the question and send both reports",
             )
@@ -157,13 +157,12 @@ async def test_answer_reads_the_messages_before_its_request(
                 wait_for_context_state,
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda snapshot: bool(snapshot.code_runs.settled)
+                predicate=lambda snapshot: bool(snapshot.code_run_ends)
                 and any(
-                    note.text == "The question was answered."
-                    for note in snapshot.code_runs.notes
+                    note.text == "The question was answered." for note in snapshot.notes
                 ),
                 what="the same code and its inference to finish after the answer",
             )
-            (settled,) = finished.code_runs.settled
+            (settled,) = finished.code_run_ends
             assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
             assert settled.value_excerpt == "{'answered': True}"

@@ -9,11 +9,11 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost
-from perdura.kernel.context.state import ContextState
 
 pytestmark = pytest.mark.contract_family("runtime.host")
 
@@ -27,7 +27,7 @@ async def test_a_wait_for_a_worker_lanes_host_runs_on_that_hosts_loop(
 
     waited_on: list[asyncio.AbstractEventLoop] = []
 
-    def observed(state: ContextState) -> bool:
+    def observed(state: ContextView) -> bool:
         waited_on.append(asyncio.get_running_loop())
         return True
 

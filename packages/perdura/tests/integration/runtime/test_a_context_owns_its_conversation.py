@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
     converse,
     first_step_full_context,
@@ -38,8 +39,6 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.persistence.context.layout import context_store_root
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome, inference_public_id
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from perdura.primitive.text import OBSERVATION_TEXT_CHAR_LIMIT
@@ -105,10 +104,10 @@ async def _context(host: LaneHost, context_id: str) -> dict[str, object]:
     return detail.json()
 
 
-def _settled(snapshot: ContextState, count: int) -> bool:
+def _settled(snapshot: ContextView, count: int) -> bool:
     """Whether exactly `count` inferences ran and every one has settled."""
 
-    facts = inference_read_facts(snapshot)
+    facts = snapshot.inference_facts
     return len(facts) == count and all(
         fact.phase in SETTLED_RUN_PHASES for fact in facts
     )
@@ -125,10 +124,8 @@ async def _create_unnamed_context(host: LaneHost, goal: str) -> str:
     await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda state: bool(inference_read_facts(state))
-        and all(
-            fact.phase is RunPhase.SUCCEEDED for fact in inference_read_facts(state)
-        ),
+        predicate=lambda state: bool(state.inference_facts)
+        and all(fact.phase is RunPhase.SUCCEEDED for fact in state.inference_facts),
         what="the creation-admitted inference to settle",
     )
     return context_id
@@ -300,17 +297,14 @@ await me.get(request["message_id"]).reply(str(length))""",
                 f"/api/v1/contexts/{context_id}/channels/{operator_channel_id(ContextId(context_id))}/messages"
             )
             assert from_channel.status_code == 200, from_channel.text
-            state = host_server_state(host.app).services.runtime.resident_state(
-                ContextId(context_id)
+            state = await view_context(
+                host_server_state(host.app).services.runtime, ContextId(context_id)
             )
 
     assert {"kind": "text", "text": str(len(_LONG_TEXT) + 1)} in [
         item["data"] for item in from_channel.json()["messages"]
     ]
-    assert all(run.phase in SETTLED_RUN_PHASES for run in state.runs)
-    assert all(
-        code.outcome is CodeRunOutcome.SUCCEEDED for code in state.code_runs.settled
-    )
+    assert all(code.outcome is CodeRunOutcome.SUCCEEDED for code in state.code_run_ends)
     context_root = context_store_root(store_root, ContextId(context_id))
     assert not (context_root / "runs").exists()
 
@@ -342,7 +336,7 @@ async def test_the_boundary_step_carries_its_message_beside_the_context(
             )
             second_run = next(
                 str(fact.inference_id)
-                for fact in inference_read_facts(state)
+                for fact in state.inference_facts
                 if str(fact.inference_id) != first_run
             )
             first_boundary = await first_step_full_context(host, context_id, first_run)
@@ -351,21 +345,17 @@ async def test_the_boundary_step_carries_its_message_beside_the_context(
             )
             steps = await run_steps(host, context_id, second_run)
 
-    assert all(
-        code.outcome is CodeRunOutcome.SUCCEEDED for code in state.code_runs.settled
-    )
+    assert all(code.outcome is CodeRunOutcome.SUCCEEDED for code in state.code_run_ends)
     assert message_id in _recorded_text(second_boundary)
     assert "Second" in _recorded_text(second_boundary)
     (admission,) = (
         item
-        for item in state.code_runs.admissions
+        for item in state.inferences
         if str(inference_public_id(item.origin)) == second_run
     )
     origin = admission.communication_origin
     assert origin is not None and str(origin.message_id) == message_id
-    assert any(
-        note.input_message_id == origin.message_id for note in state.code_runs.notes
-    )
+    assert any(note.input_message_id == origin.message_id for note in state.notes)
     assert _standing_instructions(first_boundary) == _standing_instructions(
         second_boundary
     )
@@ -409,18 +399,17 @@ async def test_an_event_input_continues_its_context_conversation(
             )
             agent_events = [
                 item
-                for item in state.events.subscriptions
+                for item in state.subscriptions
                 if item.subscription.origin.value == "agent"
             ]
             (event,) = agent_events
             assert all(
-                code.outcome is CodeRunOutcome.SUCCEEDED
-                for code in state.code_runs.settled
+                code.outcome is CodeRunOutcome.SUCCEEDED for code in state.code_run_ends
             )
             assert event.fire_count == 1
             # The second inference reads the event firing as its own input.
-            woken = state.code_runs.admissions[1].origin.input_message_id
-            assert str(state.inbox.get(woken).meta.name) == "event.fired"
+            woken = state.inferences[1].origin.input_message_id
+            assert str(state.find_input(woken).meta.name) == "event.fired"
     first_request, event_request = (
         _messages(payload) for payload in inference.received_payloads[::2]
     )

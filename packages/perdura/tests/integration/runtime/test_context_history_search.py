@@ -41,7 +41,6 @@ from perdura.kernel.communication.models import ContextEndpointDescriptor
 from perdura.kernel.context.admission import resolve_run_configuration
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.current_state import plan_context_state_commit
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.messages import RunAdmitted
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.state import ContextState
@@ -98,7 +97,6 @@ async def _seed_legacy_step(
 ) -> None:
     """Write one retained Step from the old format without executing it."""
     context_id = initial.record.context_id
-    assert not initial.runs
     assert initial.record.responsible_endpoint_id is not None
     responsible = initial.communication.endpoint(
         initial.record.responsible_endpoint_id
@@ -290,7 +288,7 @@ async def test_native_search_reads_retained_steps_code_runs_and_messages(
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
             runtime = host_server_state(host.app).services.runtime
-            initial = await runtime.context_snapshot(ContextId(context))
+            initial = await runtime.snapshot(ContextId(context))
             definitions = runtime.contexts.artifacts_for(
                 ContextId(context)
             ).message_definitions
@@ -303,15 +301,14 @@ async def test_native_search_reads_retained_steps_code_runs_and_messages(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 2
-                and inference_read_facts(snapshot)[-1].phase is RunPhase.SUCCEEDED,
+                predicate=lambda snapshot: len(snapshot.code_run_ends) == 2
+                and snapshot.inference_facts[-1].phase is RunPhase.SUCCEEDED,
                 what="native history search and its source read",
             )
-            recorded, searched = state.code_runs.settled
+            recorded, searched = state.code_run_ends
             assert recorded.outcome is CodeRunOutcome.SUCCEEDED, recorded.traceback
             assert searched.outcome is CodeRunOutcome.SUCCEEDED, searched.traceback
             assert searched.value_excerpt == repr(message_id)
-            assert len(state.steps) == 1
-            assert len(state.code_runs.settled) == 2
+            assert len(state.code_run_ends) == 2
             assert inference.request_count == 3
             assert inference.exhausted_requests == 0

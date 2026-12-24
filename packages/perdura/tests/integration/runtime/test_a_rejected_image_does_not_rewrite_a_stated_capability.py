@@ -521,8 +521,8 @@ async def test_a_host_opened_again_sends_what_the_first_one_settled(
                 await wait_for_context_state(
                     host_server_state(first_host),
                     context_id=str(context_id),
-                    predicate=lambda snapshot: len(snapshot.code_runs.records) == 3
-                    and bool(snapshot.code_runs.running),
+                    predicate=lambda snapshot: len(snapshot.code_runs) == 3
+                    and bool(snapshot.running_code),
                     what="the third CodeRun to wait",
                 )
         sent_by_the_first_host = len(endpoint.requests)
@@ -535,7 +535,7 @@ async def test_a_host_opened_again_sends_what_the_first_one_settled(
                 host_server_state(second_host),
                 context_id=str(context_id),
                 predicate=lambda snapshot: parked(snapshot)
-                and len(snapshot.code_runs.settled) == 5,
+                and len(snapshot.code_run_ends) == 5,
                 what="the inference to end under the second Host",
             )
             assert run_outcome(execution_state).status is RunOutcomeStatus.RETURNED

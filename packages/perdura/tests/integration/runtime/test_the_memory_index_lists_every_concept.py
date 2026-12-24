@@ -27,7 +27,6 @@ from perdura.kernel.context.code_run_state import (
     CodeRunOutcome,
     inference_public_id,
 )
-from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import (
     ChannelId,
@@ -157,13 +156,12 @@ async def _observation(
                     client, SdkContextId(parent.context_id)
                 )
                 assert isinstance(completed, Success), completed
-                assert (
-                    context_execution_status(completed.unwrap().state)
-                    is ContextExecutionStatus.IDLE
-                ), completed
+                assert completed.unwrap().state.status is ContextExecutionStatus.IDLE, (
+                    completed
+                )
                 failed = [
                     item.traceback or item.detail
-                    for item in completed.unwrap().state.code_runs.settled
+                    for item in completed.unwrap().state.code_run_ends
                     if item.outcome is not CodeRunOutcome.SUCCEEDED
                 ]
                 assert not failed, failed
@@ -183,15 +181,11 @@ async def _observation(
                     state,
                     context_id=context_id,
                     predicate=lambda snapshot: bool(
-                        snapshot.code_runs.admissions_reading(
-                            MessageId(query_message_id)
-                        )
+                        snapshot.inferences_reading(MessageId(query_message_id))
                     ),
                     what="the quorum query's inference to be admitted",
                 )
-                (query,) = admitted.code_runs.admissions_reading(
-                    MessageId(query_message_id)
-                )
+                (query,) = admitted.inferences_reading(MessageId(query_message_id))
                 await wait_for_run_phase(
                     state,
                     context_id=context_id,

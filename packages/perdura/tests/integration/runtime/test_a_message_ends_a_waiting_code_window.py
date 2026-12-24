@@ -61,10 +61,10 @@ async def test_a_question_is_answered_while_a_waited_code_call_runs(
             running = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda snapshot: bool(snapshot.code_runs.running),
+                predicate=lambda snapshot: bool(snapshot.running_code),
                 what="the waited CodeRun to run",
             )
-            (claim,) = running.code_runs.running
+            (claim,) = running.running_code
             question = await post_directed_message(host, context, "How far is it?")
             replied = await wait_for_context_state(
                 server,
@@ -73,8 +73,8 @@ async def test_a_question_is_answered_while_a_waited_code_call_runs(
                 what="an answer to the question while the code runs",
             )
             # The code was not touched: the same claim still runs it.
-            assert replied.code_runs.running == (claim,)
-            assert not replied.code_runs.settled
+            assert replied.running_code == (claim,)
+            assert not replied.code_run_ends
             result = _tool_result(inference.received_payloads[1])
             assert result["code_run_id"] == str(claim.code_run_id)
             assert "outcome" not in result

@@ -14,6 +14,7 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
+from helpers.context_view import ContextView
 from helpers.conversation_runs import permitted_personal_context, post_directed_message
 from helpers.host_context_observation import PARK_PROGRAM, wait_for_context_state
 from helpers.host_state import host_server_state
@@ -28,8 +29,6 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.context.code_run_state import InferencePhase
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
@@ -64,25 +63,25 @@ await check
 )
 
 
-def _closed(state: ContextState) -> bool:
+def _closed(state: ContextView) -> bool:
     return state.record.lifecycle is ContextLifecycle.CLOSED
 
 
-def _reclaimed_or_failed(state: ContextState) -> bool:
+def _reclaimed_or_failed(state: ContextView) -> bool:
     return _closed(state) or any(
-        fact.phase is RunPhase.FAILED for fact in inference_read_facts(state)
+        fact.phase is RunPhase.FAILED for fact in state.inference_facts
     )
 
 
-def _ended(state: ContextState) -> int:
+def _ended(state: ContextView) -> int:
     """How many inferences of the Context have ended."""
     return sum(
         item.lifecycle is not None and item.lifecycle.phase is not InferencePhase.QUEUED
-        for item in state.code_runs.admissions
+        for item in state.inferences
     )
 
 
-def _returned(state: ContextState) -> object:
+def _returned(state: ContextView) -> object:
     outcome = run_outcome(state)
     assert outcome.status is RunOutcomeStatus.RETURNED, outcome
     return outcome.output
@@ -135,7 +134,7 @@ async def test_a_reclaimed_helper_ends_its_shell_session_and_reopens_without_it(
             workspace_id = str(created.unwrap().context_id)
             helper_id = await _helper(host, workspace_id)
             first = await _settled(host, helper_id, 0, "the helper reclaimed")
-            assert _closed(first), inference_read_facts(first)
+            assert _closed(first), first.inference_facts
             assert _returned(first) == "opened"
 
             inference.enqueue_response(_AFTER_REOPEN)
@@ -144,6 +143,6 @@ async def test_a_reclaimed_helper_ends_its_shell_session_and_reopens_without_it(
                 host, helper_id, _ended(first), "the reopened helper reclaimed"
             )
 
-            assert _closed(again), inference_read_facts(again)
-            assert inference_read_facts(again)[-1].error is None
+            assert _closed(again), again.inference_facts
+            assert again.inference_facts[-1].error is None
             assert _returned(again) == "refused"

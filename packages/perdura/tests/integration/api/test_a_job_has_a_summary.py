@@ -299,7 +299,7 @@ async def test_a_running_job_reports_totals_so_far_and_a_finished_one_its_outcom
             await wait_for_context_state(
                 state,
                 context_id=context_id,
-                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 3
+                predicate=lambda snapshot: len(snapshot.code_run_ends) == 3
                 and parked(snapshot),
                 what="the answered job to finish",
             )

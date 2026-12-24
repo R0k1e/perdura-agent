@@ -15,6 +15,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import (
     answered,
     permitted_workspace_context,
@@ -154,11 +155,10 @@ async def test_a_host_start_leaves_an_archived_workspace_closed_and_restores_it(
             assert not environment.exists()
             for closed_id in (archived_id, child_id):
                 with pytest.raises(ContextRuntimeUnavailableError):
-                    runtime.resident_state(closed_id)
+                    await view_context(runtime, closed_id)
             assert (
-                runtime.resident_state(open_id).record.lifecycle
-                is ContextLifecycle.OPEN
-            )
+                await view_context(runtime, open_id)
+            ).record.lifecycle is ContextLifecycle.OPEN
 
             entry = runtime.state.contexts.entry(archived_id)
             assert entry is not None
@@ -178,11 +178,11 @@ async def test_a_host_start_leaves_an_archived_workspace_closed_and_restores_it(
 
             assert await listed() == {open_id: None}
             with pytest.raises(ContextRuntimeUnavailableError):
-                runtime.resident_state(archived_id)
+                await view_context(runtime, archived_id)
 
             detail = await host.http.get(f"/ui-api/v1/contexts/{archived_id}")
             assert detail.status_code == 200, detail.text
-            revision = (await runtime.current(archived_id)).record.revision
+            revision = (await view_context(runtime, archived_id)).record.revision
             restored = await host.http.post(
                 f"/api/v1/workspaces/{archived_id}:restore",
                 json={"expected_revision": revision},
@@ -197,7 +197,7 @@ async def test_a_host_start_leaves_an_archived_workspace_closed_and_restores_it(
                 what="the restored workspace to answer",
             )
             assert await listed() == {open_id: None, archived_id: None}
-            revision = (await runtime.current(archived_id)).record.revision
+            revision = (await view_context(runtime, archived_id)).record.revision
             renamed = await host.http.patch(
                 f"/ui-api/v1/contexts/{archived_id}",
                 json={"expected_revision": revision, "title": "Renamed"},
@@ -205,7 +205,7 @@ async def test_a_host_start_leaves_an_archived_workspace_closed_and_restores_it(
             )
             assert renamed.status_code == 200, renamed.text
             assert await listed() == {open_id: None, archived_id: "Renamed"}
-            revision = (await runtime.current(archived_id)).record.revision
+            revision = (await view_context(runtime, archived_id)).record.revision
             again = await host.sdk.workspaces.archive(
                 SdkContextId(str(archived_id)),
                 PublicWorkspaceArchiveRequest(expected_revision=revision),
@@ -269,7 +269,7 @@ async def test_a_task_given_after_a_restart_wakes_the_helper_perdura_closed(
                 what="the workspace to answer after the restart",
             )
             with pytest.raises(ContextRuntimeUnavailableError):
-                server.services.runtime.resident_state(helper_id)
+                await view_context(server.services.runtime, helper_id)
             await post_directed_message(host, workspace_id, "Hand over the second")
             await wait_for_context_state(
                 server,

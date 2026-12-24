@@ -5,6 +5,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import converse, personal_context_id
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -49,16 +50,16 @@ async def test_man_attributes_the_actual_native_function_definition_and_redefini
             owner = ContextId(context)
             runtime = host_server_state(host.app).services.runtime
             await converse(host, context, "Define a function")
-            defined = await runtime.snapshot(owner)
-            (definition,) = defined.code_runs.records
+            defined = await view_context(runtime, owner)
+            (definition,) = defined.code_runs
             await converse(host, context, "Read the function")
-            before = await runtime.snapshot(owner)
+            before = await view_context(runtime, owner)
             assert all(
                 item.outcome is CodeRunOutcome.SUCCEEDED
-                for item in before.code_runs.settled
+                for item in before.code_run_ends
             ), [
                 (item.claim.code_run_id, item.outcome, item.detail, item.traceback)
-                for item in before.code_runs.settled
+                for item in before.code_run_ends
             ]
             workspace = context_workspace_root(tmp_path, owner)
             original = json.loads((workspace / "before.json").read_text())
@@ -69,16 +70,15 @@ async def test_man_attributes_the_actual_native_function_definition_and_redefini
             assert definition.title is not None
             assert definition.title in original["page"]
             await converse(host, context, "Correct the function")
-            corrected = await runtime.snapshot(owner)
-            redefinition = corrected.code_runs.records[-1]
+            corrected = await view_context(runtime, owner)
+            redefinition = corrected.code_runs[-1]
             await converse(host, context, "Read the corrected function")
-            final = await runtime.snapshot(owner)
+            final = await view_context(runtime, owner)
             assert all(
-                item.outcome is CodeRunOutcome.SUCCEEDED
-                for item in final.code_runs.settled
+                item.outcome is CodeRunOutcome.SUCCEEDED for item in final.code_run_ends
             ), [
                 (item.claim.code_run_id, item.outcome, item.detail, item.traceback)
-                for item in final.code_runs.settled
+                for item in final.code_run_ends
             ]
             updated = json.loads((workspace / "after.json").read_text())
             assert updated["kind"] == original["kind"]
@@ -130,21 +130,17 @@ async def test_a_sibling_settlement_keeps_the_actual_function_writer(
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     while not (workspace / "defined").is_file():
                         await anyio.sleep(0.05)
-                running = await runtime.snapshot(owner)
-                (definition,) = running.code_runs.records
-                assert (
-                    running.code_runs.running[0].code_run_id == definition.code_run_id
-                )
+                running = await view_context(runtime, owner)
+                (definition,) = running.code_runs
+                assert running.running_code[0].code_run_id == definition.code_run_id
                 await converse(host, context, "Finish unrelated work")
-                observed = await runtime.snapshot(owner)
-                sibling = observed.code_runs.records[-1]
-                assert observed.code_runs.settlement(sibling.code_run_id) is not None
-                assert observed.code_runs.settlement(definition.code_run_id) is None
+                observed = await view_context(runtime, owner)
+                sibling = observed.code_runs[-1]
+                assert observed.code_run_end(sibling.code_run_id) is not None
+                assert observed.code_run_end(definition.code_run_id) is None
                 await converse(host, context, "Read the function")
-                read = await runtime.snapshot(owner)
-                inspection = read.code_runs.settlement(
-                    read.code_runs.records[-1].code_run_id
-                )
+                read = await view_context(runtime, owner)
+                inspection = read.code_run_end(read.code_runs[-1].code_run_id)
                 assert inspection is not None
                 assert inspection.outcome is CodeRunOutcome.SUCCEEDED, (
                     inspection.traceback
@@ -159,12 +155,10 @@ async def test_a_sibling_settlement_keeps_the_actual_function_writer(
             finished = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: state.code_runs.settlement(
-                    definition.code_run_id
-                )
+                predicate=lambda state: state.code_run_end(definition.code_run_id)
                 is not None,
                 what="the defining CodeRun to finish after its explicit release",
             )
-            settlement = finished.code_runs.settlement(definition.code_run_id)
+            settlement = finished.code_run_end(definition.code_run_id)
             assert settlement is not None
             assert settlement.outcome is CodeRunOutcome.SUCCEEDED, settlement.traceback

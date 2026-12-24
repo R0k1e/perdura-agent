@@ -13,6 +13,7 @@ from time import time
 
 import anyio
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import permitted_workspace_context, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -31,7 +32,6 @@ from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.primitive.identities import (
@@ -70,22 +70,22 @@ await events.subscribe(events.source.timer.every(2, max_fires=30), tick)""",
     )
 
 
-def _action_runs(state: ContextState, source: type) -> list[int]:
+def _action_runs(state: ContextView, source: type) -> list[int]:
     """The instructions revision of each succeeded action run of one source."""
 
     subscriptions = {
         record.subscription.subscription_id
-        for record in state.events.subscriptions
+        for record in state.subscriptions
         if isinstance(record.subscription.source, source)
     }
     succeeded = {
         item.claim.code_run_id: item.claim.goal_revision
-        for item in state.code_runs.settled
+        for item in state.code_run_ends
         if item.outcome is CodeRunOutcome.SUCCEEDED
     }
     return [
         succeeded[record.code_run_id]
-        for record in state.code_runs.records
+        for record in state.code_runs
         if record.origin is CodeRunOrigin.SUBSCRIPTION
         and record.code_run_id in succeeded
         and record.subscription_id in subscriptions
@@ -105,14 +105,14 @@ async def test_message_and_timer_subscriptions_fire_after_a_revision(
             await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: len(state.events.subscriptions) >= 2
-                and any(note.text == "Subscribed." for note in state.code_runs.notes),
+                predicate=lambda state: len(state.subscriptions) >= 2
+                and any(note.text == "Subscribed." for note in state.notes),
                 what="the two subscriptions",
             )
             runtime = server.services.runtime
             assert isinstance(runtime, ContextHostRuntime)
-            previous = runtime.resident_state(owner)
-            revised = previous.code_runs.goal_revision.value + 1
+            previous = await view_context(runtime, owner)
+            revised = previous.goal_revision + 1
             await runtime.commands.submit(
                 owner,
                 Command(
@@ -142,7 +142,7 @@ async def test_message_and_timer_subscriptions_fire_after_a_revision(
                 and revised in _action_runs(state, TimerEverySource),
                 what="both actions to run under the revised instructions",
             )
-            assert fired.code_runs.goal_revision.value == revised
+            assert fired.goal_revision == revised
             await anyio.sleep(0.1)
             assert any(
                 "File only invoices." in str(payload["messages"])

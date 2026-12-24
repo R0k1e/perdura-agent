@@ -7,6 +7,7 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.builtin_plugins import builtins_with_edited_source
+from helpers.context_view import ContextView
 from helpers.conversation_runs import (
     permitted_personal_context,
     personal_context_id,
@@ -23,7 +24,6 @@ from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
 )
 from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
-from perdura.kernel.context.state import ContextState
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.plugins")]
 
@@ -39,12 +39,12 @@ def _ship(
     )
 
 
-def _latest(state: ContextState) -> InferenceAdmission | None:
-    admissions = state.code_runs.admissions
+def _latest(state: ContextView) -> InferenceAdmission | None:
+    admissions = state.inferences
     return admissions[-1] if admissions else None
 
 
-def _settled_phase(state: ContextState) -> InferencePhase | None:
+def _settled_phase(state: ContextView) -> InferencePhase | None:
     latest = _latest(state)
     if latest is None or latest.lifecycle is None:
         return None
@@ -76,7 +76,7 @@ async def _stop_with_an_unfinished_run(
     return context_id
 
 
-async def _settled(store: Path, context_id: str) -> ContextState:
+async def _settled(store: Path, context_id: str) -> ContextView:
     async with open_lane_host(store) as host:
         assert await personal_context_id(host) == context_id
         state = await wait_for_context_state(
@@ -110,7 +110,7 @@ async def test_an_inference_goes_on_with_the_shipped_builtins(
     latest = _latest(state)
     assert latest is not None and latest.lifecycle is not None
     assert _settled_phase(state) is InferencePhase.SUCCEEDED, latest.lifecycle.failure
-    configuration = state.inference_configuration(latest.configuration_ref.sha256)
+    configuration = state.configuration_of(latest)
     assert {
         plugin.name: plugin.binding.content_digest
         for plugin in configuration.plugins
