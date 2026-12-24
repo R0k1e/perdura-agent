@@ -73,7 +73,8 @@ def render_interaction_request(request: InteractionRequest) -> Interaction:
         return ApprovalInteraction(
             approval_kind=ApprovalKind.CONFIRMATION,
             title=request.title,
-            body=request.body,
+            # A chat app shows the body, so the question leads it.
+            body="\n".join(filter(None, (request.title, request.body))),
             approve_label="Yes",
             deny_label="No",
             allow_always=False,
