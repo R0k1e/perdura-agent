@@ -188,6 +188,9 @@ class ContextEffects:
             based_on=request.based_on,
         )
         recorded = self._recorded_request(canonical)
+        # Code may call long after its Context dropped the history, and only the
+        # history knows a call that has ended.
+        await self.contexts.load_history(self.context_id)
         known = self._known(request.operation_id)
         if known is not None or self.running.owns(
             self.context_id, request.operation_id

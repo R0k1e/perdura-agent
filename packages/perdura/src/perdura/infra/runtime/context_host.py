@@ -104,6 +104,9 @@ class ContextHostRuntime:
     async def snapshot(self, context_id: ContextId) -> ContextState:
         return await self.contexts.snapshot(context_id)
 
+    async def load_history(self, context_id: ContextId) -> None:
+        await self.contexts.load_history(context_id)
+
     async def current(self, context_id: ContextId) -> ContextState:
         return await self.contexts.current(context_id)
 

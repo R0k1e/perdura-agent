@@ -531,6 +531,10 @@ class ContextSupervisor:
         actor = await self._owner(self._entry(context_id))
         return _as_its_call_reads(await actor.complete_state())
 
+    async def load_history(self, context_id: ContextId) -> None:
+        """Hold the Context's history until it goes unused for the idle time."""
+        await (await self._owner(self._entry(context_id))).load_history()
+
     async def current(self, context_id: ContextId) -> ContextState:
         """Current state, without loading history the owner has not loaded.
 
