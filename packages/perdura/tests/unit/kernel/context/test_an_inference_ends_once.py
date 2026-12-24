@@ -41,8 +41,13 @@ from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
 )
-from perdura.kernel.context.rows import CONTEXT as CONTEXT_KIND
-from perdura.kernel.context.rows import INFERENCE, INPUT, TURN, ContextTransaction
+from perdura.kernel.context.rows import (
+    INFERENCE,
+    INPUT,
+    TURN,
+    ContextTransaction,
+    context_of,
+)
 from perdura.kernel.context.section_rows import (
     append_to_tail,
     open_maintenance,
@@ -344,7 +349,7 @@ async def test_a_control_ends_the_running_inference_in_its_own_commit(
             _control(ContextControlAction.RESUME, 2),
             command_id="resume",
         )
-        context = await store.read(lambda rows: rows.get(CONTEXT_KIND, "singleton"))
+        context = await store.read(context_of)
         assert context is not None and not context.paused
         assert context.control_inference_id == "first"
     await store.log.close()
@@ -373,7 +378,7 @@ async def test_new_instructions_wake_the_agent_and_end_what_followed_the_old(
     )
 
     assert await _phase(store, "first") is InferencePhase.CANCELLED
-    context = await store.read(lambda rows: rows.get(CONTEXT_KIND, "singleton"))
+    context = await store.read(context_of)
     assert context is not None
     assert (context.title, context.instructions) == ("Garden", "Keep the garden.")
     waiting = await store.read(lambda rows: rows.where(INPUT, "unclaimed", "1"))

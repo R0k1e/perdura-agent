@@ -40,9 +40,9 @@ from perdura.kernel.context.rows import (
     CONFIGURATION,
     INFERENCE,
     INPUT,
+    context_of,
     context_record,
 )
-from perdura.kernel.context.rows import CONTEXT as CONTEXT_KIND
 from perdura.kernel.context.section_rows import append_to_tail, sections_head
 from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.instance.settings_models import ResolvedSettings
@@ -292,6 +292,6 @@ async def test_a_retried_request_keeps_the_flags_it_was_made_under(tmp_path):
     )
 
     assert (await _admit(store, "retry")).request_flags == narrow
-    context = await store.read(lambda rows: rows.get(CONTEXT_KIND, "singleton"))
+    context = await store.read(context_of)
     assert context is not None and context.permission_goal_epoch == 0
     await store.log.close()
