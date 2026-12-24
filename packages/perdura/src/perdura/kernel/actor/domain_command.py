@@ -26,13 +26,7 @@ from perdura.kernel.messaging.command_refusal import (
     CommandRefusal,
 )
 from perdura.kernel.messaging.definition_installation import (
-    CommittedMessageDefinitionInstaller,
     EffectiveMessageDefinitionRegistry,
-)
-from perdura.kernel.messaging.definition_publication import (
-    MessageDefinitionPublicationLoader,
-    install_committed_definition_publications,
-    prepare_definition_publications,
 )
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
@@ -263,8 +257,6 @@ async def _process_domain_command[StateT: BaseModel](
     message_scope: MessageScope,
     commands: CommandDefinitionRegistry,
     message_definitions: EffectiveMessageDefinitionRegistry,
-    publication_loader: MessageDefinitionPublicationLoader,
-    publication_installer: CommittedMessageDefinitionInstaller,
     message_log: MessageLog,
     state_commit_planner: StateCommitPlanner[StateT],
     reduced_message_projector: ReducedMessageProjector | None = None,
@@ -345,12 +337,6 @@ async def _process_domain_command[StateT: BaseModel](
                 "its definition's payload; "
                 f"name={tombstone.name!r} message_id={tombstone.message_id!r}"
             )
-    publications = await prepare_definition_publications(
-        messages,
-        state,
-        publication_loader,
-        publication_installer,
-    )
     with _decision_phase(validated_command):
         reduced_state, committed_frames = _pre_reduce(
             state=state,
@@ -399,12 +385,6 @@ async def _process_domain_command[StateT: BaseModel](
             f"committed_position={receipt.last_position}"
         )
     install_state(installed_state)
-    install_committed_definition_publications(
-        receipt=receipt,
-        messages=messages,
-        publications=publications,
-        installer=publication_installer,
-    )
     return receipt, CommittedDomainBatch(receipt=receipt, frames=committed_frames)
 
 

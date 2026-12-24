@@ -33,9 +33,7 @@ from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_lifecycle_use_cases import ContextLifecycleUseCases
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.infra.plugin.message_definition_package import (
-    PinnedPluginMessageDefinitionPublicationLoader,
-)
+from perdura.infra.runtime import context_artifacts
 from perdura.infra.telemetry.runtime_diagnostics import (
     BindableRuntimeDiagnosticSink,
     RuntimeDiagnosticFileStore,
@@ -46,7 +44,6 @@ from perdura.kernel.context.settings_commands import (
     CHANGE_CONTEXT_SETTINGS,
     ChangeContextSettings,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
 from perdura.kernel.instance.settings_models import (
     CHANGE_INSTANCE_SETTINGS_NAME,
@@ -369,17 +366,15 @@ async def test_owner_local_startup_cancellation_does_not_cancel_siblings(
         original_publish(sink, diagnostic)
 
     monkeypatch.setattr(RuntimeDiagnosticFileStore, "publish", capture)
-    original_load = PinnedPluginMessageDefinitionPublicationLoader.load_current
+    original = context_artifacts.require_context_packages
 
-    async def cancel_owner_opening(loader, state):
-        if isinstance(state, ContextState) and state.record.context_id == owner:
+    def cancel_owner_opening(state, catalog, *, builtin_names):
+        if state.record.context_id == owner:
             raise anyio.get_cancelled_exc_class()()
-        return await original_load(loader, state)
+        original(state, catalog, builtin_names=builtin_names)
 
     monkeypatch.setattr(
-        PinnedPluginMessageDefinitionPublicationLoader,
-        "load_current",
-        cancel_owner_opening,
+        context_artifacts, "require_context_packages", cancel_owner_opening
     )
     sibling_committed = False
     async with native_external_runs(tmp_path) as opened:
@@ -407,9 +402,7 @@ async def test_owner_local_startup_cancellation_does_not_cancel_siblings(
             if entry.intent.context_id == owner
         )
     assert sibling_committed
-    monkeypatch.setattr(
-        PinnedPluginMessageDefinitionPublicationLoader, "load_current", original_load
-    )
+    monkeypatch.setattr(context_artifacts, "require_context_packages", original)
     async with native_external_runs(tmp_path, recover=True) as reopened:
         ready = await reopened.provisioning.create(retained)
         assert ready.intent == retained

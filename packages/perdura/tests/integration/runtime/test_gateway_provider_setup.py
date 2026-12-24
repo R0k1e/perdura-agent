@@ -191,9 +191,6 @@ from perdura.kernel.instance.webhooks import (
     WebhookEndpointId,
 )
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.definition_installation import (
-    ValidatedMessageDefinitionPublication,
-)
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import LocalDeadline
 from perdura.kernel.resource.models import ResourceRecord
@@ -1661,17 +1658,6 @@ def _gatrunstofac_profile(connection: str = _gatrunstofac_CONNECTION) -> Gateway
 def _resource_invalid(record: ResourceRecord, state: BaseModel) -> bool:
     del record, state
     return False
-
-
-class _NoPublications:
-    async def load(
-        self, message: Message, state: BaseModel
-    ) -> ValidatedMessageDefinitionPublication:
-        del state
-        raise AssertionError(
-            "test_im_runtime_stop_fact:_NoPublications.load: unexpected "
-            f"publication message_id={message.meta.id!r}"
-        )
 
 
 class _Observer:

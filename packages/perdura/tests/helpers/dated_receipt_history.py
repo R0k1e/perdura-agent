@@ -80,6 +80,7 @@ from helpers.context_execution import responsible_descriptor
 from helpers.long_context_history import MODEL_ID, LongContext, long_context
 from helpers.long_context_reads import LongContextStepReads, call_context
 from helpers.runtime_context import runtime_context
+from helpers.upgraded_history import upgraded_state
 
 DAY = 86_400
 FIRST = datetime(2026, 11, 20, tzinfo=UTC).timestamp()
@@ -336,17 +337,20 @@ def dated_workspace(
         }
     )
 
-    return ContextState(
-        record=record,
-        work=WorkState(items=tuple(work_items)),
-        runs=tuple(runs),
-        steps=tuple(ordered_steps),
-        conversation=conversation,
-        communication=with_messages(channel, tuple(messages)),
-        operations=template.operations.model_copy(
-            update={"operations": tuple(operations)}
+    return (
+        ContextState(
+            record=record,
+            work=WorkState(items=tuple(work_items)),
+            runs=tuple(runs),
+            steps=tuple(ordered_steps),
+            conversation=conversation,
+            communication=with_messages(channel, tuple(messages)),
+            operations=template.operations.model_copy(
+                update={"operations": tuple(operations)}
+            ),
         ),
-    ), tuple(sorted(facts, key=lambda fact: fact.meta.at))
+        tuple(sorted(facts, key=lambda fact: fact.meta.at)),
+    )
 
 
 class InstanceReads(LongContextStepReads):
@@ -527,9 +531,10 @@ async def seed(
     reads = InstanceReads(fixture)
     definitions = context_message_registry()
     for owner in owners:
-        state, facts = dated_workspace(fixture, owner, steps_per_run)
+        released, facts = dated_workspace(fixture, owner, steps_per_run)
+        state = upgraded_state(released)
         if decision_requests:
-            kept = {run.invocation.run_id for run in state.runs}
+            kept = {item.origin.run_id for item in state.code_runs.admissions}
             facts = (
                 *facts,
                 *(

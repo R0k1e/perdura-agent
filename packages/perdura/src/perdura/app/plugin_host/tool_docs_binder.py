@@ -1,9 +1,9 @@
-"""Tool docs binder for owner-scoped Plugin registrations."""
+"""The Agent-facing documentation read from the registered tool surfaces."""
 
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -11,6 +11,7 @@ from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.notice.message_transform import (
     MAILBOX_META_SHAPE,
 )
+from perdura.abi.plugin.declarations import PluginModuleDocsDeclaration
 from perdura.abi.plugin.interaction_protocol import (
     PERSON_PRESENT_HANDLE_TYPES,
     PERSON_PRESENT_METHODS,
@@ -31,7 +32,6 @@ from perdura.abi.tool.control_status import CONTROL_STATUS_SHAPE
 from perdura.abi.tool.documentation_snapshot import (
     ModuleNodeSnapshot,
     ToolDocsSnapshot,
-    fill_snapshot_bounds,
 )
 from perdura.abi.tool.module_documentation import ModuleDocs
 from perdura.abi.tool.shape_documentation import ShapeDoc
@@ -49,7 +49,6 @@ from perdura.abi.tool.specification import (
     ToolSpec,
 )
 from perdura.abi.tool.taught_passage import (
-    SkillTaughtPassages,
     TaughtPassage,
     require_passages_occur,
     without_withdrawn_passages,
@@ -57,40 +56,18 @@ from perdura.abi.tool.taught_passage import (
 from perdura.kernel.context.resolution import ResolvedContext
 
 if TYPE_CHECKING:
-    from perdura.app.plugin_host.registry import PluginRegistry
-
-
-def _primary_handle_module(spec: HandleSpec, declaring_modules: Collection[str]) -> str:
-    """The module whose docs declare this Handle's bound placeholders."""
-
-    modules = {module for module in declaring_modules if module}
-    for module in sorted(modules):
-        if spec.visible_prefix == module or spec.visible_prefix.startswith(
-            f"{module}."
-        ):
-            return module
-    return min(modules) if modules else ""
+    from perdura.app.plugin_host.tool_surfaces import ToolSurfaceRegistry
 
 
 def _inherited_module_tier(
-    module_name: str,
-    declared_tiers: Mapping[str, ModuleTier | None],
-    module_parents: Mapping[str, str],
+    module_name: str, pages: Mapping[str, PluginModuleDocsDeclaration]
 ) -> ModuleTier:
     """The tier ``module_name`` declares, or its nearest declaring ancestor's."""
 
-    name = module_name
-    tier = declared_tiers.get(name)
-    while tier is None:
-        parent = module_parents.get(name, "")
-        if not parent:
-            raise ValueError(
-                "PluginRegistry.build_tool_docs_snapshot: no module on the "
-                f"parent chain of {module_name!r} declares a tier"
-            )
-        name = parent
-        tier = declared_tiers.get(name)
-    return tier
+    page = pages[module_name]
+    while page.tier is None:
+        page = pages[page.parent_module_name]
+    return page.tier
 
 
 @dataclass(frozen=True)
@@ -203,129 +180,8 @@ class _TaughtText:
         )
 
 
-def register_module_docs(
-    self: PluginRegistry,
-    module_name: str,
-    docs: ModuleDocs,
-    *,
-    tier: ModuleTier | None,
-    parent_module_name: str = "",
-    owner: str = "",
-) -> None:
-    """Register one module's docs, its parent, and the tier it declares.
-
-    A child module that declares no tier takes its parent's when the docs
-    snapshot is built; a root module must declare one.
-    """
-    normalized_module = module_name.strip()
-    if not normalized_module:
-        raise ValueError(
-            "PluginRegistry.register_module_docs: module_name must be non-empty"
-        )
-    normalized_parent = parent_module_name.strip()
-    if normalized_parent == normalized_module:
-        raise ValueError(
-            "PluginRegistry.register_module_docs: module cannot be its own parent "
-            f"module={normalized_module!r}"
-        )
-    expected_parent = (
-        normalized_module.rsplit(".", 1)[0] if "." in normalized_module else ""
-    )
-    if expected_parent and not normalized_parent:
-        raise ValueError(
-            "PluginRegistry.register_module_docs: dotted child modules require "
-            "an explicit direct parent "
-            f"module={normalized_module!r} expected_parent={expected_parent!r}"
-        )
-    if normalized_parent and normalized_parent != expected_parent:
-        raise ValueError(
-            "PluginRegistry.register_module_docs: parent must be the direct "
-            "dotted parent "
-            f"module={normalized_module!r} parent={normalized_parent!r} "
-            f"expected_parent={expected_parent!r}"
-        )
-    if tier is None and not normalized_parent:
-        raise ValueError(
-            "PluginRegistry.register_module_docs: a root module declares its "
-            f"tier module={normalized_module!r} "
-            f"expected one of {[member.value for member in ModuleTier]!r}"
-        )
-    owner_docs = self._module_docs_by_owner[owner]
-    owner_parents = self._module_parents_by_owner[owner]
-    owner_tiers = self._module_tiers_by_owner[owner]
-    existing = owner_docs.get(normalized_module)
-    if existing is not None:
-        if existing == docs:
-            if (
-                owner_parents.get(normalized_module, "") != normalized_parent
-                or owner_tiers.get(normalized_module) != tier
-            ):
-                raise ValueError(
-                    "PluginRegistry.register_module_docs: duplicate parent "
-                    f"registration owner={owner!r} module={normalized_module!r}"
-                )
-            return
-        raise ValueError(
-            "PluginRegistry.register_module_docs: duplicate docs registration "
-            f"owner={owner!r} module={normalized_module!r}"
-        )
-    for registered_owner, registered_docs in self._module_docs_by_owner.items():
-        if registered_owner == owner:
-            continue
-        existing_from_other_owner = registered_docs.get(normalized_module)
-        if existing_from_other_owner is None:
-            continue
-        if existing_from_other_owner == docs:
-            other_parent = self._module_parents_by_owner[registered_owner].get(
-                normalized_module,
-                "",
-            )
-            other_tier = self._module_tiers_by_owner[registered_owner].get(
-                normalized_module
-            )
-            if other_parent != normalized_parent or other_tier != tier:
-                raise ValueError(
-                    "PluginRegistry.register_module_docs: duplicate parent "
-                    f"module={normalized_module!r}"
-                )
-            return
-        raise ValueError(
-            "PluginRegistry.register_module_docs: duplicate module docs "
-            f"module={normalized_module!r}"
-        )
-    owner_docs[normalized_module] = docs
-    owner_parents[normalized_module] = normalized_parent
-    owner_tiers[normalized_module] = tier
-
-
-def register_taught_passages(
-    self: PluginRegistry,
-    passages: tuple[TaughtPassage, ...],
-    *,
-    owner: str,
-) -> None:
-    self._taught_passages_by_owner[owner] = (
-        *self._taught_passages_by_owner.get(owner, ()),
-        *passages,
-    )
-
-
-def register_skill_taught_passages(
-    self: PluginRegistry,
-    entries: tuple[SkillTaughtPassages, ...],
-    *,
-    owner: str,
-) -> None:
-    owner_skills = self._skill_taught_passages_by_owner[owner]
-    for entry in entries:
-        owner_skills[entry.skill] = (
-            *owner_skills.get(entry.skill, ()),
-            *entry.passages,
-        )
-
-
 def taught_skill_body(
-    self: PluginRegistry,
+    self: ToolSurfaceRegistry,
     *,
     owner: str,
     skill: str,
@@ -338,7 +194,14 @@ def taught_skill_body(
     body; those whose module this run withdrew are dropped.
     """
 
-    passages = self._skill_taught_passages_by_owner.get(owner, {}).get(skill, ())
+    passages = tuple(
+        passage
+        for declaring, surface in self.tool_surfaces()
+        if declaring == owner
+        for entry in surface.skill_taught_passages
+        if entry.skill == skill
+        for passage in entry.passages
+    )
     require_passages_occur(
         passages,
         (body,),
@@ -357,92 +220,8 @@ def taught_skill_body(
     )
 
 
-def register_top_level_tool_doc_parent(
-    self: PluginRegistry,
-    tool_name: str,
-    parent_module_name: str,
-    *,
-    owner: str = "",
-) -> None:
-    """Attach a bare top-level tool to a module node for doc-tree purposes.
-
-    This does not change ``ToolSpec.module`` (the tool keeps binding as a
-    bare sandbox name); it only makes the tool discoverable as a member of
-    ``parent_module_name`` in the module tree (``man(module)``, the
-    ``[modules]`` listing). The module named by ``parent_module_name`` must
-    already own registered ``ModuleDocs``.
-    """
-    normalized_tool = tool_name.strip()
-    normalized_parent = parent_module_name.strip()
-    if not normalized_tool or not normalized_parent:
-        return
-    self._top_level_tool_doc_parents_by_owner[owner][normalized_tool] = (
-        normalized_parent
-    )
-
-
-def register_module_shape_docs(
-    self: PluginRegistry,
-    module_name: str,
-    shapes: tuple[ShapeDoc, ...],
-    *,
-    owner: str = "",
-) -> None:
-    normalized_module = module_name.strip()
-    if not normalized_module:
-        raise ValueError(
-            "PluginRegistry.register_module_shape_docs: module_name must be non-empty"
-        )
-    if not shapes:
-        return
-    owner_shapes = self._module_shape_docs_by_owner[owner]
-    existing = owner_shapes.get(normalized_module)
-    if existing is not None:
-        if existing == shapes:
-            return
-        raise ValueError(
-            "PluginRegistry.register_module_shape_docs: duplicate shape docs "
-            f"owner={owner!r} module={normalized_module!r}"
-        )
-    owner_shapes[normalized_module] = shapes
-
-
-def register_top_level_tool_shape_docs(
-    self: PluginRegistry,
-    tool_name: str,
-    shapes: tuple[ShapeDoc, ...],
-    *,
-    owner: str = "",
-) -> None:
-    normalized_tool_name = tool_name.strip()
-    if not normalized_tool_name:
-        raise ValueError(
-            "PluginRegistry.register_top_level_tool_shape_docs: tool_name must be non-empty"
-        )
-    if not shapes:
-        return
-    owner_shapes = self._top_level_tool_shape_docs_by_owner[owner]
-    existing = owner_shapes.get(normalized_tool_name)
-    if existing is not None:
-        if existing == shapes:
-            return
-        raise ValueError(
-            "PluginRegistry.register_top_level_tool_shape_docs: duplicate shape docs "
-            f"owner={owner!r} tool_name={normalized_tool_name!r}"
-        )
-    owner_shapes[normalized_tool_name] = shapes
-
-
-def get_module_docs(self: PluginRegistry, module_name: str) -> ModuleDocs | None:
-    for owner_docs in self._module_docs_by_owner.values():
-        docs = owner_docs.get(module_name)
-        if docs is not None:
-            return docs
-    return None
-
-
 def build_context_tool_docs_snapshot(
-    self: PluginRegistry,
+    self: ToolSurfaceRegistry,
     configuration: ResolvedContext,
 ) -> ToolDocsSnapshot:
     """Project registered callables using actual role and interaction facts."""
@@ -462,7 +241,8 @@ def build_context_tool_docs_snapshot(
         for owner, name in self._tool_result_source_names_by_owner.items()
         if name in disabled
     )
-    snapshot = self.build_tool_docs_snapshot(
+    snapshot = build_tool_docs_snapshot(
+        self,
         excluded_plugins=excluded,
         tool_specs=tuple(
             spec
@@ -498,8 +278,8 @@ def build_context_tool_docs_snapshot(
     )
     role_passages = tuple(
         passage
-        for passages in self._taught_passages_by_owner.values()
-        for passage in passages
+        for _, surface in self.tool_surfaces()
+        for passage in surface.taught_passages
         if not passage.availability.allows(role)
         or module_is_withdrawn(passage.module, withdrawn=unavailable_modules)
     )
@@ -551,21 +331,17 @@ def build_context_tool_docs_snapshot(
 
 
 def build_tool_docs_snapshot(
-    self: PluginRegistry,
+    self: ToolSurfaceRegistry,
     *,
     excluded_plugins: frozenset[str] = frozenset(),
     tool_specs: tuple[ToolSpec, ...] | None = None,
     extra_withdrawn_modules: frozenset[str] = frozenset(),
 ) -> ToolDocsSnapshot:
-    # Owner-filtered docs view. Module docs are owner-keyed (each module is
-    # documented by exactly one owner), so excluding an owner drops its
-    # modules. Tools/handles reuse the same owner authority.
-    module_docs: dict[str, ModuleDocs] = {}
-    module_parents: dict[str, str] = {}
-    declared_tiers: dict[str, ModuleTier | None] = {}
-    module_shapes: dict[str, tuple[str, ...]] = {}
-    module_nodes: dict[str, ModuleNodeSnapshot] = {}
-    top_level_tool_shapes: dict[str, tuple[str, ...]] = {}
+    # Each module is documented by one owner, so excluding an owner drops its
+    # modules, and its Tools and Handles with them.
+    surfaces = tuple(
+        surface for _, surface in self.tool_surfaces(excluded_plugins=excluded_plugins)
+    )
     # HANDLE_STATE_RESULT_SHAPE documents the universal `state()` contract
     # every HandleSpec.methods carries (`handle_state_contract()`), which
     # is appended to every Handle regardless of which plugin declared it.
@@ -581,51 +357,38 @@ def build_tool_docs_snapshot(
         CONTROL_STATUS_SHAPE.name: CONTROL_STATUS_SHAPE,
         MAILBOX_META_SHAPE.name: MAILBOX_META_SHAPE,
     }
-    for owner, owner_docs in self._module_docs_by_owner.items():
-        if owner in excluded_plugins:
-            continue
-        for module_name, docs in owner_docs.items():
-            module_docs[module_name] = docs
-            module_parents[module_name] = self._module_parents_by_owner[owner].get(
-                module_name,
-                "",
-            )
-            declared_tiers[module_name] = self._module_tiers_by_owner[owner].get(
-                module_name
-            )
-    for module_name, parent_name in module_parents.items():
-        if not parent_name:
-            continue
-        if parent_name not in module_docs:
+    pages = {
+        page.module_name: page for surface in surfaces for page in surface.module_docs
+    }
+    for page in pages.values():
+        parent = page.parent_module_name
+        if parent and parent not in pages:
             raise ValueError(
                 "PluginRegistry.build_tool_docs_snapshot: registered module "
                 "parent is missing from docs snapshot "
-                f"module={module_name!r} parent={parent_name!r}"
+                f"module={page.module_name!r} parent={parent!r}"
             )
-    for owner, owner_module_shapes in self._module_shape_docs_by_owner.items():
-        if owner in excluded_plugins:
-            continue
-        for module_name, shapes in owner_module_shapes.items():
-            module_shapes[module_name] = tuple(shape.name for shape in shapes)
-            for shape in shapes:
-                shape_docs[shape.name] = shape
-    for (
-        owner,
-        owner_tool_shapes,
-    ) in self._top_level_tool_shape_docs_by_owner.items():
-        if owner in excluded_plugins:
-            continue
-        for tool_name, shapes in owner_tool_shapes.items():
-            top_level_tool_shapes[tool_name] = tuple(shape.name for shape in shapes)
-            for shape in shapes:
-                shape_docs[shape.name] = shape
+    module_shapes = {
+        item.module_name: item.shapes
+        for surface in surfaces
+        for item in surface.module_shape_docs
+        if item.shapes
+    }
+    top_level_tool_shapes = {
+        item.tool_name: item.shapes
+        for surface in surfaces
+        for item in surface.top_level_shape_docs
+        if item.shapes
+    }
+    for shapes in (*module_shapes.values(), *top_level_tool_shapes.values()):
+        shape_docs.update((shape.name, shape) for shape in shapes)
     effective_tool_specs = (
         self.visible_tool_specs(excluded_plugins=excluded_plugins)
         if tool_specs is None
         else tool_specs
     )
     withdrawn = self.withdrawn_tool_modules | extra_withdrawn_modules
-    effective_handle_specs = self._iter_handle_specs(excluded_plugins=excluded_plugins)
+    effective_handle_specs = self.list_handle_specs(excluded_plugins=excluded_plugins)
     selected_types = {
         spec.handle_type
         for spec in effective_handle_specs
@@ -689,73 +452,45 @@ def build_tool_docs_snapshot(
             )
             for spec in effective_handle_specs
         )
-    member_top_level_tool_names_by_module: dict[str, list[str]] = defaultdict(list)
-    top_level_tool_names = {
-        spec.name for spec in effective_tool_specs if not spec.module
-    }
-    for owner, doc_parents in self._top_level_tool_doc_parents_by_owner.items():
-        if owner in excluded_plugins:
-            continue
-        for tool_name, parent_module_name in doc_parents.items():
-            if tool_name not in top_level_tool_names:
-                continue
-            if parent_module_name not in module_docs:
-                continue
-            member_top_level_tool_names_by_module[parent_module_name].append(tool_name)
-    for module_name in module_docs:
-        parent_full_name = module_parents.get(module_name, "")
-        module_nodes[module_name] = ModuleNodeSnapshot(
-            full_name=module_name,
-            tier=_inherited_module_tier(module_name, declared_tiers, module_parents),
-            parent_full_name=parent_full_name,
-            member_top_level_tool_names=tuple(
-                sorted(set(member_top_level_tool_names_by_module.get(module_name, [])))
-            ),
-            shape_names=module_shapes.get(module_name, ()),
-        )
+    top_level = {spec.name for spec in effective_tool_specs if not spec.module}
+    members: dict[str, set[str]] = defaultdict(set)
+    for surface in surfaces:
+        if not surface.module and surface.doc_parent_module_name:
+            members[surface.doc_parent_module_name].update(
+                tool.contract.name
+                for tool in surface.tools
+                if tool.contract.name in top_level
+            )
     taught = _TaughtText(
         passages=tuple(
             passage
-            for passages in self._taught_passages_by_owner.values()
-            for passage in passages
+            for _, surface in self.tool_surfaces()
+            for passage in surface.taught_passages
             if passage.module in withdrawn
         ),
         withdrawn_modules=withdrawn,
     )
-    taught_module_docs = {
-        name: taught.module_docs(docs) for name, docs in module_docs.items()
-    }
-    taught_shape_docs = {
-        name: taught.shape(shape) for name, shape in shape_docs.items()
-    }
-    taught_tool_specs = tuple(taught.tool(spec) for spec in effective_tool_specs)
-    taught_handle_specs = tuple(taught.handle(spec) for spec in effective_handle_specs)
-    handle_by_type = {spec.handle_type: spec for spec in taught_handle_specs}
-    (
-        filled_module_docs,
-        filled_shape_docs,
-        filled_tool_specs,
-        filled_handle_specs,
-    ) = fill_snapshot_bounds(
-        module_docs=taught_module_docs,
-        shape_docs=taught_shape_docs,
-        module_shapes=module_shapes,
-        top_level_tool_shapes=top_level_tool_shapes,
-        tool_specs=taught_tool_specs,
-        handle_specs=taught_handle_specs,
-        handle_modules={
-            handle_type: _primary_handle_module(handle_by_type[handle_type], declaring)
-            for handle_type, declaring in self._handle_declaring_modules.items()
-            if handle_type in handle_by_type
-        },
-    )
     return ToolDocsSnapshot(
-        module_nodes=module_nodes,
-        module_docs=filled_module_docs,
-        top_level_tool_shapes=top_level_tool_shapes,
-        shape_docs=filled_shape_docs,
-        tool_specs=filled_tool_specs,
-        handle_specs=filled_handle_specs,
+        module_nodes={
+            name: ModuleNodeSnapshot(
+                full_name=name,
+                tier=_inherited_module_tier(name, pages),
+                parent_full_name=page.parent_module_name,
+                member_top_level_tool_names=tuple(sorted(members[name])),
+                shape_names=tuple(shape.name for shape in module_shapes.get(name, ())),
+            )
+            for name, page in pages.items()
+        },
+        module_docs={
+            name: taught.module_docs(page.docs) for name, page in pages.items()
+        },
+        top_level_tool_shapes={
+            name: tuple(shape.name for shape in shapes)
+            for name, shapes in top_level_tool_shapes.items()
+        },
+        shape_docs={name: taught.shape(shape) for name, shape in shape_docs.items()},
+        tool_specs=tuple(taught.tool(spec) for spec in effective_tool_specs),
+        handle_specs=tuple(taught.handle(spec) for spec in effective_handle_specs),
         withdrawn_modules=tuple(sorted(withdrawn)),
         absent_modules=dict(self.absent_tool_modules),
     )

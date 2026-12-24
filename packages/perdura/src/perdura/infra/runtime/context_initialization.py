@@ -17,7 +17,7 @@ from perdura.abi.plugin.permission import (
     PermissionRuleProvenance,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.infra.plugin.message_definition_package import BuiltinPluginPackageIdentity
+from perdura.infra.runtime.builtin_plugin_packages import BuiltinPluginPackageIdentity
 from perdura.kernel.communication.models import ContextEndpointDescriptor
 from perdura.kernel.context.display_title import PERSONAL_CONTEXT_SEEDED_TITLE
 from perdura.kernel.context.models import ContextDeclarations

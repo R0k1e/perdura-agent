@@ -38,7 +38,6 @@ from perdura.infra.persistence.security.secrets.keyring_backend import (
     KEYRING_SERVICE,
     KeyringSecretBackend,
 )
-from perdura.infra.plugin.user_declaration_cache import user_declaration_cache_root
 from perdura.infra.runtime.execution.task_environment_cache import remove_tree
 from perdura.infra.runtime.host_restart import host_restart_path
 from perdura.infra.runtime.instance_lock import InstanceLock, instance_lock_path
@@ -53,6 +52,8 @@ LAUNCHER = Path(".local/bin/perdura")
 # The installer's key=value install record and its scoped uv and npm caches.
 INSTALL_RECORD = Path(".perdura.install")
 SCOPED_CACHE = Path(".cache/perdura-install")
+# Written by releases up to 0.1.4; no later Host reads or writes it.
+RELEASED_DECLARATION_CACHE = Path(".local/share/perdura/plugin-declarations")
 # What mise writes beside the versions it installs (installs/<tool>/ and installs/).
 MISE_BACKEND_RECORD = ".mise.backend.toml"
 MISE_INSTALLS_INDEX = ".mise-installs.toml"
@@ -451,8 +452,8 @@ def plan_uninstall(
                 lambda: _remove_path(scoped_cache),
             )
         )
-    declaration_cache = user_declaration_cache_root(home)
-    if declaration_cache is not None and declaration_cache.exists():
+    declaration_cache = home / RELEASED_DECLARATION_CACHE
+    if declaration_cache.exists():
         removals.append(
             Footprint(
                 "Perdura Plugin declaration cache",

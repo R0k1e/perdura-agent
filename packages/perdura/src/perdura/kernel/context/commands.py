@@ -14,11 +14,16 @@ from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.messaging.command_refusal import CommandRefusal
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
+    CommandName,
     ContextId,
     MessageId,
     OccurredAt,
 )
 from pydantic import BaseModel, ConfigDict, Field
+
+OPEN_CONTEXT = CommandName("context.open")
+ADMIT_INFERENCE = CommandName("context.admit_inference")
+ADMIT_CONVERSATION_INFERENCE = CommandName("context.admit_conversation_inference")
 
 
 class ContextCommandRefused(CommandRefusal, ValueError):

@@ -73,7 +73,7 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.run.models import RunInvocation
@@ -120,8 +120,7 @@ class CapturedCurrentFixture:
 def current_definitions():
     registry = MessageDefinitionRegistry()
     registry.close()
-    effective, _installer = compose_effective_message_definition_registry(registry)
-    return effective
+    return EffectiveMessageDefinitionRegistry(registry)
 
 
 def _constructed_state(workspace: Path) -> ContextState:

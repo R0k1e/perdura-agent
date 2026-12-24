@@ -27,7 +27,6 @@ from perdura.app.config.service import ConfigService
 from perdura.app.context_activity_queries import ContextActivityQueries
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
-from perdura.app.context_builtin_upgrade import settled_run_configuration
 from perdura.app.context_command_admission import ContextCommandAdmission
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.app.context_dashboard_queries import ContextDashboardQueries
@@ -75,20 +74,14 @@ from perdura.infra.persistence.context.layout import (
     context_resources_root,
 )
 from perdura.infra.persistence.fs.backend_files import LocalBackendFileAccess
-from perdura.infra.persistence.instance.store_layout import instance_resources_root
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
 from perdura.infra.plugin.context_package_materialization import ContextPluginRuntime
 from perdura.infra.plugin.install import PluginContextFactory
-from perdura.infra.plugin.message_definition_package import (
-    BuiltinPluginPackageIdentity,
-    LoadedPluginMessageArtifacts,
-    ResourcePluginPackageReader,
-    StoredPluginMessageDeclarationReader,
-)
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.resource.store import ContentAddressedResourceStore
+from perdura.infra.runtime.builtin_plugin_packages import BuiltinPluginPackageIdentity
 from perdura.infra.runtime.config.model_price import read_configured_model_prices
 from perdura.infra.runtime.context_activity_reads import LocalContextActivityReads
 from perdura.infra.runtime.context_artifacts import NativeContextArtifactsFactory
@@ -131,7 +124,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     PluginName,
-    RunId,
 )
 from pydantic import BaseModel
 
@@ -213,7 +205,6 @@ async def compose_context_owners(
     runtime: InstanceLifecycle,
     config: ConfigService,
     builtin_package_identities: frozenset[BuiltinPluginPackageIdentity],
-    builtin_context_artifacts: LoadedPluginMessageArtifacts,
     bootstrap: FinalBootstrapConfig,
     plugins: PluginUseCases,
     activity: LogAdvanceHub,
@@ -237,14 +228,8 @@ async def compose_context_owners(
         return context_transports(provider, state=state, target=target)
 
     context_artifacts = NativeContextArtifactsFactory(
-        message_declarations=StoredPluginMessageDeclarationReader(package_roots),
         instance_state=lambda: runtime.state,
-        instance_package_reader=ResourcePluginPackageReader(
-            ContentAddressedResourceStore(instance_resources_root(config.instance_dir))
-        ),
-        builtin_package_identities=builtin_package_identities,
-        builtin_definitions=builtin_context_artifacts.definitions,
-        builtin_presentations=builtin_context_artifacts.presentations,
+        builtin_names=frozenset(name for name, _, _ in builtin_package_identities),
         resource_dependencies=ResourceCommandDependencies(
             state_selector=_context_resource_state,
             integrity_validator=partial(_verify_context_resource, config.instance_dir),
@@ -291,9 +276,6 @@ async def compose_context_owners(
         security_stamp=lambda: runtime.state.settings,
         read_run=contexts.read_run,
         read_inference_configuration=contexts.read_inference_configuration,
-        settled_run=lambda run: settled_run_configuration(
-            run, registry=registry, catalog=runtime.state.plugins
-        ),
     )
 
     async def authorize_plugin_ui(
@@ -508,8 +490,7 @@ def compose_context_execution_services(
     dashboard_url: str,
     approval_grants: HostApprovalGrants,
     backend_changed: Callable[[], None],
-    inference_diagnostic: Callable[[ContextId, RunId], RuntimeDiagnosticRecord | None],
-    native_inference_diagnostic: Callable[
+    inference_diagnostic: Callable[
         [ContextId, OperationId], RuntimeDiagnosticRecord | None
     ],
 ) -> tuple[
@@ -546,7 +527,6 @@ def compose_context_execution_services(
                 )
             ),
             read_operation=context_reads.read_operation,
-            read_step=context_reads.read_replay_step,
             receipt_work=context_reads.read_receipt_work,
             receipt_buckets=context_reads.read_receipt_buckets,
             receipt_positions=context_reads.receipt_message_positions,
@@ -557,8 +537,6 @@ def compose_context_execution_services(
                 runtime.state.settings, registry.resolve_provider_capability
             ),
             inference_diagnostic=inference_diagnostic,
-            native_inference_diagnostic=native_inference_diagnostic,
-            read_run=contexts.read_run,
             read_inference_configuration=contexts.read_inference_configuration,
         ),
         runtime=context_access,

@@ -9,14 +9,9 @@ from zipfile import ZipFile
 
 import anyio
 import pytest
-from helpers.builtin_plugins import (
-    builtin_plugin_package_snapshot,
-)
 from helpers.context_execution import responsible_descriptor
 from helpers.conversation_state import conversation_of
 from helpers.historical_step_text import build_step_text_output
-from helpers.instance_cache import plugin_package_root_store_for_tests
-from helpers.instance_state import build_empty_instance_state
 from helpers.runtime_context import runtime_context
 from loguru import logger
 from perdura import __main__ as cli_entrypoint
@@ -47,7 +42,6 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.persistence.instance.store_layout import (
     instance_cache_root,
     instance_message_log_path,
-    instance_resources_root,
 )
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.plugin.declaration_store import PLUGIN_DECLARATIONS_AREA
@@ -55,16 +49,8 @@ from perdura.infra.plugin.external_catalog.manifest_cache import (
     EXTERNAL_CATALOG_AREA,
     MANIFEST_CACHE_KEY,
 )
-from perdura.infra.plugin.message_definition_package import (
-    ResourcePluginPackageReader,
-    StoredPluginMessageDeclarationReader,
-)
 from perdura.infra.resource.store import ContentAddressedResourceStore
-from perdura.infra.runtime.builtin_plugin_packages import (
-    builtin_plugin_package_identities,
-    load_builtin_plugin_message_artifacts,
-)
-from perdura.infra.runtime.context_artifacts import build_context_message_artifacts
+from perdura.infra.runtime.context_artifacts import build_context_message_definitions
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
@@ -99,7 +85,7 @@ from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.idempotency import derive_resource_id
 from perdura.kernel.resource.commands import RegisterResource, decide_register_resource
@@ -153,8 +139,7 @@ def _message(name, payload, identity, at):
 async def _persist_context_with_file_shown(
     instance_dir: Path, *, phase: RunPhase = RunPhase.SUCCEEDED, text: str | None = None
 ) -> None:
-    instance = build_empty_instance_state()
-    instance_definitions, _ = compose_effective_message_definition_registry(
+    instance_definitions = EffectiveMessageDefinitionRegistry(
         build_instance_message_definitions()
     )
     instance_log = await SQLiteMessageLog.open(
@@ -352,27 +337,10 @@ async def _persist_context_with_file_shown(
             "resources": resources,
         }
     )
-    reader = ResourcePluginPackageReader(
-        ContentAddressedResourceStore(instance_resources_root(instance_dir))
-    )
-    packages = builtin_plugin_package_snapshot()
-    builtin = load_builtin_plugin_message_artifacts(
-        packages, scope=MessageScope.CONTEXT
-    )
-    artifacts = build_context_message_artifacts(
-        instance_state=lambda: instance,
-        instance_package_reader=reader,
-        message_declarations=StoredPluginMessageDeclarationReader(
-            plugin_package_root_store_for_tests()
-        ),
-        builtin_package_identities=builtin_plugin_package_identities(packages),
-        builtin_definitions=builtin.definitions,
-        builtin_presentations=builtin.presentations,
-    )
     owner = ActorStateOwnerId(str(CTX))
     log = await SQLiteMessageLog.create_exclusive(
         context_store_path(instance_dir, CTX),
-        definitions=artifacts.message_definitions,
+        definitions=build_context_message_definitions(),
         scope=MessageScope.CONTEXT,
         owner_id=owner,
         initial_plan=plan_initial_context_state(initial),
@@ -557,8 +525,7 @@ def test_exports_without_a_host_keep_the_declaration_documents(
     after_first = _declaration_entries(instance)
     assert _export(instance, tmp_path / "second.zip") == 0
     after_second = _declaration_entries(instance)
-    assert after_first[earlier.name] == earlier.stat().st_ino
-    assert len(after_first) > 1
+    assert after_first == {earlier.name: earlier.stat().st_ino}
     assert after_second == after_first
     assert manifest_body.read_bytes() == b'{"plugins": []}'
     assert manifest_body.stat().st_ino == manifest_inode

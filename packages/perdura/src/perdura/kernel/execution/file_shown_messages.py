@@ -22,6 +22,8 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
     require_closed_frozen_model_instance,
 )
+from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
+from perdura.abi.notice.message_visibility import MessageVisibility, WakeAlways
 from perdura.abi.plugin.file_shown import FILE_SHOWN, FileShownFact
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -33,6 +35,7 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     RuntimeComponentId,
+    SchemaVersion,
 )
 from pydantic import BaseModel, ConfigDict
 
@@ -99,8 +102,30 @@ def file_shown_command_definitions() -> tuple[CommandDefinition, ...]:
     )
 
 
+FILE_SHOWN_VISIBILITY = MessageVisibility(inbox=False, wake=WakeAlways())
+
+
+def _keeps_state(state: BaseModel, message: Message) -> BaseModel:
+    """A shown-media fact owns no durable reducer state."""
+
+    del message
+    return state
+
+
+def file_shown_message_definition() -> MessageDefinition:
+    return MessageDefinition(
+        name=FILE_SHOWN,
+        scope=MessageScope.CONTEXT,
+        payload=FileShownFact,
+        schema_version=SchemaVersion(1),
+        reducer=_keeps_state,
+    )
+
+
 __all__ = [
+    "FILE_SHOWN_VISIBILITY",
     "SHOW_FILE_SHOWN",
     "PublishFileShown",
     "file_shown_command_definitions",
+    "file_shown_message_definition",
 ]

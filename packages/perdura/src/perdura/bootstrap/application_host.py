@@ -36,7 +36,6 @@ from perdura.abi.execution.process_environment import (
     HostExecutionSnapshot,
     capture_host_execution_snapshot,
 )
-from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.observability import RuntimeStartupPhaseName
 from perdura.abi.plugin.email import EmailOperationPort
 from perdura.abi.plugin.gateway import IMOperationPort
@@ -118,6 +117,7 @@ from perdura.app.plugin_agent_use_cases import (
     PluginAgentUseCasesPort,
 )
 from perdura.app.plugin_host.registry import PluginRegistry
+from perdura.app.plugin_host.registry_contracts import PluginPackage
 from perdura.app.plugin_host.setup_config_binding import SetupPluginConfigs
 from perdura.app.plugin_host.status import PluginStatus
 from perdura.app.plugin_port_use_cases import PluginPortRuntime, PluginPortUseCases
@@ -223,12 +223,7 @@ from perdura.infra.plugin.external_catalog.manifest_cache import (
     MANIFEST_CACHE_KEY,
 )
 from perdura.infra.plugin.install import PluginContextFactory, load_plugins
-from perdura.infra.plugin.manager import PluginPackage
 from perdura.infra.plugin.mcp_oauth import InstalledPackageMcpOAuthAdapter
-from perdura.infra.plugin.message_definition_package import (
-    BuiltinPluginPackageIdentity,
-    LoadedPluginMessageArtifacts,
-)
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.plugin.package_root_store import (
     PLUGIN_PACKAGES_AREA,
@@ -239,8 +234,8 @@ from perdura.infra.process.open_file_limit import raise_open_file_limit
 from perdura.infra.process.process_broker import ProcessBroker, ProcessBrokerLost
 from perdura.infra.resource.dashboard_assets import DASHBOARD_ASSETS_DIR
 from perdura.infra.runtime.builtin_plugin_packages import (
+    BuiltinPluginPackageIdentity,
     builtin_plugin_package_identities,
-    load_builtin_plugin_message_artifacts,
     open_builtin_plugin_package_snapshot,
     shipped_builtin_plugin_packages,
 )
@@ -802,7 +797,7 @@ async def _open_validated_application_services(
         ExitStack() as holds,
     ):
         package_roots = (
-            PluginPackageRootStore.for_user(instance_cache)
+            PluginPackageRootStore(instance_cache)
             if plugin_package_roots is None
             else plugin_package_roots
         )
@@ -1069,9 +1064,6 @@ async def _open_validated_application_services_with_process_broker(
                     completion_capture=trace_capture_binding,
                     security=effective_security,
                     builtin_package_identities=builtin_package_identities,
-                    builtin_context_artifacts=load_builtin_plugin_message_artifacts(
-                        builtin_plugin_packages, scope=MessageScope.CONTEXT
-                    ),
                     shutdown_deadline=shutdown_deadline,
                     shutdown_clock=shutdown_clock,
                     package_roots=package_roots,
@@ -1354,7 +1346,6 @@ async def _open_context_services(
     secret_backend: SecretOperationBackend,
     plugin_context_factory: PluginContextFactory,
     builtin_package_identities: frozenset[BuiltinPluginPackageIdentity],
-    builtin_context_artifacts: LoadedPluginMessageArtifacts,
     shutdown_deadline: float,
     shutdown_clock: ShutdownClock | None = None,
     sandbox_profile: ContextRunSandboxProfileResolver,
@@ -1390,7 +1381,6 @@ async def _open_context_services(
             runtime=runtime,
             config=config,
             builtin_package_identities=builtin_package_identities,
-            builtin_context_artifacts=builtin_context_artifacts,
             bootstrap=bootstrap,
             plugins=plugins,
             activity=activity,
@@ -1479,8 +1469,7 @@ async def _open_context_services(
                 approval_grants=approval_grants,
                 # The invalidation the person's settings writes call.
                 backend_changed=context_channels.invalidate_backend,
-                inference_diagnostic=runtime_diagnostic_sink.latest_inference_record,
-                native_inference_diagnostic=runtime_diagnostic_sink.latest_native_inference_record,
+                inference_diagnostic=runtime_diagnostic_sink.latest_native_inference_record,
             )
         )
         runtime_diagnostic_sink.listen(
@@ -1591,7 +1580,6 @@ async def _open_instance_runtime_capabilities(
     completion_capture: BindableLocalTraceCapture,
     security: SecurityConfig,
     builtin_package_identities: frozenset[BuiltinPluginPackageIdentity],
-    builtin_context_artifacts: LoadedPluginMessageArtifacts,
     shutdown_deadline: float,
     shutdown_clock: ShutdownClock | None = None,
     package_roots: PluginPackageRootStore,
@@ -1649,7 +1637,6 @@ async def _open_instance_runtime_capabilities(
             bootstrap=bootstrap,
             plugin_context_factory=plugin_context_factory,
             builtin_package_identities=builtin_package_identities,
-            builtin_context_artifacts=builtin_context_artifacts,
             shutdown_deadline=shutdown_deadline,
             shutdown_clock=shutdown_clock,
             sandbox_profile=sandbox_profile,
@@ -1671,7 +1658,6 @@ async def _open_instance_runtime_capabilities(
         )
         email_configuration, email = compose_email_services(
             registry=registry,
-            package_roots=package_roots,
             context_configurations=context.configurations,
             secret_backend=secret_backend,
             bootstrap=bootstrap,
@@ -1701,7 +1687,6 @@ async def _open_instance_runtime_capabilities(
             context_configurations=context.configurations,
             context_actors=context.actors,
             setup=setup,
-            package_roots=package_roots,
             host_egress=host_egress,
         )
         delivery_secrets, prepare_email_lease = compose_delivery_context_callbacks(

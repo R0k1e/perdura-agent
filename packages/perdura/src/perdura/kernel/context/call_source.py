@@ -1,0 +1,86 @@
+"""Whether the code behind an open call may still ask a person, read from rows."""
+
+from __future__ import annotations
+
+from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.interaction_mode import RunInteractionMode
+from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationPhase
+from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.operation_source import (
+    CodeRunCancelled,
+    DetachedCallCannotAsk,
+)
+from perdura.kernel.context.rows import (
+    CODE_RUN,
+    CODE_RUN_CLAIM,
+    INFERENCE,
+    ContextTransaction,
+)
+from perdura.kernel.inbox.claims import calling_code, goal_revision
+from perdura.kernel.operation.records import NativeOperationRecord
+
+_UNAVAILABLE = (
+    "Permission request operation is stopped or belongs to an unavailable goal"
+)
+
+
+def require_live_call(
+    tx: ContextTransaction,
+    operation: NativeOperationRecord | None,
+    *,
+    goal_epoch: int,
+    require_interactive: bool = True,
+) -> None:
+    """Refuse a call that ended, was stopped, or has nobody left who asks.
+
+    A call can ask in the goal it was made in only. One that outlives its code
+    goes on, but nobody waits for it to ask, so it asks for no new decision.
+    """
+
+    context = tx.context
+    if (
+        context.lifecycle is not ContextLifecycle.OPEN
+        or context.opened_message_id is None
+        or operation is None
+        or operation.context_id != context.context_id
+        or operation.run_id is not None
+        or operation.phase
+        not in {OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING}
+        or not isinstance(origin := operation.origin, CodeRunOperationOrigin)
+    ):
+        raise ContextCommandRefused(
+            "Permission request has no exact live originating operation"
+        )
+    if context.permission_goal_epoch != goal_epoch or context.paused:
+        raise ContextCommandRefused(_UNAVAILABLE)
+    claim = tx.get(CODE_RUN_CLAIM, str(origin.claim_message_id))
+    submission = None if claim is None else tx.get(CODE_RUN, str(claim.code_run_id))
+    if claim is None or submission is None:
+        # The work of a Handle goes on after the code that started it ended.
+        if (
+            operation.host_handle_source_operation_id is not None
+            and operation.phase is OperationPhase.EXECUTING
+        ):
+            return
+        if calling_code(tx, operation) is None:
+            raise ContextCommandRefused("The code that made this call has ended")
+        if require_interactive:
+            raise DetachedCallCannotAsk("The code that made this call has ended")
+        return
+    if submission.cancel_reason is not None:
+        raise CodeRunCancelled("The code that made this call was cancelled")
+    request = submission.inference_origin
+    if require_interactive and request is not None:
+        admission = tx.get(INFERENCE, str(request.operation_id))
+        if admission is None or admission.interaction_mode in {
+            None,
+            RunInteractionMode.NON_INTERACTIVE,
+        }:
+            raise ContextCommandRefused(_UNAVAILABLE)
+    if claim.context_id != context.context_id or claim.goal_revision != goal_revision(
+        tx
+    ):
+        raise ContextCommandRefused(_UNAVAILABLE)
+
+
+__all__ = ["require_live_call"]

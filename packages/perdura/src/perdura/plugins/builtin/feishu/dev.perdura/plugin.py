@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
-from perdura.abi.notice.message_transform import MessagePresentationRegistration
 from perdura.abi.plugin.context import PluginContext
 from perdura.abi.plugin.declaration_document import (
     PluginGatewayCallback,
@@ -12,12 +10,7 @@ from perdura.abi.plugin.declaration_document import (
 )
 from perdura.abi.plugin.gateway_setup_calls import IM_MODULE_ROOT
 from perdura.abi.plugin.im_setup_handle import IMSetupHandle
-from perdura.abi.plugin.manifest import plugin_name
 from perdura.abi.plugin.module_reference import PluginCallableReference
-from perdura.abi.plugin.tool_result import (
-    build_plugin_tool_result_definition,
-    build_plugin_tool_result_presentation_registration,
-)
 from perdura.abi.tool.module_documentation import ModuleDocs
 from perdura.plugins.builtin.feishu.provider import build_provider_declaration
 from perdura.plugins.builtin.feishu.setup_tools import (
@@ -29,7 +22,6 @@ from perdura.plugins.builtin.im.docs import (
     get_setup_module_docs,
     render_im_provider_spec,
 )
-from perdura.plugins.builtin.im.setup_guide import declare_setup_guide_surface
 from perdura.plugins.tool._module_plugin import register_builtin_tool_module
 
 
@@ -52,7 +44,6 @@ def register(ctx: PluginContext) -> None:
             ),
         }
     )
-    declare_setup_guide_surface(ctx, plugin_name("feishu"), spec)
     ctx.declare_gateway_surface(
         PluginGatewaySurfaceDocument(
             factory=PluginCallableReference(
@@ -82,24 +73,3 @@ def register(ctx: PluginContext) -> None:
         module_docs=get_setup_module_docs("feishu"),
         parent_module_name="comms.feishu",
     )
-
-
-_MESSAGE_DEFINITION_0 = build_plugin_tool_result_definition(
-    plugin_name("feishu"), scope=MessageScope.CONTEXT
-)
-
-
-def message_definitions(*, scope: MessageScope) -> tuple[MessageDefinition, ...]:
-    return tuple(
-        definition.model_copy(update={"scope": scope})
-        for definition in (_MESSAGE_DEFINITION_0,)
-    )
-
-
-_MESSAGE_PRESENTATION_0 = build_plugin_tool_result_presentation_registration(
-    plugin_name("feishu")
-)
-
-
-def message_presentations() -> tuple[MessagePresentationRegistration, ...]:
-    return (_MESSAGE_PRESENTATION_0,)

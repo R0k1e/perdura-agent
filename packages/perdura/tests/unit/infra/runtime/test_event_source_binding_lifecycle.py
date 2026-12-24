@@ -9,14 +9,9 @@ from helpers.file_watch_authority import (
     prepared_host_watch_source,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
-from perdura.abi.execution.process_boundary import SandboxMode
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message_name import MessageName
-from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
     EventSubscription,
     EventSubscriptionOrigin,
@@ -29,20 +24,16 @@ from perdura.infra.runtime.native_notification import NativeNotifications
 from perdura.kernel.context.events.models import EventState
 from perdura.kernel.context.filesystem import ContextFilesystemRoots
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import AttemptOrdinal
 from perdura.kernel.instance.webhooks import InstanceWebhookState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import MessageLogPage
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.primitive.identities import (
     ContextId,
     LogPosition,
     MessageId,
     OccurredAt,
-    OperationId,
     RunId,
 )
 
@@ -60,40 +51,15 @@ class _Runtime:
             title="Watch lifecycle",
             instructions="Release native resources",
         )
-        run_id = RunId("watch-lifecycle-run")
-        run = RunRecord(
-            invocation=RunInvocation(
-                context_id=_CONTEXT,
-                run_id=run_id,
-                operation_id=OperationId("watch-lifecycle-operation"),
-            ),
-            permission_goal_epoch=record.permission_goal_epoch,
-            responsible_endpoint_id=context_endpoint_id(_CONTEXT),
-            driver=LlmDriverSpec(model_id=None, description="Observe actual source"),
-            configuration=resolve_context(
-                ContextLineage(nodes=(record,)),
-                defaults=ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE),
-            ),
-            phase=RunPhase.RUNNING,
-            attempt=AttemptOrdinal(1),
-            admitted_message_id=MessageId("watch-admitted"),
-            admitted_at=OccurredAt(1),
-            transition_message_id=MessageId("watch-started"),
-            transitioned_at=OccurredAt(2),
-            started_at=OccurredAt(2),
-            system_recovery_ceiling=3,
-        )
         subscription = EventSubscription(
             subscription_id=SubscriptionId("watch-lifecycle"),
             owner_context_id=_CONTEXT,
-            registered_by_run_id=run_id,
             origin=EventSubscriptionOrigin.AGENT,
             source=FileEventSource(paths=("*.txt",)),
             filesystem_source=prepared_host_watch_source(root),
         )
         self.state = ContextState(
             record=record,
-            runs=(run,),
             events=EventState().register(subscription, MessageId("watch-registered")),
         )
 

@@ -1,8 +1,7 @@
 """Perdura closes a Context whose Agent finished and that nothing still uses.
 
-No Agent closes itself. On the CodeRun runtime a workspace persists until the
-person archives it, and Perdura closes an idle child Agent; on the Step runtime
-it closes a settled workspace. The residency reconcile loop asks this rule
+No Agent closes itself. A workspace persists until the person archives it, and
+Perdura closes an idle child Agent. The residency reconcile loop asks this rule
 about every open Context of that layer at each log advance and at Host start,
 and one that qualifies closes through the one archive cascade. Nothing is
 deleted and no timer is involved. A reclaim is told apart from a person's
@@ -15,7 +14,6 @@ from typing import Protocol
 from loguru import logger
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.notice.message import (
     MessageAuthority,
@@ -54,7 +52,6 @@ from perdura.kernel.context.execution_input import (
     holds_input_to_judge,
     pending_context_event_origins,
 )
-from perdura.kernel.context.inference_reading import historical_runs
 from perdura.kernel.context.lifecycle_commands import (
     REQUEST_CONTEXT_CLOSE,
     RequestContextClose,
@@ -62,7 +59,6 @@ from perdura.kernel.context.lifecycle_commands import (
 from perdura.kernel.context.run_attention import (
     inference_needing_attention,
     latest_inference,
-    run_needing_attention,
 )
 from perdura.kernel.context.scheduling.models import SchedulePhase
 from perdura.kernel.context.state import (
@@ -79,7 +75,6 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningPhase,
 )
 from perdura.kernel.instance.gateways import InstanceGatewayState
-from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -89,10 +84,6 @@ from perdura.primitive.identities import (
     ContextId,
     OccurredAt,
     PluginName,
-)
-
-_SETTLED_EXECUTIONS = frozenset(
-    {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED, RunPhase.WAITING}
 )
 
 
@@ -113,19 +104,12 @@ _SETTLED_DELIVERIES = frozenset({DeliveryPhase.SUCCEEDED, DeliveryPhase.ABANDONE
 def _reclaimable(state: ContextState) -> bool:
     # A failed execution is kept for the person to see and retry; only an
     # Agent's own return settles a workspace Perdura may reclaim.
-    runs = historical_runs(state)
-    latest = runs[-1] if runs else None
-    native = latest_inference(state)
-    if native is not None and (
-        latest is None
-        or latest.admitted_at is None
-        or native.admitted_at >= latest.admitted_at
-    ):
-        return (
-            native.lifecycle is not None
-            and native.lifecycle.phase is InferencePhase.SUCCEEDED
-        )
-    return latest is not None and latest.phase is RunPhase.SUCCEEDED
+    latest = latest_inference(state)
+    return (
+        latest is not None
+        and latest.lifecycle is not None
+        and latest.lifecycle.phase is InferencePhase.SUCCEEDED
+    )
 
 
 def _quiet(
@@ -140,7 +124,6 @@ def _quiet(
         state.record.paused
         or state.code_runs.active_inference() is not None
         or state.code_runs.pending
-        or any(run.phase not in _SETTLED_EXECUTIONS for run in historical_runs(state))
     ):
         return False
     # The end of a task it delegated still has to reach it.
@@ -177,16 +160,7 @@ def _quiet(
         return False
     # Input that will admit an execution, such as an answer committed while the
     # goal was settling, is still to be worked on.
-    triggered = {
-        run.invocation.wake_message_id for run in legacy_runs.retained_runs(state)
-    } | {
-        run.invocation.communication_origin.message_id
-        for run in legacy_runs.retained_runs(state)
-        if run.invocation.communication_origin is not None
-    }
-    triggered.update(
-        item.origin.input_message_id for item in state.code_runs.admissions
-    )
+    triggered = {item.origin.input_message_id for item in state.code_runs.admissions}
     triggered.update(
         item.communication_origin.message_id
         for item in state.code_runs.admissions
@@ -369,11 +343,7 @@ class WorkspaceReclaim:
                 return False
             # An empty-instructions container holds a worker run from outside; it is
             # settled once every Agent in it is.
-            container = (
-                not record.instructions
-                and not legacy_runs.retained_runs(workspace)
-                and not workspace.code_runs.admissions
-            )
+            container = not record.instructions and not workspace.code_runs.admissions
             if not container and not _reclaimable(workspace):
                 return False
             if await self._awaited_by_parent(workspace):
@@ -425,15 +395,13 @@ class WorkspaceReclaim:
             # On the Step runtime a child Agent works from its creation; one
             # whose first execution has not been admitted yet is still to run.
             if self._layer is AgentRole.WORKSPACE and not all(
-                member.runs or member.code_runs.admissions for member in members[1:]
+                member.code_runs.admissions for member in members[1:]
             ):
                 return False
             # Failed work stays for the person to see and retry, a descendant
             # that failed for a system reason included.
             if any(
-                run_needing_attention(member) is not None
-                or inference_needing_attention(member) is not None
-                for member in members
+                inference_needing_attention(member) is not None for member in members
             ):
                 return False
             if container and (

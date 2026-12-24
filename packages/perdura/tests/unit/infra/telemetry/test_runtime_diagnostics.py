@@ -21,7 +21,6 @@ from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
     OperationId,
-    RunId,
 )
 
 
@@ -200,12 +199,6 @@ def test_the_latest_inference_record_is_one_of_the_running_host(
             found.append(record is not None)
             if record is not None:
                 assert (record.occurred_at, record.attempt) == (at, 2)
-                assert (
-                    sink.latest_inference_record(
-                        ContextId("context-1"), RunId("inference-1")
-                    )
-                    == record
-                )
                 assert store.list_operation_records(
                     ContextId("context-1"), (OperationId("inference-1"),), limit=1
                 ) == {OperationId("inference-1"): (record,)}

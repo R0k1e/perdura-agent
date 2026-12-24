@@ -68,7 +68,7 @@ from perdura.kernel.instance.webhooks import (
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
@@ -454,7 +454,7 @@ async def _open_validated_instance_lifecycle[CapabilitiesT](
     if inspection.instance_root != instance_root:
         raise ValueError("Instance inspection does not match the requested root")
     store = ContentAddressedResourceStore(instance_resources_root(instance_root))
-    definitions, _ = compose_effective_message_definition_registry(
+    definitions = EffectiveMessageDefinitionRegistry(
         build_instance_message_definitions()
     )
     message_log = await SQLiteMessageLog.open(

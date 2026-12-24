@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from helpers.long_context_history import long_context
+from helpers.upgraded_history import upgraded_state
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.context_operations import (
     ContextCaller,
@@ -34,7 +35,7 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import StepTextOutput
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.primitive.identities import OperationId
+from perdura.primitive.identities import LogPosition, OperationId, SchemaVersion
 
 
 def _state() -> ContextState:
@@ -60,15 +61,20 @@ def _state() -> ContextState:
                 )
             }
         )
-    return ContextState.model_validate(
-        {**state.model_dump(mode="python"), "steps": tuple(steps)}
-    )
+    return upgraded_state(state.model_copy(update={"steps": tuple(steps)}))
+
+
+async def _recorded_message(context_id, message_id):
+    """The Message that ended one CodeRun, at the position its Step ended at."""
+
+    order = [record.settled_message_id for record in _state().code_runs.records]
+    return LogPosition(order.index(message_id) + 1), SchemaVersion(1), MagicMock()
 
 
 def _boundary(state: ContextState, monkeypatch: pytest.MonkeyPatch):
     caller = ContextCaller(
         context_id=state.record.context_id,
-        run_id=state.runs[-1].invocation.run_id,
+        run_id=state.code_runs.admissions[-1].origin.run_id,
         operation_id=OperationId("history-read"),
     )
     coordinator = ContextAdmissionCoordinator()
@@ -77,9 +83,11 @@ def _boundary(state: ContextState, monkeypatch: pytest.MonkeyPatch):
     access.validate_preparation = AsyncMock(return_value=state)
     access.target = AsyncMock(return_value=state)
     access.preparation_target = AsyncMock(return_value=state)
+    messages = MagicMock(spec=ContextExecutionMessages)
+    messages.get_message = _recorded_message
     reads = ContextAgentReads(
         access=access,
-        messages=MagicMock(spec=ContextExecutionMessages),
+        messages=messages,
         coordinator=coordinator,
         directory=ContextDirectory,
     )
@@ -150,33 +158,50 @@ def _boundary(state: ContextState, monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.anyio
-async def test_context_history_reads_continuous_steps_across_executions(monkeypatch):
+async def test_context_history_reads_released_code_runs_across_inferences(monkeypatch):
     state = _state()
     handle, _access = _boundary(state, monkeypatch)
     result = await handle.history(limit=20)
     assert result["n"] == 4
-    assert result["items"] == [
+    *ended, stopped = result["items"]
+    assert ended == [
         {
-            "code_run_id": str(step.step_id),
-            "step": int(step.seq),
-            "code": None if step.execution is None else step.execution.canonical_code,
-            "status": None if step.terminal is None else step.terminal.kind.value,
-            "output": None
-            if step.execution is None
-            else step.execution.text_output.display,
-            "result": None
-            if step.terminal is None or step.terminal.output is None
-            else step.terminal.output.value_excerpt,
-            "error": None
-            if step.terminal is None or step.terminal.error is None
-            else step.terminal.error.agent_sentence,
+            "code_run_id": f"run-{run}:step-{step}",
+            "step": seq,
+            "code": f"step_{step}()",
+            "output": f"output {step}",
+            "result": None,
+            "error": None,
+            "status": "succeeded",
         }
-        for step in state.steps
+        for seq, (run, step) in enumerate(((0, 0), (0, 1), (1, 0)))
     ]
+    assert (stopped["code_run_id"], stopped["status"]) == (
+        "run-1:step-1",
+        "interrupted",
+    )
 
 
 @pytest.mark.anyio
-async def test_context_history_bounds_the_number_of_recorded_steps(monkeypatch):
+async def test_context_history_serves_what_a_released_code_run_returned(monkeypatch):
+    state = _state()
+    returned = state.archived_code_runs[1].model_copy(update={"value": "42"})
+    state = state.model_copy(
+        update={
+            "archived_code_runs": (
+                state.archived_code_runs[0],
+                returned,
+                *state.archived_code_runs[2:],
+            )
+        }
+    )
+    handle, _access = _boundary(state, monkeypatch)
+    result = await handle.history()
+    assert [item["result"] for item in result["items"]] == [None, "42", None, None]
+
+
+@pytest.mark.anyio
+async def test_context_history_bounds_the_number_of_code_runs(monkeypatch):
     handle, _access = _boundary(_state(), monkeypatch)
     result = await handle.history(limit=2)
     assert result["n"] == 2

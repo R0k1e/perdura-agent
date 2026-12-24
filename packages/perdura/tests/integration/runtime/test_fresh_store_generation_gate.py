@@ -45,7 +45,6 @@ from perdura.kernel.messaging.actor_state_partitions import (
 )
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import (
     DefinitionRegistryNotClosedError,
@@ -141,7 +140,7 @@ def _resolver() -> EffectiveMessageDefinitionRegistry:
         )
     )
     bootstrap.close()
-    resolver, _installer = compose_effective_message_definition_registry(bootstrap)
+    resolver = EffectiveMessageDefinitionRegistry(bootstrap)
     return resolver
 
 
@@ -176,7 +175,7 @@ async def test_unclosed_definition_registry_is_rejected_before_filesystem_touch(
     unclosed = MessageDefinitionRegistry()
 
     with pytest.raises(DefinitionRegistryNotClosedError):
-        compose_effective_message_definition_registry(unclosed)
+        EffectiveMessageDefinitionRegistry(unclosed)
 
     assert not db_path.parent.exists()
 

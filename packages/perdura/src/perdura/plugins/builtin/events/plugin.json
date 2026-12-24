@@ -10,13 +10,7 @@
       "description": {
         "en": "Wakes Agents on timers and file changes.",
         "zh-CN": "在定时或文件变化时唤醒 Agent。"
-      },
-      "definitions": [
-        {
-          "name": "plugin.tool-events.tool_result",
-          "schema_version": 1
-        }
-      ]
+      }
     }
   }
 }
