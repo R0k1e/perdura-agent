@@ -45,12 +45,14 @@ from perdura.kernel.context.settings_commands import (
     ChangeContextSettings,
 )
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
+from perdura.kernel.instance.definition_state import reduce_instance_observation_only
 from perdura.kernel.instance.settings_models import (
     CHANGE_INSTANCE_SETTINGS_NAME,
     ChangeInstanceSettings,
     InstanceSettingsPatch,
     InstanceSettingsState,
 )
+from perdura.kernel.instance.transitions import INSTANCE_TRANSITIONS
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -136,15 +138,12 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     )
 
 
-def _reduce(state: BaseModel, message: Message) -> BaseModel:
-    current = InstanceState.model_validate(state)
+def _set_seed(settings: BaseModel, message: Message) -> BaseModel:
     payload = _SeedSet.model_validate(message.data)
-    settings_data = current.settings.model_dump(mode="python", round_trip=True)
-    settings = InstanceSettingsState.model_validate(
-        {**settings_data, "seed": payload.seed}
+    settings_data = InstanceSettingsState.model_validate(settings).model_dump(
+        mode="python", round_trip=True
     )
-    state_data = current.model_dump(mode="python", round_trip=True)
-    return InstanceState.model_validate({**state_data, "settings": settings})
+    return InstanceSettingsState.model_validate({**settings_data, "seed": payload.seed})
 
 
 _REFUSED_COMMAND_NAME = CommandName("instance.set_refused_seed")
@@ -171,21 +170,29 @@ def _decide_refused(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     )
 
 
-def _reduce_refused(state: BaseModel, message: Message) -> BaseModel:
+def _refuse_seed(settings: BaseModel, message: Message) -> BaseModel:
     """Replace one node with a value its own model refuses.
 
-    `model_copy(update=)` runs no validator, so the reducer hands the pipeline
+    `model_copy(update=)` runs no validator, so the transition hands the writer
     a settings node whose `seed` is a string. This is the class the per-command
     check exists for: the node was replaced by this command, so the command has
     to be the one that refuses it.
     """
 
-    current = InstanceState.model_validate(state)
     _SeedSet.model_validate(message.data)
-    invalid_settings = current.settings.model_copy(
+    return InstanceSettingsState.model_validate(settings).model_copy(
         update={"seed": "not-an-integer"},
     )
-    return current.model_copy(update={"settings": invalid_settings})
+
+
+@pytest.fixture(autouse=True)
+def _seed_transitions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The settings object these test facts change, as a core fact declares it."""
+
+    monkeypatch.setitem(INSTANCE_TRANSITIONS, _MESSAGE_NAME, ("settings", _set_seed))
+    monkeypatch.setitem(
+        INSTANCE_TRANSITIONS, _REFUSED_MESSAGE_NAME, ("settings", _refuse_seed)
+    )
 
 
 def _definitions() -> tuple[
@@ -199,7 +206,7 @@ def _definitions() -> tuple[
             scope=MessageScope.INSTANCE,
             payload=_SeedSet,
             schema_version=SchemaVersion(1),
-            reducer=_reduce,
+            reducer=reduce_instance_observation_only,
         )
     )
     registry.register(
@@ -208,7 +215,7 @@ def _definitions() -> tuple[
             scope=MessageScope.INSTANCE,
             payload=_SeedSet,
             schema_version=SchemaVersion(1),
-            reducer=_reduce_refused,
+            reducer=reduce_instance_observation_only,
         )
     )
     registry.close()

@@ -7,7 +7,10 @@ from perdura.abi.notice.message_definition import (
     MessageDefinition,
     MessageScope,
 )
-from perdura.kernel.instance.definition_state import instance_state, reduce_gateways
+from perdura.kernel.instance.definition_state import (
+    instance_state,
+    reduce_instance_observation_only,
+)
 from perdura.kernel.instance.gateway_profile_generations import (
     GATEWAY_PROFILE_RUNTIME_FAILED,
     GATEWAY_PROFILE_RUNTIME_READY,
@@ -152,21 +155,21 @@ def gateway_runtime_message_definitions() -> tuple[MessageDefinition, ...]:
             scope=MessageScope.INSTANCE,
             payload=GatewayProfileRuntimeFailed,
             schema_version=SchemaVersion(1),
-            reducer=reduce_gateways,
+            reducer=reduce_instance_observation_only,
         ),
         MessageDefinition(
             name=GATEWAY_PROFILE_RUNTIME_READY,
             scope=MessageScope.INSTANCE,
             payload=GatewayProfileRuntimeReadyRecorded,
             schema_version=SchemaVersion(1),
-            reducer=reduce_gateways,
+            reducer=reduce_instance_observation_only,
         ),
         MessageDefinition(
             name=GATEWAY_PROFILE_RUNTIME_STOPPED,
             scope=MessageScope.INSTANCE,
             payload=GatewayProfileRuntimeStoppedRecorded,
             schema_version=SchemaVersion(1),
-            reducer=reduce_gateways,
+            reducer=reduce_instance_observation_only,
         ),
     )
 

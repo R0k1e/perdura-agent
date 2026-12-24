@@ -5,7 +5,6 @@ from __future__ import annotations
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.abi.notice.message_definition import (
     MessageDefinition,
-    MessageReducer,
     MessageScope,
 )
 from perdura.abi.notice.message_name import MessageName
@@ -19,7 +18,7 @@ from perdura.kernel.instance.definition_im_discovery import (
 )
 from perdura.kernel.instance.definition_state import (
     instance_state,
-    reduce_gateways,
+    reduce_instance_observation_only,
 )
 from perdura.kernel.instance.definition_webhooks import (
     webhook_command_definitions,
@@ -439,32 +438,16 @@ def _command_definition(
 def delivery_message_definitions() -> tuple[MessageDefinition, ...]:
     return (
         *im_discovery_message_definitions(),
-        _message_definition(
-            GATEWAY_PROFILE_REGISTERED, GatewayProfileRegistered, reduce_gateways
-        ),
-        _message_definition(
-            GATEWAY_PROFILE_REMOVED, GatewayProfileRemoved, reduce_gateways
-        ),
+        _message_definition(GATEWAY_PROFILE_REGISTERED, GatewayProfileRegistered),
+        _message_definition(GATEWAY_PROFILE_REMOVED, GatewayProfileRemoved),
         *gateway_runtime_message_definitions(),
-        _message_definition(
-            GATEWAY_SESSION_REGISTERED, GatewaySessionRegistered, reduce_gateways
-        ),
-        _message_definition(
-            GATEWAY_SESSION_UPDATED, GatewaySessionUpdated, reduce_gateways
-        ),
-        _message_definition(
-            GATEWAY_SESSION_REMOVED, GatewaySessionRemoved, reduce_gateways
-        ),
-        _message_definition(
-            EMAIL_CONNECTION_REGISTERED, EmailConnectionRegistered, reduce_gateways
-        ),
-        _message_definition(
-            EMAIL_CONNECTION_REMOVED, EmailConnectionRemoved, reduce_gateways
-        ),
-        _message_definition(EMAIL_BINDING_SET, EmailBindingSet, reduce_gateways),
-        _message_definition(
-            EMAIL_BINDING_REMOVED, EmailBindingRemoved, reduce_gateways
-        ),
+        _message_definition(GATEWAY_SESSION_REGISTERED, GatewaySessionRegistered),
+        _message_definition(GATEWAY_SESSION_UPDATED, GatewaySessionUpdated),
+        _message_definition(GATEWAY_SESSION_REMOVED, GatewaySessionRemoved),
+        _message_definition(EMAIL_CONNECTION_REGISTERED, EmailConnectionRegistered),
+        _message_definition(EMAIL_CONNECTION_REMOVED, EmailConnectionRemoved),
+        _message_definition(EMAIL_BINDING_SET, EmailBindingSet),
+        _message_definition(EMAIL_BINDING_REMOVED, EmailBindingRemoved),
         *webhook_message_definitions(),
     )
 
@@ -472,14 +455,13 @@ def delivery_message_definitions() -> tuple[MessageDefinition, ...]:
 def _message_definition(
     name: MessageName,
     payload: type[BaseModel],
-    reducer: MessageReducer,
 ) -> MessageDefinition:
     return MessageDefinition(
         name=name,
         scope=MessageScope.INSTANCE,
         payload=payload,
         schema_version=SchemaVersion(1),
-        reducer=reducer,
+        reducer=reduce_instance_observation_only,
     )
 
 
