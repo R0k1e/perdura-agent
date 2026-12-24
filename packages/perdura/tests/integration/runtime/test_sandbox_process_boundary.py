@@ -24,6 +24,7 @@ from typing import Any, Never
 
 import anyio
 import pytest
+from helpers.idle_maintenance import worth_folding
 from helpers.native_external_runs import native_external_runs
 from helpers.native_run_execution import (
     CallbackCodeRuns,
@@ -1587,7 +1588,8 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                             channel_id=operator_channel_id(owner),
                             sender_endpoint_id=dashboard_endpoint_id(owner),
                             content=TextMessageContent(
-                                kind=MessageContentKind.TEXT, text="Check an invoice"
+                                kind=MessageContentKind.TEXT,
+                                text=worth_folding("Check an invoice"),
                             ),
                             attachments=(),
                             message_id=route_anchor,
@@ -1859,9 +1861,8 @@ async def test_managed_code_reuses_one_live_python_process(
 async def test_a_death_between_turns_names_the_code_that_ran_last(
     tmp_path: Path, process_registry: ProcessRegistry
 ) -> None:
-    hub = ZMQHub()
     root = tmp_path / "code"
-    sandbox = await _live_sandbox(root, hub, process_registry)
+    sandbox = await _live_sandbox(root, process_registry)
     sandbox.set_syscall_handler(_PlainSandboxSyscalls())
     core_dump_root(root / "runtime", _TASK_ID).mkdir(parents=True)
     # The code that started first runs last: the second only wakes it and waits.
@@ -1905,7 +1906,6 @@ await asyncio.Event().wait()
         )
     finally:
         await sandbox.aclose()
-        await hub.stop()
 
     assert all(isinstance(outcome, SandboxCrashError) for outcome in outcomes), outcomes
     dump = CoreDump.model_validate_json(
