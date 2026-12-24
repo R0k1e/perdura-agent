@@ -209,6 +209,7 @@ class _IMDiscoveryAdmission:
     receipt: CommandCommitReceipt | None = None
 
 
+_CONTROL_COMMAND = "control_command"
 _CONTROL_COMMAND_PREFIX = "/"
 
 
@@ -232,7 +233,7 @@ def ingress_rejection_reason(event: IMEvent) -> str | None:
     if event.role is IMRole.AGENT:
         return "self_authored"
     if event.text.strip().startswith(_CONTROL_COMMAND_PREFIX):
-        return "control_command"
+        return _CONTROL_COMMAND
     return None
 
 
@@ -443,6 +444,8 @@ class CommunicationIngressService:
                 event.chat_id,
                 event.message_id,
             )
+            if rejection == _CONTROL_COMMAND:
+                await self._state_refused_reply(profile, event)
             return None
         if event.source_account_identity is None:
             raise InboundEventRefused(
@@ -1284,6 +1287,41 @@ class CommunicationIngressService:
             route_count=1,
             submitted_effect_count=1,
         )
+
+    async def _state_refused_reply(
+        self, profile: GatewayProfile, event: IMEvent
+    ) -> None:
+        """Tell each Context whose message a refused command answered."""
+
+        if event.reply_to_message_id is None or not event.provider_key:
+            return
+        endpoint_id = im_session_endpoint_id(
+            profile.platform, profile.connection_name, event.chat_id
+        )
+        for context_id, _channel_id in await self._ingress_routes(endpoint_id):
+            answered = _delivered_outbound_message_id(
+                await self._runtime.snapshot(context_id),
+                endpoint_id=endpoint_id,
+                provider_reply=event.reply_to_message_id,
+            )
+            if answered is None:
+                continue
+            await state_source_failure(
+                self._runtime,
+                context_id=context_id,
+                source=SourceIdentity(
+                    kind=SourceKind.IM,
+                    platform=profile.platform,
+                    name=profile.connection_name,
+                ),
+                handling=SourceHandling.ITEM_REFUSED,
+                occurrence=f"{endpoint_id}:{event.provider_key}",
+                item=f"reply to your message {answered}",
+                reason=(
+                    'It begins with "/", so it was read as a command and not '
+                    "delivered. A reply that begins with other text arrives."
+                ),
+            )
 
     async def _state_refused_items(
         self,
