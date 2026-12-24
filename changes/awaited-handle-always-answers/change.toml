@@ -13,7 +13,7 @@ statement = "Authorized one member that runs the whole state wait of the test he
 
 [change.contract]
 version = 1
-approved_base = "fc922798ddb6ff3b7682dff10de475c1fef6a9dd" # pragma: allowlist secret
+approved_base = "fc89f395e022f0561d26c0d970f181e7e69e3229" # pragma: allowlist secret
 
 [[change.contract.requirements]]
 id = "REQ-001"
