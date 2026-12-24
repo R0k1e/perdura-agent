@@ -102,8 +102,10 @@ _SETTLEMENT_NAMES = {
 # How the Host that stopped left each scenario's Inferences, once settled.
 _ENDED = {
     "awaiting_approval": {InferencePhase.FAILED},
+    "card_held": {InferencePhase.SUCCEEDED},
     "child_published": {InferencePhase.FAILED, InferencePhase.SUCCEEDED},
     "child_unpublished": {InferencePhase.FAILED, InferencePhase.SUCCEEDED},
+    "children_told": {InferencePhase.SUCCEEDED},
     "delegated": {InferencePhase.SUCCEEDED},
     "instance_settings": set(),
     "killed_cancel": {InferencePhase.CANCELLED},

@@ -123,7 +123,7 @@ from perdura.kernel.context.operation_source import (
 from perdura.kernel.context.permission_match import level_covers
 from perdura.kernel.context.permissions import escalation_item, object_covers
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.legacy.runs import run_by_id
+from perdura.kernel.legacy.runs import run_by_id, run_unless_converted
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.run.runtime_projection import limit_sentence
@@ -1157,11 +1157,14 @@ class RunInteractionOperations:
         state = self.context.snapshot()
         content, _response = self.projection(query)
         owner = content.run_id if self.communication.from_code else self.context.run_id
+        # A card a released Run asked belongs to the Inference the upgrade made
+        # of that Run, which has ended: it reads as unanswerable.
+        run = None if owner is None else run_unless_converted(state, owner)
         lifecycle = interaction_request_lifecycle(
             communication=state.communication,
             delivery=state.delivery,
             request_message_id=message_id,
-            owning_run_phase=None if owner is None else run_by_id(state, owner).phase,
+            owning_run_phase=None if run is None else run.phase,
             owned_without_run=owner is None,
         )
         agent_lifecycle = agent_interaction_request_lifecycle(

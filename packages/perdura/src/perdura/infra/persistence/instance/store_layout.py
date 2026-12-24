@@ -22,6 +22,7 @@ _DB_SUBDIR = "db"
 _RESOURCES = "resources"
 _SUPERSEDED = "superseded"
 _UPGRADE_SNAPSHOT = "upgrade-snapshot"
+UPGRADE_SNAPSHOT_STORES = "stores"
 _TASK_ENVIRONMENTS = "task-environments"
 _CACHE = "cache"
 _MEMORY = "memory"
@@ -222,12 +223,21 @@ def instance_upgrade_snapshot_root(instance_root: Path) -> Path:
     return instance_superseded_root(instance_root) / _UPGRADE_SNAPSHOT
 
 
+def upgrade_snapshot_store(instance_root: Path, store: Path) -> Path:
+    """Where the snapshot keeps its copy of one Instance-relative store."""
+
+    return (
+        instance_upgrade_snapshot_root(instance_root) / UPGRADE_SNAPSHOT_STORES / store
+    )
+
+
 __all__ = [
     "DOMAIN_DATABASE_NAMES",
     "DOMAIN_DB_NAME",
     "DOMAIN_DB_PROVISIONING_NAME",
     "JOB_MEMORY_FILES_PATH",
     "SQLITE_JOURNAL_SIDECAR_SUFFIXES",
+    "UPGRADE_SNAPSHOT_STORES",
     "create_instance_layout",
     "create_instance_root",
     "instance_api_token_lock_path",
@@ -250,4 +260,5 @@ __all__ = [
     "store_message_log_path",
     "store_provisioning_path",
     "store_resources_root",
+    "upgrade_snapshot_store",
 ]

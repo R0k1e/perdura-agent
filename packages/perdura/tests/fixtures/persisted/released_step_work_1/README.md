@@ -23,6 +23,7 @@ the current revision reads. `identities.json` names each store's Contexts.
 | `child_published` | Personal opened a workspace; the workspace completed a WorkItem with a file and was killed while its Run went on, before the build told Personal. |
 | `child_unpublished` | Personal opened a workspace, which was killed while its first Run worked, before it published anything. |
 | `children_told` | Personal opened three workspaces one after another; each completed a WorkItem with a file and suspended, the build told Personal, which read each result, and the Host stopped with nothing open. |
+| `card_held` | A Task asked for a confirmation, kept the card in its namespace and ended its Step; nobody answered. |
 
 ## Capture
 
@@ -784,6 +785,29 @@ async def test_capture_children_told(monkeypatch: pytest.MonkeyPatch) -> None:
             ]
     assert len(workspace_ids) == _TOLD_CHILDREN
     _keep(store, "children_told", personal_id=personal_id, workspace_ids=workspace_ids)
+
+
+_HOLDS_A_CARD = execute_python_turn(
+    "Ask whether to ship, and keep the card.",
+    'card = await me.dashboard.request_confirmation(title="Ship it?", body="Ship the build.")\nreturn',
+)
+
+
+async def test_capture_card_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _store("card_held")
+    async with scripted_inference(store, monkeypatch, (_HOLDS_A_CARD,)) as inference:
+        async with open_lane_host(store) as host:
+            context_id = await permitted_personal_context(host)
+            await post_directed_message(host, context_id, "Ask me about shipping.")
+            await _reached(
+                host,
+                context_id,
+                lambda state: len(state.runs) == 1
+                and state.runs[-1].phase in _ENDED
+                and inference.unserved_turns == 0,
+                "the Run that asked to end",
+            )
+    _keep(store, "card_held", context_id=context_id)
 ```
 
 The copy kept each Instance and Context `domain.db`, with the WAL a killed Host
