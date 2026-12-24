@@ -73,12 +73,12 @@ _MANAGED_GUARANTEES = (
     ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,
     ProcessBoundaryGuarantee.PYTHON_CONFINEMENT,
     ProcessBoundaryGuarantee.RESOURCE_LIMITS,
-    ProcessBoundaryGuarantee.ZMQ_HANDSHAKE_TIMEOUT,
+    ProcessBoundaryGuarantee.HANDSHAKE_TIMEOUT,
 )
 _RELEASED_ISOLATION_GUARANTEES = (
     ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,
     ProcessBoundaryGuarantee.RESOURCE_LIMITS,
-    ProcessBoundaryGuarantee.ZMQ_HANDSHAKE_TIMEOUT,
+    ProcessBoundaryGuarantee.HANDSHAKE_TIMEOUT,
 )
 _PREPARE_SYSTEM = "./scripts/install.sh --prepare-system"
 

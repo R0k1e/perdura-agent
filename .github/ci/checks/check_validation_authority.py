@@ -87,13 +87,21 @@ ENVIRONMENT_INSTALL_JOBS = (
 DEPENDENCY_AUDIT_JOB = "dependency-audit"
 # A job carrying this condition runs only when someone dispatches CI by hand.
 DISPATCH_ONLY_CONDITION = "github.event_name == 'workflow_dispatch'"
+DISPATCH_UNLESS_LINUX_ONLY_CONDITION = (
+    f"{DISPATCH_ONLY_CONDITION} && !inputs.linux_only"
+)
+# Only a manual dispatch has inputs, so this job still runs on every push and
+# pull request, and the aggregation accepts its skip on no other run.
+SKIPPED_ON_LINUX_ONLY_JOB = "test-environment-install-macos"
+SKIPPED_ON_LINUX_ONLY_CONDITION = "${{ !inputs.linux_only }}"
+LINUX_ONLY_EXPECTED_RESULT = "${{ inputs.linux_only && 'skipped' || 'success' }}"
 # Each package-manager job: its runner, its exact node, and its condition --
 # None runs it on every push and pull request.
 PLATFORM_PACKAGE_MANAGER_JOBS = {
     "test-platform-package-manager-macos": (
         "macos-latest",
         "test_controlled_brew_uses_endpoint_grants_and_explicit_external_install",
-        DISPATCH_ONLY_CONDITION,
+        DISPATCH_UNLESS_LINUX_ONLY_CONDITION,
     ),
     "test-platform-package-manager-linux": (
         "ubuntu-24.04",
@@ -426,6 +434,24 @@ def _job_run_text(job: dict[str, object]) -> str:
     return "\n".join(commands)
 
 
+def _runs_on_every_push(job_name: str, job: dict[str, object]) -> bool:
+    if job_name == SKIPPED_ON_LINUX_ONLY_JOB:
+        return job.get("if") in (None, SKIPPED_ON_LINUX_ONLY_CONDITION)
+    return "if" not in job
+
+
+def _requires_result(
+    job_name: str, variable: str, environment: dict[str, object], run: str
+) -> bool:
+    if f'test "${variable}" = success' in run:
+        return True
+    return job_name == SKIPPED_ON_LINUX_ONLY_JOB and any(
+        value == LINUX_ONLY_EXPECTED_RESULT
+        and f'test "${variable}" = "${expected}"' in run
+        for expected, value in environment.items()
+    )
+
+
 def _final_validation_violations(
     workflow: dict[str, object],
 ) -> Iterator[CiAuthorityViolation]:
@@ -469,7 +495,7 @@ def _final_validation_violations(
 
     for job_name in required_ci_jobs:
         job = resolved_jobs.get(job_name)
-        if job is not None and "if" in job:
+        if job is not None and not _runs_on_every_push(job_name, job):
             yield _violation(
                 location=f"{workflow_path}:job={job_name}",
                 cause="a required hosted job must run on every push and pull request",
@@ -482,7 +508,7 @@ def _final_validation_violations(
         if job is not None and (
             "test_gate.py ci-environment --marker environment_install"
             not in _job_run_text(job)
-            or "if" in job
+            or not _runs_on_every_push(job_name, job)
         ):
             yield _violation(
                 location=f"{workflow_path}:job={job_name}",
@@ -547,7 +573,7 @@ def _final_validation_violations(
                     continue
                 guarded = guarded or any(
                     value == result_expression
-                    and f'test "${variable}" = success' in run
+                    and _requires_result(job_name, variable, environment, run)
                     for variable, value in environment.items()
                 )
             if not guarded:

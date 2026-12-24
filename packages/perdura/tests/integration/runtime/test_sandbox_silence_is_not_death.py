@@ -3,11 +3,11 @@
 Every test here drives the real public run API against a real instance, a real
 inference peer, a real SQLite Context MessageLog and a real sandbox subprocess. The
 defect under reproduction lives at exactly the boundary a double would replace:
-the host's ZMQ command channel to a subprocess that is running but not
+the host's command channel to a subprocess that is running but not
 answering. A fake sandbox answers instantly or not at all, and the state under
 test is neither.
 
-The sandbox dispatches every control command except ``exec`` inline on its ZMQ
+The sandbox dispatches every control command except ``exec`` inline on its
 reader loop, so a command whose cost scales with what the Agent accumulated
 holds the loop that would answer for it. The two scenarios here are the two
 sides of that silence: one sandbox is busy and will answer, the other is stopped
@@ -71,8 +71,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 # How long a sandbox may be silent, set through the Instance security setting
 # production reads (`runtime.security.sandbox_silence_timeout`). The same figure
 # bounds the boot handshake, so it stays above what a loaded machine needs to
-# launch and connect a sandbox, and the libzmq heartbeat both ends derive from
-# it still has three intervals inside it.
+# launch and connect a sandbox.
 _SILENCE_BOUND_SECONDS = 5.0
 
 # How long the Agent's accumulated value takes to serialise inside the sandbox.
@@ -100,7 +99,7 @@ _SANDBOX_BOOTSTRAP_MODULE = "perdura.infra.runtime.sandbox.bootstrap"
 # because a value large enough to take this long is also large enough to make
 # the test a memory measurement. The cost is CPU, not a wait: the sandbox spins
 # on the release marker, which is what a long computation looks like from the
-# host's side of the ZMQ channel.
+# host's side of the channel.
 _ACCUMULATE_A_VALUE_THAT_IS_SLOW_TO_SERIALIZE = execute_python_turn(
     "Accumulating a value whose serialization outlasts the silence bound.",
     f"""from pathlib import Path
@@ -124,8 +123,8 @@ accumulated = SlowToSerialize()
 )
 
 # The same seam, from the other side: the sandbox stops itself mid-serialisation,
-# so the process exists and its ZMQ I/O thread stops answering. No wall clock
-# distinguishes this from the program above; only the transport does.
+# so the process exists and answers nothing. No wall clock distinguishes this
+# from the program above; only the operating system does.
 _STOP_THE_SANDBOX_WHILE_IT_SERIALIZES = execute_python_turn(
     "Stopping the sandbox in the middle of serializing its namespace.",
     """import os
@@ -139,6 +138,22 @@ class StopsWhileSerializing:
 
 
 accumulated = StopsWhileSerializing()""",
+)
+
+# The process stays alive and unstopped, but nothing it does can reach the Host.
+_CLOSE_THE_CHANNEL_AND_STAY = execute_python_turn(
+    "Closing the sandbox's channel and staying alive.",
+    """import os
+import stat
+import threading
+
+for descriptor in range(3, 256):
+    try:
+        if stat.S_ISSOCK(os.fstat(descriptor).st_mode):
+            os.close(descriptor)
+    except OSError:
+        pass
+threading.Event().wait()""",
 )
 
 _FINISH_THE_RUN = execute_python_turn(
@@ -407,12 +422,11 @@ async def test_a_sandbox_that_stops_answering_is_named_unreachable(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A sandbox whose transport stops is reported as unreachable, not as slow.
+    """A sandbox the system holds stopped is reported as unreachable, not as slow.
 
     The sandbox stops itself with ``SIGSTOP`` mid-serialisation, so the process
     still exists -- child liveness alone cannot tell this from the scenario
-    above -- while libzmq's I/O thread stops answering the heartbeat. The
-    failure must name the lost peer, because a report that names a timeout is
+    above. The failure must name the lost peer, because a report that names a timeout is
     the report that a merely slow sandbox would also have produced.
     """
 
@@ -511,6 +525,52 @@ async def test_a_sandbox_that_stops_answering_is_named_unreachable(
         f"silence_bound={_SILENCE_BOUND_SECONDS}s "
         f"committed={_names(committed)!r}"
     )
+
+
+@pytest.mark.anyio
+async def test_a_sandbox_that_closes_its_channel_ends_its_waiting_request(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A live process without a channel ends its request; no clock decides it.
+
+    The process is neither exited nor stopped, so silence alone would read as
+    work. This holds only while no launcher keeps a copy of the channel open.
+    """
+
+    store_root = tmp_path / "instance"
+    async with scripted_inference(
+        store_root,
+        monkeypatch,
+        (_CLOSE_THE_CHANNEL_AND_STAY, _FINISH_THE_RUN),
+    ):
+        _write_runtime_overlay(store_root)
+        app = create_test_http_app(store_root)
+        async with app.router.lifespan_context(app):
+            runtime = _runtime_of(app)
+            async with Client.connect(
+                "http://perdura.test",
+                transport=httpx.ASGITransport(app=app),
+                token=http_app_token(app),
+            ) as client:
+                started = await _start_run(
+                    client,
+                    "close the sandbox channel and stay alive",
+                    "run:sandbox-closed-channel",
+                )
+                context_id = ContextId(str(started.context_id))
+                await _await_committed_where(
+                    runtime,
+                    context_id,
+                    expectation="the CodeRun without a channel to settle",
+                    reached=lambda _: bool(
+                        runtime.resident_state(context_id).code_runs.settled
+                    ),
+                )
+                interrupted = runtime.resident_state(context_id).code_runs.settled[0]
+
+    assert interrupted.outcome is CodeRunOutcome.INTERRUPTED, interrupted
+    assert interrupted.namespace_commit is None
 
 
 pytestmark = pytest.mark.contract_family("runtime.sandbox")

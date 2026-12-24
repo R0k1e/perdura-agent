@@ -829,7 +829,6 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 "packages/perdura/src/perdura/infra/runtime/sandbox/temp_root.py",
                 "packages/perdura/src/perdura/infra/runtime/sandbox/process_home.py",
                 "packages/perdura/src/perdura/infra/runtime/sandbox/task_namespace_entry.py",
-                "packages/perdura/src/perdura/infra/runtime/sandbox/zmq_hub.py",
             ),
         ),
         # Deletes only; it never writes a new persisted format byte, so it

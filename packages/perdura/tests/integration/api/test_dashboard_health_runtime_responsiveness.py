@@ -3,7 +3,7 @@
 The runtime health profile reaches a synchronous Playwright launch probe that
 runs a subprocess with a 60s ceiling. Reaching it from an asynchronous request
 handler without leaving the event loop stops every other Host activity for as
-long as that probe runs: the HTTP plane, the ZMQ hub's heartbeat, and every
+long as that probe runs: the HTTP plane, every sandbox's channel, and every
 Job/Task actor.
 
 The probe's real duration depends on what Playwright is installed on the host,

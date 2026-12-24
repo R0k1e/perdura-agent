@@ -260,8 +260,8 @@ renderers refuse the secret form before any request or delivery Message is
 committed. The collected value is never returned to Agent code.
 
 Actor command mailboxes and log-advance observers use bounded anyio streams.
-They carry commands, ids, and cursors but never durable message copies. ZMQ is
-used only across the host/sandbox process boundary.
+They carry commands, ids, and cursors but never durable message copies. A
+private socketpair is used only across the host/sandbox process boundary.
 
 Provider delivery retry is explicit policy. Each delivery-capable provider
 declares its finite timeout and attempt schedule; scheduled retry facts are

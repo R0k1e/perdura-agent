@@ -60,8 +60,8 @@ class _RecordingChannel:
     def __init__(self) -> None:
         self.messages: list[dict[str, object]] = []
 
-    def send_multipart(self, parts: list[bytes]) -> None:
-        self.messages.append(json.loads(parts[1].decode("utf-8")))
+    def put(self, payload: bytes) -> None:
+        self.messages.append(json.loads(payload))
 
     def reply_of(self, message_type: str) -> dict[str, object]:
         replies = [
@@ -95,7 +95,7 @@ def _runtime(
         context_id=_CONTEXT_ID,
         run_id=_RUN_ID,
         runtime_identity=workdir.name,
-        pub_socket=channel,
+        channel_writer=channel,
     )
     context.begin_step_identity(
         step_id=step_id,

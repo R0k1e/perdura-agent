@@ -10,7 +10,6 @@ from perdura.abi.execution.process_boundary import (
     ResolvedProcessBoundary,
 )
 from perdura.abi.execution.process_environment import HostExecutionSnapshot
-from perdura.abi.execution.sandbox import IZmqHub
 from perdura.abi.plugin.email import EmailConnectionLifecyclePort, EmailOperationPort
 from perdura.abi.plugin.gateway import IMOperationPort
 from perdura.abi.plugin.selected_model import SelectedProviderModelMetadata
@@ -104,7 +103,6 @@ class CodeHostServices:
     process_boundary: ResolvedProcessBoundary
     process_registry: ProcessRegistry
     process_home_registry: ProcessHomeRegistry
-    zmq: IZmqHub
     upstream_proxy: TaskEgressUpstreamProxy | None
     session_network_route_resolver: SessionNetworkRouteResolver
     diagnostics: RuntimeDiagnosticSink

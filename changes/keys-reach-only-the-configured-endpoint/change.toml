@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "keys-reach-only-the-configured-endpoint"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24, following the finding that a model name can send a configured key to another provider."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized making every built-in model provider send a configured key only to the configured endpoint, as a member of the approved architecture consolidation plan."
+
+[change.contract]
+version = 2
+approved_base = "a3fda7bbbf47a1398d33c3e5a5a53e767fa95430" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A configured API base and key never lead to a request to another host, whatever the model name, the request parameters or another provider's variables say. The provider's own base and key variables stay in use for a model that states none, as in 0.1.4."
+acceptance = ["A request whose final host is not the configured one, or the one the provider's own variable or default gives when no base is configured, is refused before it is sent.", "The refusal names both hosts and never the key.", "A redirect to another host carries no key there.", "Without an API base, the provider's own base variable is the configured base, for inference and search alike.", "Without an API key, the provider's own key variable is used only at the provider's own API or at the base from its variable; another base receives no key.", "The connection test shows the address it called."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The rule holds for every request a provider makes, and a configured proxy or gateway keeps working."
+acceptance = ["Tests cover the normal request, the stream, the connection test, search and compaction.", "A request through a configured gateway reaches it with the configured key."]
+
+[change.contract.autonomy]
+allowed = ["Choose where the check stands and its internal structure", "Correct documentation that describes the provider's connections"]
+requires_confirmation = ["A change to the third-party Plugin interface", "Refusing an endpoint that the configuration names"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Find every model name, request parameter and environment variable that changes the host or the key, with all other connections blocked, and check the final host in one place."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Test each kind of request against a local endpoint and a second local host, and run the provider tests."
