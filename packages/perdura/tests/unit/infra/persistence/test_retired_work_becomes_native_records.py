@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from helpers.aging_context import aging_definitions
+from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.run_name import RunNameSource
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
@@ -100,6 +101,8 @@ _SETTLEMENT_NAMES = {
 # How the Host that stopped left each scenario's Inferences, once settled.
 _ENDED = {
     "awaiting_approval": {InferencePhase.FAILED},
+    "child_published": {InferencePhase.FAILED, InferencePhase.SUCCEEDED},
+    "child_unpublished": {InferencePhase.FAILED, InferencePhase.SUCCEEDED},
     "delegated": {InferencePhase.SUCCEEDED},
     "instance_settings": set(),
     "killed_cancel": {InferencePhase.CANCELLED},
@@ -215,8 +218,10 @@ async def test_retired_work_keeps_every_step_call_and_cost(
             operation.request.name == "model.infer"
             for operation in after.operations.operations
         )
+        # Every call ended, but a workspace that still works records its own.
         assert all(
             operation.outcome is not None
+            or operation.request.name == ContextHostOperation.OPEN.value
             for operation in after.operations.operations
             if isinstance(operation.origin, CodeRunOperationOrigin)
         )

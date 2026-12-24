@@ -745,9 +745,11 @@ async def test_capture_child_running(cut: str) -> None:
 
 The copy kept each Instance and Context `domain.db`, with the WAL a killed Host
 left checkpointed into it as the next opening would, and each Context's
-`namespace`, `shared`, `resources` and `python-values` files. It left out the
-API token, credentials, secrets, configuration, traces, caches, Task
-environments and diagnostics; a consumer configures its own scripted provider.
+`namespace`, `shared`, `resources` and `python-values` files, and the
+`secrets` folder of `instance_settings`, whose webhook secret is the test
+value above. It left out the API token, credentials, other secrets,
+configuration, traces, caches, Task environments and diagnostics; a consumer
+configures its own scripted provider.
 
 The copy compacts each database with `VACUUM`; the stores of the first
 capture, the eleven rows above `instance_settings`, were copied before that
@@ -786,6 +788,8 @@ for scenario in sorted(p for p in src.iterdir() if p.is_dir()):
         for part in ("namespace", "shared", "resources", "python-values"):
             if (context / part).exists():
                 shutil.copytree(context / part, out / context.relative_to(scenario) / part)
+    if scenario.name == "instance_settings":
+        shutil.copytree(inst / "secrets", out / "instance/secrets")
 for path in sorted(dst.rglob("*")):
     if path.is_file():
         print(path.relative_to(dst), path.stat().st_size)

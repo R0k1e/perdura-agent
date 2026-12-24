@@ -5,7 +5,7 @@
   "artifacts": [
     {
       "path": "README.md",
-      "sha256": "553ac8092309d7fa3f1469f523e8092be58f7857740b010e5cb7344c792b2c30"
+      "sha256": "96f88a919b34613955aed317a32bab754c8646856f0e7f3c139feab24922ea28"
     },
     {
       "path": "awaiting_approval/identities.json",
@@ -334,6 +334,14 @@
     {
       "path": "instance_settings/instance/contexts/a43cd5c1f65c2e389d2aa167eaea6d41e77a48f6be6b3f2cc563eb5396e40a19/domain.db",
       "sha256": "8cb5e52fc38626d687ea2f02d9927d0a530d65c7cfac8199c634573dd9820bda"
+    },
+    {
+      "path": "instance_settings/instance/secrets/operations.json",
+      "sha256": "64d8798e3644c2d793e43f428c3cd1715bd862f2a765fd99cb8f5bf6945a8601"
+    },
+    {
+      "path": "instance_settings/instance/secrets/secrets.json",
+      "sha256": "ab76aab920e74f354b078a90ec2e66182fb01157faee5377a5dafc85711d14f9"
     },
     {
       "path": "killed_cancel/identities.json",
