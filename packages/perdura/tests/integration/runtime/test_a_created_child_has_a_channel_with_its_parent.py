@@ -162,7 +162,7 @@ async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
                 (_OPENING, _PARENT_START),
                 (_OPENING, "Ready for my parent's Message."),
             ):
-                inference.answer_when(marker, turn, by_input=True)
+                inference.answer_when(marker, turn)
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
             if activation_waits:
