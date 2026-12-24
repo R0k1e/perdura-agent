@@ -1,7 +1,8 @@
 """A store a Step-era Host left mid-Run opens with its old work still readable.
 
 Each test copies a store a Host wrote while it worked in Steps and was killed
-with a Run running, pausing or cancelling (`step_era_work_1`), opens it on this
+with a Run running, pausing or cancelling (`released_step_work_1`, written by
+the released v0.1.4), upgrades and opens it on this
 Host with a scripted model, and reads the old execution through the Dashboard:
 its CodeRuns stay listed and the old Run's usage reads the same before and
 after the Host opens the store again.
@@ -29,7 +30,7 @@ from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
-_RETAINED = Path(__file__).parents[2] / "fixtures/persisted/step_era_work_1"
+_RETAINED = Path(__file__).parents[2] / "fixtures/persisted/released_step_work_1"
 _OPEN = frozenset({RunPhase.RUNNING, RunPhase.PAUSING, RunPhase.CANCELLING})
 
 
