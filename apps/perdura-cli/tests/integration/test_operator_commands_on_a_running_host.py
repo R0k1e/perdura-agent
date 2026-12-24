@@ -290,6 +290,25 @@ async def test_an_operator_reads_and_manages_a_running_host_from_the_command_lin
         asked = installed.read_text().splitlines()
         assert asked[asked.index("--target") + 1].startswith(str(instance))
         assert any(argument.startswith("lark-oapi") for argument in asked)
+
+        # `remote-access setup` signs a signed-out device in (R2).
+        signed_in = tmp_path / "signed-in"
+        tailscale = bin_dir / "tailscale"
+        tailscale.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = "up" ]; then\n'
+            "  echo 'To authenticate, visit https://login.tailscale.com/a/desk'\n"
+            f"  touch '{signed_in}'\n"
+            f"elif [ -f '{signed_in}' ]; then\n"
+            '  printf \'{"BackendState":"Running","TailscaleIPs":["100.64.0.1"]}\'\n'
+            "else\n"
+            '  printf \'{"BackendState":"NeedsLogin"}\'\n'
+            "fi\n"
+        )
+        tailscale.chmod(0o755)
+        set_up = await commands.local("remote-access", "setup", "--no-sudo")
+        assert "https://login.tailscale.com/a/desk" in set_up
+        assert signed_in.is_file()
     finally:
         receiver.stop(None)
 

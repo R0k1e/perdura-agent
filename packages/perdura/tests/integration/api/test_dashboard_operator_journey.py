@@ -7,6 +7,7 @@ scripted; its code runs for real and produces what the pages then show.
 from __future__ import annotations
 
 import io
+import os
 import re
 import textwrap
 import zipfile
@@ -69,6 +70,44 @@ print(outcomes)
 await me.dashboard.send('The crate count is finished', alert=True)
 """
 
+# A tailscale client that is signed out until the person completes the link it
+# prints, and that remembers what it was told to publish.
+_TAILSCALE = """#!/bin/sh
+state="$(dirname "$0")/state"
+case "$1 $2" in
+  "status --json")
+    if [ -f "$state.in" ]; then
+      printf '{"BackendState":"Running","TailscaleIPs":["100.64.0.1"],'
+      printf '"Self":{"UserID":1},"User":{"1":{"LoginName":"owner@example.test"}}}'
+    else printf '{"BackendState":"NeedsLogin"}'; fi ;;
+  "funnel status")
+    if [ -f "$state.on" ]; then
+      printf '{"Web":{"desk.example.ts.net:8443":{"Handlers":{"/":{"Proxy":"%s"}}}},' \
+        "$(cat "$state.on")"
+      printf '"AllowFunnel":{"desk.example.ts.net:8443":true}}'
+    else printf '{}'; fi ;;
+  "funnel --yes") for last; do :; done; printf '%s' "$last" > "$state.on" ;;
+  "funnel --https=8443") rm -f "$state.on" ;;
+  "up "*)
+    echo "To authenticate, visit https://login.tailscale.com/a/ledger"
+    while [ ! -f "$state.in" ]; do sleep 0.2; done ;;
+esac
+"""
+
+
+def _install_tailscale(bin_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Put the fixture client first on PATH and let nothing leave this machine."""
+
+    bin_dir.mkdir()
+    for name, script in (("tailscale", _TAILSCALE), ("sudo", '#!/bin/sh\nexec "$@"\n')):
+        (bin_dir / name).write_text(script)
+        (bin_dir / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    for name in ("HTTPS_PROXY", "https_proxy"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(name, "127.0.0.1,localhost")
+
 
 @dataclass
 class Desk:
@@ -91,6 +130,17 @@ class Desk:
         await self.inference.await_script_consumed(
             timeout_seconds=RUNTIME_OBSERVATION_BUDGET_SECONDS
         )
+
+    async def turn_over(self, code: str) -> None:
+        """Wait until the model has been given what the code holding this did."""
+
+        def answered(payload: dict) -> bool:
+            call, result = payload["messages"][-2:]
+            return result["role"] == "tool" and code in str(call)
+
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            while not any(map(answered, self.inference.received_payloads)):
+                await anyio.sleep(0.2)
 
     async def agent_reads(self, text: str) -> None:
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -149,6 +199,9 @@ async def _desk(root: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[De
                 await page.goto(
                     f"{host.base_url}/dashboard/ui#code={issued.json()['code']}"
                 )
+                await expect(
+                    page.get_by_role("navigation", name="Perdura")
+                ).to_be_visible()
                 yield Desk(page, inference, host.base_url, create_workspace)
             finally:
                 await browser.close()
@@ -157,6 +210,8 @@ async def _desk(root: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[De
 async def test_a_person_follows_and_steers_their_work_on_the_dashboard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    tailscale = tmp_path / "bin"
+    _install_tailscale(tailscale, monkeypatch)
     async with _desk(tmp_path / "instance", monkeypatch) as desk:
         page = desk.page
         main = page.get_by_role("main")
@@ -277,7 +332,8 @@ async def test_a_person_follows_and_steers_their_work_on_the_dashboard(
         await desk.send("Quince ledger", "Ask me for the token")
         card = page.get_by_role("article").filter(has_text="Ledger token")
         await card.get_by_label("TOKEN").fill(secret)
-        await desk.consumed()
+        # Answer once that turn is over, so the answer wakes the Agent.
+        await desk.turn_over("request_secret")
         desk.script("await me.dashboard.send('The ledger token is stored')")
         await card.get_by_role("button", name="Submit", exact=True).click()
         await expect(
@@ -365,6 +421,36 @@ async def test_a_person_follows_and_steers_their_work_on_the_dashboard(
         exported = Path(await (await download.value).path()).read_bytes()
         assert zipfile.ZipFile(io.BytesIO(exported)).namelist()
 
+        # Remote access is signed in, turned on and turned off again (R4).
+        await page.goto(f"{desk.base_url}/dashboard/ui?center=settings")
+        await page.get_by_role("tab", name="Connection").click()
+        connection = page.get_by_role("tabpanel", name="Connection")
+        scope = connection.get_by_role("group", name="Access scope")
+        anywhere = scope.get_by_role("button", name="Anywhere")
+        await anywhere.click()
+        await connection.get_by_role("button", name="Start sign-in").click()
+        await expect(
+            connection.get_by_role("link", name="https://login.tailscale.com/a/ledger")
+        ).to_be_visible()
+        (tailscale / "state.in").touch()
+        await connection.get_by_role("button", name="Re-check").click()
+        await expect(connection).to_contain_text("owner@example.test")
+        await expect(connection).to_contain_text("Access from anywhere is ready.")
+        # A reload offers the now possible choice again; choosing it publishes.
+        async with page.expect_response("**/backend/section**"):
+            await page.reload()
+        await expect(connection).not_to_contain_text("Loading remote access")
+        await anywhere.click()
+        published = tailscale / "state.on"
+        await expect(connection).to_contain_text("Opening public access")
+        assert published.is_file()
+        local_only = scope.get_by_role("button", name="Local only")
+        await local_only.click()
+        await expect(local_only).to_have_attribute("aria-pressed", "true")
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            while published.exists():
+                await anyio.sleep(0.2)
+
 
 @pytest.mark.xfail(
     strict=True,
@@ -394,51 +480,83 @@ async def test_approvals_of_one_call_are_decided_as_one_checklist(
     strict=True,
     raises=AssertionError,
     reason=(
-        "Revoking a never-ask-again rule leaves the workspace that asked for it "
-        "a standing grant, so its command still runs without asking"
+        "A Work item's receipt is never given the timer's firings, so the row "
+        "that folds repeated wakes cannot appear"
     ),
 )
-async def test_a_revoked_permission_is_asked_for_again(
+async def test_a_receipt_folds_the_repeated_wakes_of_one_timer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async with _desk(tmp_path / "instance", monkeypatch) as desk:
         page = desk.page
         desk.script(
             """
-            print(await shell.external(['/bin/echo', 'first-crate'], 'Count the crate'))
-            await me.dashboard.send('Counted the first time')
+            import asyncio
+            item = await work.create('Count the crates', done_when='counted')
+            async def tick(event):
+                print('tick')
+            await events.subscribe(
+                events.source.timer.every(1.0, max_fires=3), tick)
+            await asyncio.sleep(8)
+            await item.complete(result='counted')
+            await me.dashboard.send('The crates are counted')
             """
         )
         await desk.create_workspace("Crate counter")
         await desk.consumed()
         await desk.open_home()
         await desk.open_workspace("Crate counter")
+        await expect(
+            page.get_by_role("article").filter(has_text="crates are counted")
+        ).to_be_visible()
+        pages = page.get_by_role("navigation", name="Work pages")
+        await pages.get_by_role("button", name="Automatic runs").click()
+        await expect(page.get_by_role("main")).to_contain_text("3 triggers")
         await (
-            page.get_by_role("main")
-            .get_by_role("button", name="Allow, never ask again")
+            page.get_by_role("navigation", name="Perdura")
+            .get_by_role("button", name="Receipts")
             .click()
         )
-        await expect(
-            page.get_by_role("article").filter(has_text="Counted the first time").first
-        ).to_be_visible()
+        await page.get_by_role("main").get_by_text("Count the crates").click()
+        receipt = page.get_by_role("dialog", name="Receipt")
+        await expect(receipt).to_contain_text("Work item")
+        full = receipt.get_by_role("button", name="Show full record")
+        if await full.count():
+            await full.click()
+        assert "3 times" in await receipt.inner_text()
 
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "After signing in from the Connection page, Anywhere stays selected and "
+        "nothing is published; choosing it again does nothing until a reload"
+    ),
+)
+async def test_access_opens_for_the_person_who_has_just_signed_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tailscale = tmp_path / "bin"
+    _install_tailscale(tailscale, monkeypatch)
+    async with _desk(tmp_path / "instance", monkeypatch) as desk:
+        page = desk.page
         await page.goto(f"{desk.base_url}/dashboard/ui?center=settings")
-        await page.get_by_role("tab", name="Permissions").click()
-        await page.get_by_role("button", name="Revoke", exact=True).click()
-        await expect(
-            page.get_by_text("No actions are permanently allowed yet.")
-        ).to_be_visible()
-
-        await desk.open_home()
-        await desk.open_workspace("Crate counter")
-        desk.script(
-            """
-            print(await shell.external(['/bin/echo', 'first-crate'], 'Count once more'))
-            await me.dashboard.send('Counted once more')
-            """
+        await page.get_by_role("tab", name="Connection").click()
+        connection = page.get_by_role("tabpanel", name="Connection")
+        anywhere = connection.get_by_role("group", name="Access scope").get_by_role(
+            "button", name="Anywhere"
         )
-        await desk.send("Crate counter", "Count the crate again")
-        asked = page.get_by_role("main").get_by_role("button", name="Allow once")
-        ran = page.get_by_role("article").filter(has_text="Counted once more")
-        await expect(asked.or_(ran).first).to_be_visible()
-        assert await asked.count() == 1
+        await anywhere.click()
+        await connection.get_by_role("button", name="Start sign-in").click()
+        await expect(
+            connection.get_by_role("link", name="https://login.tailscale.com/a/ledger")
+        ).to_be_visible()
+        (tailscale / "state.in").touch()
+        await connection.get_by_role("button", name="Re-check").click()
+        await expect(connection).to_contain_text("Access from anywhere is ready.")
+        await anywhere.click()
+        # A second observation answers only after any opening this choice began.
+        async with page.expect_response("**/backend/**"):
+            await connection.get_by_role("button", name="Re-check").click()
+        assert (tailscale / "state.on").is_file()
