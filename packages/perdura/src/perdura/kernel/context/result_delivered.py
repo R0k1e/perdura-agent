@@ -146,6 +146,10 @@ def result_delivered_command_definition() -> CommandDefinition:
 
 
 # The creator's own input: a released child tells it once its store opens.
+# Only ReleasedResultDelivery submits this command, and only for an Inference
+# the upgrade marked `owes_results`, so a native child never sends it. v0.1.4
+# declared the same notice with WakeAlways; a notice it already told stays
+# read, because the upgrade builds the Inbox from the stored frames.
 RESULT_DELIVERED_VISIBILITY = MessageVisibility(
     inbox=True,
     wake=WakeAlways(),
