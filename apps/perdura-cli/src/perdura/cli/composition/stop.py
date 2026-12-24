@@ -40,6 +40,8 @@ def supervisor_lock(instance_root: Path) -> InstanceLock:
     path.parent.mkdir(parents=True, exist_ok=True)
     return InstanceLock(
         path=path,
+        # A supervisor whose Host is stopping is about to end with it.
+        stop_record=instance_lock_path(instance_root),
         holder=InstanceLockHolder(
             pid=identity.pid,
             started_at=identity.create_time,

@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
 import aiosqlite
 import anyio
 import pytest
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.sqlite_transaction import sqlite_transaction
+from loguru import logger
 from perdura import __main__ as cli_entrypoint
 from perdura.infra.config.paths import current_instance_selection
 from perdura.infra.persistence.instance.generation_gate import (
@@ -21,11 +24,14 @@ from perdura.infra.persistence.message_log.schema import (
     initialize_store,
     read_store_generation,
 )
+from perdura.infra.runtime import instance_lock
 from perdura.infra.runtime.instance_lock import (
     InstanceLock,
     InstanceLockHolder,
+    declare_instance_stopping,
     instance_lock_path,
 )
+from perdura.infra.runtime.running_host import AttachKind, decide_attach
 from perdura.kernel.actor.instance_current_state import plan_initial_instance_state
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
@@ -235,3 +241,61 @@ def test_cli_refuses_an_incompatible_current_revision_without_mutation(
     assert refusal.value.reason.startswith("persistence_format_id_mismatch")
     assert _stored_file_identities(instance_root) == before
     assert current_instance_selection() is None
+
+
+def test_a_start_waits_for_a_stopping_host_and_does_not_attach_to_it(
+    tmp_path: Path,
+) -> None:
+    instance_root = tmp_path / "stopping-instance"
+    path = instance_lock_path(instance_root)
+    holder = _holder("stopping-host").model_copy(
+        update={"listen_origin": "http://127.0.0.1:1"}
+    )
+    stopping = InstanceLock(path=path, holder=holder)
+    stopping.acquire()
+    declare_instance_stopping(path, holder)
+    decision = decide_attach(instance_root=instance_root, product_version="1")
+    assert decision.kind is AttachKind.ABSENT
+
+    waiting = threading.Event()
+    sink = logger.add(
+        lambda message: waiting.set(),
+        filter=lambda record: "waiting for the Host" in record["message"],
+    )
+    starter = InstanceLock(path=path, holder=_holder("next-host"))
+    thread = threading.Thread(target=starter.acquire, daemon=True)
+    try:
+        thread.start()
+        assert waiting.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS)
+    finally:
+        stopping.release()
+        logger.remove(sink)
+    thread.join(RUNTIME_OBSERVATION_BUDGET_SECONDS)
+    held = InstanceLock.read_live_holder(path)
+    starter.release()
+    assert held is not None
+    assert held.runtime_id == "next-host"
+
+
+def test_a_host_that_outlasts_its_stop_limit_is_named(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(instance_lock, "HOST_STOP_DEADLINE_SECONDS", 0.2)
+    instance_root = tmp_path / "stuck-instance"
+    _write_current_instance_log(instance_root)
+    path = instance_lock_path(instance_root)
+    holder = _holder("stuck-host")
+    lock = InstanceLock(path=path, holder=holder)
+    lock.acquire()
+    declare_instance_stopping(path, holder)
+    try:
+        code = cli_entrypoint.main(
+            ["--instance", str(instance_root), "provider", "list"]
+        )
+    finally:
+        lock.release()
+
+    assert code == 2
+    assert "(pid 1) has been stopping for longer" in capsys.readouterr().err
