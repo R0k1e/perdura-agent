@@ -5,14 +5,13 @@ LiteLLMService — concrete implementation backed by LiteLLM
 
 Every completion on this path is opened by ``litellm`` itself and does not
 reach the Host egress owner. ``litellm.acompletion`` and
-``litellm.aresponses`` dispatch to per-provider handlers that build their own
-client in ``AsyncHTTPHandler.create_client``, which constructs its transport
-inline and accepts no caller-supplied transport or client; the one
-process-global seam, ``litellm.aclient_session``, carries a single client for
-every provider, so it cannot represent one owner per configured endpoint.
-Moving this path means replacing the library's dispatch for the providers Perdura
-supports, which is a larger change than the stage that introduced the two
-owners.
+``litellm.aresponses`` dispatch to per-provider handlers, and some of them
+ignore a client the caller passes; the one process-global seam,
+``litellm.aclient_session``, carries a single client for every provider, so it
+cannot represent one owner per configured endpoint. ``endpoint`` holds each
+request to the configured endpoint instead. Moving this path means replacing
+the library's dispatch for the providers Perdura supports, which is a larger
+change than the stage that introduced the two owners.
 """
 
 import json
@@ -109,7 +108,11 @@ from perdura.plugins.builtin.litellm.capabilities import (
     DIRECT_IMAGE_MEDIA_CAPABILITY,
     DIRECT_VIDEO_MEDIA_CAPABILITY,
     LITELLM_WIRE_PROTOCOL_BY_PROVIDER,
+    configured_api_base,
     litellm_model_name,
+    own_api_bases,
+    own_api_keys,
+    own_sign_in,
     protocol_default_media_capabilities,
 )
 from perdura.plugins.builtin.litellm.credentials import (
@@ -117,6 +120,13 @@ from perdura.plugins.builtin.litellm.credentials import (
     redact_litellm_debug_arguments,
 )
 from perdura.plugins.builtin.litellm.discovery import resolve_litellm_provider_runtime
+from perdura.plugins.builtin.litellm.endpoint import (
+    NO_API_KEY,
+    ConfiguredEndpoint,
+    RequestLeavesConfiguration,
+    require_a_checked_route,
+    takes_its_providers_own_key,
+)
 from perdura.plugins.builtin.litellm.response_shape import (
     LiteLLMInvalidResponse,
     provider_error_from_exception,
@@ -1677,8 +1687,8 @@ class LiteLLMService:
             )
         if self.api_base:
             completion_kwargs["api_base"] = self.api_base
-        if self.api_key:
-            completion_kwargs["api_key"] = self.api_key
+        if api_key := self._api_key_argument():
+            completion_kwargs["api_key"] = api_key
         _DROPPED_PARAMETER_REPORTS.report(
             litellm_model,
             unsupported_request_parameters(
@@ -1750,8 +1760,8 @@ class LiteLLMService:
             responses_kwargs["instructions"] = instructions
         if self.api_base:
             responses_kwargs["api_base"] = self.api_base
-        if self.api_key:
-            responses_kwargs["api_key"] = self.api_key
+        if api_key := self._api_key_argument():
+            responses_kwargs["api_key"] = api_key
         logger.opt(lazy=True).debug(
             "[LLM/Responses] Request: {}",
             lambda: self._safe_request_metadata(responses_kwargs),
@@ -1946,6 +1956,8 @@ class LiteLLMService:
         so every item of the kind is demoted for this one request and nothing
         is reported.
         """
+        if isinstance(error, RequestLeavesConfiguration):
+            return None
         # The one classification of a deterministic rejection is
         # `provider_error_from_exception`: INVALID_CONFIGURATION is a client
         # refusal of this request; a credential rejection, a context overflow,
@@ -2412,9 +2424,7 @@ class LiteLLMService:
                 "request": self._safe_request_metadata(completion_kwargs),
                 "error": error.model_dump(mode="json"),
             },
-            credentials=litellm_request_credentials(
-                self.api_key, {**self.inference_args, **completion_kwargs}
-            ),
+            credentials=self._request_credentials(completion_kwargs),
         )
 
     def _safe_request_metadata(
@@ -2422,9 +2432,7 @@ class LiteLLMService:
     ) -> dict[str, object]:
         return redact_litellm_debug_arguments(
             _request_metadata(completion_kwargs),
-            credentials=litellm_request_credentials(
-                self.api_key, {**self.inference_args, **completion_kwargs}
-            ),
+            credentials=self._request_credentials(completion_kwargs),
         )
 
     def _error_from_attempt(
@@ -2433,9 +2441,7 @@ class LiteLLMService:
         completion_kwargs: Mapping[str, object],
     ) -> ProviderError:
         source = exc.error if isinstance(exc, _MeasuredAttemptFailure) else exc
-        credentials = litellm_request_credentials(
-            self.api_key, {**self.inference_args, **completion_kwargs}
-        )
+        credentials = self._request_credentials(completion_kwargs)
         error = provider_error_from_exception(
             source,
             model=self.model_name,
@@ -2484,23 +2490,24 @@ class LiteLLMService:
         """One provider request on this service's protocol and streaming mode."""
         measured = _AttemptUsage()
         try:
-            if self.use_responses_api:
-                return await self._run_responses_attempt(
-                    completion_kwargs,
-                    measured,
-                    deadline=deadline,
-                    stream_idle_timeout_seconds=stream_idle_timeout_seconds,
+            with self._endpoint().held():
+                if self.use_responses_api:
+                    return await self._run_responses_attempt(
+                        completion_kwargs,
+                        measured,
+                        deadline=deadline,
+                        stream_idle_timeout_seconds=stream_idle_timeout_seconds,
+                    )
+                if self.stream:
+                    return await self._run_chat_streaming_attempt(
+                        completion_kwargs,
+                        measured,
+                        deadline=deadline,
+                        stream_idle_timeout_seconds=stream_idle_timeout_seconds,
+                    )
+                return await self._run_chat_non_streaming_attempt(
+                    completion_kwargs, measured
                 )
-            if self.stream:
-                return await self._run_chat_streaming_attempt(
-                    completion_kwargs,
-                    measured,
-                    deadline=deadline,
-                    stream_idle_timeout_seconds=stream_idle_timeout_seconds,
-                )
-            return await self._run_chat_non_streaming_attempt(
-                completion_kwargs, measured
-            )
         except Exception as exc:
             usage = self._build_usage_metrics(
                 last_chunk=measured.response, completion_kwargs=completion_kwargs
@@ -2524,6 +2531,52 @@ class LiteLLMService:
         )
         return Failure(error)
 
+    def _endpoint(self) -> ConfiguredEndpoint:
+        """The one endpoint this model's requests may reach, and with whose key."""
+
+        require_a_checked_route(self.inference_args)
+        api_base = configured_api_base(self.model_config)
+        provider = self.model_config.provider
+        takes_own_key = self._takes_the_providers_own_key()
+        stated = litellm_request_credentials(self.api_key, self.inference_args)
+        if not self.api_key and not takes_own_key:
+            environment = own_api_keys(provider)
+            return ConfiguredEndpoint(
+                api_base,
+                keys=None if stated else (),
+                withheld=tuple(key for key in environment if key not in stated),
+            )
+        if stated:
+            return ConfiguredEndpoint(api_base, keys=None)
+        if "custom_llm_provider" in self.inference_args:
+            return ConfiguredEndpoint(api_base, keys=own_api_keys(provider))
+        return ConfiguredEndpoint(api_base, keys=None, sign_in=own_sign_in(provider))
+
+    def _takes_the_providers_own_key(self) -> bool:
+        """Whether LiteLLM may read the provider's own key variable for this model."""
+
+        return not self.api_key and takes_its_providers_own_key(
+            configured_api_base(self.model_config),
+            own_api_bases(self.model_config.provider),
+        )
+
+    def _api_key_argument(self) -> str | None:
+        """The model's key, or the statement that its endpoint is sent none."""
+
+        if self.api_key or self._takes_the_providers_own_key():
+            return self.api_key
+        if "custom_llm_provider" in self.inference_args and (
+            litellm_request_credentials(None, self.inference_args)
+        ):
+            return None  # The route authenticates with what the arguments state.
+        headers = self.inference_args.get("extra_headers")
+        if self.provider == "anthropic" and isinstance(headers, Mapping):
+            # LiteLLM writes its key over this header, so the header is the key.
+            for name, value in headers.items():
+                if str(name).lower() == "x-api-key" and isinstance(value, str):
+                    return value
+        return NO_API_KEY
+
     async def _prepare_generation_kwargs(
         self,
         messages: list[LLMMessage],
@@ -2537,6 +2590,7 @@ class LiteLLMService:
         completion_kwargs: dict[str, LiteLLMBoundaryValue] | None = None
         if timeout is None or timeout > 0.0:
             try:
+                self._endpoint()  # An unusable configuration fails here.
                 completion_kwargs = await run_sync(
                     partial(
                         self._build_generation_kwargs,
@@ -2638,9 +2692,7 @@ class LiteLLMService:
                     message_list,
                     accepted_media,
                     media_history,
-                    credentials=litellm_request_credentials(
-                        self.api_key, {**self.inference_args, **completion_kwargs}
-                    ),
+                    credentials=self._request_credentials(completion_kwargs),
                 )
                 if retry is None:
                     return self._attempt_failure(span, completion_kwargs, exc)
@@ -2777,9 +2829,16 @@ class LiteLLMService:
             credentials=self._request_credentials(),
         )
 
-    def _request_credentials(self) -> tuple[str, ...]:
+    def _request_credentials(
+        self, arguments: Mapping[str, object] | None = None
+    ) -> tuple[str, ...]:
         """What every error text of this service's requests is masked with."""
-        return litellm_request_credentials(self.api_key, self.inference_args)
+        carried = litellm_request_credentials(
+            self.api_key, {**self.inference_args, **(arguments or {})}
+        )
+        if not self._takes_the_providers_own_key():
+            return carried
+        return (*carried, *own_api_keys(self.model_config.provider))
 
 
 def build_litellm_service(

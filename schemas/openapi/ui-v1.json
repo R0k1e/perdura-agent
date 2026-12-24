@@ -22838,6 +22838,17 @@
                 "type": "null"
               }
             ]
+          },
+          "request_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Url"
           }
         },
         "required": [
