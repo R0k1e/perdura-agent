@@ -4,8 +4,13 @@ Built on ``psutil`` (already a pinned dependency, already used by
 ``infra.diagnostics.runtime_stats``/``net_port``) rather than a hand-rolled
 ``/proc`` parser, so it works identically on the Linux and macOS hosts this
 repository already supports. A raw pid is not a stable identity: the OS may
-reuse it for an unrelated process. Pairing it with the process's own start
-time, captured once at spawn time, is what makes a later re-check trustworthy.
+reuse it for an unrelated process. Pairing it with the process's own start,
+captured once at spawn time, is what makes a later re-check trustworthy.
+
+The start must not depend on the clock. macOS records it once, when the process
+starts. Linux counts ticks since boot, and psutil adds the boot time to them,
+which every clock step moves; here the boot id and the ticks name the process
+instead, and the time only serves records that released versions read too.
 """
 
 from __future__ import annotations
@@ -15,6 +20,7 @@ import os
 import select
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 import psutil
 
@@ -22,19 +28,109 @@ if sys.platform == "darwin":
     from psutil import _psosx
 
 
-@dataclass(frozen=True)
+_PROC = Path("/proc")
+# The start tick is field 22 of /proc/<pid>/stat; the fields after the command
+# name, which may itself hold spaces and parentheses, begin with field 3.
+_START_TICKS_AFTER_NAME = 22 - 3
+
+
+@dataclass(frozen=True, eq=False)
 class ProcessIdentity:
+    """One process of one boot.
+
+    ``start_ticks`` counts from the boot ``boot_id`` names; both are Linux's.
+    Stored records have neither, so compare a stored identity with
+    ``same_process``.
+    """
+
     pid: int
     create_time: float
+    boot_id: str | None = None
+    start_ticks: int | None = None
+
+    def _named_by(self) -> tuple[object, ...]:
+        if self.start_ticks is None:
+            return (self.pid, self.create_time)
+        return (self.pid, self.boot_id, self.start_ticks)
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, ProcessIdentity):
+            return NotImplemented
+        return self._named_by() == other._named_by()
+
+    def __hash__(self) -> int:
+        return hash(self._named_by())
+
+    def started_before(self, other: ProcessIdentity) -> bool:
+        """Whether this process started first; both must be of one boot."""
+        if self.start_ticks is not None and other.start_ticks is not None:
+            return self.start_ticks < other.start_ticks
+        return self.create_time < other.create_time
 
 
-def _process_birth_time(process: psutil.Process) -> float:
+def same_process(recorded: ProcessIdentity, live: ProcessIdentity) -> bool | None:
+    """Whether a recorded identity names ``live``; None when it cannot be told.
+
+    Only a Linux record without start ticks can be undecided. Its time is the
+    start in ticks plus the boot time in whole seconds, so a clock step shifts
+    it by whole seconds and any other difference is another process.
+    """
+    if recorded == live:
+        return True
+    if recorded.pid != live.pid:
+        return False
+    if live.start_ticks is None or recorded.start_ticks is not None:
+        return False
+    shift = live.create_time - recorded.create_time
+    if shift == 0:
+        return True
+    half_a_tick = 0.5 / _clock_ticks()
+    return None if abs(shift - round(shift)) < half_a_tick else False
+
+
+def _clock_ticks() -> int:
+    return os.sysconf("SC_CLK_TCK")
+
+
+def read_linux_identity(pid: int, *, proc: Path) -> ProcessIdentity:
+    """Read one identity from ``proc``, a live or recorded /proc."""
+    fields = (proc / str(pid) / "stat").read_bytes().rpartition(b")")[2].split()
+    ticks = int(fields[_START_TICKS_AFTER_NAME])
+    boot_time = next(
+        float(line.split()[1])
+        for line in (proc / "stat").read_bytes().splitlines()
+        if line.startswith(b"btime ")
+    )
+    try:
+        boot_id = (proc / "sys/kernel/random/boot_id").read_text("ascii").strip()
+    except OSError:
+        # Some containers hide it; the ticks still tell this boot's processes apart.
+        boot_id = None
+    return ProcessIdentity(
+        pid=pid,
+        create_time=ticks / _clock_ticks() + boot_time,
+        boot_id=boot_id,
+        start_ticks=ticks,
+    )
+
+
+def observe_process_identity(pid: int) -> ProcessIdentity:
+    """Read a live process's identity, or raise as psutil does."""
+    if sys.platform == "linux":
+        try:
+            return read_linux_identity(pid, proc=_PROC)
+        except (FileNotFoundError, ProcessLookupError):
+            raise psutil.NoSuchProcess(pid) from None
+        except PermissionError:
+            raise psutil.AccessDenied(pid) from None
     if sys.platform == "darwin":
         # psutil 7.2.2's native macOS value is the kernel's epoch birth
         # timestamp. Its public method additionally adjusts it for later
         # wall-clock changes, which cannot define a stable process identity.
-        return _psosx.Process(process.pid).create_time(monotonic=True)
-    return process.create_time()
+        return ProcessIdentity(
+            pid=pid, create_time=_psosx.Process(pid).create_time(monotonic=True)
+        )
+    return ProcessIdentity(pid=pid, create_time=psutil.Process(pid).create_time())
 
 
 def capture_process_identity(pid: int) -> ProcessIdentity | None:
@@ -45,8 +141,7 @@ def capture_process_identity(pid: int) -> ProcessIdentity | None:
     every re-check as inconclusive rather than as a confirmed exit.
     """
     try:
-        process = psutil.Process(pid)
-        return ProcessIdentity(pid=pid, create_time=_process_birth_time(process))
+        return observe_process_identity(pid)
     except (psutil.NoSuchProcess, psutil.AccessDenied):
         return None
 
@@ -55,17 +150,17 @@ def process_identity_still_alive(identity: ProcessIdentity) -> bool:
     """Whether the exact process this identity names is still running.
 
     ``False`` covers every way this is not the process it named: the pid no
-    longer exists, the pid was reused (its current ``create_time`` no longer
-    matches), or it is a zombie -- exited and awaiting reap, not "running" in
-    the sense a caller asking this question means. An inconclusive read
-    (``AccessDenied``) is treated as still alive: this check gates a
-    fallback that declares a process dead, and a false "still alive" only
-    retains an unconfirmed resource, while a false "dead" would misreport a
-    live process's outcome.
+    longer exists, the pid was reused (its process started at another time), or
+    it is a zombie -- exited and awaiting reap, not "running" in the sense a
+    caller asking this question means. An inconclusive read (``AccessDenied``,
+    or an old record a clock step may have moved) is treated as still alive:
+    this check gates a fallback that declares a process dead, and a false "still
+    alive" only retains an unconfirmed resource, while a false "dead" would
+    misreport a live process's outcome.
     """
     try:
         process = psutil.Process(identity.pid)
-        if _process_birth_time(process) != identity.create_time:
+        if same_process(identity, observe_process_identity(identity.pid)) is False:
             return False
         if sys.platform == "darwin":
             # XNU detaches the task before publishing NOTE_EXIT, but changes
@@ -154,6 +249,9 @@ async def wait_for_process_identity_exit(identity: ProcessIdentity) -> None:
 __all__ = [
     "ProcessIdentity",
     "capture_process_identity",
+    "observe_process_identity",
     "process_identity_still_alive",
+    "read_linux_identity",
+    "same_process",
     "wait_for_process_identity_exit",
 ]
