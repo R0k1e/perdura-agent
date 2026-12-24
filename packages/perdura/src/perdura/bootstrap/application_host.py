@@ -262,6 +262,7 @@ from perdura.infra.runtime.context_observer_supervisor import (
 )
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
+from perdura.infra.runtime.effects.running import RunningEffects
 from perdura.infra.runtime.execution.app_shell_executor import AppShellExecutor
 from perdura.infra.runtime.execution.context_shell_executor import (
     ContextShellExecutor,
@@ -1764,6 +1765,7 @@ async def _open_instance_runtime_capabilities(
                     clock=SystemScheduleClock().now,
                     idle_maintenance=context.runtime.conversations.reconcile_idle_maintenance,
                 )
+                running_effects = RunningEffects()
                 execution = compose_context_scheduler(
                     context_actors=context.actors,
                     admission=context.runtime.conversations,
@@ -1787,6 +1789,7 @@ async def _open_instance_runtime_capabilities(
                         ),
                         context.execution_authorities.creation,
                         CodeRunDownloads(bootstrap),
+                        running_effects,
                     ),
                 )
                 context_shell = ContextShellExecutor(
@@ -1811,6 +1814,7 @@ async def _open_instance_runtime_capabilities(
                     coordinator=context.admission,
                     configurations=context.configurations,
                     shell=context_shell,
+                    running=running_effects,
                     instance_root=config.instance_dir,
                 )
                 app_commands.bind_default_runner(app_shell)
