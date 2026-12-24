@@ -30,6 +30,16 @@ id = "REQ-003"
 outcome = "Existing usage.jsonl lines stay readable, and the documentation states from when its counts include every call."
 acceptance = ["A test reads a line in the earlier format beside a new one."]
 
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "A model request ended by a cancel, a pause, an unexpected error or a Host stop keeps its ended calls and counts the call in flight as unmeasured with a reason, in the transaction that commits the interruption."
+acceptance = ["Each interruption is reproduced in a test before the fix.", "The normal path gains no commit, no request gains a write before it, and a cancel does not wait for the record.", "The documentation states what a crash of the Host cannot record."]
+
+[[change.contract.requirements]]
+id = "REQ-005"
+outcome = "One unmeasured call does not hide the known cost: outputs state the measured cost beside the number of unmeasured calls, in an added field."
+acceptance = ["The Dashboard and observe usage show the measured cost with the unmeasured count; the existing cost fields keep their meaning."]
+
 [change.contract.autonomy]
 allowed = ["Choose field names and the shape of the shared function", "Update tests whose expected numbers change by this decision"]
 requires_confirmation = ["Removing an existing response field", "A new storage revision"]
@@ -38,3 +48,8 @@ requires_confirmation = ["Removing an existing response field", "A new storage r
 id = "STEP-001"
 requirements = ["REQ-001", "REQ-002", "REQ-003"]
 action = "Record the current responses, keep reason codes in turn records, replace the usage computations with one function, and show the failed part in the outputs, the Dashboard and the docs."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-004", "REQ-005"]
+action = "Reproduce each interruption, record the open request with the fact that ends its inference, add the measured cost to the outputs, and state the limits in the docs."
