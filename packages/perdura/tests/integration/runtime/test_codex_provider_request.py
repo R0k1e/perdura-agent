@@ -13,6 +13,7 @@ from pathlib import Path
 import anyio
 import httpx
 import perdura.plugins.media_renderer as media_renderer
+import pypdfium2 as pdfium
 import pytest
 from helpers.held_loop_clock import held_loop_clock
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -670,7 +671,7 @@ async def test_codex_media_preparation_of_distinct_sources_progresses_independen
 
 
 @pytest.mark.asyncio
-async def test_codex_pdf_preparation_shares_failure_then_allows_retry(
+async def test_codex_requests_that_show_one_pdf_render_it_once(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -702,41 +703,26 @@ async def test_codex_pdf_preparation_shares_failure_then_allows_retry(
             ],
         }
     ]
-    started = anyio.Event()
-    joined = threading.Event()
     pdf_document = media_renderer.pdfium.PdfDocument
     opens = 0
-    fail_attempt = True
-
-    class ObservedPreparation(Future):
-        def result(self, timeout=None):
-            joined.set()
-            return super().result(timeout)
 
     def open_document(path: Path):
         nonlocal opens
         opens += 1
-        if fail_attempt:
-            anyio.from_thread.run_sync(started.set)
-            joined.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS)
-            raise ValueError("injected PDF preparation failure")
+        if opens == 1:
+            raise pdfium.PdfiumError("injected PDF failure")
         return pdf_document(path)
 
-    monkeypatch.setattr(media_renderer, "Future", ObservedPreparation)
     monkeypatch.setattr(media_renderer.pdfium, "PdfDocument", open_document)
     service = _service(_Responses(), auth_file)
+    assert isinstance(await _complete(service, messages), Failure)
     outcomes = []
 
     async def invoke() -> None:
         outcomes.append(await _complete(service, messages))
 
     async with anyio.create_task_group() as tasks:
-        tasks.start_soon(invoke)
-        await started.wait()
-        tasks.start_soon(invoke)
-    assert all(isinstance(outcome, Failure) for outcome in outcomes)
-    assert opens == 1
-    fail_attempt = False
-    assert isinstance(await _complete(service, messages), Success)
-    assert isinstance(await _complete(service, messages), Success)
+        for _ in range(4):
+            tasks.start_soon(invoke)
+    assert [isinstance(outcome, Success) for outcome in outcomes] == [True] * 4
     assert opens == 2
