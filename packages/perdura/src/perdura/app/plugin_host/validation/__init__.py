@@ -7,7 +7,6 @@ from perdura.app.plugin_host.validation.model import (
     Remediation,
     RuleId,
     RuleSeverity,
-    ValidationTarget,
     Violation,
 )
 
@@ -16,6 +15,5 @@ __all__ = [
     "Remediation",
     "RuleId",
     "RuleSeverity",
-    "ValidationTarget",
     "Violation",
 ]

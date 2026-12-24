@@ -72,13 +72,13 @@ def _run_configuration(
 
 
 def _interactive() -> ToolDocsSnapshot:
-    return _registry().build_context_tool_docs_snapshot(
+    return _registry().context_tool_docs(
         _run_configuration(RunInteractionMode.INTERACTIVE)
     )
 
 
 def _non_interactive() -> ToolDocsSnapshot:
-    return _registry().build_context_tool_docs_snapshot(
+    return _registry().context_tool_docs(
         _run_configuration(RunInteractionMode.NON_INTERACTIVE)
     )
 
@@ -170,7 +170,7 @@ def test_a_sandbox_without_a_snapshot_keeps_the_live_type() -> None:
 
 
 def test_an_unstated_context_resolves_to_the_interactive_run_snapshot() -> None:
-    unstated = _registry().build_context_tool_docs_snapshot(_run_configuration())
+    unstated = _registry().context_tool_docs(_run_configuration())
     interactive = _interactive()
 
     assert unstated.model_dump(mode="python") == interactive.model_dump(mode="python")

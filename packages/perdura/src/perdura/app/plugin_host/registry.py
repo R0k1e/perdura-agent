@@ -102,7 +102,8 @@ class PluginRegistry(ToolSurfaceRegistry):
     _data_plane: list[OwnedDataPlaneSurfaceBinding] = field(default_factory=list)
     _port_bindings: dict[str, PluginPortBinding] = field(default_factory=dict)
 
-    build_context_tool_docs_snapshot = tool_docs_binder.build_context_tool_docs_snapshot
+    context_tool_docs = tool_docs_binder.context_tool_docs
+    context_tool_selection = tool_docs_binder.context_tool_selection
     build_tool_docs_snapshot = tool_docs_binder.build_tool_docs_snapshot
     taught_skill_body = tool_docs_binder.taught_skill_body
 

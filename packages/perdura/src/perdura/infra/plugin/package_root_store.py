@@ -20,7 +20,6 @@ from perdura.app.plugin_host.registry_contracts import PluginPackage
 from perdura.app.plugin_host.validation.model import (
     PluginAppProfileRefused,
     RuleSeverity,
-    ValidationTarget,
 )
 from perdura.infra.plugin.declaration_store import (
     PluginDeclarationStore,
@@ -38,7 +37,6 @@ from perdura.infra.runtime.instance_cache import (
     InstanceCache,
 )
 from perdura.kernel.core_plugins import CORE_PLUGINS
-from perdura.primitive.identities import PluginName, PluginVersion
 
 PLUGIN_PACKAGES_AREA = "plugin-packages"
 _WRITE_BITS = stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH
@@ -67,7 +65,6 @@ class PluginPackageRootStore:
         package: PortablePluginPackage,
         *,
         holds: ExitStack | AsyncExitStack | None,
-        available_plugins: frozenset[tuple[PluginName, PluginVersion]] = frozenset(),
         trusted_builtin: bool = False,
         workspace_authored: bool = False,
     ) -> PluginPackage:
@@ -90,7 +87,6 @@ class PluginPackageRootStore:
             declarations=self._document(
                 package,
                 root,
-                available_plugins=available_plugins,
                 trusted_builtin=trusted_builtin,
                 workspace_authored=workspace_authored,
             ),
@@ -102,7 +98,6 @@ class PluginPackageRootStore:
         package: PortablePluginPackage,
         root: Path,
         *,
-        available_plugins: frozenset[tuple[PluginName, PluginVersion]],
         trusted_builtin: bool,
         workspace_authored: bool,
     ) -> PluginDeclarationDocument:
@@ -126,7 +121,8 @@ class PluginPackageRootStore:
             if app is not None:
                 return app
         result = self.declarations.validate_declarations(
-            ValidationTarget(plugin_dir=root, available_plugins=available_plugins),
+            root,
+            package.manifest,
             content_digest=package.content_digest,
         )
         if result.declarations is None or any(

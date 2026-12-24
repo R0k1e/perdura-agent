@@ -21,6 +21,7 @@ from helpers.http_app import (
     http_app_token,
     open_test_http_sync_client,
 )
+from helpers.plugin_validation import validate_plugin
 from helpers.queued_inference import scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.served_http_app import serve_http_app, served_app_client
@@ -42,7 +43,7 @@ from perdura.app.app_command_ports import (
     AppShellInvocation,
     AppShellOutput,
 )
-from perdura.app.plugin_host.validation import RuleSeverity, ValidationTarget
+from perdura.app.plugin_host.validation import RuleSeverity
 from perdura.app.plugin_scaffold import (
     PluginScaffold,
     PluginScaffoldCapability,
@@ -52,7 +53,6 @@ from perdura.app.plugin_scaffold import (
 from perdura.app.recorded_operation import RecordedOperationRecovery
 from perdura.infra.persistence.context.layout import context_app_data_dir
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
-from perdura.infra.plugin.validator import validate_plugin
 from perdura.infra.runtime.execution.context_shell_executor import (
     ContextShellExecutor,
 )
@@ -399,7 +399,7 @@ def test_the_scaffolded_app_manifest_passes_plugin_validation(tmp_path: Path) ->
 
     errors = [
         violation
-        for violation in validate_plugin(ValidationTarget(plugin_dir=root))
+        for violation in validate_plugin(root)
         if violation.severity is RuleSeverity.ERROR
     ]
 
