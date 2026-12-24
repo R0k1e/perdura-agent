@@ -13,7 +13,7 @@ statement = "A trigger whose action keeps settling without progress pauses at th
 
 [change.contract]
 version = 1
-approved_base = "d068154008c8db40843317b904c0661f492968e3" # pragma: allowlist secret
+approved_base = "c32a3d3d8abd0184baa6e313059a17c0f83d8d98" # pragma: allowlist secret
 
 [[change.contract.requirements]]
 id = "REQ-001"
