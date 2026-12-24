@@ -112,6 +112,9 @@ it.each(CONTROLS)("states a failed $control change and shows the stored value", 
     await act(async () => find(page.container).click());
     await page.observe(() => expect(page.statement()).toBe(t("failure.kind.internal")));
     expect(values()).toEqual(stored);
+    const buttons = [...page.container.querySelectorAll("button")].map((button) => button.textContent);
+    expect(buttons).toContain(t("settings.scopedSection.reloadStoredSettings"));
+    expect(buttons).not.toContain(t("settings.scopedSection.reloadSettings"));
   } finally { await page.close(); }
 });
 

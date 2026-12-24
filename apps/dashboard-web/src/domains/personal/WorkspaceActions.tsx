@@ -32,6 +32,8 @@ export function WorkspaceActions({ target, lifecycle, title, onAction, presentat
   const { api, connectionLabel } = useConnectionApi(target.connectionId);
   const detail = useContextDetailQuery(api, target);
   const currentLifecycle = detail.data?.lifecycle ?? lifecycle;
+  // The Host archives, restores and deletes workspaces only.
+  const workspace = detail.data === undefined || detail.data.layer === "workspace";
   const keptFolder = detail.data?.workspace_folder?.path ?? null;
   const damaged = detail.isError && failureScope(detail.error) === `context:${target.contextId}`;
   const client = useQueryClient();
@@ -90,7 +92,8 @@ export function WorkspaceActions({ target, lifecycle, title, onAction, presentat
     {damaged ? <>
       <p>{t("personal.damagedWorkspaceRecovery")}</p>
       <Button role={actionRole} variant="row" disabled={api === null || pending} onClick={() => { closeMenu(); setConfirmation({ owner: target, action: "delete-damaged" }); }}><Trash size={16} aria-hidden="true" />{t("personal.deleteDamagedWorkspace")}</Button>
-    </> : currentLifecycle === "closed" ? <>
+    </> : !workspace && currentLifecycle !== "closing" ? <WorkPinControl target={target} onAction={closeMenu} role={actionRole} />
+    : currentLifecycle === "closed" ? <>
       <Button role={actionRole} variant="row" disabled={disabled} onClick={() => invoke("restore")}><ArrowCounterClockwise size={16} aria-hidden="true" />{t("personal.restoreWorkspace")}</Button>
       <Button role={actionRole} variant="row" disabled={disabled} aria-label={t("personal.deleteWorkspace")} onClick={() => { closeMenu(); setConfirmation({ owner: target, action: "delete" }); }}><Trash size={16} aria-hidden="true" />{t("personal.deleteWorkspace")}</Button>
     </> : currentLifecycle === "open" ? <>

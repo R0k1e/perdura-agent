@@ -334,6 +334,7 @@ export const zhCNSettings = {
   "scopedSection": {
     "retrySave": "重试保存",
     "reloadSettings": "重新加载设置并放弃草稿",
+    "reloadStoredSettings": "重新加载设置",
     "restartRequired": "新值会在下次启动 Perdura 时生效。",
     "restartTag": "重启后生效",
     "saveFailed": "无法保存{label}。",

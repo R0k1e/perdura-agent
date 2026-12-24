@@ -256,7 +256,8 @@ A failed source does not lend its last label to another connection.
 `infra/platform/agentOpenness.ts` states once whether the Host takes a message,
 name or instructions for an Agent, from the detail read's `layer`, `lifecycle`
 and `reopens_on_message`. The composer, the work menu, the metadata editor and
-failure notes read it there. A refusal by a closed or closing Agent is presented
+failure notes read it there. The menu offers archive, restore and delete only
+when the detail's `layer` is `workspace`. A refusal by a closed or closing Agent is presented
 from its typed reason and lifecycle, and makes that Agent's detail and settings
 read again. A settings control without a draft shows the stored value, and its
 failed change stays visible until a later change is saved.
