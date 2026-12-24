@@ -85,7 +85,7 @@ _SOURCE = b"""from pydantic import BaseModel, ConfigDict
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import AgentVisibleMessageMeta, AgentVisibleMessageProjection, MessagePresentation, MessagePresentationRegistration
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
-from perdura.abi.notice.message_visibility import ContextBroadcastAudience, MessageVisibility, WakeAlways
+from perdura.abi.notice.message_visibility import MessageVisibility, WakeAlways
 from perdura.primitive.identities import SchemaVersion
 
 class LookupCompleted(BaseModel):
@@ -110,7 +110,7 @@ PRESENTER = LookupPresentation()
 
 def message_presentations():
     presenter = PRESENTER
-    return (MessagePresentationRegistration(target=parse_message_name("plugin.weather.lookup_completed"), presentation=MessagePresentation(projector=presenter), visibility=MessageVisibility(audience=ContextBroadcastAudience(), wake=WakeAlways())),)
+    return (MessagePresentationRegistration(target=parse_message_name("plugin.weather.lookup_completed"), presentation=MessagePresentation(projector=presenter), visibility=MessageVisibility(inbox=True, wake=WakeAlways())),)
 """
 
 

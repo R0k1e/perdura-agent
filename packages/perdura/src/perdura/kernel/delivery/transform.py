@@ -263,16 +263,14 @@ def _delivery_is_abandoned(
     message: Message,
     context: MessageVisibilityContext,
 ) -> bool:
-    """Every abandoned delivery reaches the Task whose send it was.
+    """Every abandoned delivery of the Context's own reaches it.
 
     MBX-013:
-    `DeliveryOriginTaskAudience` already resolves the delivery's originating
-    Task on its own; the previous predicate additionally required the
-    delivery to be carrying this Task's own `InteractionRequestContent`, so
-    an ordinary abandoned send never reached its Task at all. This keeps
-    the one defensive check that predicate made -- the delivery has
-    actually reached its terminal ABANDONED phase -- and drops the content
-    restriction entirely.
+    An earlier predicate also required the delivery to carry an
+    `InteractionRequestContent`, so an ordinary abandoned send never reached
+    its sender. This keeps the one defensive check that predicate made --
+    the delivery has actually reached its terminal ABANDONED phase -- and
+    drops the content restriction entirely.
     """
 
     state = context_visibility_state(

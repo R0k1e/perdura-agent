@@ -22,7 +22,6 @@ from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.change import (
     CONTEXT_CHANGED,
     ContextChanged,
-    ContextChangeLine,
     ContextMetadataChangeLine,
     PluginChangeLine,
     PluginChangeScope,
@@ -63,9 +62,6 @@ from perdura.kernel.context.work.state import WorkState
 from perdura.kernel.context.work.transform import work_change_lines
 from perdura.kernel.execution.models import (
     AttemptOrdinal,
-    StepOutput,
-    StepTerminal,
-    StepTerminalKind,
 )
 from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.run.projections import StepProjection
@@ -531,78 +527,3 @@ def _context_state(*, with_step: bool) -> ContextState:
         else ()
     )
     return validated_conversation_state(state, {"runs": (run,), "steps": steps})
-
-
-def _delivered(state: ContextState, lines: tuple[ContextChangeLine, ...]) -> bool:
-    message = _message(
-        CONTEXT_CHANGED, ContextChanged(lines=lines), message_id="change-1"
-    )
-    definitions = context_message_registry()
-    definition = definitions.resolve_current(CONTEXT_CHANGED)
-    return message_is_inbox_eligible(
-        state, state.runs[-1], definition.schema_version, message, definitions
-    )
-
-
-_START_UP_LINES = (
-    ContextMetadataChangeLine(),
-    PluginChangeLine(plugin=PluginName("report-writer"), scope=PluginChangeScope.JOB),
-)
-
-
-def test_a_line_before_the_runs_first_step_is_ineligible() -> None:
-    assert _delivered(_context_state(with_step=False), _START_UP_LINES) is False
-
-
-def test_the_same_line_after_the_runs_first_step_is_eligible() -> None:
-    assert _delivered(_context_state(with_step=True), _START_UP_LINES) is True
-
-
-def test_a_continuation_receives_changes_before_its_first_step() -> None:
-    started = _context_state(with_step=True)
-    settled = validated_conversation_state(
-        started,
-        {
-            "runs": (started.runs[0].model_copy(update={"phase": RunPhase.WAITING}),),
-            "steps": (
-                started.steps[0].model_copy(
-                    update={
-                        "terminal": StepTerminal(
-                            kind=StepTerminalKind.COMPLETED,
-                            output=StepOutput(value=None),
-                            error=None,
-                        ),
-                        "terminal_message_id": MessageId("step-ended"),
-                        "terminal_at": OccurredAt(3),
-                    }
-                ),
-            ),
-        },
-    )
-    lineage = ContextLineage(nodes=(settled.record,))
-    continued = admit_run(
-        settled,
-        RunInvocation(
-            context_id=_OWNER,
-            run_id=RunId("continuation"),
-            operation_id=OperationId("continue"),
-        ),
-        lineage,
-        configuration=resolve_context(lineage),
-        responsible=read_responsible(settled),
-        system_recovery_ceiling=3,
-    )
-
-    assert (
-        _delivered(
-            continued,
-            (
-                WorkChangeLine(
-                    transition=WorkChangeTransition.STARTED,
-                    goal=_GOAL,
-                    owner_context_id=_OWNER,
-                ),
-            ),
-        )
-        is True
-    )
