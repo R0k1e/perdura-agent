@@ -28,6 +28,7 @@ from perdura.infra.runtime.inference.output_processor import (
 )
 from perdura.infra.runtime.inference.retry import RetryWrappedLLMService
 from perdura.kernel.execution.profile_config import SystemRuntimeConfig
+from perdura.kernel.execution.provider_calls import ProviderCallLog
 from perdura.primitive.identities import ContextId, OperationId, RunId, StepId
 from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
@@ -101,6 +102,7 @@ class SingleCallInferenceService:
         run_id: RunId | None = None,
         step_id: StepId | None = None,
         inference_id: OperationId | None = None,
+        calls: ProviderCallLog | None = None,
     ) -> InferenceResult:
         # `retry.py` and every ILLMService implementation already take extra
         # provider fields as one explicit `request_kwargs` dict; this took a
@@ -155,6 +157,7 @@ class SingleCallInferenceService:
                     request_kwargs=request_kwargs,
                     context_id=context_id,
                     inference_id=inference_id,
+                    calls=calls,
                 )
             elif has_identity:
                 result = await self._llm_service.complete(

@@ -19,12 +19,19 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.kernel.context.code_run_definitions import INFERENCE_REQUEST_RECORDED
 from perdura.kernel.context.code_run_state import CodeGoalRevision, InferencePhase
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.inference_admission import (
     INFERENCE_TERMINATED,
     TERMINATE_INFERENCE,
     InferenceTerminated,
+)
+from perdura.kernel.context.interrupted_request import (
+    OpenRequestReader,
+    interrupted_request,
+    no_open_request,
+    open_request_resolver,
 )
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.state import ContextState
@@ -181,7 +188,9 @@ def _apply(
     )
 
 
-def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
+def _decide(
+    data: BaseModel, state: BaseModel, resolved: BaseModel | None = None
+) -> tuple[Message, ...]:
     request, owner = _request(data), _state(state)
     revised = (
         request.instructions is not None
@@ -226,6 +235,13 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
         )
         messages = (
             *messages,
+            *interrupted_request(
+                owner,
+                active.origin.operation_id,
+                resolved,
+                at=request.occurred_at,
+                source=request.source,
+            ),
             Message(
                 meta=MessageMeta(
                     id=derive_message_id(command_id, 0),
@@ -254,7 +270,9 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
     return _apply(_state(state), fact, message.meta.at)
 
 
-def metadata_command_definitions() -> tuple[CommandDefinition, ...]:
+def metadata_command_definitions(
+    open_request: OpenRequestReader = no_open_request,
+) -> tuple[CommandDefinition, ...]:
     return (
         CommandDefinition(
             name=CHANGE_CONTEXT_METADATA,
@@ -263,7 +281,14 @@ def metadata_command_definitions() -> tuple[CommandDefinition, ...]:
             fingerprint_projector=default_fingerprint_projector(ChangeContextMetadata),
             authorizer=_authorize,
             decision=_decide,
-            emitted_message_names=(CONTEXT_METADATA_CHANGED, INFERENCE_TERMINATED),
+            resolver=open_request_resolver(
+                ChangeContextMetadata, lambda data: data.context_id, open_request
+            ),
+            emitted_message_names=(
+                CONTEXT_METADATA_CHANGED,
+                INFERENCE_REQUEST_RECORDED,
+                INFERENCE_TERMINATED,
+            ),
         ),
     )
 

@@ -204,7 +204,10 @@ async def test_a_reply_after_a_cancel_does_not_continue_the_inference(
         finally:
             inference.release_first_response()
         assert after.runs == ()
-        assert not after.code_runs.turns
+        # The cancel recorded the call it cut, which neither ran code nor answered.
+        (cut,) = after.code_runs.turns
+        assert cut.code_run_id is None
+        assert cut.finish_reason is None
         assert not after.code_runs.pending
         assert not after.code_runs.settled
         assert len(inference.received_payloads) == 1

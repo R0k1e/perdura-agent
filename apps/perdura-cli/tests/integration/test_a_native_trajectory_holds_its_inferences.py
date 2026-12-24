@@ -538,7 +538,7 @@ async def test_an_inference_that_ran_full_is_named_by_the_one_that_continues(
 async def test_a_request_asked_again_after_a_restart_names_its_own_prompt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The Host stops before any answer and sends the same turn again."""
+    """The Host stops before any answer and asks again after it starts."""
 
     root = tmp_path / "instance"
     script = ("Never read.", "In yen.")
@@ -568,15 +568,16 @@ async def test_a_request_asked_again_after_a_restart_names_its_own_prompt(
             )
     files = await _export(root, context_id, tmp_path / "trajectory.zip")
 
-    (answered,) = _rows(files, "inferences.jsonl")
+    stopped, answered = _rows(files, "inferences.jsonl")
     unanswered, again = [
         prompt for prompt in _prompts(files).values() if prompt["purpose"] == "reply"
     ]
-    assert (unanswered["inference_id"], unanswered["turn"]) == (
-        again["inference_id"],
-        again["turn"],
-    )
+    assert unanswered["inference_id"] == again["inference_id"]
+    assert stopped["prompt_message_id"] == unanswered["message_id"]
     assert answered["prompt_message_id"] == again["message_id"]
+    # The call the stop cut is one nobody measured, and no answer.
+    assert (stopped["outcome"], answered["outcome"]) == ("interrupted", "ended")
+    assert stopped["calls"] == [{"code": "interrupted", "usage": None}]
     assert [_said(unanswered), _said(again)] == [
         _said(payload) for payload in inference.received_payloads
     ]

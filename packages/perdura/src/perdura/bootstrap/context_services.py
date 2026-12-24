@@ -55,6 +55,7 @@ from perdura.app.interaction_use_cases import (
     SecretInteractionApplicationService,
 )
 from perdura.app.memory_queries import MemoryApplicationService, MemoryQueries
+from perdura.app.open_model_requests import OpenModelRequests
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_host.context_secrets import (
     ConfiguredContextSecretResolvers,
@@ -158,6 +159,7 @@ class ContextServices:
     exports: ContextExports
     execution_authorities: ContextExecutionAuthorities
     observer_quarantine: ObserverQuarantine
+    open_requests: OpenModelRequests
 
 
 async def open_context_packages(
@@ -222,6 +224,7 @@ async def compose_context_owners(
     registry: PluginRegistry,
     driver_registry: RuntimeDriverRegistry,
     diagnostics: RuntimeDiagnosticSink,
+    open_requests: OpenModelRequests,
 ) -> tuple[
     ContextSupervisor,
     ContextAdmissionCoordinator,
@@ -253,6 +256,7 @@ async def compose_context_owners(
         ),
         execution_config=bootstrap.runtime.execution,
         delivery_policies=delivery_policies,
+        open_request=open_requests,
         skill_is_effective=lambda configuration, plugin, name: any(
             item.plugin_name == plugin and item.declaration.name == name
             for item in plugins.effective_skills(runtime, configuration=configuration)

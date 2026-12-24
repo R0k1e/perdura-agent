@@ -54,6 +54,7 @@ from perdura.app.code_tool_loop import (
 )
 from perdura.app.code_windows import CodeWindows
 from perdura.app.inference_prompt_record import record_inference_prompt
+from perdura.app.open_model_requests import OpenModelRequests
 from perdura.infra.runtime.execution.model_request import (
     snapshot_request_kwargs,
     to_llm_message,
@@ -150,6 +151,8 @@ class RegistryCodeInference:
     # Shared with the code lane that settles this Context's code, which
     # asks whether the inference still waits for it.
     code_windows: CodeWindows = field(default_factory=CodeWindows)
+    # Read by the command that ends this inference while a request is open.
+    open_requests: OpenModelRequests = field(default_factory=OpenModelRequests)
     max_turns: int = CODE_TOOL_MAX_TURNS
     skill_update: (
         Callable[[tuple[ExecutionSkillPin, ...], tuple[ExecutionSkillPin, ...]], str]
@@ -263,11 +266,15 @@ class RegistryCodeInference:
                         inference_id=None
                         if inference_origin is None
                         else inference_origin.operation_id,
+                        calls=None
+                        if inference_origin is None
+                        else self.open_requests.open(
+                            self.context_id, inference_origin, turn, requested_at
+                        ),
                     )
-                except ProviderRequestStopped as stopped:
+                except ProviderRequestStopped:
                     if looping and inference_origin is not None:
                         await self._record_stopped(
-                            stopped,
                             inference_origin=inference_origin,
                             turn=turn,
                             progress_limit=progress_limit,
@@ -296,6 +303,7 @@ class RegistryCodeInference:
                             progress_reminder=progress_reminder,
                         )
                         recorded = RecordedInference(completion, receipt)
+                        self.open_requests.recorded(self.context_id)
                     except ModelAnswerRejected as rejected:
                         if not looping or inference_origin is None:
                             raise
@@ -318,6 +326,7 @@ class RegistryCodeInference:
                             occurred_at=self.clock(),
                             admission_deadline=admission_deadline(),
                         )
+                        self.open_requests.recorded(self.context_id)
                     if refused is not None:
                         raise refused
                     if isinstance(outcome, ProviderError):
@@ -550,7 +559,6 @@ class RegistryCodeInference:
 
     async def _record_stopped(
         self,
-        stopped: ProviderRequestStopped,
         *,
         inference_origin: ContextInferenceOrigin,
         turn: int,
@@ -558,12 +566,15 @@ class RegistryCodeInference:
         requested_at: OccurredAt,
         admission_deadline: LocalDeadline,
     ) -> None:
-        """Keep what a request the Host stop ended had spent.
+        """Keep the calls a request the Host stop ended had made.
 
         The stop decides how the request ended, so a record that does not go
         through never turns it into a failure of the inference.
         """
 
+        stopped = self.open_requests(self.context_id)
+        if stopped is None:
+            return
         try:
             await record_inference_request(
                 self.writer,

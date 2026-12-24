@@ -18,7 +18,11 @@ from perdura.abi.execution.syscall import (
     OperationPhase,
 )
 from perdura.abi.notice.message import Message, MessageAuthority
-from perdura.abi.observability import ContextUnavailableCause, FailedModelCallsView
+from perdura.abi.observability import (
+    ContextUnavailableCause,
+    FailedModelCallsView,
+    MeasuredCostView,
+)
 from perdura.abi.plugin.events import (
     EventSubscriptionStatus,
 )
@@ -599,6 +603,8 @@ def _spend_fields(spend: JobSpend) -> dict[str, object]:
         "cost_basis": _cost_basis(spend),
         "cost": spend.total_cost,
         "failed_calls": spend.failed,
+        "measured_cost": spend.measured_cost,
+        "unmeasured_call_count": spend.unmeasured_calls,
     }
 
 
@@ -636,6 +642,8 @@ def _bucket_summary(
         else _cost_basis(spend),
         cost=None if spend is None else spend.total_cost,
         failed_calls=FailedModelCallsView() if spend is None else spend.failed,
+        measured_cost=MeasuredCostView() if spend is None else spend.measured_cost,
+        unmeasured_call_count=0 if spend is None else spend.unmeasured_calls,
     )
 
 
@@ -1857,6 +1865,8 @@ class ContextDashboardQueries:
             cost_basis=_cost_basis(spend),
             cost=spend.total_cost,
             failed_calls=spend.failed,
+            measured_cost=spend.measured_cost,
+            unmeasured_call_count=spend.unmeasured_calls,
         )
 
     async def workspace_receipts(

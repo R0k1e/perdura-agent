@@ -121,6 +121,7 @@ def _summary(spend: JobSpend) -> UsageSummaryView:
         total_cost=spend.total_cost or 0.0,
         cost_basis=spend.cost_basis,
         includes_subscription=spend.includes_subscription,
+        measured_cost=spend.measured_cost,
     )
 
 
@@ -156,6 +157,7 @@ def _model_row(provider: str, model_name: str, spend: JobSpend) -> UsageModelRow
         total_cost=spend.total_cost or 0.0,
         cost_basis=spend.cost_basis,
         includes_subscription=spend.includes_subscription,
+        measured_cost=spend.measured_cost,
     )
 
 

@@ -37,6 +37,19 @@ apart, with their count, tokens, cost and the reason code each was recorded
 with. The code is what the runtime recorded, not always a provider error. A
 call whose provider reported no usage is counted as unmeasured and never
 estimated. An answer the runtime could not run is not a failed call.
+A call still open when a cancel, a pause, new instructions, an error of the
+runtime or a Host stop ended its request has the reason `interrupted`, and is
+unmeasured unless the provider had already answered. A Host that crashes or is
+killed records nothing for the request it had open: the calls that request had
+made are missing from every total, and the next start sends it again under the
+same turn.
+
+One unmeasured call leaves the full cost unknown. `measured_cost` states what
+the measured calls cost beside it, and `unmeasured_call_count` how many calls it
+leaves out. It is absent only when no call was measured or a measured one has no
+price.
+A web search through a model API and the setup model test call a model outside
+any Inference. No usage output counts them.
 Turn records written by build 0.1.4 or earlier have no reason code; their
 failed calls show an unknown reason. One computation, in `perdura.kernel.execution.usage`,
 serves receipts, the usage view, `usage.jsonl`, `observe` and the export.
@@ -422,7 +435,8 @@ lifecycle, pause state and log position. Its native work is in these members:
 
 An `outcome` is `code` when the answer ran a CodeRun, `ended` when it called
 no tool, `rejected` when it could not run, with the `problem` the model was
-told, and `failed` when no provider call answered, with the `failure`.
+told, `failed` when no provider call answered, with the `failure`, and
+`interrupted` when the request was ended before its answer took effect.
 `operations.jsonl`, `file_events.jsonl` and `chat.jsonl` name the CodeRun or
 the Step an Operation belongs to.
 

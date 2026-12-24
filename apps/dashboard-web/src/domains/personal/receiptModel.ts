@@ -18,8 +18,19 @@ export function formatCost(cost: number): string {
   return new Intl.NumberFormat(getLocale(), { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(cost);
 }
 
-export function workCost(summary: Pick<DashboardContextSummaryViewOutput, "cost" | "cost_basis">): Pick<Total, "value" | "secondLine"> {
-  if (summary.cost == null) return { value: t("personal.receipt.total.costUnknown") };
+type Cost = Pick<DashboardContextSummaryViewOutput, "cost" | "cost_basis" | "measured_cost" | "unmeasured_call_count">;
+
+/** The cost, or the known part of it with how many calls reported no usage. */
+export function workCost(summary: Cost): Pick<Total, "value" | "secondLine"> {
+  if (summary.cost == null) {
+    const measured = summary.measured_cost;
+    if (measured?.total_cost == null) return { value: t("personal.receipt.total.costUnknown") };
+    const excluded = t("observability.usage.costWithoutUnmeasured", { count: summary.unmeasured_call_count ?? 0 });
+    return {
+      value: formatCost(measured.total_cost),
+      secondLine: measured.includes_subscription ? `${t("personal.receipt.total.subscription")} ${excluded}` : excluded,
+    };
+  }
   return {
     value: formatCost(summary.cost),
     secondLine: summary.cost_basis === "subscription" ? t("personal.receipt.total.subscription") : undefined,
@@ -140,7 +151,7 @@ export function workTotals(summary: DashboardContextSummaryViewOutput): Total[] 
  * A summary's Cost figure, a workspace's or a period's, stating the model usage
  * it was spent on, so no separate figure repeats the spend.
  */
-export function summaryCost(summary: Pick<DashboardContextSummaryViewOutput, "cost" | "cost_basis" | "input_tokens" | "output_tokens">): Pick<Total, "value" | "secondLine" | "usage"> {
+export function summaryCost(summary: Cost & Pick<DashboardContextSummaryViewOutput, "input_tokens" | "output_tokens">): Pick<Total, "value" | "secondLine" | "usage"> {
   const measured = summary.input_tokens > 0 || summary.output_tokens > 0;
   return {
     ...workCost(summary),
