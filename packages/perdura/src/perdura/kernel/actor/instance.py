@@ -334,20 +334,34 @@ class InstanceActor:
         for message in messages:
             transition = INSTANCE_TRANSITIONS.get(message.meta.name)
             if transition is None:
-                # A Plugin's own Instance fact is recorded in the log only.
-                definition = self._message_definitions.resolve_current(
-                    message.meta.name
-                )
-                if definition.reducer(state, message) != state:
-                    raise ValueError(
-                        "A Plugin fact cannot change Instance objects; "
-                        f"message_name={message.meta.name!r}"
-                    )
+                changed.update(self._plugin_fact_objects(state, changed, message))
                 continue
             field, apply = transition
             current = changed.get(field, getattr(state, field))
             changed[field] = apply(current, message)
         return changed
+
+    def _plugin_fact_objects(
+        self,
+        state: InstanceState,
+        changed: dict[str, BaseModel],
+        message: Message,
+    ) -> dict[str, BaseModel]:
+        """The Instance objects a Plugin-declared fact's own reducer replaced.
+
+        A Plugin declares its Instance facts with a reducer over the whole
+        Instance state; it runs on the state the earlier facts of this
+        Command left, and every object it replaced is written like any other.
+        """
+
+        current = state.model_copy(update=changed) if changed else state
+        definition = self._message_definitions.resolve_current(message.meta.name)
+        reduced = InstanceState.model_validate(definition.reducer(current, message))
+        return {
+            field: getattr(reduced, field)
+            for field in INSTANCE_FIELD_PARTITIONS
+            if getattr(reduced, field) != getattr(current, field)
+        }
 
     def _stored_rows(self, partition: ActorStatePartition) -> InstanceRows:
         stored = self._rows.get(partition)
