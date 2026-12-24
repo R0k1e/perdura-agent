@@ -12,7 +12,7 @@ from perdura.app.code_run_submission import (
     CodeSubmissionReader,
     CodeSubmissionWriter,
 )
-from perdura.app.code_tool_loop import CodeRunStateAccess
+from perdura.app.code_tool_loop import CodeRunReads
 from perdura.app.code_windows import CodeWindows
 from perdura.app.context_maintenance import request_maintenance
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
@@ -110,7 +110,7 @@ class ContextCodeInferenceExecutor:
     workspace_routes: Callable[[ContextId], Awaitable[tuple[WorkspaceReading, ...]]]
     changed_sources: Callable[[ContextState], Awaitable[tuple[ChangedSource, ...]]]
     facts: GatherInferenceFacts
-    state_access: CodeRunStateAccess | None = None
+    state_access: CodeRunReads | None = None
     code_windows: CodeWindows = field(default_factory=CodeWindows)
     open_requests: OpenModelRequests = field(default_factory=OpenModelRequests)
 

@@ -172,7 +172,7 @@ def take_awaited_input(tx: ContextTransaction, wait: NativeOperationRecord) -> N
     if not awaits_now(tx, wait):
         return
     for entry in tx.where(INPUT, "unclaimed", "1"):
-        if _open_to_code(tx, entry) and _ends_wait(tx, entry, wait):
+        if open_to_code(tx, entry) and _ends_wait(tx, entry, wait):
             tx.put(entry.model_copy(update={"claimed_by": _code_claim(wait)}))
             return
 
@@ -381,7 +381,7 @@ def _claim_of_ended_code(
 def _offer_to_code(tx: ContextTransaction, entry: InboxEntry) -> None:
     """Give one input to the first live wait it ends, if there is one."""
 
-    if not _open_to_code(tx, entry):
+    if not open_to_code(tx, entry):
         return
     for wait in tx.where(OPERATION, "open", "1"):
         if (
@@ -397,7 +397,7 @@ def _offer_to_code(tx: ContextTransaction, entry: InboxEntry) -> None:
             return
 
 
-def _open_to_code(tx: ContextTransaction, entry: InboxEntry) -> bool:
+def open_to_code(rows: RowReader, entry: InboxEntry) -> bool:
     """Whether awaiting code may still take this input.
 
     An Inference opened for a message answers it, so the message stays its own.
@@ -409,7 +409,7 @@ def _open_to_code(tx: ContextTransaction, entry: InboxEntry) -> bool:
         admission.communication_origin is not None
         and admission.communication_origin.channel_id == entry.channel_id
         and admission.communication_origin.source_context_id == entry.source_context_id
-        for admission in tx.where(
+        for admission in rows.where(
             INFERENCE, "conversation", str(entry.source_message_id)
         )
     )

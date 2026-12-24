@@ -100,6 +100,7 @@ from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
     ChannelId,
     CommandName,
+    ContextId,
     EndpointId,
     MessageId,
     OccurredAt,
@@ -142,6 +143,23 @@ def message_row(rows: RowReader, message_id: MessageId) -> PostedCommunicationMe
 
 def is_member(rows: RowReader, channel_id: ChannelId, endpoint_id: EndpointId) -> bool:
     return rows.get(MEMBERSHIP, str(channel_id), str(endpoint_id)) is not None
+
+
+def operator_channel(
+    rows: RowReader, context_id: ContextId
+) -> ChannelProjection | None:
+    """The open Channel a Context and its person talk in, None without both."""
+
+    identity = operator_channel_id(context_id)
+    channel = rows.get(CHANNEL, str(identity))
+    if (
+        channel is None
+        or not channel.is_open
+        or not is_member(rows, identity, context_endpoint_id(context_id))
+        or not is_member(rows, identity, dashboard_endpoint_id(context_id))
+    ):
+        return None
+    return channel
 
 
 def channel_members(

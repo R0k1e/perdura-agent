@@ -8,6 +8,7 @@ revision, and the card must already have named the broader effect.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from typing import NamedTuple
 
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationPhase
@@ -31,22 +32,23 @@ from perdura.abi.plugin.permission import (
     PermissionRuleProvenance,
 )
 from perdura.contracts.public.interaction.responses import AuthorizationGrantChoice
-from perdura.kernel.communication.interaction_commands import (
-    require_current_approval_source,
-)
+from perdura.kernel.communication.card_queries import approval_refusal
+from perdura.kernel.communication.message_rows import response_to
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     InteractionResponseContent,
+    PostedCommunicationMessage,
 )
-from perdura.kernel.communication.queries import interaction_response_for, message_by_id
 from perdura.kernel.context.authorization import replace_rules
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.permission_match import object_covers
+from perdura.kernel.context.reads import ContextReads, ContextRows
+from perdura.kernel.context.rows import MESSAGE, OPERATION
 from perdura.kernel.context.security_commands import (
     ChangeContextPermissions,
     ContextPermissionsChanged,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
@@ -63,7 +65,6 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
-    RunId,
     SubscriptionId,
 )
 
@@ -109,15 +110,15 @@ async def recorded_ancestor_digest(
 
 async def plan_ancestor_reviews(
     *,
-    requesting: ContextState,
+    requesting_id: ContextId,
+    source_refusal: str | None,
     request: ApprovalRequest,
     response: ApprovalResponse,
     sender_endpoint_id: EndpointId,
     request_message_id: MessageId,
     response_message_id: MessageId,
     occurred_at: OccurredAt,
-    snapshot: Callable[[ContextId], Awaitable[ContextState]],
-    run_id: RunId | None,
+    snapshot: Callable[[ContextId], Awaitable[ContextNow]],
     subscription_id: SubscriptionId | None,
     applied_digest: Callable[[ContextId, CommandId], Awaitable[str | None]],
 ) -> tuple[tuple[ContextId, Command], ...]:
@@ -126,6 +127,7 @@ async def plan_ancestor_reviews(
     The caller submits the requesting Context's answer first. A writer is
     omitted only when this request's canonical receipt already records the
     edit. A stale or mismatched rule refuses here, before either write.
+    `source_refusal` is what `approval_refusal` answers for this card now.
     """
 
     if response.decision is ApprovalDecision.DENY or not response.rule_changes:
@@ -133,7 +135,7 @@ async def plan_ancestor_reviews(
     writers = dict.fromkeys(
         change.writer_context_id
         for change in response.rule_changes
-        if change.writer_context_id != requesting.record.context_id
+        if change.writer_context_id != requesting_id
     )
     if not writers:
         return ()
@@ -161,9 +163,8 @@ async def plan_ancestor_reviews(
             raise ContextCommandRefused(
                 "A subscription's approval does not change ancestor rules"
             )
-        require_current_approval_source(
-            requesting, run_id, request_message_id=request_message_id
-        )
+        if source_refusal is not None:
+            raise ContextCommandRefused(source_refusal)
     return tuple(planned)
 
 
@@ -178,11 +179,79 @@ def authorization_edit_command_id(
     )
 
 
+class _AnsweredCard(NamedTuple):
+    """One card of a call, with the answer that changes rules."""
+
+    request_id: MessageId
+    request: ApprovalRequest
+    subscription_id: SubscriptionId | None
+    answer: PostedCommunicationMessage
+    response: ApprovalResponse
+    source_refusal: str | None
+
+
+def _answered_cards(
+    rows: ContextRows, operation_id: OperationId
+) -> tuple[_AnsweredCard, ...]:
+    """The cards this call waited for that a person allowed with rule edits."""
+
+    context = rows.context
+    operation = rows.get(OPERATION, str(operation_id))
+    if operation is None:
+        raise LookupError(f"No such Operation; operation_id={operation_id!r}")
+    authorization = operation.authorization
+    if authorization is None:
+        return ()
+    if (
+        not isinstance(operation.origin, CodeRunOperationOrigin)
+        or operation.phase
+        not in {OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING}
+        or context.lifecycle is not ContextLifecycle.OPEN
+        or authorization.goal_epoch != context.permission_goal_epoch
+    ):
+        raise ContextCommandRefused("Recorded authorization no longer has its source")
+    answered: list[_AnsweredCard] = []
+    for request_id in authorization.request_message_ids:
+        posted = rows.get(MESSAGE, str(request_id))
+        if (
+            posted is None
+            or not isinstance(posted.content, InteractionRequestContent)
+            or not isinstance(posted.content.request, ApprovalRequest)
+            or not posted.content.request.waits_for_decision
+            or posted.content.context_id != context.context_id
+            or posted.content.request.goal_epoch != authorization.goal_epoch
+        ):
+            raise ContextCommandRefused("Recorded authorization card is unavailable")
+        answer = response_to(rows, request_id)
+        if (
+            answer is None
+            or not isinstance(answer.content, InteractionResponseContent)
+            or not isinstance(answer.content.response, ApprovalResponse)
+            or answer.content.response.decision is ApprovalDecision.DENY
+            or not answer.content.response.rule_changes
+        ):
+            continue
+        answered.append(
+            _AnsweredCard(
+                request_id=request_id,
+                request=posted.content.request,
+                subscription_id=posted.content.subscription_id,
+                answer=answer,
+                response=answer.content.response,
+                source_refusal=approval_refusal(
+                    rows, context, posted.content, request_id
+                ),
+            )
+        )
+    return tuple(answered)
+
+
 async def complete_recorded_ancestor_reviews(
     *,
-    state: ContextState,
+    contexts: ContextReads,
+    context_id: ContextId,
     operation_id: OperationId,
-    snapshot: Callable[[ContextId], Awaitable[ContextState]],
+    snapshot: Callable[[ContextId], Awaitable[ContextNow]],
     read_receipt: Callable[
         [ContextId, CommandId], Awaitable[CommandCommitReceipt | None]
     ],
@@ -199,48 +268,10 @@ async def complete_recorded_ancestor_reviews(
     No business effect is invoked here.
     """
 
-    operation = state.operations.require(operation_id)
-    authorization = operation.authorization
-    if authorization is None:
-        return
-    if (
-        operation.context_id != state.record.context_id
-        or (
-            operation.run_id is None
-            and not isinstance(operation.origin, CodeRunOperationOrigin)
-        )
-        or operation.phase
-        not in {
-            OperationPhase.REQUEST_COMMITTED,
-            OperationPhase.EXECUTING,
-        }
-        or state.record.lifecycle is not ContextLifecycle.OPEN
-        or authorization.goal_epoch != state.record.permission_goal_epoch
-    ):
-        raise ContextCommandRefused("Recorded authorization no longer has its source")
-    for request_id in authorization.request_message_ids:
-        posted = message_by_id(state.communication, request_id)
-        if (
-            posted is None
-            or not isinstance(posted.content, InteractionRequestContent)
-            or not isinstance(posted.content.request, ApprovalRequest)
-            or not posted.content.request.waits_for_decision
-            or posted.content.context_id != state.record.context_id
-            or posted.content.request.goal_epoch != authorization.goal_epoch
-        ):
-            raise ContextCommandRefused("Recorded authorization card is unavailable")
-        answered = interaction_response_for(state.communication, request_id)
-        if answered is None or not isinstance(
-            answered.content, InteractionResponseContent
-        ):
-            continue
-        response = answered.content.response
-        if (
-            not isinstance(response, ApprovalResponse)
-            or response.decision is ApprovalDecision.DENY
-            or not response.rule_changes
-        ):
-            continue
+    answered = await contexts.read(
+        context_id, lambda rows: _answered_cards(rows, operation_id)
+    )
+    for card in answered:
 
         async def applied_digest(
             writer_id: ContextId, command_id: CommandId
@@ -254,16 +285,16 @@ async def complete_recorded_ancestor_reviews(
 
         try:
             planned = await plan_ancestor_reviews(
-                requesting=state,
-                request=posted.content.request,
-                response=response,
-                sender_endpoint_id=answered.sender_endpoint_id,
-                request_message_id=request_id,
-                response_message_id=answered.message_id,
+                requesting_id=context_id,
+                source_refusal=card.source_refusal,
+                request=card.request,
+                response=card.response,
+                sender_endpoint_id=card.answer.sender_endpoint_id,
+                request_message_id=card.request_id,
+                response_message_id=card.answer.message_id,
                 occurred_at=occurred_at,
                 snapshot=snapshot,
-                run_id=operation.run_id,
-                subscription_id=posted.content.subscription_id,
+                subscription_id=card.subscription_id,
                 applied_digest=applied_digest,
             )
         except AuthorizationReviewConflict:
@@ -276,7 +307,7 @@ async def complete_recorded_ancestor_reviews(
 
 def reviewed_permission_command(
     *,
-    writer: ContextState,
+    writer: ContextNow,
     blocks: tuple[AuthorizationBlock, ...],
     changes: tuple[ApprovalRuleChange, ...],
     command_id: CommandId,
@@ -354,7 +385,7 @@ def reconsidered_grant_id(
 
 def reconsidered_grant_command(
     *,
-    writer: ContextState,
+    writer: ContextNow,
     grant: AuthorizationGrantChoice,
     command_id: CommandId,
     message_id: MessageId,

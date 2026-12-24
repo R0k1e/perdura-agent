@@ -16,12 +16,13 @@ from perdura.app.gateway_ingress_use_cases import (
     CommunicationIngressService,
     normalize_email_event,
 )
-from perdura.kernel.communication.queries import context_operator_channel
+from perdura.kernel.communication.channel_rows import operator_channel
+from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.identities import ChannelId, ContextId
 
 
-class EmailIngressRuntime(CommunicationIngressRuntime, Protocol):
+class EmailIngressRuntime(CommunicationIngressRuntime, ContextReads, Protocol):
     @property
     def state(self) -> InstanceRows: ...
 
@@ -113,11 +114,15 @@ class EmailInboundService:
         context_id = binding.owner_context_id
         if context_id not in self._runtime.context_ids():
             raise RuntimeError("Inbound Email owning Context is unavailable")
-        state = await self._runtime.snapshot(context_id)
-        if state.record.lifecycle is not ContextLifecycle.OPEN:
+        is_open, channel = await self._runtime.read(
+            context_id,
+            lambda rows: (
+                rows.context.lifecycle is ContextLifecycle.OPEN,
+                operator_channel(rows, context_id),
+            ),
+        )
+        if not is_open:
             return None
-        communication = state.communication
-        channel = context_operator_channel(communication, binding.owner_context_id)
         if channel is None:
             raise RuntimeError("Inbound Email owning Context has no operator channel")
         return context_id, channel.definition.channel_id

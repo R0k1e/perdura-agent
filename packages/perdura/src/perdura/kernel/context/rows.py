@@ -224,7 +224,10 @@ MEMBERSHIP = RowKind(
     "membership",
     (ChannelMembership,),
     lambda row: (str(row.channel_id), str(row.endpoint_id)),
-    lookups={"channel": lambda row: str(row.channel_id)},
+    lookups={
+        "channel": lambda row: str(row.channel_id),
+        "endpoint": lambda row: str(row.endpoint_id),
+    },
 )
 READ_CURSOR = RowKind(
     "read_cursor",

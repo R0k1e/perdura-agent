@@ -29,7 +29,7 @@ from perdura.abi.plugin.provider_stream_liveness import (
 from perdura.app.code_run_submission import CodeSubmissionReceipt
 from perdura.app.code_windows import CodeWindows
 from perdura.app.context_actor_access import ContextLogAdvanceSubscription
-from perdura.kernel.context.code_run_shown import code_run_shown, shown_delivery
+from perdura.kernel.context.code_run_shown import shown_delivery
 from perdura.kernel.context.code_run_state import (
     CodeRunId,
     CodeRunNameCollision,
@@ -37,14 +37,15 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
     CodeRunShown,
 )
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.waiting_input import messages_ending_code_window
+from perdura.kernel.context.reads import ContextReads
+from perdura.kernel.context.rows import CODE_RUN, CODE_RUN_RECORD, CODE_RUN_SETTLEMENT
 from perdura.kernel.execution.agent_provider_message import (
     AgentProviderMessage,
     AgentProviderRole,
     required_reasoning,
 )
 from perdura.kernel.execution.inference_prompt import MEDIA_CHARS
+from perdura.kernel.inbox.waiting_rows import messages_ending_code_window
 from perdura.primitive.identities import ContextId, MessageId, OperationId
 
 
@@ -70,14 +71,12 @@ async def _receive_until_stop(subscription: ContextLogAdvanceSubscription) -> No
         raise ProviderRequestStopped("The Host stopped while the code ran")
 
 
-class CodeRunStateAccess(Protocol):
-    async def current(self, context_id: ContextId) -> ContextState: ...
-
+class CodeRunReads(ContextReads, Protocol):
     def subscribe(self, context_id: ContextId) -> ContextLogAdvanceSubscription: ...
 
 
 async def await_code_result(
-    access: CodeRunStateAccess,
+    access: CodeRunReads,
     windows: CodeWindows,
     *,
     context_id: ContextId,
@@ -107,12 +106,20 @@ async def await_code_result(
             await _wait_in_window(access, context_id, code_run_id, receipt.wait_seconds)
     finally:
         await windows.close(context_id, inference_id, turn)
-    settled = (await access.current(context_id)).code_runs.settlement(code_run_id)
+    settled = await _settlement(access, context_id, code_run_id)
     return settled if settled is not None and settled.claimed_inline else None
 
 
+async def _settlement(
+    access: CodeRunReads, context_id: ContextId, code_run_id: CodeRunId
+) -> CodeRunSettlement | None:
+    return await access.read(
+        context_id, lambda rows: rows.get(CODE_RUN_SETTLEMENT, str(code_run_id))
+    )
+
+
 async def _wait_in_window(
-    access: CodeRunStateAccess,
+    access: CodeRunReads,
     context_id: ContextId,
     code_run_id: CodeRunId,
     wait_seconds: float,
@@ -121,10 +128,15 @@ async def _wait_in_window(
     try:
         with anyio.move_on_after(wait_seconds):
             while True:
-                state = await access.current(context_id)
-                if state.code_runs.settlement(code_run_id) is not None:
+                settled, waiting = await access.read(
+                    context_id,
+                    lambda rows: (
+                        rows.get(CODE_RUN_SETTLEMENT, str(code_run_id)) is not None,
+                        messages_ending_code_window(rows, code_run_id),
+                    ),
+                )
+                if settled:
                     return
-                waiting = messages_ending_code_window(state, code_run_id)
                 if waiting:
                     logger.info(
                         "A message ends a code window; context_id={} "
@@ -141,7 +153,7 @@ async def _wait_in_window(
 
 
 async def settled_outside_window(
-    access: CodeRunStateAccess, context_id: ContextId, receipt: CodeSubmissionReceipt
+    access: CodeRunReads, context_id: ContextId, receipt: CodeSubmissionReceipt
 ) -> CodeRunSettlement | None:
     """The settlement of a CodeRun that ended after its window closed.
 
@@ -149,37 +161,40 @@ async def settled_outside_window(
     Host stopped; the call then reports that end, not code still running.
     """
 
-    settled = (await access.current(context_id)).code_runs.settlement(
-        receipt.code_run_id
-    )
+    settled = await _settlement(access, context_id, receipt.code_run_id)
     return None if settled is None or settled.claimed_inline else settled
 
 
 async def settled_code_run_shown(
-    access: CodeRunStateAccess, context_id: ContextId, settlement: CodeRunSettlement
+    access: CodeRunReads, context_id: ContextId, settlement: CodeRunSettlement
 ) -> tuple[CodeRunShown, ...]:
     """What the code of a CodeRun settled inline showed, for its tool result."""
 
-    return code_run_shown(await access.current(context_id), settlement)
+    record = await access.read(
+        context_id,
+        lambda rows: rows.get(CODE_RUN_RECORD, str(settlement.claim.code_run_id)),
+    )
+    return () if record is None else record.shown
 
 
 async def messages_waiting(
-    access: CodeRunStateAccess, context_id: ContextId, receipt: CodeSubmissionReceipt
+    access: CodeRunReads, context_id: ContextId, receipt: CodeSubmissionReceipt
 ) -> tuple[MessageId, ...]:
     """Messages from someone else that wait for the Agent's next inference."""
 
-    return messages_ending_code_window(
-        await access.current(context_id), receipt.code_run_id
+    return await access.read(
+        context_id, lambda rows: messages_ending_code_window(rows, receipt.code_run_id)
     )
 
 
 async def code_run_name_collisions(
-    access: CodeRunStateAccess, context_id: ContextId, receipt: CodeSubmissionReceipt
+    access: CodeRunReads, context_id: ContextId, receipt: CodeSubmissionReceipt
 ) -> tuple[CodeRunNameCollision, ...]:
     """Top-level names this CodeRun shares with one running when it was admitted."""
 
-    state = await access.current(context_id)
-    submission = state.code_runs.submission(receipt.code_run_id)
+    submission = await access.read(
+        context_id, lambda rows: rows.get(CODE_RUN, str(receipt.code_run_id))
+    )
     return () if submission is None else submission.name_collisions
 
 
@@ -382,7 +397,7 @@ def render_code_tool_result(
 
 
 __all__ = [
-    "CodeRunStateAccess",
+    "CodeRunReads",
     "answer_messages",
     "await_code_result",
     "code_run_name_collisions",

@@ -8,6 +8,7 @@ is derived from the caller's own operation, so a retry commits nothing new.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Protocol
 
 from perdura.abi.plugin.endpoint import (
@@ -23,6 +24,7 @@ from perdura.kernel.communication.channel_commands import (
     CreateChannel,
     RemoveChannelMember,
 )
+from perdura.kernel.communication.channel_rows import is_member
 from perdura.kernel.communication.endpoint_commands import (
     REGISTER_ENDPOINT,
     RegisterEndpoint,
@@ -33,7 +35,8 @@ from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     ImEndpointDescriptor,
 )
-from perdura.kernel.communication.reducer import CommunicationState
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import CHANNEL, ENDPOINT, MEMBERSHIP
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.primitive.identities import (
@@ -51,7 +54,9 @@ class IMSessionAttachmentTarget(Protocol):
     @property
     def context_id(self) -> ContextId: ...
 
-    async def communication(self) -> CommunicationState: ...
+    async def read[AnswerT](
+        self, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT: ...
 
     def command_id(self, operation: str) -> CommandId: ...
 
@@ -101,10 +106,7 @@ async def attach_im_session(
         target,
         CommunicationEndpoint(endpoint_id=endpoint_id, descriptor=descriptor),
     )
-    state = await target.communication()
-    if not any(
-        channel.definition.channel_id == channel_id for channel in state.channels
-    ):
+    if await target.read(lambda rows: rows.get(CHANNEL, str(channel_id))) is None:
         command_id = target.command_id("communication.channel.create_im_session")
         await target.submit(
             Command(
@@ -123,11 +125,13 @@ async def attach_im_session(
                 ),
             )
         )
-    state = await target.communication()
-    for stale_channel_id in tuple(
+    memberships = await target.read(
+        lambda rows: rows.where(MEMBERSHIP, "endpoint", str(endpoint_id))
+    )
+    for stale_channel_id in (
         membership.channel_id
-        for membership in state.memberships
-        if membership.endpoint_id == endpoint_id and membership.channel_id != channel_id
+        for membership in memberships
+        if membership.channel_id != channel_id
     ):
         command_id = target.command_id(
             f"communication.channel.remove_member:{stale_channel_id}:{endpoint_id}"
@@ -157,7 +161,7 @@ async def ensure_channel_member(
     channel_id: ChannelId,
     endpoint_id: EndpointId,
 ) -> None:
-    if (await target.communication()).is_member(channel_id, endpoint_id):
+    if await target.read(lambda rows: is_member(rows, channel_id, endpoint_id)):
         return
     command_id = target.command_id(
         f"communication.channel.add_member:{channel_id}:{endpoint_id}"
@@ -179,17 +183,11 @@ async def ensure_channel_member(
 async def _ensure_endpoint(
     target: IMSessionAttachmentTarget, endpoint: CommunicationEndpoint
 ) -> None:
-    state = await target.communication()
-    existing = next(
-        (
-            item.endpoint
-            for item in state.endpoints
-            if item.endpoint.endpoint_id == endpoint.endpoint_id
-        ),
-        None,
+    existing = await target.read(
+        lambda rows: rows.get(ENDPOINT, str(endpoint.endpoint_id))
     )
     if existing is not None:
-        registered = existing.descriptor
+        registered = existing.endpoint.descriptor
         admitted = endpoint.descriptor
         comparable = registered
         if isinstance(registered, ImEndpointDescriptor) and isinstance(
