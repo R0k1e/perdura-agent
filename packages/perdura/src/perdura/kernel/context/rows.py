@@ -36,6 +36,7 @@ from perdura.kernel.context.archived_code_run import ArchivedCodeRun
 from perdura.kernel.context.code_run_state import (
     CodeGoalRevision,
     CodeRunClaim,
+    CodeRunFigures,
     CodeRunRecord,
     CodeRunSettlement,
     CodeRunSubmission,
@@ -44,6 +45,7 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
     InferenceTurnRecord,
     NamespaceView,
+    TurnFigures,
 )
 from perdura.kernel.context.context_sections import (
     ContextSectionsHead,
@@ -129,6 +131,10 @@ def _content(row: BaseModel) -> tuple[str, ...]:
 
 def _text(value: object) -> str | None:
     return None if value is None else str(value)
+
+
+def _figures(model: type[BaseModel], row: BaseModel) -> str:
+    return model.model_validate(row).model_dump_json(exclude_defaults=True)
 
 
 def _when(holds: bool) -> str | None:
@@ -313,6 +319,7 @@ TURN = RowKind(
         "inference": lambda row: str(row.inference_id),
         "legacy_run": lambda row: _text(row.run_id),
         "chain": lambda row: _text(row.progress_chain),
+        "figures": lambda row: _figures(TurnFigures, row),
     },
 )
 
@@ -358,6 +365,7 @@ CODE_RUN_RECORD = RowKind(
         "claim": lambda row: _text(row.claim_id),
         "inference": lambda row: _text(row.inference_id),
         "settled": lambda row: _text(row.settled_message_id),
+        "figures": lambda row: _figures(CodeRunFigures, row),
     },
 )
 CODE_RUN_ARCHIVE = RowKind(

@@ -39,6 +39,7 @@ from perdura.abi.plugin.provider import (
 from perdura.abi.plugin.provider_pricing import estimate_usage_cost
 from perdura.kernel.context.code_run_state import (
     InferenceTurnRecord,
+    TurnFigures,
     inference_turn_public_id,
 )
 from perdura.kernel.context.state import ContextState
@@ -287,7 +288,7 @@ def total_usage(records: tuple[UsageMetrics, ...]) -> UsageMetrics:
     )
 
 
-def turn_calls(turn: InferenceTurnRecord) -> tuple[ModelCall, ...]:
+def turn_calls(turn: InferenceTurnRecord | TurnFigures) -> tuple[ModelCall, ...]:
     """Every provider call one Inference turn made, in order."""
 
     failed = turn.failed_call_count
@@ -678,7 +679,7 @@ def job_spend(state: ContextState, prices: ModelPrices | None = None) -> JobSpen
     )
 
 
-def turn_duration_ms(turn: InferenceTurnRecord) -> int | None:
+def turn_duration_ms(turn: InferenceTurnRecord | TurnFigures) -> int | None:
     if turn.requested_at is None:
         return None
     return max(0, round((turn.completed_at - turn.requested_at) * 1000))
