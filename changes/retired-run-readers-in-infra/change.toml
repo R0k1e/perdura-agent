@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "retired-run-readers-in-infra"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24: the infrastructure part of the reader deletion that released-stores-upgrade-in-one-step authorizes as REQ-004, outside infra/runtime/execution."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized deleting the retired Run and Step readers once released stores convert them into native records, without losing a user-visible feature, as an approved member of the architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "46027336702ec26097db428434e7ccea6cfa5fcb" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Context access, memory access, file watches, residency, diagnostics and receipt upkeep in the infrastructure layer read only Inferences, CodeRuns and the archive; no code there reads a stored Run or Step, and a caller that still names a Run is refused."
+acceptance = ["File watches, memory reads and writes, diagnostic bundles and receipts work for native work as before.", "A file an Agent's code changed without a notification is still compared when its code settles.", "Product source lines decrease."]
+
+[change.contract.autonomy]
+allowed = ["Delete code that reads stored Runs or Steps and the tests that only exercised it", "Port tests that seed Runs or Steps to native work"]
+requires_confirmation = ["Removing a public field", "Losing any user-visible feature or reading of old work"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Delete the Run and Step branches outside infra/runtime/execution and port their tests to native work."
