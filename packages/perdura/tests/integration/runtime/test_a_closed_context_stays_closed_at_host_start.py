@@ -3,7 +3,8 @@
 The first Host archives a workspace with one child Agent and fails to evict
 its Python environment. The next start finishes that eviction from committed
 metadata: neither Context gets a resident owner, and a restore and a message
-reach the workspace as if its owner had been open all along.
+reach the workspace as if its owner had been open all along. A helper Perdura
+closed itself is woken the same way by the next task its parent gives it.
 """
 
 from __future__ import annotations
@@ -13,7 +14,12 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.conversation_runs import answered, post_directed_message
+from helpers.conversation_runs import (
+    answered,
+    permitted_workspace_context,
+    post_directed_message,
+)
+from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_context_observation import (
     PARK_PROGRAM,
     wait_for_context_state,
@@ -21,7 +27,11 @@ from helpers.host_context_observation import (
 )
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    configure_local_provider,
+    execute_python_turn,
+    scripted_inference,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
@@ -143,3 +153,62 @@ async def test_a_host_start_leaves_an_archived_workspace_closed_and_restores_it(
                 what="the restored workspace to answer",
             )
             assert inference.unserved_turns == 0
+
+
+async def test_a_task_given_after_a_restart_wakes_the_helper_perdura_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "instance"
+    complete = "await item.complete(result='done')"
+    with DelegatedWorkInference(
+        *("Noted.",) * 12, tasks={"first-task": complete, "second-task": complete}
+    ) as inference:
+        await configure_local_provider(root, inference.port, monkeypatch)
+        inference.answer_when(
+            "Hand over the first",
+            execute_python_turn(
+                "Hand it over.",
+                "helper = await agents.create('Do small tasks')\n"
+                "await helper.delegate('first-' + 'task')",
+            ),
+        )
+        inference.answer_when(
+            "Hand over the second",
+            execute_python_turn(
+                "Hand it over.", "await helper.delegate('second-' + 'task')"
+            ),
+        )
+        async with open_lane_host(root) as host:
+            server = host_server_state(host.app)
+            workspace_id = await permitted_workspace_context(host)
+            await post_directed_message(host, workspace_id, "Hand over the first")
+            workspace = await wait_for_context_state(
+                server,
+                context_id=workspace_id,
+                predicate=lambda state: bool(state.delegations),
+                what="the workspace to delegate the first task",
+            )
+            helper_id = workspace.delegations[0].receiver_context_id
+            await wait_for_context_state(
+                server,
+                context_id=str(helper_id),
+                predicate=lambda state: (
+                    state.record.lifecycle is ContextLifecycle.CLOSED
+                ),
+                what="Perdura to close the idle helper",
+            )
+        async with open_lane_host(root) as host:
+            server = host_server_state(host.app)
+            await server.services.runtime.current(ContextId(workspace_id))
+            with pytest.raises(ContextRuntimeUnavailableError):
+                server.services.runtime.resident_state(helper_id)
+            await post_directed_message(host, workspace_id, "Hand over the second")
+            await wait_for_context_state(
+                server,
+                context_id=workspace_id,
+                predicate=lambda state: (
+                    len(state.delegations) == 2
+                    and all(item.outcome is not None for item in state.delegations)
+                ),
+                what="the workspace to receive the end of the second task",
+            )
