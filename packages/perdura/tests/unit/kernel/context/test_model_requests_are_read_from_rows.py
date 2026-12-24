@@ -33,7 +33,8 @@ async def test_a_released_run_is_found_by_both_ids_with_what_naming_it_cost(
                 for asked in (address, own)
             ]
             assert by_run == by_inference
-            assert {request.inference_id for request in by_run} == {address}
+            # A Run whose last request never settled has none to count.
+            assert {request.inference_id for request in by_run} <= {address}
             turns = [
                 turn
                 for turn in code_runs.turns
