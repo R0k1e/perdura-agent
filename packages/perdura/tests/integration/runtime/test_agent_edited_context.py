@@ -223,7 +223,7 @@ async def test_required_state_cannot_be_hidden(
             code_tool_turn(
                 "Track the invoice review.",
                 "item = await work.create('Review invoices', done_when='All checked')\n"
-                "await item.start()\nitem.work_item_id",
+                "item.work_item_id",
             ),
             "Tracked.",
             # The Runtime reminds the Agent of the open item each time it goes
@@ -663,7 +663,7 @@ async def test_paged_maintenance_keeps_unread_entries_and_publishes_at_once(
     the last and edits one entry of it, and nobody reads those between."""
 
     monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
-    pastes = [f"Paste {index}: " + f"line {index}. " * 160 for index in range(8)]
+    pastes = [f"Paste {index}: " + f"line {index}. " * 320 for index in range(8)]
     with QueuedInferenceServer(tuple(f"Noted {i}." for i in range(8))) as inference:
         await write_scripted_models(
             tmp_path, inference.port, (ScriptedModel(context_window=200_000),)

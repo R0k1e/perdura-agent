@@ -21,7 +21,6 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.kernel.context.observation import active_agent_subscriptions
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.claim_revision import dropped_required_goal_tokens
 from perdura.kernel.context.work.commands import (
     CANCEL_WORK,
     COMPLETE_WORK,
@@ -45,7 +44,6 @@ from perdura.kernel.context.work.records import WorkPhase, WorkReturn, WorkWait
 from perdura.kernel.context.work.result_reads import work_results
 from perdura.kernel.context.work.waits import work_wait_ended, work_wait_for
 from perdura.kernel.context.work_ref_locations import work_ref_locations
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id, work_item_id_forms
 from perdura.kernel.messaging.message_log import AppendReceipt
@@ -119,31 +117,6 @@ class RunWorkOperationContext(RunMessageContext, Protocol):
     ) -> tuple[PublicationFile, ...]: ...
 
 
-class DoneWhenDropsGoalTokens(ValueError):
-    """An updated done_when dropped a path or token the goal still requires.
-
-    Expected: the Agent is told which tokens to keep and that the WorkItem is
-    unchanged.
-    """
-
-    def __init__(self, *, work_item_id: WorkItemId, dropped: tuple[str, ...]) -> None:
-        self.dropped = dropped
-        super().__init__(
-            "RunWorkOperations.work: update(done_when) dropped a path or required "
-            "token that remains in the Run goal; "
-            f"work_item_id={work_item_id!r} dropped={list(dropped)!r}"
-        )
-
-    @property
-    def agent_sentence(self) -> str:
-        kept = ", ".join(repr(token) for token in self.dropped)
-        return (
-            f"update(done_when=...) left out {kept}, which the goal still "
-            "requires, so the WorkItem is unchanged. State done_when again with "
-            "them kept. See man('work')."
-        )
-
-
 class RunWorkOperations:
     def __init__(self, context: RunWorkOperationContext) -> None:
         self.context = context
@@ -179,8 +152,6 @@ class RunWorkOperations:
             self.authorize_owned_effect(operation, arguments)
         command = None
         if operation not in {WorkOperation.LIST, WorkOperation.VIEW}:
-            if operation is WorkOperation.UPDATE:
-                self._reject_claim_that_drops_required_tokens(arguments)
             if not (
                 operation is WorkOperation.CANCEL
                 and self._work_item_has_ended(arguments)
@@ -271,8 +242,6 @@ class RunWorkOperations:
         if operation is WorkOperation.VIEW:
             return self._view_work(arguments)
         self.authorize_owned_effect(operation, arguments)
-        if operation is WorkOperation.UPDATE:
-            self._reject_claim_that_drops_required_tokens(arguments)
         if operation is WorkOperation.CANCEL and self._work_item_has_ended(arguments):
             return self._terminal_view(
                 WorkItemId(_required_text(arguments, "work_item_id"))
@@ -339,30 +308,6 @@ class RunWorkOperations:
             )
             and self._declared_wait(arguments) is None
         )
-
-    def _reject_claim_that_drops_required_tokens(self, arguments: JsonObject) -> None:
-        if self.context.origin_run_id is None:
-            # Code works for its Context; no Run goal binds the claim.
-            return
-        raw_done_when = arguments.get("done_when")
-        new_claim = _claim_text(raw_done_when)
-        if not new_claim:
-            return
-        work_item_id = WorkItemId(_required_text(arguments, "work_item_id"))
-        state = self.context.snapshot()
-        item = state.work.require(work_item_id)
-        if item.done_when is None:
-            return
-        run_goal = run_by_id(state, self.context.origin_run_id).driver.description
-        dropped = dropped_required_goal_tokens(
-            old_claim=_claim_text(item.done_when),
-            new_claim=new_claim,
-            task_goal=f"{run_goal}\n{item.goal}",
-        )
-        if dropped:
-            raise DoneWhenDropsGoalTokens(
-                work_item_id=work_item_id, dropped=tuple(dropped)
-            )
 
     def _created_work_item_id(self) -> WorkItemId:
         """The WorkItem this create Operation owns, in the form already recorded."""
@@ -527,16 +472,6 @@ def _require_step_fields(operation: WorkOperation, arguments: JsonObject) -> Non
             "background, so the WorkItem is unchanged.",
             details={"fields": list(stated)},
         )
-
-
-def _claim_text(value: object) -> str:
-    """Join done_when clauses for the path-token revision check."""
-
-    if isinstance(value, str):
-        return value.strip()
-    if isinstance(value, list | tuple):
-        return " ".join(str(item) for item in value)
-    return ""
 
 
 def _required_text(arguments: JsonObject, field: str) -> str:

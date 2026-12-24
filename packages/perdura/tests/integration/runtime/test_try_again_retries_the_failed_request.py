@@ -41,7 +41,6 @@ _DONE = execute_python_turn("Done.", "True")
 _REPORTS_FAILURE = execute_python_turn(
     "The folder is not there.",
     "item = await work.create('Export the folder', done_when='The export is ready')\n"
-    "await item.start()\n"
     "await item.cancel(result='failed', note='The export folder does not exist')",
 )
 

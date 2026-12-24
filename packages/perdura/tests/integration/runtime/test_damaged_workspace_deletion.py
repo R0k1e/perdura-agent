@@ -411,7 +411,6 @@ def _computing_child_turn():
     refs=[],
     done_when=["the deletion protocol stops this child"],
 )
-await active_work.start()
 """
         + COMPUTE_UNTIL_RELEASED,
         background=True,

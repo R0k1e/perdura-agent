@@ -384,7 +384,7 @@ def test_a_start_or_completion_of_an_earlier_item_is_the_owners_own_call(
                     work_item_id=_ITEM,
                     context_id=_OWNER,
                     goal=_GOAL,
-                    phase=WorkPhase.READY,
+                    phase=WorkPhase.ACTIVE,
                     origin=WorkItemOrigin.RUNTIME,
                 ),
             )

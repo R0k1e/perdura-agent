@@ -24553,9 +24553,16 @@
             "type": "string"
           },
           "max_fires": {
-            "minimum": 1.0,
-            "title": "Max Fires",
-            "type": "integer"
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Fires"
           },
           "schedule": {
             "const": "cron",
@@ -24576,8 +24583,7 @@
           }
         },
         "required": [
-          "cron_expr",
-          "max_fires"
+          "cron_expr"
         ],
         "title": "TimerCronSource",
         "type": "object"
@@ -24617,7 +24623,7 @@
       },
       "TimerEverySource": {
         "additionalProperties": false,
-        "description": "Re-arm one interval after each scheduled instant, for a positive fire bound.",
+        "description": "Re-arm one interval after each scheduled instant, up to an optional fire bound.",
         "properties": {
           "kind": {
             "const": "timer",
@@ -24626,9 +24632,16 @@
             "type": "string"
           },
           "max_fires": {
-            "minimum": 1.0,
-            "title": "Max Fires",
-            "type": "integer"
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Fires"
           },
           "schedule": {
             "const": "every",
@@ -24642,8 +24655,7 @@
           }
         },
         "required": [
-          "seconds",
-          "max_fires"
+          "seconds"
         ],
         "title": "TimerEverySource",
         "type": "object"

@@ -18,7 +18,6 @@ import {
   dashboardAttentionUiApiV1AttentionGet,
   dashboardContextProgressUiApiV1ContextsContextIdProgressGet,
   contextResourceUiApiV1ContextsContextIdResourcesResourceIdGet,
-  dashboardWorkspaceResultsUiApiV1ContextsContextIdWorkspaceResultsGet,
 } from "@/generated/ui/client";
 import { requireApiClient, type ApiClient } from "@/infra/platform/apiClient";
 import { queryKeys } from "@/infra/query/keys";
@@ -118,19 +117,6 @@ export function contextResultsQueryOptions(api: ApiClient | null, target: Contex
 
 export function useContextResultsQuery(api: ApiClient | null, target: ContextTarget | null) {
   return useQuery(contextResultsQueryOptions(api, target));
-}
-
-/** The current results of a workspace member's whole workspace; Personal has no workspace, so it reads its own. */
-export function useWorkspaceResultsQuery(api: ApiClient | null, target: ContextTarget | null) {
-  const personal = usePersonalContextQuery(api, target?.connectionId ?? "none");
-  const isPersonal = target !== null && personal.data?.context_id === target.contextId;
-  const own = useQuery({ ...contextResultsQueryOptions(api, target), enabled: api !== null && target !== null && isPersonal });
-  const workspace = useQuery({
-    queryKey: queryKeys.workspaceResults(target?.connectionId ?? "none", target?.contextId ?? "none"),
-    queryFn: ({ signal }) => dashboardWorkspaceResultsUiApiV1ContextsContextIdWorkspaceResultsGet(target?.contextId ?? "", { signal }, requireApiClient(api, "workspaceResults").fetch),
-    enabled: api !== null && target !== null && personal.isSuccess && !isPersonal,
-  });
-  return isPersonal ? own.data?.items : workspace.data?.items;
 }
 
 export function useContextResultQuery(api: ApiClient | null, target: ContextTarget | null, submissionId: string | null) {

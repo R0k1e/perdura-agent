@@ -84,7 +84,7 @@ _INBOUND = (
 _PARK = "\nawait suspend()"
 _START = (
     'ledger = await work.create(goal="Keep the mailbox", refs=[me.mailbox[0][0]], '
-    'done_when=["Mailbox used"])\nawait ledger.start()\n'
+    'done_when=["Mailbox used"])\n'
 )
 _REFUSED = """from perdura.abi.execution.syscall import OperationFailed
 async def refused(action):

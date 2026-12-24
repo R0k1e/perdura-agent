@@ -57,8 +57,6 @@ second = await work.create(
     refs=[opening_request],
     done_when=["the second item is closed"],
 )
-await first.start()
-await second.start()
 await first.complete()
 await second.cancel()
 await me.dashboard.send("done")

@@ -38,11 +38,15 @@ from pydantic import (
 
 
 class WorkPhase(StrEnum):
-    # Created and not yet started.
-    READY = "ready"
+    # A WorkItem is active from its creation; earlier builds stored a created
+    # item as "ready", which every stored record reads as active.
     ACTIVE = "active"
     COMPLETED = "completed"
     CANCELLED = "cancelled"
+
+    @classmethod
+    def _missing_(cls, value: object) -> WorkPhase | None:
+        return cls.ACTIVE if value == "ready" else None
 
     @property
     def is_terminal(self) -> bool:
@@ -173,7 +177,7 @@ class WorkItemRecord(BaseModel):
     goal: str = Field(min_length=1)
     # Natural-language clauses, never executable source.
     done_when: tuple[str, ...] | None = None
-    phase: WorkPhase = WorkPhase.READY
+    phase: WorkPhase = WorkPhase.ACTIVE
     refs: tuple[WorkRef, ...] = ()
     results: tuple[WorkResultHead, ...] = ()
     activity_step_ids: tuple[StepId, ...] = ()

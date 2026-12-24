@@ -23,7 +23,7 @@ def reply_anchor_message_id(value: object) -> str:
         ):
             raise ValueError(
                 "reply_to requires a Handle declaring ReplyAnchorProtocol or one "
-                "communication mailbox item; this Handle declares neither."
+                "received message; this Handle declares neither."
             )
         identity = value.identity_data()
         message_id = identity.get("message_id")
@@ -36,13 +36,13 @@ def reply_anchor_message_id(value: object) -> str:
     if isinstance(value, AgentVisibleMessageCarrier):
         if mailbox_item_kind(str(value.meta["name"])) is MailboxItemKind.RECORD:
             raise ValueError(
-                "reply_to needs a message; this mailbox item is a record, "
+                "reply_to needs a message; this item is a record, "
                 f"name={value.meta['name']!r}"
             )
         return str(value.meta["message_id"])
     raise ValueError(
         "reply_to requires a Handle declaring ReplyAnchorProtocol or one "
-        "communication mailbox item; bare strings, MessageIds, dictionaries, "
+        "received message; bare strings, MessageIds, dictionaries, "
         "and unrelated values are rejected."
     )
 

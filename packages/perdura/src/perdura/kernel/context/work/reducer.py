@@ -12,6 +12,7 @@ from perdura.kernel.context.work.models import (
     WorkState,
     WorkUpdated,
 )
+from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.context.work.state import (
     WorkTransitionError,
     next_phase,
@@ -32,6 +33,7 @@ def reduce_work_created(state: WorkState, payload: WorkCreated) -> WorkState:
         if payload.work_item.created_from_step_id is not None
         else (),
         goal=payload.work_item.goal,
+        phase=WorkPhase.ACTIVE,
         done_when=payload.work_item.done_when,
         origin=payload.work_item.origin,
         delegation=payload.work_item.delegation,
@@ -44,6 +46,9 @@ def reduce_work_created(state: WorkState, payload: WorkCreated) -> WorkState:
 
 def reduce_work_started(state: WorkState, payload: WorkStarted) -> WorkState:
     item = state.require(payload.work_item_id)
+    if item.phase is WorkPhase.ACTIVE:
+        # Earlier builds started each created item once; it is already active.
+        return state
     return replace_item(
         state,
         item.model_copy(

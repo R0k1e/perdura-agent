@@ -77,10 +77,10 @@ files, without verification or inference. When the delegator declared
 `returns`, the result is validated and a non-conforming value raises in the
 owner's code, leaving the item open; its content is not judged. Without
 `returns` the result may be omitted or any serializable value. `await
-item.cancel(result="failed", note=...)` records attempted work that failed
-with the owner's bounded account; `result="abandoned"` records work no
+item.cancel(result="failed", note=...)` records attempted work that failed,
+with the owner's optional bounded account; `result="abandoned"` records work no
 longer needed. A cancelled item is not reopened; a completed one reopens only
-by its owner's `start`, keeping earlier versions.
+by its owner's `reopen`, keeping earlier versions.
 
 The delegator reads the owner's snapshot and never writes it; a late older
 version does not overwrite a newer state. `await item` returns the result or
@@ -252,12 +252,12 @@ provider usage remain readable. No separate naming inference is started.
 ## CodeRun submission
 
 The `code` tool submits one CodeRun with `title` (one sentence naming what
-the code does), `notify`, `wait`, `background` and `progress_reminder`. It
+the code does), `notify`, `wait`, `cancel` and `progress_reminder`. It
 waits for settlement and returns it as the tool result, so the model
 continues in the same inference; past the wait window (30 seconds by
 default), or earlier once a message from someone else arrives, it
 returns "still running" and the code continues in the background, never
-interrupted or rerun. `background=True` returns at once.
+interrupted or rerun. `wait=0` returns at once.
 
 The code a CodeRun executes is derived from the call's `code` argument by
 `perdura.abi.execution.canonical_code`, the one place submitted source is
@@ -394,7 +394,7 @@ again. A continuing inference whose first request is refused for its size
 fails with the provider's error.
 
 The code tool behaves like a shell command. It waits for the CodeRun up to a
-window (30 seconds by default, `wait=` up to 600, `background=True` for none).
+window (30 seconds by default, `wait=` up to 600, `wait=0` for none).
 A result inside the window is the tool result; its settlement records
 `claimed_inline` and wakes nobody. A message from someone else posted after
 the call ends the window early, and the tool result lists it in

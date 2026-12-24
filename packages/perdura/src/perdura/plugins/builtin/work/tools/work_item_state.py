@@ -32,9 +32,9 @@ class WorkItemTerminalSubscriptions(BaseModel):
 
 
 WORK_ITEM_STATE_FIELD_DESCRIPTIONS: tuple[tuple[str, str], ...] = (
-    ("phase", "ready, active, completed, or cancelled."),
+    ("phase", "active, completed, or cancelled."),
     ("goal", "The goal."),
-    ("done_when", "The done_when sentence, stored as a one-element list."),
+    ("done_when", "The done_when sentence, when the item has one."),
     ("refs", "The first three cited messages, when any."),
     ("ref_count", "How many messages the item cites."),
     (
@@ -43,7 +43,7 @@ WORK_ITEM_STATE_FIELD_DESCRIPTIONS: tuple[tuple[str, str], ...] = (
     ),
     (
         "result",
-        "The latest result this item's complete recorded, when any: version, title, files, at and attachments. Pass attachments to files= on an outgoing message to attach the exact delivered files.",
+        "The latest result this item's complete recorded, when any: version, title, files, at and attachments.",
     ),
 )
 WORK_ITEM_ALWAYS_PRESENT: tuple[str, ...] = ("phase",)

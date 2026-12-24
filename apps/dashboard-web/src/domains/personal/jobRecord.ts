@@ -1,4 +1,3 @@
-import type { DashboardContextDirectoryItemViewOutput, DashboardInferenceSummaryViewOutput } from "@/generated/ui/schemas";
 import type { ActivityItem, ActivityLineParts } from "./activityLine";
 import { formatSpan } from "@/primitives/span";
 import { formatTimes } from "./figures";
@@ -21,13 +20,6 @@ const identity = (item: ActivityItem) => JSON.stringify([item.context_id, item.m
 
 const ended = (item: ActivityItem): item is CodeRunOutcome => item.kind === "code_run_outcome" && (item.terminal.status === "failed" || item.terminal.status === "cancelled");
 
-/** The Run a job's execution finally stopped on: the newest one when it failed for good or was cancelled. */
-export function stoppedRunId(runs: readonly Pick<DashboardInferenceSummaryViewOutput, "inference_id" | "phase" | "admitted_at">[], attentionRunId: string | null | undefined): string | null {
-  const newest = [...runs].sort((left, right) => right.admitted_at - left.admitted_at)[0];
-  if (attentionRunId != null) return attentionRunId;
-  return newest?.phase === "cancelled" ? newest.inference_id : null;
-}
-
 /**
  * The failed or stopped CodeRuns that are where the execution ended: the last CodeRun
  * of the Run the job finally stopped on. A CodeRun the execution went on from is
@@ -41,14 +33,6 @@ export function finalStops(items: readonly ActivityItem[], stoppedRunOf: (contex
     newest.set(key, Math.max(newest.get(key) ?? 0, item.source_seq));
   }
   return new Set(items.filter(item => ended(item) && item.inference_id !== null && stoppedRunOf(item.context_id) === item.inference_id && newest.get(JSON.stringify([item.context_id, item.inference_id])) === item.source_seq));
-}
-
-/** The Run a listed workspace finally stopped on, by the backend rule that shows it as needing attention. */
-export function stoppedRunOfDirectory(directory: readonly Pick<DashboardContextDirectoryItemViewOutput, "context_id" | "latest_inference" | "failed_inference_count">[], contextId: string): string | null {
-  const run = directory.find(item => item.context_id === contextId);
-  const latest = run?.latest_inference;
-  if (latest == null) return null;
-  return latest.phase === "cancelled" || (latest.phase === "failed" && (run?.failed_inference_count ?? 0) > 0) ? latest.inference_id : null;
 }
 
 /**

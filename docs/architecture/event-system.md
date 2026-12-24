@@ -232,11 +232,11 @@ as every change did before files were settled. The waiting set is not
 recorded, so a file still waiting when the Host stops is judged by the
 restart rules above.
 
-Interval and cron sources require an explicit positive integer `max_fires`.
-Each committed firing consumes one count, and exhaustion removes its pending
-schedule; a restart resumes the same recorded count and bound. `timer.after`
-keeps its one-fire bound and `timer.at` remains one-shot. There is no expiry
-field, omitted-bound default, or unbounded stored timer form.
+Interval and cron sources fire until cancelled; an optional positive integer
+`max_fires` bounds them. Each committed firing counts, and a bounded source's
+exhaustion removes its pending schedule; a restart resumes the same recorded
+count and bound. `timer.after` keeps its one-fire bound and `timer.at` remains
+one-shot. There is no expiry field.
 
 The firing that uses a timer subscription's last count records `last_firing`,
 and its owner is told the subscription ended, once and with that firing: the
@@ -277,10 +277,10 @@ the arm. An absolute wall-clock occurrence is `events.source.timer.at`; a
 delay inside running code is `asyncio.sleep`. A subscription changes no
 WorkItem state, and subscription and WorkItem lifetimes are not coupled.
 
-A subscription is cancelled through the Handle `events.subscribe` returned or,
-for one whose Handle the code does not hold, by the id its
-`events.list_subscriptions()` row carries: `events.unsubscribe(subscription_id)`.
-Both submit the one `event.cancel_subscription` operation. The owner check
+A subscription is cancelled through its Handle: the one `events.subscribe`
+returned or, for one whose Handle the code does not hold,
+`me.get(subscription_id)` with the id its `events.list_subscriptions()` row
+carries. `unsubscribe()` submits the one `event.cancel_subscription` operation. The owner check
 reads committed Event state, an id that names no subscription of the calling
 Context is refused as `EventSubscriptionNotOwned`, and a subscription that is
 already cancelled or exhausted commits

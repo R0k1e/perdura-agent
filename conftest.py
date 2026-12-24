@@ -531,9 +531,3 @@ def _cross_check_incremental_state(monkeypatch: pytest.MonkeyPatch) -> None:
     """
 
     monkeypatch.setenv(CROSS_CHECK_INCREMENTAL_STATE_ENV, "1")
-
-
-def pytest_configure(config: pytest.Config) -> None:
-    # The validation scripts are on the path only after this module started;
-    # the collector registers itself only when a gate asked for observation.
-    importlib.import_module("test_impact_collector").register(config)

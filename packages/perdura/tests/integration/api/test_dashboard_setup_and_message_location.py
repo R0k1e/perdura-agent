@@ -77,7 +77,6 @@ referenced_work = await work.create(
     refs=[source_id, {observed_message_id!r}],
     done_when=["the referenced work is complete"],
 )
-await referenced_work.start()
 await referenced_work.complete()""",
     )
 

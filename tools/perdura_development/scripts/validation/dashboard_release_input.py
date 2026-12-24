@@ -75,7 +75,6 @@ _INSTALLED_DEPENDENCIES = "node_modules"
 # sources of it even though they sit above the front-end root.
 _DEPENDENCY_MANIFESTS = ("package.json", "package-lock.json")
 _GENERATION_INPUTS = (
-    "schemas/openapi/public-v1.json",
     "schemas/openapi/ui-v1.json",
     "schemas/openapi/bridge-v1.json",
     "apps/dashboard-web/orval.config.ts",
