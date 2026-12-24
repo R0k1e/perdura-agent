@@ -24,7 +24,9 @@ from perdura.abi.plugin.permission import ObjectPermissionRule, PermissionConfig
 from perdura.abi.tool.handle_ready import CodeHandleIdentity
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
+    MessageAddressing,
     PostedCommunicationMessage,
+    TextMessageContent,
 )
 from perdura.kernel.communication.reducer import (
     ChannelMembership,
@@ -242,6 +244,13 @@ MESSAGE = RowKind(
     lookups={
         "channel": lambda row: str(row.channel_id),
         "reply_to": lambda row: _text(row.reply_to),
+        # Who wrote a text to the Agent, not beside the conversation.
+        "writer": lambda row: (
+            str(row.sender_endpoint_id)
+            if row.addressing is MessageAddressing.DIRECTED
+            and isinstance(row.content, TextMessageContent)
+            else None
+        ),
         "request": lambda row: _when(
             isinstance(row.content, InteractionRequestContent)
         ),
