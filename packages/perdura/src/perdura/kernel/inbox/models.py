@@ -73,6 +73,8 @@ class InboxEntry(BaseModel):
     run_deliveries: tuple[RunDelivery, ...] = Field(
         default=(), exclude_if=lambda value: not value
     )
+    # Its consumer has ended, so nothing acts on this input any more.
+    ended: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def _require_own_frame(self) -> Self:
