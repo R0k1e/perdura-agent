@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from anyio import CancelScope
 from perdura.abi.plugin.host_cli import HostCliProcessPort
 from perdura.abi.plugin.permission_refusal import PermissionRefusal
+from perdura.abi.plugin.shell_runtime import ShellCommandOutcomeUnknown
 from perdura.abi.tool.results import ShellOutput, ShellResult, ShellStream
 from perdura.infra.runtime.sandbox.shell_output import (
     LineSplitter,
@@ -82,7 +83,11 @@ class ManagedOneShotShellProcess:
                 self._close_network_invocation(operation_id)
                 await self._cleanup_once()
         if output.returncode is None:
-            raise RuntimeError("one-shot shell process exited without a return code")
+            self._close_network_invocation(operation_id)
+            await self._cleanup_once()
+            raise ShellCommandOutcomeUnknown(
+                "the command ended, but its exit status was lost"
+            )
         self._close_open_lines()
         result = ShellResult(
             stdout=output.stdout.decode("utf-8", errors="replace"),

@@ -143,7 +143,7 @@ async def test_an_ordinary_host_read_needs_no_grant_and_a_stale_rule_does_not_st
         "source=events.source.timer.every(3600.0, max_fires=3))\n"
     )
     child_instructions = "Read the ordinary host report."
-    child_turns = f"instructions]\\n{child_instructions}"
+    child_turns = child_instructions
     child_call = (
         f"child = await workspace.open({child_instructions!r})\n"
         if owner_position == "personal"
@@ -418,8 +418,8 @@ async def test_owned_parent_child_hops_preserve_external_boundaries(
     outside.write_text("private", encoding="utf-8")
     parent_goal = "Own and communicate with a child."
     child_goal = "Check inherited boundaries and reply."
-    parent_route = f"instructions]\\n{parent_goal}"
-    child_route = f"instructions]\\n{child_goal}"
+    parent_route = parent_goal
+    child_route = child_goal
     with GoalRoutedInferenceServer(("Sibling is idle.",)) as inference:
         await configure_local_provider(root, inference.port, monkeypatch)
         async with open_lane_host(root) as host:

@@ -164,6 +164,7 @@ from perdura.abi.plugin.shell_runtime import (
     PersistentShellPort,
     ShellBoundaryViolationDetector,
     ShellCancelOutcome,
+    ShellCommandOutcomeUnknown,
     ShellExecutionEnvironmentPort,
     ShellInvocationPort,
     ShellLaunchContext,
@@ -1415,7 +1416,7 @@ class _OneShotShellTool(Tool):
 
 @builtin_tool(module="shell")
 class ShellSudoTool(_OneShotShellTool):
-    """Run one approved command in the Task sandbox with elevated credentials."""
+    """Run one approved command under the Task's current sandbox setting."""
 
     operation = "sudo"
     execution_kind = ShellInvocationExecutionKind.SUDO
@@ -1426,8 +1427,9 @@ class ShellSudoTool(_OneShotShellTool):
             kernel_ops=frozenset({"shell.sudo"}),
         ),
         description=(
-            "Run one exact argv in the sandbox with elevated credentials, "
-            "after Permission approval; justification is required. There is "
+            "Run one exact argv in the sandbox, after Permission approval; "
+            "justification is required. It runs as root only when the Host "
+            "does, and otherwise has no more rights than shell.spawn. There is "
             "no session and no interactive terminal. timeout is seconds, None "
             "for no deadline."
         ),
@@ -2437,7 +2439,12 @@ class ShellDriver(ResourceDriver):
             directory.require_current()
             if task_environment is not None:
                 task_environment.require_current()
-            if self._execution_environment(kind, current) != principal:
+            # The name of a sudo command's principal follows the sandbox, and
+            # the command runs in the sandbox in force now.
+            if (
+                kind is ShellInvocationExecutionKind.EXTERNAL
+                and self._execution_environment(kind, current) != principal
+            ):
                 raise PermissionError("Prepared Shell principal has changed")
 
         lease = _ShellLaunchLease(
@@ -3992,6 +3999,32 @@ class ShellDriver(ResourceDriver):
                         invocation_id=identity.invocation_id,
                         timeout_seconds=timeout_seconds,
                         injected_secrets=injected_secrets,
+                    ),
+                )
+            )
+            return
+        except ShellCommandOutcomeUnknown as error:
+            await complete(
+                HandleCompletionWithError(
+                    operation_id=operation_id,
+                    identity=identity,
+                    operation="shell.invocation",
+                    status=OperationOutcome.OUTCOME_UNKNOWN,
+                    error=SyscallError(
+                        category=SyscallErrorCategory.EXTERNAL,
+                        code=SyscallErrorCode("shell_invocation_outcome_unknown"),
+                        developer=DeveloperDiagnostic(
+                            summary=(
+                                f"Shell invocation {identity.invocation_id!r} has an "
+                                f"unknown outcome: {error}"
+                            )
+                        ),
+                        agent_sentence=call_outcome_sentence(
+                            _shell_call_label(identity, injected_secrets),
+                            CallOutcome.OUTCOME_UNKNOWN,
+                            str(error),
+                        ),
+                        details={"invocation_id": identity.invocation_id},
                     ),
                 )
             )

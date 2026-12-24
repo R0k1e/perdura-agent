@@ -1,0 +1,122 @@
+"""Every inference is told which installed Skills it has not activated."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+from helpers.conversation_runs import converse
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import open_lane_host
+from helpers.queued_inference import (
+    SCRIPTED_MODEL_ID,
+    execute_python_turn,
+    scripted_inference,
+)
+from perdura.abi.execution.process_boundary import SandboxMode
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.primitive.identities import ContextId
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
+from returns.result import Success
+
+pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.plugins")]
+
+_INSTALLED = tuple(f"vendor-{index:02}" for index in range(30))
+
+
+def _package(root: Path) -> Path:
+    marker = root / ".claude-plugin"
+    marker.mkdir(parents=True)
+    (marker / "plugin.json").write_text(
+        json.dumps(
+            {"name": "vendors", "version": "1.0.0", "description": "Vendor work."}
+        ),
+        encoding="utf-8",
+    )
+    for name in _INSTALLED:
+        skill = root / "skills" / name
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: {f'Work with {name}. ' * 40}\n---\n\n"
+            f"# {name}\n",
+            encoding="utf-8",
+        )
+    return root
+
+
+def _text(payload: object) -> str:
+    assert isinstance(payload, dict)
+    return "\n".join(
+        message["content"]
+        for message in payload["messages"]
+        if isinstance(message["content"], str)
+    )
+
+
+def _listed(payload: object) -> tuple[dict[str, str], int]:
+    """The Skills one request lists with their text, and how many it leaves out."""
+
+    section = _text(payload).split("[Skills not active]\n", 1)[1].split("\n\n", 1)[0]
+    lines = dict(re.findall(r"^([a-z0-9-]+): (.+)$", section, re.MULTILINE))
+    (left_out,) = re.findall(r"^(\d+) more: ", section, re.MULTILINE)
+    return lines, int(left_out)
+
+
+async def test_a_skill_is_listed_in_each_prompt_until_it_is_active(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    responses = (
+        execute_python_turn("Activate one Skill.", 'await skill.activate("vendor-00")'),
+        "Activated.",
+        "Nothing changed.",
+        "Nothing changed again.",
+    )
+    store_root = tmp_path / "instance"
+    async with (
+        scripted_inference(store_root, monkeypatch, responses) as inference,
+        open_lane_host(store_root) as host,
+    ):
+        created = await host.sdk.contexts.create(
+            ContextCreateRequest(
+                instructions="Work with the vendors.",
+                spec=ContextCreateSpec(
+                    model_id=SCRIPTED_MODEL_ID,
+                    mcp_servers=[],
+                    sandbox=SandboxMode.FULL_ACCESS,
+                    plugins=[_package(tmp_path / "vendors")],
+                ),
+            ),
+            idempotency_key=IdempotencyKey("list-the-skills"),
+        )
+        assert isinstance(created, Success), created
+        context_id = str(created.unwrap().context_id)
+        await converse(host, context_id, "Go on.")
+        await converse(host, context_id, "And now?")
+        state = host_server_state(host.app).services.runtime.resident_state(
+            ContextId(context_id)
+        )
+        payloads = list(inference.received_payloads)
+
+    (activation,) = state.code_runs.settled
+    assert activation.outcome is CodeRunOutcome.SUCCEEDED, activation.traceback
+    before, left_out = _listed(payloads[0])
+    # Both the package's Skills and the one this Host ships are named before
+    # the Agent has called anything, and the rest is counted.
+    assert {"vendor-00", "plugin-authoring"} <= before.keys()
+    assert left_out == len(_INSTALLED) + 1 - len(before)
+    # The Skill for a per-job UI is found by the words of that request.
+    assert "Request UI" in before["plugin-authoring"]
+    # A Workspace can make helpers, and its own part of the prompt says so.
+    own_part = _text(payloads[0]).split("[Agent]\nContext", 1)[1].split("\n\n", 1)[0]
+    assert "agents.create(" in own_part
+    # Every description is longer than its line.
+    assert all(text.endswith("…") for text in before.values())
+
+    after, left_out_after = _listed(payloads[2])
+    assert "vendor-00" not in after
+    assert before.keys() - after.keys() == {"vendor-00"}
+    assert len(after) == len(before)
+    assert left_out_after == left_out - 1
+    assert _listed(payloads[3]) == (after, left_out_after)

@@ -1652,7 +1652,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                     "Delegate the independent invoice check.",
                     _invoice_handoff_program(str(second_owner), delegated=True),
                 ),
-            ).answer_when("import AgentHandle", "")
+            ).answer_when("second workspace independently", "")
             inference.hold_first_response()
             second_anchor = await post_directed_message(
                 host,
@@ -1686,7 +1686,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                     ),
                     "",
                 )
-            ).answer_when("import AgentHandle", "").answer_when(
+            ).answer_when("second workspace independently", "").answer_when(
                 "work.delegation_settled", ""
             )
             await wait_for_context_state(

@@ -1349,8 +1349,24 @@ describe("ChannelChatSurface", () => {
     expect(Array.from(container.querySelectorAll("[data-decision]")).map(button => button.getAttribute("data-decision"))).toEqual(["approve", "deny"]);
     expect(container.querySelector(".approval-fact--root")).not.toBeNull();
     expect(container.querySelector(".approval-why")?.textContent).toBe("Install the missing encoder");
+    expect(container.textContent).toContain("Run a command as root under the current sandbox setting");
+    expect(container.textContent).not.toContain("outside the sandbox");
     // Directory, identity and the once-only approval.
     expect(container.querySelectorAll(".approval-facts > span")).toHaveLength(3);
+    await act(async () => root.unmount());
+  });
+
+  it("says that a sudo command without root runs under the current sandbox setting", async () => {
+    const event = kindEvent("shell");
+    const request = event.interactionRequest;
+    if (request?.intent !== "approval") throw new Error("Expected an approval request");
+    const [permission] = request.permissions;
+    if (permission?.action?.kind !== "command") throw new Error("Expected a command action");
+    event.interactionRequest = { ...request, allow_task: false, allow_always: false, scope_options: [], permissions: [{ ...permission, action: { ...permission.action, operation: "sudo", runs_any_code: true } }] };
+    const { container, root } = await renderApprovals([event]);
+    expect(container.textContent).toContain("Run a command under the current sandbox setting");
+    expect(container.textContent).not.toContain("outside the sandbox");
+    expect(container.textContent).not.toContain("Allowing it for this task");
     await act(async () => root.unmount());
   });
 

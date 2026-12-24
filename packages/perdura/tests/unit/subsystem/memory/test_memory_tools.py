@@ -51,10 +51,11 @@ from perdura.plugins.builtin.llm_wiki.memory_driver import (
 )
 from perdura.plugins.builtin.llm_wiki.models import READ_CORE_MEMBERS
 from perdura.primitive.hash import sha256_hex
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, OperationId, RunId
 from perdura.primitive.text import clip_cell
 
 _RUN_ID = RunId("5108f9d23165f7c82ef400de")
+_OPERATION_ID = OperationId("memory-call")
 _CONTEXT_ID = ContextId("personal")
 _OTHER_CONTEXT_ID = ContextId("research")
 _CONTEXT = AgentHandle(context_id=_CONTEXT_ID)
@@ -102,6 +103,7 @@ class _KernelCtx:
     runtimes: Mapping[ContextId, MemoryRuntime | None]
     context_id: ContextId = _CONTEXT_ID
     run_id: RunId = _RUN_ID
+    operation_id: OperationId = _OPERATION_ID
     # Root first: a write's scope resolves the workspace store from it.
     context_lineage: tuple[ContextId, ...] = (_CONTEXT_ID,)
     workspace_context_id: ContextId | None = None

@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "memory-reads-hold-each-directory-once"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure of 2026-12-25: a memory read costs little for each document."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized removing the processor time that a memory read spends for each document."
+
+[change.contract]
+version = 1
+approved_base = "92b968af1555cb02a5d54cdd636d1078bbd89cc8" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A memory operation holds each directory once and observes its documents inside it."
+acceptance = ["Each directory is decided once under the permissions of the calling Context, and each document too when a protected path lies in its directory.", "A document reached through a link is still walked and decided by its target and its spelling.", "A document or a directory replaced during the operation is refused.", "The cost of an unchanged document in a read is a few file system facts, with no walk and no permission decision of its own."]
+
+[change.contract.autonomy]
+allowed = ["Choose how the operation remembers what it observed"]
+requires_confirmation = ["Reading a document that the permissions of the Context refuse"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Observe plain entries relative to their held directory and keep the full walk for links and written files."
