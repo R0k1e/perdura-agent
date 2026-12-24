@@ -12,27 +12,23 @@ import inspect
 import json
 from collections.abc import Mapping
 from functools import partial
-from uuid import uuid4
 
 import anyio
 import typer
 from perdura.abi.execution.settings_fields import OPERATOR_FIELDS, SettingsField
 from perdura.app.application_boundary import (
-    BoundaryCallContext,
     BoundaryError,
-    BoundarySourcePlane,
-    BoundaryTraceContext,
-    InternalBoundaryError,
-    MutationCallContext,
 )
 from perdura.app.config.scoped_settings import (
     instance_settings_scoped_patch_from_fields,
 )
 from perdura.cli.composition.state_snapshot import read_instance_state
 from perdura.cli.context import CliDependencies, cli_dependencies
+from perdura.cli.local_call import (
+    boundary_error_message,
+    local_mutation_context,
+)
 from perdura.cli.protocol_stdout import protocol_stdout
-from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import PrincipalId, RequestId
 from pydantic import BaseModel
 from returns.result import Failure
 
@@ -62,23 +58,6 @@ def _option(field: SettingsField) -> inspect.Parameter:
     )
 
 
-def _query_call_context() -> BoundaryCallContext:
-    return BoundaryCallContext(
-        request_id=RequestId(uuid4().hex),
-        principal_id=PrincipalId("local-cli"),
-        capabilities=frozenset(),
-        source_plane=BoundarySourcePlane.LOCAL_CLI,
-        trace_context=BoundaryTraceContext(),
-    )
-
-
-def _mutation_call_context() -> MutationCallContext:
-    return MutationCallContext(
-        call=_query_call_context(),
-        idempotency_key=IdempotencyKey(uuid4().hex),
-    )
-
-
 def _print_error(message: str) -> int:
     typer.echo(
         json.dumps({"error": "SETTINGS_PATCH_ERROR", "message": message}),
@@ -88,13 +67,10 @@ def _print_error(message: str) -> int:
 
 
 def _print_boundary_error(error: BoundaryError) -> int:
-    message = (
-        error.message
-        if isinstance(error, InternalBoundaryError)
-        else error.problem.message
-    )
     typer.echo(
-        json.dumps({"error": error.kind.value, "message": message}),
+        json.dumps(
+            {"error": error.kind.value, "message": boundary_error_message(error)}
+        ),
         err=True,
     )
     return 2
@@ -149,7 +125,7 @@ async def _run_settings_set(
         store_root=dependencies.store_root,
     ) as services:
         result = await services.settings.dashboard_patch_instance(
-            _mutation_call_context(),
+            local_mutation_context(),
             services.runtime,
             scoped_patch,
         )

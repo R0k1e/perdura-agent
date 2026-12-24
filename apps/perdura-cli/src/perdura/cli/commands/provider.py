@@ -4,18 +4,12 @@ import json
 import os
 import sys
 from functools import partial
-from uuid import uuid4
 
 import anyio
 import typer
 from perdura.abi.plugin.provider import ReasoningEffort
 from perdura.app.application_boundary import (
-    BoundaryCallContext,
     BoundaryError,
-    BoundarySourcePlane,
-    BoundaryTraceContext,
-    InternalBoundaryError,
-    MutationCallContext,
 )
 from perdura.app.provider_configuration import ProviderSetRequest
 from perdura.cli.context import (
@@ -23,11 +17,13 @@ from perdura.cli.context import (
     CliProviderDependencies,
     cli_dependencies,
 )
+from perdura.cli.local_call import (
+    boundary_error_message,
+    local_mutation_context,
+)
 from perdura.cli.protocol_stdout import protocol_stdout
 from perdura.contracts.config.models import ModelEntryPatch
 from perdura.contracts.dashboard.setup import ProviderTestRequest
-from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import PrincipalId, RequestId
 from pydantic import TypeAdapter
 from returns.result import Failure
 
@@ -131,33 +127,14 @@ def _print_error(exc: ValueError) -> int:
 
 
 def _print_boundary_error(error: BoundaryError) -> int:
-    message = (
-        error.message
-        if isinstance(error, InternalBoundaryError)
-        else error.problem.message
-    )
     print(
-        json.dumps({"error": error.kind.value, "message": message}, indent=2),
+        json.dumps(
+            {"error": error.kind.value, "message": boundary_error_message(error)},
+            indent=2,
+        ),
         file=protocol_stdout(),
     )
     return 2
-
-
-def _query_call_context() -> BoundaryCallContext:
-    return BoundaryCallContext(
-        request_id=RequestId(uuid4().hex),
-        principal_id=PrincipalId("local-cli"),
-        capabilities=frozenset(),
-        source_plane=BoundarySourcePlane.LOCAL_CLI,
-        trace_context=BoundaryTraceContext(),
-    )
-
-
-def _mutation_call_context() -> MutationCallContext:
-    return MutationCallContext(
-        call=_query_call_context(),
-        idempotency_key=IdempotencyKey(uuid4().hex),
-    )
 
 
 def run_provider_list(dependencies: CliProviderDependencies) -> int:
@@ -260,7 +237,7 @@ async def _run_provider_set(
             store_root=dependencies.store_root,
         ) as services:
             result = await services.provider_configuration.set_provider(
-                _mutation_call_context(),
+                local_mutation_context(),
                 request,
             )
     except ValueError as exc:
