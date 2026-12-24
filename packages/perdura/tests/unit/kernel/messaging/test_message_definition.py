@@ -22,7 +22,6 @@ from perdura.abi.notice.message_transform import (
 )
 from perdura.abi.notice.message_visibility import (
     MessageVisibility,
-    NoRunAudience,
     WakeAlways,
 )
 from perdura.kernel.messaging.definition_installation import (
@@ -166,9 +165,7 @@ def _presentation(name: MessageName) -> MessagePresentationRegistration:
     return MessagePresentationRegistration(
         target=name,
         presentation=MessagePresentation(projector=_project_payload),
-        visibility=MessageVisibility(
-            audience=NoRunAudience(reason="Diagnostic only"), wake=WakeAlways()
-        ),
+        visibility=MessageVisibility(inbox=False, wake=WakeAlways()),
     )
 
 

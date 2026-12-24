@@ -31,10 +31,23 @@ _RUNS_ON = "import asyncio\nawait asyncio.Event().wait()"
 
 
 def _settlements(state: ContextState) -> tuple[MessageId, ...]:
+    # A settlement read by an ended inference has settled as an input; its
+    # key still names it.
     return tuple(
-        frame.meta.id
-        for frame in state.inbox.frames
-        if frame.meta.name == CODE_RUN_SETTLED
+        sorted(
+            {
+                *(
+                    entry.message_id
+                    for entry in state.inbox.entries
+                    if entry.name == CODE_RUN_SETTLED
+                ),
+                *(
+                    key[0]
+                    for key in state.inbox.settled_key_set()
+                    if key[3] == CODE_RUN_SETTLED
+                ),
+            }
+        )
     )
 
 

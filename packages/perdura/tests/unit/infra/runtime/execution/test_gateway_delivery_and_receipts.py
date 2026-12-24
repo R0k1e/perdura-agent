@@ -372,7 +372,9 @@ class _DeliveryRuntime:
             if decision.failed is not None:
                 delivery = reduce_delivery_failed(delivery, decision.failed)
             if decision.abandoned is not None:
-                delivery = reduce_delivery_abandoned(delivery, decision.abandoned)
+                delivery = reduce_delivery_abandoned(
+                    delivery, decision.abandoned, at=self.command_time()
+                )
         else:
             raise AssertionError(f"unexpected delivery command; name={command.name!r}")
         self.state = self.state.model_copy(update={"delivery": delivery})

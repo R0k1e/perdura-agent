@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+from collections.abc import Mapping
 from dataclasses import dataclass
 from types import ModuleType
 from typing import Protocol, runtime_checkable
@@ -362,10 +363,33 @@ def bind_message_definition(
     )
 
 
+# The audiences a declaration stored before visibility named only whether a
+# Message is an input of its Context's Inbox. Each of these made it one.
+_INBOX_AUDIENCES = frozenset(
+    ("context_broadcast", "delivery_origin_run", "channel_members")
+)
+
+
+def stored_visibility(stored: Mapping[str, object]) -> dict[str, object]:
+    """A stored visibility in the current shape.
+
+    A declaration stored earlier names an audience and a lane. The audience
+    becomes whether the Message is an Inbox input; the lane is dropped.
+    """
+
+    visibility = dict(stored)
+    visibility.pop("lane", None)
+    audience = visibility.pop("audience", None)
+    if "inbox" not in visibility:
+        kind = audience.get("kind") if isinstance(audience, dict) else None
+        visibility["inbox"] = kind in _INBOX_AUDIENCES
+    return visibility
+
+
 def bind_message_presentation(
     declaration: StoredMessagePresentation, *, package: PluginModulePackage
 ) -> MessagePresentationRegistration:
-    visibility: dict[str, object] = dict(declaration.visibility)
+    visibility = stored_visibility(declaration.visibility)
     if declaration.admit is not None:
         visibility["admit"] = MessageVisibilityCondition(
             predicate=_Predicate(package, declaration.admit.predicate),

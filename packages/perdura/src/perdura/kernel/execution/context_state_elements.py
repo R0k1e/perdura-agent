@@ -38,8 +38,7 @@ from perdura.kernel.execution.agent_prompt_namespace_rendering import (
     render_handles_section,
     render_variables_section,
 )
-from perdura.kernel.inbox.entries import inbox_entry, said_input
-from perdura.kernel.inbox.retained import retained_run_consumed
+from perdura.kernel.inbox.entries import said_input
 from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy.runs import open_runs
 from perdura.kernel.messaging.idempotency import (
@@ -259,7 +258,8 @@ def inbox_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
         else:
             text = f"message {input_id}, waiting for the next inference"
         entries.append(_entry(f"inbox:{input_id}", INBOX_KIND, text, (str(input_id),)))
-    for item in state.conversation_inputs:
+    # A waiting input is unclaimed, and so live.
+    for item in state.inbox.entries:
         if not item.unowned or str(item.message_id) in seen:
             continue
         said = said_input(state, item.message_id)
@@ -286,10 +286,9 @@ def needs_decision_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
         frame_id = derive_message_id(
             derive_downstream_command_id(settlement.claim.claim_id, _SETTLE_CODE_RUN), 0
         )
-        entry = inbox_entry(state, frame_id)
-        if entry is None or retained_run_consumed(state, frame_id):
-            continue
-        if entry.input is not None and entry.input.claimed:
+        # One taken has a consumer, and a settled one was taken.
+        entry = state.inbox.live(frame_id)
+        if entry is None or entry.claimed:
             continue
         if entry.name != CODE_RUN_SETTLED:
             continue
@@ -549,10 +548,12 @@ def routed_since_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
     if native_previous is not None and (previous is None or native_previous > previous):
         previous = native_previous
     routed = []
-    for item in state.conversation_inputs:
+    # One routed or claimed before the last turn ended has settled.
+    for item in state.inbox.entries:
         if item.claimed_by is None or item.claimed_by.kind in {
             InputClaimKind.CODE,
             InputClaimKind.INFERENCE,
+            InputClaimKind.RUN,
         }:
             continue
         posted = message_by_id(state.communication, item.source_message_id)

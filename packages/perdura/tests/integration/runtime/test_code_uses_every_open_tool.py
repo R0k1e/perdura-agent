@@ -77,7 +77,7 @@ _CASES = {
         "skill.deactivate": "(await skill.deactivate(chosen))['changed']",
     },
     "memory": {
-        "wiki.write": "record = await wiki.write('rates/one.md', 'insight', 'Rates', 'The rate is 7.', description='The rate')\nTrue",
+        "wiki.write": "record = await wiki.write('rates/one.md', type='insight', title='Rates', content='The rate is 7.', description='The rate')\nTrue",
         "wiki.search": "hits = await wiki.search('rate')\nany('one.md' in str(hit) for hit in hits)",
         "wiki.read": "'The rate is 7.' in str(await wiki.read(hits[0]))",
     },

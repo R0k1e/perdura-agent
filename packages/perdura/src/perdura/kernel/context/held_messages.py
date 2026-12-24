@@ -47,13 +47,12 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
     CodeRunSubmission,
     InferenceAdmission,
-    InferencePhase,
     NamespaceView,
 )
-from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.work.records import WorkItemRecord, WorkWaitKind
 from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord
+from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunFacts
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import (
@@ -72,7 +71,7 @@ RECENT_MESSAGES_PER_CHANNEL = 20
 class MessagePinSources:
     """The current partitions whose records name Messages a reader looks up."""
 
-    conversation_inputs: tuple[ContextConversationInput, ...]
+    inbox_entries: tuple[InboxEntry, ...]
     deliveries: tuple[DeliveryRecord, ...]
     current_operations: tuple[OperationRecord, ...]
     permission_rules: tuple[ObjectPermissionRule, ...]
@@ -112,14 +111,14 @@ def counted_messages(view: NamespaceView | None) -> frozenset[MessageId]:
 
 _MESSAGE_ARGUMENTS = ("message_id", "request_message_id", "reply_to_message_id")
 _SETTLED_DELIVERY_PHASES = frozenset((DeliveryPhase.SUCCEEDED, DeliveryPhase.ABANDONED))
-_OPEN_INFERENCE_PHASES = frozenset((InferencePhase.QUEUED, InferencePhase.PAUSED))
 
 
 def message_pins(sources: MessagePinSources) -> frozenset[MessageId]:
     """Every Message a current partition names for a reader to look up by id."""
 
     pins: set[MessageId] = set()
-    for item in sources.conversation_inputs:
+    # A settled input is history: a reader of one reads the complete state.
+    for item in sources.inbox_entries:
         pins.update((item.message_id, item.source_message_id))
     pins.update(
         delivery.message_id
@@ -165,13 +164,12 @@ def message_pins(sources: MessagePinSources) -> frozenset[MessageId]:
             identity = run.invocation.input_message_id
             if identity is not None:
                 pins.add(identity)
+    # An Inference's display names the Message it answered, after its input
+    # has settled too.
     for admission in sources.admissions:
-        if admission.lifecycle is None or admission.lifecycle.phase in (
-            _OPEN_INFERENCE_PHASES
-        ):
-            pins.add(admission.origin.input_message_id)
-            if admission.communication_origin is not None:
-                pins.add(admission.communication_origin.message_id)
+        pins.add(admission.origin.input_message_id)
+        if admission.communication_origin is not None:
+            pins.add(admission.communication_origin.message_id)
     for submission in sources.pending_code_runs:
         if submission.claimed_message_id is not None:
             pins.add(submission.claimed_message_id)

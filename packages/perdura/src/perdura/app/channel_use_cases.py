@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from pathlib import Path
@@ -66,6 +66,7 @@ from perdura.app.reclaimed_workspace_reopening import (
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.app.stored_message_views import (
     holding,
+    holding_settled_inputs,
     resolving,
     stored_attention_facts,
     stored_channel_attention,
@@ -177,11 +178,7 @@ from perdura.kernel.context.state import (
 )
 from perdura.kernel.execution.agent_projection import message_preview_text
 from perdura.kernel.inbox.inputs import conversation_input, inbox_id
-from perdura.kernel.inbox.retained import (
-    retained_deliveries_at,
-    retained_deliveries_of_message,
-    retained_deliveries_of_run,
-)
+from perdura.kernel.inbox.models import RunDelivery
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy import steps as legacy_steps
@@ -201,7 +198,6 @@ from perdura.kernel.messaging.message_log import (
 )
 from perdura.kernel.run.change_names import projected_change_names
 from perdura.kernel.run.final_failure import run_finally_failed
-from perdura.kernel.run.inbox_models import RunInboxDelivery
 from perdura.kernel.run.messages import (
     RunChanged,
     RunStarted,
@@ -290,9 +286,15 @@ def _reconsumed_inputs(state: ContextState, message: Message) -> set[MessageId]:
     if isinstance(payload, InputRouted):
         return {payload.input_message_id}
     if isinstance(payload, (SyscallRequested, SyscallSucceeded)):
+        # A claim is live while its operation runs; only an operation that
+        # awaited an answer can have settled the one it claimed.
+        awaited = isinstance(payload, SyscallSucceeded) and (
+            awaited_message_id(state.operations.require(payload.operation_id))
+            is not None
+        )
         return {
             item.source_message_id
-            for item in state.conversation_inputs
+            for item in (state.inbox.all_entries() if awaited else state.inbox.entries)
             if item.claimed_by is not None
             and item.claimed_by.consumer_id == payload.operation_id
         }
@@ -300,7 +302,7 @@ def _reconsumed_inputs(state: ContextState, message: Message) -> set[MessageId]:
         anchor = awaited_message_id(state.operations.require(payload.operation_id))
         return {
             item.source_message_id
-            for item in state.conversation_inputs
+            for item in state.inbox.all_entries()
             if anchor is not None
             and item.channel_id is not None
             and state.communication.posted_message(item.source_message_id).reply_to
@@ -325,12 +327,13 @@ def _channel_delivery_updates(
     message: Message,
     ended_step: StepProjectionFacts | None,
 ) -> list[PostedCommunicationMessage]:
-    affected = {delivery.message_id for delivery in retained_deliveries_at(state, at)}
+    affected: set[MessageId] = set()
     failed_run = _failed_run(message)
     if failed_run is not None:
         affected.update(
-            delivery.message_id
-            for delivery in retained_deliveries_of_run(state, failed_run)
+            entry.message_id
+            for entry in state.inbox.all_entries()
+            if any(delivery.run_id == failed_run for delivery in entry.run_deliveries)
         )
     payload = message.data
     if isinstance(payload, InferenceAdmitted):
@@ -598,7 +601,7 @@ def _inference_in_flight_at_arrival(
 
 
 def _reading_inference(
-    state: ContextState, deliveries: Sequence[RunInboxDelivery]
+    state: ContextState, message_id: MessageId, deliveries: Sequence[RunDelivery]
 ) -> InferenceAddress | None:
     """The Inference opened for a Message it then read, if one was.
 
@@ -606,7 +609,7 @@ def _reading_inference(
     """
 
     for delivery in deliveries:
-        if delivery.phase is not RunInboxDeliveryPhase.CONSUMED:
+        if not delivery.read:
             continue
         admission = state.code_runs.inference_for_public_id(delivery.run_id)
         if admission is not None and admission.lifecycle is not None:
@@ -618,7 +621,7 @@ def _reading_inference(
             )
             if (
                 admission.lifecycle.phase is InferencePhase.SUCCEEDED
-                and input_id == delivery.message_id
+                and input_id == message_id
             ):
                 return inference_public_id(admission.origin)
             continue
@@ -628,7 +631,7 @@ def _reading_inference(
         input_id = (
             invocation.wake_message_id if incoming is None else incoming.message_id
         )
-        if run.phase is RunPhase.SUCCEEDED and input_id == delivery.message_id:
+        if run.phase is RunPhase.SUCCEEDED and input_id == message_id:
             return InferenceAddress(str(invocation.run_id))
     return None
 
@@ -716,10 +719,19 @@ def channel_message_view(
         )
     else:
         raise ValueError("Unsupported communication content")
-    recorded = retained_deliveries_of_message(state, message.message_id)
-    reading = _reading_inference(state, recorded)
     received = conversation_input(state, inbox_id(state, message.message_id))
-    claimed_by = None if received is None else received.claimed_by
+    recorded = () if received is None else received.run_deliveries
+    reading = _reading_inference(state, message.message_id, recorded)
+    # A Run's read is its delivery's phase, not a claim of the input.
+    claimed_by = (
+        None
+        if received is None
+        or (
+            received.claimed_by is not None
+            and received.claimed_by.kind is InputClaimKind.RUN
+        )
+        else received.claimed_by
+    )
     deliveries = []
     for delivery in recorded:
         admission = state.code_runs.inference_for_public_id(delivery.run_id)
@@ -739,7 +751,7 @@ def channel_message_view(
                 if claim is None
                 else ChannelInferenceInboxDeliveryPhase.CONSUMED,
                 read_by_inference_id=reading or InferenceAddress(str(delivery.run_id))
-                if delivery.phase is RunInboxDeliveryPhase.CONSUMED
+                if delivery.read
                 else None,
                 claimed_by=claim,
                 inference_failed=inference_failed,
@@ -1160,7 +1172,7 @@ class ChannelUseCases:
         """
 
         state = await self._runtime.current(call, context_id)
-        if state.communication.is_complete:
+        if state.communication.is_complete and state.inbox.history_loaded:
             return state, None
         source = stored_messages_source(self._runtime)
         if source is None:
@@ -1578,23 +1590,49 @@ class ChannelUseCases:
         """
 
         async def views(
-            viewed: ContextState, counts: Mapping[MessageId, int] | None
+            viewed: ContextState,
+            counts: Mapping[MessageId, int] | None,
+            reads: StoredMessageReads | None = None,
         ) -> list[ChannelMessageView]:
             changed = await self._changed(call, viewed, channel_id, at, message)
+            if reads is not None:
+                viewed = await holding_settled_inputs(
+                    reads, viewed, frozenset(item.message_id for item in changed)
+                )
             return [
                 channel_message_view(posted, state=viewed, reply_counts=counts)
                 for posted in changed
             ]
 
-        if state.communication.is_complete:
+        if state.communication.is_complete and state.inbox.history_loaded:
             return await views(state, None)
+        try:
+            return await self._stored_views(call, state, channel_id, views)
+        except ContextHistoryNotLoaded:
+            # Inputs that ended are history: their views read the snapshot.
+            return await views(
+                await self._runtime.snapshot(call, state.record.context_id), None
+            )
+
+    async def _stored_views(
+        self,
+        call: BoundaryCallContext,
+        state: ContextState,
+        channel_id: ChannelId,
+        views: Callable[
+            [ContextState, Mapping[MessageId, int] | None, StoredMessageReads | None],
+            Awaitable[list[ChannelMessageView]],
+        ],
+    ) -> list[ChannelMessageView]:
         source = stored_messages_source(self._runtime)
         if source is None:
             state = await self._runtime.snapshot(call, state.record.context_id)
-            return await views(state, None)
+            return await views(state, None, None)
         reads = await source.stored_messages(call, state)
         counts = stored_reply_counts(await reads.reply_edges(channel_id))
-        return await resolving(reads, state, lambda viewed: views(viewed, counts))
+        return await resolving(
+            reads, state, lambda viewed: views(viewed, counts, reads)
+        )
 
     async def _stream(
         self,

@@ -212,7 +212,7 @@ assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
                     context_id=str(owner),
                     predicate=lambda state: sum(
                         item.source_context_id == child_id
-                        for item in state.conversation_inputs
+                        for item in state.inbox.all_entries()
                     )
                     >= 2,
                     what="the ordinary reply retained on the parent's owning Context",
@@ -327,7 +327,7 @@ assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
             ).services.runtime.context_snapshot(owner)
             received = [
                 item
-                for item in settled.conversation_inputs
+                for item in settled.inbox.all_entries()
                 if item.source_context_id == child_id
             ]
             assert {item.source_message_id for item in received} == {
@@ -339,16 +339,16 @@ assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
             assert all(item.message_id != item.source_message_id for item in received)
             for item in received:
                 assert (
-                    str(settled.inbox.frame(item.message_id).meta.name)
+                    str(settled.inbox.get(item.message_id).meta.name)
                     == "context.message_received"
                 )
-                assert not settled.inbox.has_frame(item.source_message_id)
+                assert settled.inbox.get(item.source_message_id) is None
                 # The child's own post joins its tail without an Inbox frame.
                 if item.source_message_id == response.message_id:
-                    assert not child.inbox.has_frame(item.source_message_id)
+                    assert child.inbox.get(item.source_message_id) is None
                     continue
                 assert (
-                    str(child.inbox.frame(item.source_message_id).meta.name)
+                    str(child.inbox.get(item.source_message_id).meta.name)
                     == "communication.message_posted"
                 )
             parent_runs = len(inference_read_facts(settled))
@@ -366,7 +366,7 @@ assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
                 len(
                     [
                         item
-                        for item in recovered_parent.conversation_inputs
+                        for item in recovered_parent.inbox.all_entries()
                         if item.source_context_id == child_id
                     ]
                 )

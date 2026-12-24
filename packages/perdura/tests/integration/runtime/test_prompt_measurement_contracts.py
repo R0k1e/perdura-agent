@@ -19,8 +19,8 @@ async def test_a_default_wiki_write_and_explicit_directory_read(
     turns = (
         execute_python_turn(
             "Write and resolve memory stores.",
-            'written = await wiki.write("probe-fact.md", "insight", "Probe fact", '
-            '"The probe value is 42.", description="When checking memory")\n'
+            'written = await wiki.write("probe-fact.md", type="insight", title="Probe fact", '
+            'content="The probe value is 42.", description="When checking memory")\n'
             'hits = await wiki.search("probe value")\n'
             "note = await wiki.read(hits[0])\n"
             'try:\n    await wiki.read("emptydir/")\n'

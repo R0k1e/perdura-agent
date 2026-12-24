@@ -313,7 +313,9 @@ def test_possibly_delivered_failure_on_a_non_idempotent_port_is_not_resent(
     assert decision.abandoned is not None
     assert decision.abandoned.reason is DeliveryAbandonReason.OUTCOME_UNKNOWN
     failed = reduce_delivery_failed(state, decision.failed)
-    abandoned = reduce_delivery_abandoned(failed, decision.abandoned)
+    abandoned = reduce_delivery_abandoned(
+        failed, decision.abandoned, at=OccurredAt(9.0)
+    )
     assert abandoned.require(DeliveryId("delivery-1")).phase is DeliveryPhase.ABANDONED
 
 
@@ -389,7 +391,9 @@ def test_terminal_or_exhausted_failure_is_abandoned(
     assert decision.abandoned is not None
     assert decision.abandoned.reason is reason
     failed = reduce_delivery_failed(state, decision.failed)
-    abandoned = reduce_delivery_abandoned(failed, decision.abandoned)
+    abandoned = reduce_delivery_abandoned(
+        failed, decision.abandoned, at=OccurredAt(9.0)
+    )
     assert abandoned.require(DeliveryId("delivery-1")).phase is DeliveryPhase.ABANDONED
 
 

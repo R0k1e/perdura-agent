@@ -243,7 +243,7 @@ async def _prepare(actor: ContextActor) -> None:
         ),
         deadline=actor_test_deadline(),
     )
-    assert len(actor.state.conversation_inputs) == 1
+    assert len(actor.state.inbox.all_entries()) == 1
 
 
 def _admission(state: ContextState, names=("zeta", "alpha")) -> Command:
@@ -348,7 +348,6 @@ async def test_invalid_initial_skill_selection_commits_no_partial_run(tmp_path, 
         assert actor.state == before
         assert await log.read_history(after=LogPosition(0), limit=100) == before_history
         assert actor.state.runs == ()
-        assert actor.state.conversation_inputs[0].assigned_run_id is None
     async with _actor(tmp_path) as (actor, _):
         assert actor.state == before
 
@@ -563,16 +562,7 @@ async def test_external_bootstrap_is_one_batch_before_dispatch_or_start(tmp_path
         run = run_by_id(actor.state, RunId("conversation"))
         assert run.phase is RunPhase.QUEUED
         assert tuple(pin.name for pin in run.execution_skills) == ("alpha", "zeta")
-        assert tuple(item.message_id for item in actor.state.conversation_inputs) == (
-            MessageId("operator-input"),
-            MessageId("additional-1"),
-            MessageId("additional-2"),
-        )
-        assert (
-            tuple(item.assigned_run_id for item in actor.state.conversation_inputs)
-            == (run.invocation.run_id,) * 3
-        )
-        assert tuple(item.message_id for item in actor.state.inbox.deliveries) == (
+        assert tuple(item.message_id for item in actor.state.inbox.all_entries()) == (
             MessageId("operator-input"),
             MessageId("additional-1"),
             MessageId("additional-2"),
@@ -667,9 +657,6 @@ async def test_instruction_only_bootstrap_needs_no_separate_post(tmp_path):
             }
         )
         receipt = await actor.ref.ask(command, deadline=actor_test_deadline())
-        assert tuple(item.message_id for item in actor.state.inbox.deliveries) == (
-            MessageId("operator-input"),
-        )
         records = (
             await log.read_history(
                 after=LogPosition(int(receipt.first_position) - 1), limit=100

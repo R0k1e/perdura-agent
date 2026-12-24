@@ -70,7 +70,6 @@ from perdura.kernel.context.commands import (
     AdmitConversationRun,
     AdmitInference,
     AdmitRun,
-    AssignConversationInput,
     ContextCommandRefused,
     OpenContext,
 )
@@ -87,7 +86,6 @@ from perdura.kernel.context.control import (
     context_control_commands,
     context_control_messages,
 )
-from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.context.conversation_projection import (
     conversation_candidate_runs,
     conversation_origin_can_be_admitted,
@@ -236,8 +234,7 @@ from perdura.kernel.execution.step_write_receipt import (
     step_write_receipt_message_definition,
 )
 from perdura.kernel.inbox.entries import inbox_entry
-from perdura.kernel.inbox.inputs import conversation_input
-from perdura.kernel.inbox.retained import retained_run_consumed
+from perdura.kernel.inbox.inputs import conversation_input, read_by_retained_run
 from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id, run_for_operation, run_position
@@ -288,7 +285,6 @@ OPEN_CONTEXT = CommandName("context.open")
 ADMIT_RUN = CommandName("context.admit_run")
 ADMIT_INFERENCE = CommandName("context.admit_inference")
 ADMIT_CONVERSATION_INFERENCE = CommandName("context.admit_conversation_inference")
-ASSIGN_CONVERSATION_INPUT = CommandName("context.assign_conversation_input")
 ADMIT_CONVERSATION_RUN = CommandName("context.admit_conversation_run")
 
 
@@ -429,7 +425,7 @@ def _decide_inference(
     if len(set(claimed)) != len(claimed) or any(
         input_id == request.invocation.wake_message_id
         or inbox_entry(context, input_id) is None
-        or retained_run_consumed(context, input_id)
+        or read_by_retained_run(context, input_id)
         for input_id in claimed
     ):
         raise ContextCommandRefused(
@@ -570,30 +566,6 @@ def _initial_skill_message_id(admission_message_id: MessageId, index: int) -> Me
     )
 
 
-def _initial_input_assignment_message_id(
-    admission_message_id: MessageId, index: int
-) -> MessageId:
-    return MessageId(
-        derive_intent_digest(
-            "context.run.initial_input_assignment",
-            str(admission_message_id),
-            str(index),
-        )
-    )
-
-
-def _waiting_input_assignment_message_id(
-    admission_message_id: MessageId, input_message_id: MessageId
-) -> MessageId:
-    return MessageId(
-        derive_intent_digest(
-            "context.run.waiting_input_assignment",
-            str(admission_message_id),
-            str(input_message_id),
-        )
-    )
-
-
 async def _resolve_conversation_message_ids(
     data: BaseModel, message_log: MessageLog
 ) -> None:
@@ -617,10 +589,6 @@ async def _resolve_conversation_message_ids(
             _initial_skill_message_id(request.message_id, index)
             for index in range(len(request.initial_skills))
         )
-        identities.extend(
-            _initial_input_assignment_message_id(request.message_id, index)
-            for index in range(len(request.additional_inputs))
-        )
     if await message_log.get_many(tuple(identities)):
         raise ContextCommandRefused(
             "Conversation admission Message identity is already committed"
@@ -636,7 +604,6 @@ def _decide_conversation(
     skill_is_effective: SkillAvailability,
     post_input: CommandDefinition,
     import_history: CommandDefinition,
-    assign_input: CommandDefinition,
     message_definitions: EffectiveMessageDefinitionRegistry,
 ) -> tuple[Message, ...]:
     del resolved
@@ -720,7 +687,8 @@ def _decide_conversation(
     pending = next(
         (
             item
-            for item in context.conversation_inputs
+            # An unclaimed input is live.
+            for item in context.inbox.entries
             if origin is not None
             and item.source_message_id == origin.message_id
             and item.source_context_id == origin.source_context_id
@@ -774,7 +742,7 @@ def _decide_conversation(
         if len(set(claimed)) != len(claimed) or any(
             input_id == pending.message_id
             or inbox_entry(context, input_id) is None
-            or retained_run_consumed(context, input_id)
+            or read_by_retained_run(context, input_id)
             or (entry := conversation_input(context, input_id)) is None
             or not entry.unowned
             for input_id in claimed
@@ -868,50 +836,6 @@ def _decide_conversation(
             source=request.source,
         )
         decide(skill_activation, activation)
-    for index, item in enumerate(request.additional_inputs):
-        assignment = AssignConversationInput(
-            context_id=request.invocation.context_id,
-            run_id=request.invocation.run_id,
-            origin=RunCommunicationOrigin(
-                channel_id=item.channel_id,
-                source_context_id=request.invocation.context_id,
-                message_id=item.message_id,
-            ),
-            message_id=_initial_input_assignment_message_id(request.message_id, index),
-            occurred_at=request.occurred_at,
-            source=request.source,
-        )
-        decide(assign_input, assignment)
-    admitted = require_closed_frozen_model_instance(
-        current, model_type=ContextState, location="conversation.waiting_inputs"
-    )
-    for waiting in admitted.conversation_inputs:
-        if waiting.channel_id is None or not waiting.unowned:
-            continue
-        candidates = conversation_candidate_runs(
-            admitted, admitted.communication.posted_message(waiting.source_message_id)
-        )
-        if len(candidates) != 1 or (
-            candidates[0].invocation.run_id != request.invocation.run_id
-        ):
-            continue
-        decide(
-            assign_input,
-            AssignConversationInput(
-                context_id=request.invocation.context_id,
-                run_id=request.invocation.run_id,
-                origin=RunCommunicationOrigin(
-                    channel_id=waiting.channel_id,
-                    source_context_id=waiting.source_context_id,
-                    message_id=waiting.source_message_id,
-                ),
-                message_id=_waiting_input_assignment_message_id(
-                    request.message_id, waiting.message_id
-                ),
-                occurred_at=request.occurred_at,
-                source=request.source,
-            ),
-        )
     return tuple(messages)
 
 
@@ -1056,68 +980,6 @@ def select_context_resources(state: BaseModel, scope: ResourceScope) -> Resource
     ).resources
 
 
-def _authorize_conversation_assignment(data: BaseModel, state: BaseModel) -> bool:
-    request = require_closed_frozen_model_instance(
-        data,
-        model_type=AssignConversationInput,
-        location="conversation.assignment.input",
-    )
-    context = require_closed_frozen_model_instance(
-        state, model_type=ContextState, location="conversation.assignment.state"
-    )
-    return (
-        request.context_id == context.record.context_id
-        and context.record.lifecycle is ContextLifecycle.OPEN
-    )
-
-
-def _decide_conversation_assignment(
-    data: BaseModel, state: BaseModel, resolved: BaseModel | None = None
-) -> tuple[Message, ...]:
-    del resolved
-    request = require_closed_frozen_model_instance(
-        data,
-        model_type=AssignConversationInput,
-        location="conversation.assignment.input",
-    )
-    context = require_closed_frozen_model_instance(
-        state, model_type=ContextState, location="conversation.assignment.state"
-    )
-    pending = next(
-        (
-            item
-            for item in context.conversation_inputs
-            if item.source_message_id == request.origin.message_id
-            and item.source_context_id == request.origin.source_context_id
-            and item.channel_id == request.origin.channel_id
-        ),
-        None,
-    )
-    if pending is None or not pending.unowned:
-        raise ContextCommandRefused("Conversation input is absent or already assigned")
-    posted = context.communication.posted_message(pending.source_message_id)
-    candidates = conversation_candidate_runs(context, posted)
-    if len(candidates) != 1 or candidates[0].invocation.run_id != request.run_id:
-        raise ContextCommandRefused(
-            "Conversation assignment requires its unique live candidate"
-        )
-    return (
-        Message(
-            meta=MessageMeta(
-                id=request.message_id,
-                name=CONVERSATION_INPUT_ASSIGNED,
-                source=request.source,
-                at=request.occurred_at,
-            ),
-            data=ConversationInputAssigned(
-                context_id=request.context_id,
-                run_id=request.run_id,
-                origin=request.origin,
-            ),
-        ),
-    )
-
-
 def context_message_definitions() -> tuple[MessageDefinition, ...]:
     return (
         *received_message_definitions(),
@@ -1217,17 +1079,7 @@ def context_command_definitions(
     import_history = next(
         item for item in communication_commands if item.name == IMPORT_CHANNEL_HISTORY
     )
-    assign_input = CommandDefinition(
-        name=ASSIGN_CONVERSATION_INPUT,
-        actor_scope=ActorScope.CONTEXT,
-        input_model=AssignConversationInput,
-        fingerprint_projector=default_fingerprint_projector(AssignConversationInput),
-        authorizer=_authorize_conversation_assignment,
-        decision=_decide_conversation_assignment,
-        emitted_message_names=(CONVERSATION_INPUT_ASSIGNED,),
-    )
     return (
-        assign_input,
         *received_message_commands(),
         *settings_command_definitions(),
         *metadata_command_definitions(),
@@ -1318,7 +1170,6 @@ def context_command_definitions(
                 skill_is_effective=skill_is_effective,
                 post_input=post_input,
                 import_history=import_history,
-                assign_input=assign_input,
                 message_definitions=message_definitions,
             ),
             emitted_message_names=tuple(
@@ -1344,7 +1195,6 @@ def context_command_definitions(
                 skill_is_effective=skill_is_effective,
                 post_input=post_input,
                 import_history=import_history,
-                assign_input=assign_input,
                 message_definitions=message_definitions,
             ),
             emitted_message_names=tuple(
@@ -1353,7 +1203,6 @@ def context_command_definitions(
                         RUN_ADMITTED,
                         INFERENCE_ADMITTED,
                         RUN_SKILL_ACTIVATED,
-                        CONVERSATION_INPUT_ASSIGNED,
                         *post_input.emitted_message_names,
                         *import_history.emitted_message_names,
                     )

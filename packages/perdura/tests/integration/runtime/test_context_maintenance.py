@@ -2950,8 +2950,8 @@ async def test_parent_instruction_change_leaves_workspace_code_running(
             current = await wait_for_context_state(
                 server,
                 context_id=workspace,
-                predicate=lambda snapshot: len(snapshot.conversation_inputs)
-                > len(active.conversation_inputs),
+                predicate=lambda snapshot: len(snapshot.inbox.all_entries())
+                > len(active.inbox.all_entries()),
                 what="a later input to reach the Workspace",
             )
             assert current.code_runs.running == active.code_runs.running

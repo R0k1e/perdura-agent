@@ -24,10 +24,11 @@ from perdura.kernel.communication.reducer import (
     ChannelProjection,
     EndpointProjection,
 )
-from perdura.kernel.context.conversation import ContextConversationInput
+from perdura.kernel.context.message_migrations import context_message_version
 from perdura.kernel.context.routing import DeliveryBasis, DeliveryRouting
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.legacy import runs as legacy_runs
+from perdura.kernel.inbox.frame import RunInboxFrame, inbox_frame
+from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -37,8 +38,6 @@ from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.message_log import FramedMessage
-from perdura.kernel.run.inbox_models import RunInboxFrame
-from perdura.kernel.run.models import RunPhase
 from perdura.primitive.identities import (
     CommandName,
     ContextId,
@@ -153,10 +152,9 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
         raise ValueError(
             "Received input requires the receiver's canonical Channel membership"
         )
-    if any(
-        item.source_context_id == received.source_context_id
-        and item.source_message_id == received.source_message_id
-        for item in context.conversation_inputs
+    # A received Message stays known after its input settled.
+    if context.inbox.received_from(
+        received.source_context_id, received.source_message_id
     ):
         raise ValueError("Canonical source Message was already received")
     communication = context.communication
@@ -217,26 +215,18 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
             "memberships": memberships,
         }
     )
-    owner = next(
-        (
-            run
-            for run in reversed(legacy_runs.retained_runs(context))
-            if run.phase in {RunPhase.QUEUED, RunPhase.RUNNING}
-        ),
-        None,
-    )
-    item = ContextConversationInput(
+    item = InboxEntry(
         message_id=message.meta.id,
         source_context_id=received.source_context_id,
         source_message_id=received.source_message_id,
         channel_id=posted.channel_id,
         position=LogPosition(context.log_position + 1),
-        assigned_run_id=None if owner is None else owner.invocation.run_id,
+        frame=inbox_frame(message, context_message_version(message.meta.name)),
     )
     return context.model_copy(
         update={
             "communication": projected,
-            "conversation_inputs": (*context.conversation_inputs, item),
+            "inbox": context.inbox.received(item),
         }
     )
 

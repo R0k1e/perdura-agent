@@ -80,6 +80,7 @@ from perdura.app.reclaimed_workspace_reopening import was_reclaimed
 from perdura.app.stored_message_views import (
     agent_endpoints,
     holding,
+    holding_settled_inputs,
     readers_channels,
     stored_attention_facts,
     stored_channel_attention,
@@ -227,8 +228,6 @@ from perdura.kernel.execution.usage import (
     job_spend,
     summarize_spend,
 )
-from perdura.kernel.inbox.inputs import conversation_input
-from perdura.kernel.inbox.retained import retained_deliveries_of_run
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
@@ -1277,6 +1276,24 @@ class ContextDashboardQueries:
         shown.update(message.message_id for message in alerts)
         shown.update(delivery.message_id for delivery, _ in unread_failed_sends(state))
         state = await holding(reads, state, (await reads.by_id(shown)).values())
+        # A row names each inference by the input that opened it, settled or not.
+        state = await holding_settled_inputs(
+            reads,
+            state,
+            frozenset(
+                (
+                    *(
+                        admission.origin.input_message_id
+                        for admission in state.code_runs.admissions
+                    ),
+                    *(
+                        run.invocation.wake_message_id
+                        for run in state.runs
+                        if run.invocation.wake_message_id is not None
+                    ),
+                )
+            ),
+        )
         return (
             _StoredRowFacts(
                 attention=attention,
@@ -2775,22 +2792,25 @@ class ContextDashboardQueries:
         )
         if origin is None or admitted_at is None:
             return ()
-        first_inputs: tuple[MessageId, ...] = (
-            ()
-            if source_run_id is None
-            else tuple(
-                delivery.message_id
-                for delivery in retained_deliveries_of_run(personal, source_run_id)
-            )
-        )
+        first_inputs: tuple[MessageId, ...] = ()
         if native is not None and native.lifecycle is not None:
+            # An input keeps the Message it carries after it settles.
             first_inputs = tuple(
-                entry.source_message_id
+                source
                 for input_id in (
                     native.origin.input_message_id,
                     *native.additional_input_ids,
                 )
-                if (entry := conversation_input(personal, input_id)) is not None
+                if (source := personal.inbox.source_of(input_id)) is not None
+            )
+        elif source_run_id is not None and (run is None or not run.step_ids):
+            first_inputs = tuple(
+                entry.message_id
+                for entry in personal.inbox.all_entries()
+                if any(
+                    delivery.run_id == source_run_id
+                    for delivery in entry.run_deliveries
+                )
             )
         if run is not None and run.step_ids:
             step_id = run.step_ids[0]

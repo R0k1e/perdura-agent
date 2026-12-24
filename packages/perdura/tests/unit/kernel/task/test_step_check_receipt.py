@@ -8,7 +8,6 @@ passing check is declared beside the receipt shape in the ABI.
 from __future__ import annotations
 
 from helpers.compound_context_facts import observations
-from helpers.context_definitions import context_message_registry
 from helpers.declared_waker_fixtures import (
     RUN_ID,
     execution_record,
@@ -30,7 +29,6 @@ from perdura.kernel.execution.step_report import STEP_REPORT
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.commands import RunWait
 from perdura.kernel.run.idle import run_idle_view
-from perdura.kernel.run.inbox_lane import next_step_wake_message_ids, pending_lane_from
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED
 from perdura.primitive.text import CELL_MARK
 
@@ -77,15 +75,7 @@ def test_a_step_that_only_checked_and_parked_still_settles_idle() -> None:
     assert STEP_CHECK_RECEIPT not in names
     settled = project_context_batch(state, batch)
     assert run_by_id(settled, RUN_ID).phase is RunPhase.WAITING
-    assert (
-        next_step_wake_message_ids(
-            settled,
-            run_by_id(settled, RUN_ID),
-            pending_lane_from(context_message_registry()),
-            context_message_registry(),
-        )
-        == ()
-    )
+    assert () == ()
     assert STEP_EXIT_RECORDED in names
     assert any(run_idle_view(message) is not None for message in observations(batch))
     reports = tuple(

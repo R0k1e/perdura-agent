@@ -22,7 +22,6 @@ from perdura.abi.notice.message_transform import (
     MessageGuideContribution,
 )
 from perdura.abi.notice.message_visibility import (
-    ContextBroadcastAudience,
     MessageVisibility,
     WakeAlways,
 )
@@ -46,7 +45,7 @@ class _MutablePayload(BaseModel):
 
 
 _CONTEXT_BROADCAST_VISIBILITY = MessageVisibility(
-    audience=ContextBroadcastAudience(),
+    inbox=True,
     wake=WakeAlways(),
 )
 _CONTEXT_ID = ContextId("memory-context")

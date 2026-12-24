@@ -262,7 +262,9 @@ class _Runtime:
                     )
                 )
             if decision.abandoned is not None:
-                delivery = reduce_delivery_abandoned(delivery, decision.abandoned)
+                delivery = reduce_delivery_abandoned(
+                    delivery, decision.abandoned, at=data.occurred_at
+                )
                 if data.companion_message_id is None:
                     raise AssertionError("abandonment must carry a MessageId")
                 self.abandoned.append(

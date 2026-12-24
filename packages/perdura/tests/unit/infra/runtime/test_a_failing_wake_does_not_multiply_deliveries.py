@@ -18,7 +18,6 @@ from helpers.aging_context import (
     recover_aging_context,
 )
 from perdura.kernel.context.code_run_state import InferencePhase
-from perdura.kernel.context.execution_input import pending_context_deliveries
 from perdura.primitive.identities import MessageId, OperationId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.no_dashboard_release_input]
@@ -54,7 +53,7 @@ async def test_repeated_failing_wakes_keep_one_input_per_unread_message(
         left = _left(failures)
         held = {
             entry.message_id: entry.claimed_by
-            for entry in state.conversation_inputs
+            for entry in state.inbox.all_entries()
             if entry.message_id in left
         }
         # Each unread Message is one input, handed on to the latest Inference.
@@ -65,31 +64,10 @@ async def test_repeated_failing_wakes_keep_one_input_per_unread_message(
         latest = state.code_runs.inference_admission(failed[-1])
         assert latest is not None
         assert list(latest.additional_input_ids) == left[:-1]
-        assert not any(state.inbox.has_consumed(message_id) for message_id in left)
-        assert state.inbox.deliveries == ()
 
         recovered = await recover_aging_context(tmp_path, context.definitions)
-        assert recovered.conversation_inputs == state.conversation_inputs
+        assert recovered.inbox.all_entries() == state.inbox.all_entries()
         assert recovered.inbox == state.inbox
-
-
-async def test_more_failed_wakes_add_one_delivery_per_message(
-    tmp_path: Path,
-) -> None:
-    observed = {}
-    for failures in (3, 9):
-        root = tmp_path / str(failures)
-        root.mkdir()
-        async with open_aging_context(root) as context:
-            await _fail_repeatedly(context, failures)
-            state = context.state
-            observed[failures] = (len(state.inbox.frames), len(state.inbox.deliveries))
-
-    (frames_before, deliveries_before), (frames_after, deliveries_after) = (
-        observed[3],
-        observed[9],
-    )
-    assert deliveries_after - deliveries_before <= frames_after - frames_before
 
 
 async def test_a_later_wake_reads_the_inputs_failed_inferences_left(
@@ -110,7 +88,7 @@ async def test_a_later_wake_reads_the_inputs_failed_inferences_left(
         assert list(admission.additional_input_ids) == left
         assert [
             entry.claimed_by.consumer_id
-            for entry in state.conversation_inputs
+            for entry in state.inbox.all_entries()
             if entry.message_id in left and entry.claimed_by is not None
         ] == [str(reader)] * failures
-        assert pending_context_deliveries(state) == ()
+        assert all(entry.claimed for entry in state.inbox.entries)

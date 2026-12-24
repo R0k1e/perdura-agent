@@ -19,9 +19,8 @@ from perdura.primitive.identities import ContextId, RunId
 _FILENAME = "<code-run>"
 
 
-def test_a_refused_process_names_the_shell_session_calls() -> None:
-    assert "session = await shell.new_session()" in PROCESS_CREATION_REFUSAL
-    assert "await session.spawn([...])" in PROCESS_CREATION_REFUSAL
+def test_a_refused_process_names_the_shell_call() -> None:
+    assert "await shell.spawn([" in PROCESS_CREATION_REFUSAL
 
 
 @pytest.mark.parametrize("source", ("return 1", "if True:\n    return"))

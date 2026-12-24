@@ -21,7 +21,7 @@ from perdura.kernel.delivery.models import (
     DeliveryRecord,
     DeliveryState,
 )
-from perdura.primitive.identities import DeliveryId
+from perdura.primitive.identities import DeliveryId, OccurredAt
 from transitions import Machine
 
 
@@ -257,6 +257,8 @@ def reduce_delivery_failed(
 def reduce_delivery_abandoned(
     state: DeliveryState,
     payload: DeliveryAbandoned,
+    *,
+    at: OccurredAt,
 ) -> DeliveryState:
     record = state.require(payload.delivery_id)
     phase = _next_phase(record.phase, trigger="abandon")
@@ -264,6 +266,7 @@ def reduce_delivery_abandoned(
         update={
             "phase": phase,
             "abandon_reason": payload.reason,
+            "abandoned_at": at,
         }
     )
     return _replace(state, replacement)

@@ -12,7 +12,6 @@ from perdura.abi.notice.message_definition import MessageDefinition, MessageScop
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.code_history_compaction import CodeHistoryCompactionPlan
-from perdura.kernel.inbox.entries import require_inbox_entry
 from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import (
@@ -21,7 +20,6 @@ from perdura.kernel.messaging.command import (
     default_fingerprint_projector,
 )
 from perdura.kernel.run.commands import RunCommand
-from perdura.kernel.run.inbox_projection import deliverable_pending
 from perdura.kernel.run.maintenance_round import normal_steps_since_maintenance
 from perdura.primitive.identities import (
     CommandName,
@@ -114,11 +112,6 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
             effective_interval_steps=data.effective_interval_steps,
             evidence_steps=data.evidence_steps,
         )
-    if any(
-        require_inbox_entry(context, delivery.message_id).name == name
-        for delivery in deliverable_pending(context, run)
-    ):
-        raise ValueError("The Run already has this special request pending")
     return (
         Message(
             meta=MessageMeta(

@@ -103,10 +103,7 @@ def _quiet(state: ContextState) -> bool:
     return (
         not state.code_runs.pending
         and all(run.phase in SETTLED_RUN_PHASES for run in state.runs)
-        and all(
-            item.assigned_run_id is not None or item.claimed
-            for item in state.conversation_inputs
-        )
+        and all(item.claimed for item in state.inbox.all_entries())
     )
 
 

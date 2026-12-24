@@ -351,7 +351,7 @@ async def test_each_tool_call_of_a_code_run_is_exported_once(
     root = tmp_path / "instance"
     code = (
         "settings = await workspace.settings.read()\n"
-        "await wiki.write('rate.md', 'insight', 'Rate', 'The rate is 7.', "
+        "await wiki.write('rate.md', type='insight', title='Rate', content='The rate is 7.', "
         "description='The rate.')\n"
         "hits = await wiki.search('rate')\n"
         "len(hits)"

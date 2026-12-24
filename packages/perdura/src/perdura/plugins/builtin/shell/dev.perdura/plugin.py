@@ -24,6 +24,7 @@ from perdura.plugins.builtin.shell.driver import (
     ShellInvocationHandle,
     ShellNewSessionTool,
     ShellSessionHandle,
+    ShellSpawnTool,
     ShellSudoTool,
 )
 from perdura.plugins.tool._module_plugin import (
@@ -35,7 +36,12 @@ def register(ctx: PluginContext) -> None:
     register_builtin_tool_module(
         ctx,
         "shell",
-        tools=(ShellNewSessionTool, ShellSudoTool, ShellExternalTool),
+        tools=(
+            ShellSpawnTool,
+            ShellNewSessionTool,
+            ShellSudoTool,
+            ShellExternalTool,
+        ),
         handles=(ShellInvocationHandle, ShellSessionHandle),
         module_docs=get_module_docs(),
         tier=ModuleTier.STANDARD,

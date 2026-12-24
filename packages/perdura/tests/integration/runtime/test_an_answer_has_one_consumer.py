@@ -25,14 +25,12 @@ from perdura.infra.runtime.execution.run_interaction_operations import (
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import (
-    CODE_RUN_SETTLED,
     CodeRunOutcome,
-    CodeRunSettlement,
     InferencePhase,
 )
-from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.inbox.inputs import conversation_input, inbox_id
+from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.legacy.runs import open_runs
 from perdura.primitive.identities import ContextId, MessageId, OperationId
 
@@ -91,17 +89,12 @@ def _quiet(state: ContextState) -> bool:
     return (
         not state.code_runs.pending
         and state.code_runs.active_inference() is None
-        and all(not item.unowned for item in state.conversation_inputs)
-        and not any(
-            (frame := state.inbox.frame(delivery.message_id)).meta.name
-            == CODE_RUN_SETTLED
-            and CodeRunSettlement.model_validate(frame.payload).wakes
-            for _, delivery in state.inbox.unread_first_deliveries()
-        )
+        # An unclaimed input is live.
+        and all(not item.unowned for item in state.inbox.entries)
     )
 
 
-def _answer_input(state: ContextState, answer: str) -> ContextConversationInput:
+def _answer_input(state: ContextState, answer: str) -> InboxEntry:
     item = conversation_input(state, MessageId(answer))
     assert item is not None
     return item

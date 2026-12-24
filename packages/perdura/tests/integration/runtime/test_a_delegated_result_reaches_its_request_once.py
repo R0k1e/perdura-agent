@@ -25,6 +25,7 @@ from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.delegation import DELEGATION_SETTLED
 from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.inbox.entries import inbox_entries_named
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -150,7 +151,7 @@ async def test_a_delivered_file_ends_the_delegation_without_a_second_wake(
             assert isinstance(receipt.content, TextMessageContent)
             assert receipt.content.text == "built"
             assert [item.name for item in receipt.attachments] == ["tracker.html"]
-            assert personal.inbox.frames_named(CONTEXT_RESULT_DELIVERED) == ()
+            assert inbox_entries_named(personal, CONTEXT_RESULT_DELIVERED) == ()
             assert personal.runs == before.runs
             assert (
                 len(personal.code_runs.admissions)
@@ -160,8 +161,8 @@ async def test_a_delivered_file_ends_the_delegation_without_a_second_wake(
             # it arrived while the inference that ran the code was in flight.
             (result,) = (
                 item
-                for item in personal.conversation_inputs
-                if personal.inbox.frame(item.message_id).meta.name == DELEGATION_SETTLED
+                for item in personal.inbox.all_entries()
+                if personal.inbox.get(item.message_id).meta.name == DELEGATION_SETTLED
             )
             assert result.claimed_by is not None
             assert result.claimed_by.kind is InputClaimKind.CODE

@@ -11,11 +11,9 @@ from perdura.abi.notice.message_transform import (
     normalize_agent_visible_data,
 )
 from perdura.abi.notice.message_visibility import (
-    DeliveryOriginRunAudience,
     MessageVisibility,
     MessageVisibilityCondition,
     MessageVisibilityContext,
-    NoRunAudience,
     WakeAlways,
     WakeNever,
 )
@@ -265,16 +263,14 @@ def _delivery_is_abandoned(
     message: Message,
     context: MessageVisibilityContext,
 ) -> bool:
-    """Every abandoned delivery reaches the Task whose send it was.
+    """Every abandoned delivery of the Context's own reaches it.
 
     MBX-013:
-    `DeliveryOriginTaskAudience` already resolves the delivery's originating
-    Task on its own; the previous predicate additionally required the
-    delivery to be carrying this Task's own `InteractionRequestContent`, so
-    an ordinary abandoned send never reached its Task at all. This keeps
-    the one defensive check that predicate made -- the delivery has
-    actually reached its terminal ABANDONED phase -- and drops the content
-    restriction entirely.
+    An earlier predicate also required the delivery to carry an
+    `InteractionRequestContent`, so an ordinary abandoned send never reached
+    its sender. This keeps the one defensive check that predicate made --
+    the delivery has actually reached its terminal ABANDONED phase -- and
+    drops the content restriction entirely.
     """
 
     state = context_visibility_state(
@@ -291,10 +287,9 @@ def _delivery_is_abandoned(
 
 
 _DELIVERY_ABANDONED_ADMIT_RULE = (
-    "Admits the delivery's originating Task once the delivery has reached "
-    "ABANDONED. DeliveryOriginTaskAudience already resolves that Task; every "
-    "abandoned delivery of its own now reaches it, not only one carrying an "
-    "interaction request."
+    "Admits the notice once the delivery has reached ABANDONED: every "
+    "abandoned delivery of the Context's own reaches it, not only one "
+    "carrying an interaction request."
 )
 
 _DELIVERY_FAILED_NO_TASK_REASON = (
@@ -306,12 +301,12 @@ _DELIVERY_FAILED_NO_TASK_REASON = (
 )
 
 DELIVERY_FAILED_VISIBILITY = MessageVisibility(
-    audience=NoRunAudience(reason=_DELIVERY_FAILED_NO_TASK_REASON),
+    inbox=False,
     wake=WakeNever(),
 )
 
 DELIVERY_ABANDONED_VISIBILITY = MessageVisibility(
-    audience=DeliveryOriginRunAudience(delivery_field="delivery_id"),
+    inbox=True,
     wake=WakeAlways(),
     admit=MessageVisibilityCondition(
         predicate=_delivery_is_abandoned,
@@ -321,7 +316,7 @@ DELIVERY_ABANDONED_VISIBILITY = MessageVisibility(
 
 
 DELIVERY_SUCCEEDED_VISIBILITY = MessageVisibility(
-    audience=DeliveryOriginRunAudience(delivery_field="delivery_id"),
+    inbox=True,
     wake=WakeAlways(),
     admit=MessageVisibilityCondition(
         predicate=_send_delivery_succeeded,

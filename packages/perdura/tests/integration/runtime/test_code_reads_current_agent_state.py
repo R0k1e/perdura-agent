@@ -18,6 +18,7 @@ from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.inbox.entries import inbox_entries_named
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -118,7 +119,7 @@ async def test_code_reads_current_agent_state_without_widening_authority(
             assert len(child.results.versions) == 1
             parent = await runtime.context_snapshot(ContextId(personal_id))
             assert len(inference_read_facts(parent)) == 1
-            assert not parent.inbox.frames_named(CONTEXT_RESULT_DELIVERED)
+            assert not inbox_entries_named(parent, CONTEXT_RESULT_DELIVERED)
         async with open_lane_host(tmp_path) as host:
             server = host_server_state(host.app)
             runtime = server.services.runtime
@@ -161,7 +162,7 @@ await report.complete(title="Updated state", files=[str(me.agentdir / "revised.m
             _assert_successful_code(child, 2)
             parent = await runtime.context_snapshot(ContextId(personal_id))
             assert len(inference_read_facts(parent)) == 2
-            assert not parent.inbox.frames_named(CONTEXT_RESULT_DELIVERED)
+            assert not inbox_entries_named(parent, CONTEXT_RESULT_DELIVERED)
             inference.enqueue_response(
                 code_tool_turn(
                     "Refresh the snapshot while retaining the prior read.",

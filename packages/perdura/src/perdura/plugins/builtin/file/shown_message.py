@@ -22,7 +22,6 @@ from perdura.abi.notice.message_transform import (
 )
 from perdura.abi.notice.message_visibility import (
     MessageVisibility,
-    OperationOriginRunAudience,
     WakeAlways,
 )
 from perdura.abi.plugin.file_shown import (
@@ -140,7 +139,7 @@ def build_file_shown_presentation_registration() -> MessagePresentationRegistrat
         target=FILE_SHOWN,
         presentation=MessagePresentation(projector=FileShownPresentation()),
         visibility=MessageVisibility(
-            audience=OperationOriginRunAudience(operation_field="operation_id"),
+            inbox=False,
             wake=WakeAlways(),
         ),
     )

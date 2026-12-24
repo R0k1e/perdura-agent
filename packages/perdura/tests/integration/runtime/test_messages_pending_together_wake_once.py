@@ -46,7 +46,7 @@ class _Together:
 def _pending(state: ContextState, *message_ids: str) -> bool:
     pending = {
         str(item.source_message_id)
-        for item in state.conversation_inputs
+        for item in state.inbox.all_entries()
         if item.unowned
     }
     return set(message_ids) <= pending
@@ -117,7 +117,7 @@ async def test_two_messages_pending_together_wake_one_inference(
     assert second.communication_origin is not None
     inbox = {
         str(item.source_message_id): item.message_id
-        for item in state.conversation_inputs
+        for item in state.inbox.all_entries()
     }
     assert {second.origin.input_message_id, *second.additional_input_ids} == {
         inbox[together.first],

@@ -42,7 +42,7 @@ def test_stored_metadata_closes_and_projects_without_loading_plugin_code(
 from perdura.abi.notice.message_definition import MessageDefinition
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import MessagePresentation, MessagePresentationRegistration
-from perdura.abi.notice.message_visibility import OwnRunAudience, MessageVisibility, WakeAlways
+from perdura.abi.notice.message_visibility import MessageVisibility, WakeAlways
 from perdura.primitive.identities import SchemaVersion
 class Payload(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -54,7 +54,7 @@ def message_definitions(*, scope):
 def project(message, context):
     return None
 def message_presentations():
-    return (MessagePresentationRegistration(target=parse_message_name("plugin.weather.ready"), presentation=MessagePresentation(projector=project), visibility=MessageVisibility(audience=OwnRunAudience(field="city"), wake=WakeAlways())),)
+    return (MessagePresentationRegistration(target=parse_message_name("plugin.weather.ready"), presentation=MessagePresentation(projector=project), visibility=MessageVisibility(inbox=False, wake=WakeAlways())),)
 """
     (root / "plugin.py").write_text(source)
     package = PluginModulePackage(
@@ -110,7 +110,7 @@ from perdura.abi.notice.json_migration import JsonMigrationChain, JsonMigrationS
 from perdura.abi.notice.message_definition import MessageDefinition
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import MessagePresentation, MessagePresentationRegistration, AgentVisibleMessageProjection
-from perdura.abi.notice.message_visibility import ContextBroadcastAudience, MessageVisibility, WakeAlways
+from perdura.abi.notice.message_visibility import MessageVisibility, WakeAlways
 from perdura.primitive.identities import SchemaVersion
 class Payload(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -133,7 +133,7 @@ CHAIN = JsonMigrationChain(owner="weather", version_field=None, baseline=SchemaV
 def message_definitions(*, scope):
     return (MessageDefinition(name=parse_message_name("plugin.weather.ready"), scope=scope, payload=Payload, schema_version=SchemaVersion(2), reducer=reduce_weather, migration_chain=CHAIN),)
 def message_presentations():
-    return (MessagePresentationRegistration(target=parse_message_name("plugin.weather.ready"), presentation=MessagePresentation(projector=PROJECTOR), visibility=MessageVisibility(audience=ContextBroadcastAudience(), wake=WakeAlways())),)
+    return (MessagePresentationRegistration(target=parse_message_name("plugin.weather.ready"), presentation=MessagePresentation(projector=PROJECTOR), visibility=MessageVisibility(inbox=True, wake=WakeAlways())),)
 """
     (tmp_path / "plugin.py").write_text(source)
     package = PluginModulePackage(

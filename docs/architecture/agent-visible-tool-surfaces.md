@@ -97,7 +97,7 @@ and `WorkItemHandle`'s `complete`, `reopen`, `cancel` and `update`;
 `wiki.read`, `wiki.search` and `wiki.write`; `mcp.connect`, `mcp.list`,
 `MCPHandle.call` and `MCPHandle.list`;
 `send` and `reply` on `ChannelHandle`; `web.request`, `web.search`
-and `web.download`; `shell.new_session` and `ShellSessionHandle.spawn`;
+and `web.download`; `shell.spawn` and `shell.new_session`;
 `agents.create` when `subagents_enabled` is true; and `AgentHandle.send` and
 `AgentHandle.delegate` either way.
 `ChannelHandle` also signs `request_confirmation`, `request_input`,
@@ -667,10 +667,9 @@ A successful
 `reply()` or `send()` is carried by the sender's own
 `communication.message_posted` receipt; a failure is always admitted. Which of
 the two a call mints is decided by the
-spelling of the call, never by what its argument looks like: `show(path=<absolute
-str>)` and raw bytes passed positionally inspect a file, and every other
-positional argument, a `str` included, is a Python value that mints
-`observation.show` with one contiguous page. Both value and text-file pages
+argument: `show(path=...)`, raw bytes, and a positional `str` or path object
+naming an existing file inspect a file, and every other positional argument is a
+Python value that mints `observation.show` with one contiguous page. Both value and text-file pages
 expose `text`, zero-based `offset`, effective `limit`, full `total`,
 `truncated`, and explicit `next_offset`; the same top-level `show` entry reads
 the next page. `mime` and `page` remain file/media arguments, while value

@@ -34,9 +34,6 @@ from perdura.kernel.run.commands import (
     RecoverInterruptedStep,
     RunCommand,
 )
-from perdura.kernel.run.inbox_lane import (
-    pending_lane_from,
-)
 from perdura.kernel.run.messages import (
     RUN_CANCEL_REQUESTED,
     RUN_FAILED,
@@ -104,7 +101,6 @@ def run_command_definitions(
             decision=partial(
                 decide_run_command,
                 execution_config=execution_config,
-                pending_lane=pending_lane_from(message_definitions),
                 message_definitions=message_definitions,
             ),
             emitted_message_names=(

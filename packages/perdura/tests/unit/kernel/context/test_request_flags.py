@@ -85,8 +85,9 @@ from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
 from perdura.kernel.context.skill.commands import RUN_SKILL_DEACTIVATED
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.messages import DELIVERY_SUCCEEDED
+from perdura.kernel.inbox.frame import RunInboxFrame
+from perdura.kernel.inbox.models import InboxEntry, InboxState
 from perdura.kernel.run.configuration_storage import configuration_ref
-from perdura.kernel.run.inbox_models import RunInboxFrame, RunInboxState
 from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.kernel.run.runtime_projection import (
     code_run_security,
@@ -100,6 +101,7 @@ from perdura.primitive.identities import (
     ChannelId,
     ContextId,
     InferenceAddress,
+    LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
@@ -376,9 +378,14 @@ def _with_fact(
         ),
         payload=payload,
     )
-    return state.model_copy(
-        update={"inbox": RunInboxState(frames=(frame,), deliveries=())}
+    entry = InboxEntry(
+        message_id=frame.message_id,
+        position=LogPosition(1),
+        source_context_id=state.record.context_id,
+        source_message_id=frame.message_id,
+        frame=frame,
     )
+    return state.model_copy(update={"inbox": InboxState(entries=(entry,))})
 
 
 def _with_messages(

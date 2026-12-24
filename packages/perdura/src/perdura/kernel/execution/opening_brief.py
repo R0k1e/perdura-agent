@@ -10,7 +10,6 @@ from perdura.abi.notice.message_definition import (
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_visibility import (
     MessageVisibility,
-    OwnRunAudience,
     WakeNever,
 )
 from perdura.kernel.execution.opening_statement import (
@@ -39,7 +38,7 @@ class RunOpeningBrief(BaseModel):
 
 
 RUN_OPENING_BRIEF_VISIBILITY = MessageVisibility(
-    audience=OwnRunAudience(field="run_id"),
+    inbox=False,
     # The brief rides in the very batch that admits its Task, so the Step that
     # admission produces is already the first mailbox it reaches. Waking on it
     # would mean waking a Task that is starting anyway.

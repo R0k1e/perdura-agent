@@ -59,11 +59,6 @@ from perdura.kernel.run.decision_support import (
     prepare_run_message,
 )
 from perdura.kernel.run.definitions import run_command_definitions
-from perdura.kernel.run.inbox_lane import (
-    next_step_wake_message_ids,
-    pending_inbox_ids_for_mode,
-    pending_lane_from,
-)
 from perdura.kernel.run.messages import (
     RUN_STARTED,
     STEP_EXIT_RECORDED,
@@ -149,8 +144,8 @@ def _opening_messages(command: StartRun, state: ContextState) -> tuple[Message, 
         raise ValueError("The historical fixture seeds the default old opening fact")
     brief = recorded_empty_opening(command.run_id)
     if any(
-        RunOpeningBrief.model_validate(frame.payload).statements == brief.statements
-        for frame in state.inbox.frames
+        RunOpeningBrief.model_validate(frame.body).statements == brief.statements
+        for frame in state.inbox.all_entries()
         if frame.meta.name == RUN_OPENING_BRIEF
     ):
         return ()
@@ -193,7 +188,7 @@ def _step_work_scope(
     step_ids = run_by_id(context, step.run_id).step_ids
     latest = context.step(step_ids[-1]) if step_ids else None
     for identity in step.wake_message_ids:
-        frame = context.inbox.frame(identity)
+        frame = context.inbox.get(identity)
         if not (
             latest is not None
             and frame.meta.name == STEP_REPORT
@@ -231,19 +226,10 @@ def _decide_start(
                 trailing_messages=_opening_messages(data, context),
             )
         elif isinstance(data, StartStep):
-            run = run_by_id(context, data.run_id)
-            lane = pending_lane_from(message_definitions)
-            expected = pending_inbox_ids_for_mode(context, run, data.mode, lane)
-            expected_wake = next_step_wake_message_ids(
-                context, run, lane, message_definitions
-            )
-            if (
-                data.inbox_message_ids != expected
-                or data.wake_message_ids != expected_wake
-            ):
-                raise ValueError(
-                    "Step inputs must equal the exact committed pending lane"
-                )
+            run_by_id(context, data.run_id)
+            # No Run is given inputs any more.
+            if data.inbox_message_ids or data.wake_message_ids:
+                raise ValueError("A historical Step starts with no inputs")
             if tuple(item.reference_id for item in data.reference_inputs) != tuple(
                 item.reference_id for item in context.references
             ):
@@ -349,7 +335,6 @@ def historical_step_exit_definition(
         decision=partial(
             decide_run_command,
             execution_config=execution_config,
-            pending_lane=pending_lane_from(message_definitions),
             message_definitions=message_definitions,
         ),
         emitted_message_names=(
