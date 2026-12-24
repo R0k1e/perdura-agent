@@ -141,9 +141,14 @@ class CarryOut(Protocol):
 
 
 def _require_live_source(state: ContextState, operation: NativeOperationRecord) -> None:
-    """Refuse the start of a call whose code, goal or Context has moved on."""
+    """Refuse the start of a call whose code, goal or Context has moved on.
+
+    A Handle stands for queued work, which leaves its queue without its code.
+    """
 
     record = state.record
+    if operation.returned_handle and record.lifecycle is ContextLifecycle.OPEN:
+        return
     if (
         record.lifecycle is not ContextLifecycle.OPEN
         or record.paused

@@ -49,11 +49,13 @@ from perdura.kernel.syscall.messages import (
     SYSCALL_EXECUTION_STARTED,
     SYSCALL_FAILED,
     SYSCALL_OUTCOME_UNKNOWN,
+    SYSCALL_QUEUED,
     SYSCALL_REQUESTED,
     SYSCALL_SUCCEEDED,
     SYSCALL_TIMED_OUT,
     SyscallAuthorizationNoted,
     SyscallExecutionStarted,
+    SyscallQueued,
     SyscallRequested,
     SyscallSettledInError,
     SyscallSucceeded,
@@ -216,6 +218,14 @@ class RecordSyscallExecutionStarted(BaseModel):
     deadline_at: OccurredAt | None = None
 
 
+class RecordSyscallQueued(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    operation_id: OperationId
+    message_id: MessageId
+    deadline_at: OccurredAt | None
+
+
 class RecordSyscallAuthorization(BaseModel):
     """Record that a person is being asked, or has granted, before any effect."""
 
@@ -259,6 +269,7 @@ class RecordOperation(BaseModel):
     operation_id: OperationId
     occurred_at: OccurredAt
     request: RecordSyscallRequest | None = None
+    queued: RecordSyscallQueued | None = None
     started: RecordSyscallExecutionStarted | None = None
     end: OperationEnd | None = None
     end_message_id: MessageId | None = None
@@ -267,11 +278,12 @@ class RecordOperation(BaseModel):
     def _one_operation(self) -> RecordOperation:
         if (self.end is None) is not (self.end_message_id is None):
             raise ValueError("An end requires its message id")
-        if self.request is None and self.started is None and self.end is None:
+        stages = (self.request, self.queued, self.started)
+        if self.end is None and not any(stages):
             raise ValueError("An Operation write requires a stage")
         if any(
             stage is not None and stage.operation_id != self.operation_id
-            for stage in (self.request, self.started)
+            for stage in stages
         ):
             raise ValueError("An Operation write names one Operation")
         return self
@@ -377,6 +389,22 @@ def decide_record_operation(
     if command.request is not None:
         decided(
             decide_record_request(command.request, origin_is_active=origin_is_active)
+        )
+    if command.queued is not None:
+        decided(
+            (
+                _message(
+                    name=SYSCALL_QUEUED,
+                    message_id=command.queued.message_id,
+                    occurred_at=command.occurred_at,
+                    data=SyscallQueued(
+                        operation_id=command.operation_id,
+                        deadline_at=command.queued.deadline_at,
+                    ),
+                    caused_by=state.require(command.operation_id).request_message_id,
+                    content_authority=MessageAuthority.RUNTIME,
+                ),
+            )
         )
     if command.started is not None:
         decided(decide_record_execution_started(command.started, state))
@@ -633,6 +661,7 @@ __all__ = [
     "RecordSyscallExecutionStarted",
     "RecordSyscallFailure",
     "RecordSyscallOutcomeUnknown",
+    "RecordSyscallQueued",
     "RecordSyscallRequest",
     "RecordSyscallSuccess",
     "RecordSyscallTimedOut",

@@ -259,10 +259,12 @@ def _require_live_code(
     submission = queue.running_submission(source.claim_message_id)
     if claim is None or submission is None:
         # The work of a Handle goes on after the code that started it ended.
-        if (
-            isinstance(operation, NativeOperationRecord)
-            and operation.outlives_its_code
-            and operation.phase is OperationPhase.EXECUTING
+        if isinstance(operation, NativeOperationRecord) and (
+            operation.returned_handle
+            or (
+                operation.outlives_its_code
+                and operation.phase is OperationPhase.EXECUTING
+            )
         ):
             return
         if calling_code(current, operation) is None:

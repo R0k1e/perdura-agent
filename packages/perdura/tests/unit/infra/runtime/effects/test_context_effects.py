@@ -453,3 +453,84 @@ async def test_finished_work_answers_a_late_cancel_with_no() -> None:
     row = contexts.row()
     assert row is not None and row.outcome is OperationOutcome.SUCCEEDED
     assert contexts.ends == 1
+
+
+@dataclass
+class _QueuedCall(_Call):
+    """A call whose work waits in a queue; `leave` lets it go."""
+
+    departs: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def __call__(
+        self,
+        request: SyscallRequest,
+        *,
+        operation_id: OperationId,
+        origin: CodeRunOperationOrigin,
+        entry: EffectEntry,
+    ) -> RecordedSyscallOutcome:
+        async def run() -> JsonValue:
+            await self.departs.wait()
+            await entry.start(None)
+            self.entered += 1
+            return await self.effect()
+
+        async def queue(_ctx: object, _depart: object) -> HandleWork:
+            raise AssertionError("This carrier runs the work itself")
+
+        await entry.queue(
+            PreparedHandleWork(
+                provider_input=_Input(),
+                queue=queue,
+                requirements=(),
+                timeout_seconds=9.0,
+            )
+        )
+        entry.hand_over(HandleWork(handle={"token": "t"}, run=run))
+        return RecordedSyscallSuccess(result=SyscallResult(value=await run()))
+
+
+async def test_queued_work_starts_when_it_leaves_and_not_before() -> None:
+    contexts, running = _Contexts(), RunningEffects()
+    call = _QueuedCall(_answer)
+    reply = await _effects(contexts, call, running)(_request())
+
+    assert _value(reply) == {"operation_id": _CALL, "token": "t"}
+    row = contexts.row()
+    assert row is not None
+    assert (row.phase, row.deadline_at) == (OperationPhase.REQUEST_COMMITTED, 10.0)
+    # The code that asked is over; its Handle still stands for the work.
+    contexts.state = _end_the_code(contexts.state)
+
+    call.departs.set()
+    while running.owns(_CONTEXT, _CALL):
+        await asyncio.sleep(0)
+    row = contexts.row()
+    assert row is not None
+    assert (row.outcome, row.deadline_at) == (OperationOutcome.SUCCEEDED, 10.0)
+    assert (call.entered, contexts.ends) == (1, 1)
+
+
+@pytest.mark.parametrize("stop", ["cancel", "release", "close"])
+async def test_queued_work_that_is_stopped_first_never_leaves(stop: str) -> None:
+    contexts, running = _Contexts(), RunningEffects()
+    call = _QueuedCall(_answer)
+    await _effects(contexts, call, running)(_request())
+    if stop == "cancel":
+        assert await running.cancel(_CALL)
+    elif stop == "release":
+        await running.release_context(_CONTEXT)
+    else:
+        contexts.state = _close(contexts.state)
+        call.departs.set()
+    while running.owns(_CONTEXT, _CALL):
+        await asyncio.sleep(0)
+
+    row = contexts.row()
+    assert row is not None
+    assert call.entered == 0
+    if stop == "cancel":
+        assert row.outcome is OperationOutcome.CANCELLED
+    else:
+        # Nothing was sent, and the row still says so to whoever settles it.
+        assert row.phase is OperationPhase.REQUEST_COMMITTED
