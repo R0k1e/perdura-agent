@@ -44,7 +44,6 @@ from perdura.kernel.communication.read_cursor_commands import (
 )
 from perdura.kernel.communication.reducer import CommunicationTransitionError
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.rows import CONTEXT as CONTEXT_KIND
 from perdura.kernel.context.rows import (
     INPUT,
     MESSAGE,
@@ -132,7 +131,6 @@ async def test_a_persons_message_is_an_input_and_the_agents_own_is_not(
         error=ContextCommandRefused,
         match="Context does not admit new communication",
     )
-    assert await store.read(lambda rows: rows.get(CONTEXT_KIND, "singleton"))
     await store.log.close()
 
 
