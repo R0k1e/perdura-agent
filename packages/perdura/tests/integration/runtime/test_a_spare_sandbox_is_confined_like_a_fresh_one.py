@@ -124,7 +124,7 @@ def _spare_processes() -> list[int]:
     return [
         pid
         for pid, command in commands.items()
-        if command.endswith(" --spare") and descends(pid)
+        if "--spare" in command.split() and descends(pid)
     ]
 
 

@@ -293,7 +293,7 @@ def _boundary() -> ResolvedProcessBoundary:
             ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,
             ProcessBoundaryGuarantee.PYTHON_CONFINEMENT,
             ProcessBoundaryGuarantee.RESOURCE_LIMITS,
-            ProcessBoundaryGuarantee.ZMQ_HANDSHAKE_TIMEOUT,
+            ProcessBoundaryGuarantee.HANDSHAKE_TIMEOUT,
             ProcessBoundaryGuarantee.FILESYSTEM_ISOLATION,
             ProcessBoundaryGuarantee.PRIVATE_TMP,
             ProcessBoundaryGuarantee.USER_NAMESPACE,

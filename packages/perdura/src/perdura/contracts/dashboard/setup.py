@@ -89,6 +89,8 @@ class ProviderTestResponse(BaseModel):
     # What the provider answered and the address called, present only when the
     # test reached a provider; every credential in it is masked.
     model_failure: DashboardModelFailureView | None = None
+    # The address a passed test called; ``model_failure`` states a failed one's.
+    request_url: str | None = None
 
 
 class SetupCompletionRequest(BaseModel):

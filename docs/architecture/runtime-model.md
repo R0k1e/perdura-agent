@@ -398,7 +398,7 @@ mail submission attempts.
 The model names each CodeRun with the `code` tool's `title`. No inference
 names executions; a person's Context title is the Context's only other label.
 
-The pre-ZMQ `ProcessBroker` is OS parent and reaper for managed subprocesses.
+The `ProcessBroker` is OS parent and reaper for managed subprocesses.
 `ProcessRegistry` owns their Host lifetime. Broker loss fails pending and live
 work without a fallback spawn path; process groups cannot outlive their owner.
 

@@ -64,7 +64,6 @@ def _namespace_with_function(
         context_id=_CONTEXT_ID,
         run_id=_RUN_ID,
         runtime_identity="provenance-test",
-        pub_socket=None,
     )
     context.begin_step_identity(
         step_id=_CREATED_STEP_ID,

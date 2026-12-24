@@ -61,7 +61,6 @@ from perdura.infra.runtime.instance_cache import CacheArea
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
 from perdura.infra.runtime.sandbox.process_home import ProcessHomeRegistry
 from perdura.infra.runtime.sandbox.spare_sandbox import SpareSandboxProcesses
-from perdura.infra.runtime.sandbox.zmq_hub import ZMQHub
 from perdura.infra.telemetry.otel import BindableLocalTraceCapture
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.config import SecurityConfig
@@ -97,7 +96,6 @@ def compose_context_python_runtime(
     process_boundary: ResolvedProcessBoundary,
     process_registry: ProcessRegistry,
     process_home_registry: ProcessHomeRegistry,
-    zmq_hub: ZMQHub,
     spare_processes: SpareSandboxProcesses,
     upstream_proxy: TaskEgressUpstreamProxy | None,
     task_session_network_route_resolver: SessionNetworkRouteResolver,
@@ -163,7 +161,6 @@ def compose_context_python_runtime(
         process_boundary=process_boundary,
         process_registry=process_registry,
         process_home_registry=process_home_registry,
-        zmq=zmq_hub,
         spare_processes=spare_processes,
         upstream_proxy=upstream_proxy,
         session_network_route_resolver=task_session_network_route_resolver,

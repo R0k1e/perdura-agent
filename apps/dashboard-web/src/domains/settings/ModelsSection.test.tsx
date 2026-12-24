@@ -271,7 +271,7 @@ beforeEach(() => {
   modelRegistryEditorProps.length = 0;
   providerModelsMock.mockReset();
   providerTestMock.mockReset();
-  providerTestMock.mockResolvedValue({ ok: true, protocol: "openai-codex", model: "m", message: "Inference smoke test succeeded.", output: "hello" });
+  providerTestMock.mockResolvedValue({ ok: true, protocol: "openai-codex", model: "m", message: "Inference smoke test succeeded.", output: "hello", request_url: "https://gateway.example/v1/responses" });
 });
 
 afterEach(() => {
@@ -437,7 +437,7 @@ describe("ModelsSection detail head", () => {
       await act(async () => buttonNamed(view.container, t("settings.modelsSection.testModel"))?.click());
       expect(providerTestMock).toHaveBeenCalledTimes(1);
       expect(providerTestMock.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ model_entry: expect.objectContaining({ model_id: "gpt-5.5", protocol: "openai-codex" }) }));
-      expect(view.container.querySelector(".mock-detail .settings-model-detail-notice.status-ok")).not.toBeNull();
+      expect(view.container.querySelector(".mock-detail .settings-model-detail-notice.status-ok")?.textContent).toContain("https://gateway.example/v1/responses");
       expect(providerTestMock.mock.calls).toHaveLength(1);
     } finally { await view.unmount(); }
   });
