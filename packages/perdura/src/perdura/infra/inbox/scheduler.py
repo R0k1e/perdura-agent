@@ -722,6 +722,7 @@ class ContextLanes:
         finally:
             self._inference_dispatch = None
             self._dispatching = None
+            self._code_windows.inference_stopped(self.context_id)
             self._wake()
 
     async def _request_controlled(self, state: ContextState) -> bool:
@@ -1816,6 +1817,30 @@ class ContextLanes:
             await self._observe_code_cancellation()
             self._wake()
 
+    async def _recover(self) -> None:
+        """Settle everything the last lifetime of these lanes left running."""
+
+        await self._close_retired_runs()
+        state = await self._supervised_state()
+        if state.code_runs.running:
+            positions = read_code_run_positions(
+                context_runtime_artifacts_root(self._instance_root, self.context_id)
+            )
+            for claim in state.code_runs.running:
+                await self._reconcile_code_effects(
+                    state, claim, process_lives=False, host_lives=False
+                )
+                await self._settle_code_run(
+                    CodeRunSettlement(
+                        claim=claim,
+                        outcome=CodeRunOutcome.INTERRUPTED,
+                        detail=_HOST_STOPPED,
+                        stopped_at=positions.get(str(claim.claim_id)),
+                    )
+                )
+        await self._settle_lost_code_calls(state)
+        await self._end_interrupted_maintenance()
+
     async def run(
         self, *, task_status: TaskStatus[None] = anyio.TASK_STATUS_IGNORED
     ) -> None:
@@ -1830,37 +1855,15 @@ class ContextLanes:
             raise
         try:
             # Subscribe first, then recover exactly the current materialized state.
-            await self._close_retired_runs()
-            state = await self._supervised_state()
-            recovered_code = (
-                bool(state.code_runs.running) and self._admission is not None
-            )
-            if state.code_runs.running:
-                positions = read_code_run_positions(
-                    context_runtime_artifacts_root(self._instance_root, self.context_id)
-                )
-                # Each settlement commits alone; admitting after the first
-                # would start one inference per interrupted CodeRun.
+            # Each settlement commits alone; admitting before the last one
+            # would start one inference per thing the last Host left running.
+            if self._admission is not None:
+                self._admission.hold_admission(self.context_id)
+            try:
+                await self._recover()
+            finally:
                 if self._admission is not None:
-                    self._admission.hold_admission(self.context_id)
-                try:
-                    for claim in state.code_runs.running:
-                        await self._reconcile_code_effects(
-                            state, claim, process_lives=False, host_lives=False
-                        )
-                        await self._settle_code_run(
-                            CodeRunSettlement(
-                                claim=claim,
-                                outcome=CodeRunOutcome.INTERRUPTED,
-                                detail=_HOST_STOPPED,
-                                stopped_at=positions.get(str(claim.claim_id)),
-                            )
-                        )
-                finally:
-                    if self._admission is not None:
-                        self._admission.release_admission(self.context_id)
-            await self._settle_lost_code_calls(state)
-            await self._end_interrupted_maintenance()
+                    self._admission.release_admission(self.context_id)
             async with anyio.create_task_group() as group:
                 self._group = group
                 group.start_soon(self._watch, subscription)
@@ -1868,7 +1871,7 @@ class ContextLanes:
                     group.start_soon(self._run_code_queue, self._code_runtime_factory)
                 if self._continue_code_calls is not None:
                     group.start_soon(self._continue_calls, self._continue_code_calls)
-                if recovered_code and self._admission is not None:
+                if self._admission is not None:
                     # What was held back commits nothing more, so nothing else
                     # dispatches it.
                     group.start_soon(
