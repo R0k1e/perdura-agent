@@ -538,7 +538,7 @@ Storage formats carry revisions owned by their code declarations. A release
 ships the format of its exported tree. The first release uses fresh Instances
 for operators who ran pre-release builds. After publication, an incompatible
 change requires an explicit decision with a migration. Storage admission and
-registered adjacent upgrades belong to
+registered upgrades belong to
 [Event log and storage](event-log-and-storage.md#release-format-and-migrations).
 Unsupported revisions are refused unchanged.
 

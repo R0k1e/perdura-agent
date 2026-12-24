@@ -24,6 +24,7 @@ from perdura.infra.persistence.context.layout import (
 )
 from perdura.infra.persistence.instance.generation_gate import (
     InstanceStoreGenerationRejected,
+    InstanceWrittenByDevelopmentBuild,
     inspect_instance_store_generation,
 )
 from perdura.infra.persistence.instance.generation_upgrade_runner import (
@@ -139,6 +140,27 @@ async def test_a_revision_other_than_the_release_is_refused_without_a_source_wri
     with pytest.raises(InstanceStoreGenerationRejected):
         await inspect_instance_store_generation(instance_root)
 
+    assert store.read_bytes() == before
+    assert _user_version(store) == revision
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("revision", (2, 3, 4, 5))
+async def test_a_store_a_development_build_left_is_refused_with_how_to_upgrade(
+    tmp_path: Path,
+    revision: int,
+) -> None:
+    instance_root = tmp_path / "instance"
+    store = instance_root / "_instance" / "db" / "domain.db"
+    _write_revisioned_placeholder(store, revision=revision)
+    before = store.read_bytes()
+
+    with pytest.raises(InstanceWrittenByDevelopmentBuild) as refused:
+        await inspect_instance_store_generation(instance_root)
+    with pytest.raises(InstanceWrittenByDevelopmentBuild):
+        await run_message_log_generation_upgrades(instance_root, (store,))
+
+    assert "released Perdura version" in str(refused.value)
     assert store.read_bytes() == before
     assert _user_version(store) == revision
 

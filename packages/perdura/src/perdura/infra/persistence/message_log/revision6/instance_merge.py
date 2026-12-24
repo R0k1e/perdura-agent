@@ -16,6 +16,7 @@ from perdura.kernel.actor.instance_state_contracts import (
     INSTANCE_OBJECT_PARTITIONS,
     InstanceObjectPartition,
 )
+from perdura.kernel.messaging.actor_current_state import kind_band
 
 from ..partition_rewrite import reseal_partition_root
 
@@ -90,6 +91,7 @@ def _stage(connection: sqlite3.Connection, target: InstanceObjectPartition) -> N
                 f"A revision 5 Instance store lacks a partition; partition={source!r}"
             )
         count, last_changed = int(descriptor[0]), int(descriptor[1])
+        band = kind_band(target.partition, f"{kind.kind}\0")
         rows = connection.execute(
             "SELECT record_key, ordinal FROM actor_state_record "
             "WHERE partition = ? ORDER BY ordinal",
@@ -101,7 +103,7 @@ def _stage(connection: sqlite3.Connection, target: InstanceObjectPartition) -> N
                 f"merge; partition={source!r}"
             )
         moved = [
-            (staging, f"{kind.kind}\0{key}", offset + int(ordinal), source, key)
+            (staging, f"{kind.kind}\0{key}", band + int(ordinal), source, key)
             for key, ordinal in rows
         ]
         for start in range(0, len(moved), _UPDATE_BATCH):

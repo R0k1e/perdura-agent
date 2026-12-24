@@ -156,7 +156,7 @@ compound payload and physical position. Command receipts remain physical.
 `actor_state_root` owns scope, Actor identity, schema version, exact log
 position, the closed ordered partition manifest, and its digest.
 `actor_state_partition` owns record count, schema version, and last-changed
-position. `actor_state_record` owns a domain identity key, dense ordinal,
+position. `actor_state_record` owns a domain identity key, an ordinal,
 record schema version, canonical UTF-8 JSON payload, digest, and
 last-changed position.
 
@@ -169,7 +169,10 @@ Scope-specific codec registries are the single mapping between frozen
 `InstanceState` or `ContextState` and physical records. Collections persist
 one entity per record; no record may hide an unbounded peer collection.
 Ordinals preserve observable tuple order without creating a second domain
-identity.
+identity. They only order a partition's records and need not be dense: each
+kind of a partition holds its own band of ordinals (`kind_band`), its records
+numbered consecutively from the band's start, so a kind that grows writes its
+own records and moves none of another kind's.
 
 Current state holds no record per committed Message. A Message's identity and
 owner-log position are canonical only in `message_log` (`message_id` is unique,
@@ -315,25 +318,26 @@ The release format identifies every SQLite root with a stable `application_id`
 (`PERSISTENCE_FORMAT_ID`) and uses `PRAGMA user_version` as its sole root
 revision (`PERSISTENCE_FORMAT_REVISION`). Its schema includes exact execution
 ownership for email connections and bindings, independently admitted delivery
-routes, and declared disposable projections. Revision 1 is the first release
-format and the upgrade baseline. Revision 6 is the current one, reached by five
-adjacent steps. The first (`settled_input_upgrade`, revision 2) does two things
-to a Context store. It
+routes, and declared disposable projections. Revision 1 is the format released builds wrote
+and the upgrade baseline. Revision 6 is the current one, reached by one step
+(`revision6`); revisions 2 to 5 were development revisions, and a store at one
+of them is refused with the instruction to open a copy a released build left.
+The step's first transforms bring a revision 1 Context store to the shapes the
+later ones read. The first (`settled_input_upgrade`) does two things. It
 releases the pending deliveries an ended execution carried and never read,
 keeping each unread Message's original delivery, by the rule the running
 Context applies when an execution settles. It also replaces each Step prompt
 record's full copy with a reference to the log position of the request Message
 that carries the same body (`prompt_reference`); readers resolve the reference
 to the exact recorded bytes and refuse a body whose digest differs. The log is
-never rewritten. The second (`packed_history_upgrade`, revision 3) stores each
+never rewritten. The second (`packed_history_upgrade`) stores each
 record payload of 512 bytes or more as a tagged zlib frame when that is
-clearly smaller, drops the execution of every current Step whose Run is not
-executing together with the current Operations of those Steps, and rebuilds the
-file so the pages earlier records left free are returned. A packed payload keeps
+clearly smaller and drops the execution of every current Step whose Run is not
+executing together with the current Operations of those Steps. A packed payload keeps
 the digest of its unpacked canonical text, and a reader unpacks it before the
 digest check, so every record reads back byte-identical; the log is again
 untouched. The writer packs a payload as it stores it. The third
-(`retired_waits_and_actions_upgrade`, revision 4) drops the admission-wait log
+(`retired_waits_and_actions_upgrade`) drops the admission-wait log
 index and rewrites the records of removed mechanisms: WorkItem waits, Run wait
 timeouts and wait-boundary refusals lose those fields; work and suspend
 deadline schedules and Operations started by an event `spawn` action are
@@ -346,11 +350,11 @@ frame takes the current shape of its Message; a frame about a removed wait goes
 with its deliveries, and the settlement of an event `spawn` command is no longer
 a conversation input. The step reads each payload unpacked and writes it back
 packed, and the log is again untouched. The fourth
-(`grounded_write_upgrade`, revision 5) derives each Context's known canonical
+(`grounded_write_upgrade`) derives each Context's known canonical
 file path and byte digest versions from successful Operation records, with the
 measured size needed for the write capture bound. It materializes the version
-projection as part of store admission and reseals the current-state root without
-rewriting the log. The fifth (`revision6`, revision 6) is a directory of
+projection and reseals the current-state root without
+rewriting the log. The remaining transforms of `revision6` are
 transforms, one module each, that run on the unpublished copy in one fixed
 order and leave the log as it was; the order also names transforms that change
 nothing yet. It first
@@ -394,7 +398,7 @@ Each Host-produced asynchronous Handle retains its exact Host invoking operation
 Agent requests explicitly have no such source fact; public
 operation projections exclude it. File subscriptions retain their canonical filesystem
 source, and permission rules retain canonical objects and levels.
-The log keeps its rows, so the adjacent revision steps and the migration chain of
+The log keeps its rows, so the upgrade step and the migration chain of
 each `MessageDefinition` are the only readers of an old shape. A Message whose
 first version could state a removed mechanism has schema version 2, and its chain
 (`kernel/context/message_migrations.py`) reads a version 1 payload as version 2.
@@ -407,13 +411,13 @@ judged per record is a Catalog package's stored manifest, which is portable
 Agent Plugins JSON: a manifest the running build's model rejects refuses only
 that package, and the store opens (see [Plugin system](plugin-system.md)).
 
-The upgrade framework remains the authority for future adjacent steps. It plans
+The upgrade framework remains the authority for future steps. It plans
 all canonical Instance and Context stores under the Instance lock before
 writing, upgrades staged copies, validates each target generation and publishes
 atomically. Unknown/ahead revisions and failed staging leave canonical sources
 unchanged. Read-only trajectory export uses a leased upgraded scratch copy and
 leaves its source untouched. Source fixture provenance and chain
-registration/contiguity checks remain enforced.
+registration checks remain enforced.
 
 ### Release format and migrations
 
@@ -478,7 +482,7 @@ structural contracts and one current fixture per artifact owner. The repository
 check classifies core filesystem and SQLite write sites, validates current
 fixture provenance and SHA-256 coverage, and checks the declared current shapes.
 Fixtures use a placeholder home (`/Users/someone`) to keep developer paths out
-of fixture bytes. Adding an adjacent
+of fixture bytes. Adding an
 upgrade requires fixture coverage for its source version. MessageDefinition
 uses the shared JSON migration chain. Partition payload changes belong to the root upgrader.
 

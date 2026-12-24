@@ -21,7 +21,7 @@ ancestry lives in the Instance Context directory and Context metadata; it does
 not select nested storage roots. Stores outside the declared format and revision chain are refused without
 modification. The current SQLite revision is declared by `format_identity.py`
 and the admission baseline is 1, the first release format;
-[Event log and storage](event-log-and-storage.md) owns the adjacent steps.
+[Event log and storage](event-log-and-storage.md) owns the upgrade step.
 A store carrying another revision is refused unchanged; startup does not infer
 missing filesystem identity, Host Handle source provenance, or an older permission policy.
 
@@ -301,7 +301,8 @@ for these reads.
 
 ## Bounded records and incremental validation
 
-Partition ordinals preserve the order of each state's tuples. The Context
+Partition ordinals preserve the order of each state's tuples; each kind holds
+its own band of them, so they need not be dense. The Context
 partition catalog is organized by the seven objects (Context, Message,
 Inference, CodeRun, Operation, WorkItem, Subscription), the Inbox partition,
 communication and resources. There is no display-order partition or
@@ -592,9 +593,9 @@ an orphan, never an alternative recovery authority.
 SQLite roots, namespace generations, Python values and secret-operation
 formats each carry an explicit revision owned by their format declaration.
 Current data opens directly; known older revisions upgrade through registered
-adjacent steps, and unknown revisions receive typed refusals without source
+steps, and unknown revisions receive typed refusals without source
 mutation. Format changes use the containing artifact's upgrade authority and
-retained source fixtures for its adjacent steps.
+retained source fixtures for its steps.
 
 Actor-state partitions own payload annotations and record keys; their shapes
 advance with the store root, without independent partition migration chains.

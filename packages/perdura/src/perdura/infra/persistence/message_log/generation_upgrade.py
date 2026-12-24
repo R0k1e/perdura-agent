@@ -1,9 +1,10 @@
 """Single SQLite root-revision admission chain.
 
-The baseline is the oldest revision an adjacent step upgrades from; a store
-below it was written in an earlier format no step reaches and is refused with
-the typed recreate error. Revision 1 is the starting revision with an empty
-chain. Later migrations can register adjacent steps.
+The baseline is the oldest revision a step upgrades from; a store below it was
+written in an earlier format no step reaches and is refused with the typed
+recreate error. A step upgrades from a revision a release wrote to the next
+released revision, so a store at a revision between them was written by a
+development build and is refused: it is upgraded again from a released copy.
 """
 
 from __future__ import annotations
@@ -25,6 +26,8 @@ type StructuralUpgrade = Callable[[sqlite3.Connection], None]
 class GenerationRejectionReason(StrEnum):
     PRE_BASELINE = "pre_baseline"
     DOWNGRADE = "downgrade"
+    # A revision no release wrote: only a development build reaches it.
+    UNRELEASED = "unreleased"
 
 
 class GenerationChainError(RuntimeError):
@@ -45,9 +48,9 @@ class GenerationMigrator(BaseModel):
                 "GenerationMigrator.from_generation: revisions start at 1; "
                 f"from_generation={self.from_generation}"
             )
-        if self.to_generation != self.from_generation + 1:
+        if self.to_generation <= self.from_generation:
             raise ValueError(
-                "GenerationMigrator.to_generation: expected one adjacent step; "
+                "GenerationMigrator.to_generation: expected a later revision; "
                 f"from_generation={self.from_generation} "
                 f"to_generation={self.to_generation}"
             )
@@ -90,22 +93,21 @@ class GenerationMigratorChain(BaseModel):
                 "GenerationMigratorChain.current: current predates baseline; "
                 f"baseline={self.baseline} current={self.current}"
             )
-        expected_count = self.current - self.baseline
-        if len(self.steps) != expected_count:
+        reached = self.baseline
+        for index, step in enumerate(self.steps):
+            if step.from_generation != reached:
+                raise GenerationChainError(
+                    "GenerationMigratorChain.steps: gap or ordering error; "
+                    f"index={index} expected_from={reached} "
+                    f"actual_from={step.from_generation}"
+                )
+            reached = step.to_generation
+        if reached != self.current:
             raise GenerationChainError(
                 "GenerationMigratorChain.steps: chain does not cover the retained "
                 "baseline through current; "
-                f"baseline={self.baseline} current={self.current} "
-                f"step_count={len(self.steps)} expected_count={expected_count}"
+                f"baseline={self.baseline} current={self.current} reached={reached}"
             )
-        for index, step in enumerate(self.steps):
-            expected_from = self.baseline + index
-            if step.from_generation != expected_from:
-                raise GenerationChainError(
-                    "GenerationMigratorChain.steps: gap or ordering error; "
-                    f"index={index} expected_from={expected_from} "
-                    f"actual_from={step.from_generation}"
-                )
         return self
 
     def plan_upgrade(
@@ -132,11 +134,25 @@ class GenerationMigratorChain(BaseModel):
                     f"{self.current}; downgrade is forbidden"
                 ),
             )
-        offset = from_generation - self.baseline
-        return UpgradePlan(
+        if from_generation == self.current:
+            return UpgradePlan(
+                from_generation=from_generation, to_generation=self.current, steps=()
+            )
+        for offset, step in enumerate(self.steps):
+            if step.from_generation == from_generation:
+                return UpgradePlan(
+                    from_generation=from_generation,
+                    to_generation=self.current,
+                    steps=self.steps[offset:],
+                )
+        return GenerationUpgradeRejection(
             from_generation=from_generation,
             to_generation=self.current,
-            steps=self.steps[offset:],
+            reason=GenerationRejectionReason.UNRELEASED,
+            detail=(
+                f"store generation {from_generation} was written by a development "
+                "build; upgrade again from a copy a released build wrote"
+            ),
         )
 
 
@@ -186,20 +202,21 @@ def build_generation_migrator_chain(
             )
         by_from[migrator.from_generation] = migrator
     ordered: list[GenerationMigrator] = []
-    for generation in range(baseline, current):
+    generation = baseline
+    while generation < current:
         migrator = by_from.get(generation)
         if migrator is None:
             raise GenerationChainError(
-                "build_generation_migrator_chain: missing adjacent migration; "
-                f"from_generation={generation} to_generation={generation + 1} "
-                f"baseline={baseline} current={current}"
+                "build_generation_migrator_chain: missing migration; "
+                f"from_generation={generation} baseline={baseline} current={current}"
             )
         ordered.append(migrator)
+        generation = migrator.to_generation
     unexpected = tuple(
         sorted(
             generation
             for generation in by_from
-            if generation < baseline or generation >= current
+            if generation not in {step.from_generation for step in ordered}
         )
     )
     if unexpected:

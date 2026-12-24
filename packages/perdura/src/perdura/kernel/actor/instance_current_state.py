@@ -43,6 +43,7 @@ from perdura.kernel.messaging.actor_current_state import (
     ActorStateRecordKey,
     ActorStateRecordMove,
     ActorStateRecordValue,
+    record_ordinals,
 )
 from perdura.kernel.messaging.actor_state_contracts import ActorStatePartitionContract
 from perdura.kernel.messaging.actor_state_partitions import (
@@ -203,12 +204,19 @@ def partition_row_delta(
     """
 
     stored_at = {
-        key: (ordinal, payload) for ordinal, (key, payload) in enumerate(stored)
+        key: (ordinal, payload)
+        for ordinal, (key, payload) in zip(
+            record_ordinals(partition, (key for key, _ in stored)), stored, strict=True
+        )
     }
     upserts: list[ActorStateRecordValue] = []
     moves: list[ActorStateRecordMove] = []
     seen: set[ActorStateRecordKey] = set()
-    for ordinal, (key, payload) in enumerate(resulting):
+    for ordinal, (key, payload) in zip(
+        record_ordinals(partition, (key for key, _ in resulting)),
+        resulting,
+        strict=True,
+    ):
         if key in seen:
             raise ValueError(
                 "An Instance partition holds one record per key; "

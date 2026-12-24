@@ -1,12 +1,11 @@
-"""Revision 2 to 3: current Steps without execution, packed payloads, no free pages.
+"""Upgrade transform: current Steps without execution, packed payloads.
 
-Three changes bring a Context store to the layout the running Context writes.
+Two changes bring a Context store to the layout the running Context writes.
 A current Step of a Run that is not executing keeps its facts and drops its
 execution record, which the Step history already holds. Every record payload
 above the packing threshold is stored as a tagged zlib frame; its digest is
-the digest of the unpacked canonical text and stays unchanged. The file is then
-rebuilt, which returns the pages that earlier releases of its records left
-free. The immutable log is never rewritten.
+the digest of the unpacked canonical text and stays unchanged. The immutable
+log is never rewritten.
 """
 
 from __future__ import annotations
@@ -18,7 +17,6 @@ from hashlib import sha256
 from perdura.kernel.legacy.stored_execution import STORED_EXECUTING_RUN_PHASES
 from perdura.primitive.json import canonical_json
 
-from .generation_upgrade import register_generation_migrator
 from .partition_rewrite import delete_partition_records
 from .record_payload import pack_record_payload, unpack_record_payload
 from .retired_partitions import RetiredPartition
@@ -29,7 +27,6 @@ _RUN = RetiredPartition.RUN.value
 _BATCH = 2_000
 
 
-@register_generation_migrator(from_generation=2, to_generation=3)
 def pack_history_and_current_steps(connection: sqlite3.Connection) -> None:
     scope = connection.execute(
         "SELECT scope FROM actor_state_root WHERE singleton = 1"
@@ -39,10 +36,6 @@ def pack_history_and_current_steps(connection: sqlite3.Connection) -> None:
         _release_settled_executions(connection, executing)
         _release_settled_operations(connection, executing)
     _pack_records(connection)
-    connection.execute("PRAGMA user_version = 3")
-    connection.commit()
-    # A rebuild runs outside any transaction and keeps the user version.
-    connection.execute("VACUUM")
 
 
 def _executing_runs(connection: sqlite3.Connection) -> dict[str, bool]:

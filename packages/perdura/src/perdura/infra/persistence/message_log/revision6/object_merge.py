@@ -2,8 +2,8 @@
 
 Each kind's records move from the partition revision 5 kept them in to their
 object's partition: the record key gains the kind as its first part, the
-payload stays as it was stored, and the ordinals follow the kinds in the order
-the current-state projection reads them, each kind keeping its own order.
+payload stays as it was stored, and each kind's records take the consecutive
+ordinals of the kind's band, in the order they had.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from __future__ import annotations
 import sqlite3
 
 from perdura.kernel.context.partitions.catalog import CONTEXT_PARTITION_CONTRACTS
+from perdura.kernel.messaging.actor_current_state import kind_band
 from perdura.kernel.messaging.actor_state_contracts import (
     ActorStatePartitionContract,
     KindedPartitionDeclaration,
@@ -77,6 +78,7 @@ def _stage(
             # Older stores omit a partition until its first record.
             continue
         count, last_changed = int(descriptor[0]), int(descriptor[1])
+        band = 0 if contract.kind is None else kind_band(target, f"{contract.kind}\0")
         rows = connection.execute(
             "SELECT record_key, ordinal FROM actor_state_record "
             "WHERE partition = ? ORDER BY ordinal",
@@ -91,7 +93,7 @@ def _stage(
             (
                 staging,
                 key if contract.kind is None else f"{contract.kind}\0{key}",
-                offset + int(ordinal),
+                band + int(ordinal),
                 source,
                 key,
             )

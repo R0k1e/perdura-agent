@@ -1,6 +1,6 @@
-"""Revision 1 to 2: release settled-execution deliveries and prompt copies.
+"""Upgrade transform: release settled-execution deliveries and prompt copies.
 
-A Context store written before this revision holds two kinds of dead weight in
+A revision 1 Context store holds two kinds of dead weight in
 its current state. Executions that ended unread each kept a pending delivery
 of every Message they carried, which a later execution reads through the
 Message's first delivery instead; and every Step's prompt record held a full
@@ -24,7 +24,6 @@ from perdura.kernel.legacy.stored_execution import (
 from perdura.kernel.messaging.actor_current_state import actor_state_record_key
 from perdura.primitive.json import canonical_json
 
-from .generation_upgrade import register_generation_migrator
 from .partition_rewrite import delete_partition_records
 from .payload_bytes import decode_payload_bytes
 from .prompt_reference import is_prompt_reference, prompt_reference_payload
@@ -37,7 +36,6 @@ _STEP = RetiredPartition.STEP.value
 _INPUT = RetiredPartition.CONVERSATION_INPUT.value
 
 
-@register_generation_migrator(from_generation=1, to_generation=2)
 def release_settled_input_and_prompt_copies(connection: sqlite3.Connection) -> None:
     scope = connection.execute(
         "SELECT scope FROM actor_state_root WHERE singleton = 1"
@@ -45,7 +43,6 @@ def release_settled_input_and_prompt_copies(connection: sqlite3.Connection) -> N
     if scope is not None and scope[0] == "context":
         _reference_prompts(connection)
         _release_ended_run_carries(connection)
-    connection.execute("PRAGMA user_version = 2")
 
 
 def _reference_prompts(connection: sqlite3.Connection) -> None:

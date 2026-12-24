@@ -158,13 +158,18 @@ class SupersededStore(BaseModel):
     relative_path: Path
     revision: int
     expected_revision: int
+    # Written at a revision no release wrote, by a development build.
+    unreleased: bool = False
 
     def violation(self) -> InstanceStoreViolation:
         return InstanceStoreViolation(
             relative_path=self.relative_path,
             kind=InstanceStoreViolationKind.SUPERSEDED_FORMAT,
             reason=(
-                f"store format revision {self.revision} predates this "
+                f"store format revision {self.revision} was written by a "
+                "development build"
+                if self.unreleased
+                else f"store format revision {self.revision} predates this "
                 f"release's revision {self.expected_revision}"
             ),
         )
@@ -203,20 +208,54 @@ class InstanceStoreMustBeRecreated(InstanceStoreGenerationRejected):
         )
 
 
+class InstanceWrittenByDevelopmentBuild(InstanceStoreGenerationRejected):
+    """A refused store was written at a revision no release wrote.
+
+    Released builds wrote revision 1 and this release upgrades it in one step;
+    a development build left the store between them. The operator upgrades
+    again from a copy a released build wrote. The files are left as they were.
+    """
+
+    def __init__(
+        self, *, instance_root: Path, stores: tuple[SupersededStore, ...]
+    ) -> None:
+        self.stores = stores
+        super().__init__(
+            instance_root=instance_root,
+            violations=tuple(store.violation() for store in stores),
+        )
+        self.args = (
+            "This instance was written by a development build of Perdura and "
+            "cannot be opened by this release. Open a copy of the instance as a "
+            "released Perdura version left it; this release upgrades that copy. "
+            f"The existing files were not modified; instance_root={str(instance_root)!r} "
+            "stores="
+            + repr(
+                tuple(
+                    (store.relative_path.as_posix(), store.revision) for store in stores
+                )
+            ),
+        )
+
+
 def superseded_store(
     *,
     instance_root: Path,
     database_path: Path,
     rejection: GenerationUpgradeRejection,
 ) -> SupersededStore | None:
-    """The superseded-format fact a pre-baseline refusal states, if it is one."""
+    """The superseded-format fact a refusal states, if it is one."""
 
-    if rejection.reason is not GenerationRejectionReason.PRE_BASELINE:
+    if rejection.reason not in {
+        GenerationRejectionReason.PRE_BASELINE,
+        GenerationRejectionReason.UNRELEASED,
+    }:
         return None
     return SupersededStore(
         relative_path=database_path.relative_to(instance_root),
         revision=rejection.from_generation,
         expected_revision=rejection.to_generation,
+        unreleased=rejection.reason is GenerationRejectionReason.UNRELEASED,
     )
 
 
@@ -228,12 +267,14 @@ def raise_store_refusal(
     """Raise the one refusal that states why these stores cannot be opened."""
 
     if superseded and not violations:
-        raise InstanceStoreMustBeRecreated(
-            instance_root=instance_root,
-            stores=tuple(
-                sorted(superseded, key=lambda store: store.relative_path.as_posix())
-            ),
+        stores = tuple(
+            sorted(superseded, key=lambda store: store.relative_path.as_posix())
         )
+        if any(store.unreleased for store in stores):
+            raise InstanceWrittenByDevelopmentBuild(
+                instance_root=instance_root, stores=stores
+            )
+        raise InstanceStoreMustBeRecreated(instance_root=instance_root, stores=stores)
     _raise_rejected(
         instance_root,
         [*violations, *(store.violation() for store in superseded)],
@@ -725,6 +766,7 @@ __all__ = [
     "InstanceStoreMustBeRecreated",
     "InstanceStoreViolation",
     "InstanceStoreViolationKind",
+    "InstanceWrittenByDevelopmentBuild",
     "SupersededStore",
     "inspect_instance_store_generation",
     "inspect_instance_store_generation_sync",

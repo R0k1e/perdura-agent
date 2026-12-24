@@ -17,6 +17,7 @@ from .actor_current_state import (
     ActorStateStoredRecord,
     actor_state_record_key,
     parse_actor_state_record_key,
+    register_partition_kinds,
 )
 from .actor_state_partitions import ActorStatePartition
 from .actor_state_planning import PartitionSegment
@@ -196,6 +197,7 @@ class ActorStatePartitionContract[PayloadT: BaseModel](BaseModel):
             members=payloads,
             key_at=lambda index: self._kind_key(key_projector(payloads[index])),
             payload_at=lambda index: payloads[index],
+            kind=self.kind,
         )
 
     def derived_segment[SourceT](
@@ -218,6 +220,7 @@ class ActorStatePartitionContract[PayloadT: BaseModel](BaseModel):
             members=sources,
             key_at=lambda index: self._kind_key(key_of(sources[index])),
             payload_at=lambda index: payload_of(sources[index]),
+            kind=self.kind,
         )
 
     def contextual_segment(
@@ -234,6 +237,7 @@ class ActorStatePartitionContract[PayloadT: BaseModel](BaseModel):
                 *prefix, *self._require_key_tail(payloads[index])
             ),
             payload_at=lambda index: payloads[index],
+            kind=self.kind,
         )
 
     def singleton_segment[SourceT](
@@ -254,6 +258,7 @@ class ActorStatePartitionContract[PayloadT: BaseModel](BaseModel):
             members=(source,),
             key_at=lambda _index: self._kind_key(SINGLETON_RECORD_KEY),
             payload_at=lambda _index: payload_of(source),
+            kind=self.kind,
         )
 
     def _require_key_projector(self) -> Callable[[PayloadT], ActorStateRecordKey]:
@@ -522,6 +527,7 @@ class KindedPartitionDeclaration:
             )
         self.partition = partition
         self.kinds = kinds
+        register_partition_kinds(partition, tuple(str(name) for name in names))
 
     @property
     def payload_annotation(self) -> object:

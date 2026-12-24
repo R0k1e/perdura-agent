@@ -48,6 +48,8 @@ from perdura.kernel.messaging.actor_current_state import (
     ActorStateRecordKey,
     ActorStateStoredRecord,
     actor_state_record_key,
+    kind_band,
+    position_in_kind,
 )
 from perdura.kernel.messaging.actor_state_contracts import (
     KindedPartitionDeclaration,
@@ -206,42 +208,47 @@ def kind_prefix(key: ActorStateRecordKey) -> str | None:
 def _stored_keys(
     connection: sqlite3.Connection, partition: ActorStatePartition, count: int
 ) -> tuple[ActorStateRecordKey, ...]:
-    """The key at every ordinal of a partition.
+    """The key of every record of a partition, in ordinal order.
 
-    A lost record keeps its place under a key nothing names, so the records
-    after it do not move and its content can be recorded again.
+    A kind's records hold consecutive ordinals of its band. A lost record keeps
+    its place under a key nothing names, so the records after it do not move
+    and its content can be recorded again.
     """
 
-    keys = {
-        int(ordinal): ActorStateRecordKey(key)
+    rows = [
+        (int(ordinal), ActorStateRecordKey(key))
         for ordinal, key in connection.execute(
             CURRENT_STATE_RECORD_KEYS_QUERY, (partition.value,)
         )
-    }
-    if not keys.keys() <= set(range(count)):
+    ]
+    if len(rows) > count:
         raise ValueError(f"{partition.value} holds more records than its count states")
+    kinded = partition in _KINDED_PARTITIONS
     placed: list[ActorStateRecordKey] = []
-    for ordinal in range(count):
-        key = keys.get(ordinal)
-        if key is None:
-            # Kinds hold contiguous ordinals: a gap takes the kind beside it.
-            beside = (
-                placed[-1]
-                if placed
-                else next(
-                    (keys[later] for later in sorted(keys) if later > ordinal), None
-                )
-            )
-            kind = (
-                None
-                if beside is None or partition not in _KINDED_PARTITIONS
-                else kind_prefix(beside)
-            )
-            key = actor_state_record_key(f"absent:{ordinal}")
-            if kind is not None:
-                key = ActorStateRecordKey(f"{kind}\0{key}")
+    expected: dict[int, int] = {}
+    for ordinal, key in rows:
+        band = kind_band(partition, key) if kinded else 0
+        for missing in range(expected.get(band, band), ordinal):
+            placed.append(_absent_key(missing, kind_prefix(key) if kinded else None))
+        expected[band] = ordinal + 1
         placed.append(key)
+    tail = placed[-1] if placed else None
+    while len(placed) < count:
+        # Records lost at the end of the partition take the last kind.
+        placed.append(
+            _absent_key(
+                expected.get(0, 0) + len(placed),
+                None if tail is None or not kinded else kind_prefix(tail),
+            )
+        )
+    if len(placed) != count:
+        raise ValueError(f"{partition.value} holds more records than its count states")
     return tuple(placed)
+
+
+def _absent_key(ordinal: int, kind: str | None) -> ActorStateRecordKey:
+    key = actor_state_record_key(f"absent:{ordinal}")
+    return key if kind is None else ActorStateRecordKey(f"{kind}\0{key}")
 
 
 def read_configuration_records(
@@ -284,6 +291,7 @@ def _hydrate_record(
     owner_database: Path | None,
     connection: sqlite3.Connection,
     bodies: dict[HistoryBlob, bytes] | None = None,
+    result_bodies: bool = True,
 ) -> ActorStateStoredRecord:
     if (
         record.partition is CONTEXT_STEP_PROMPT.partition
@@ -302,7 +310,8 @@ def _hydrate_record(
             }
         )
     if (
-        record.partition not in RESULT_BODY_PARTITIONS
+        not result_bodies
+        or record.partition not in RESULT_BODY_PARTITIONS
         or '"value_ref":' not in record.payload_json
     ):
         return record
@@ -332,13 +341,16 @@ def read_current_state_on(
     omitted_partitions: tuple[ActorStatePartition, ...] = (),
     unread_kinds: Mapping[ActorStatePartition, frozenset[str]] | None = None,
     held_messages: bool = False,
+    result_bodies: bool = True,
 ) -> ActorCurrentStateMaterialization:
     """Read one materialization on the caller's coherent snapshot.
 
     The records of `omitted_partitions` are not read; their descriptors are. Of
     the Run configurations of a Context only those in use are read. With
     `held_messages`, of a Context's Messages only those its current view holds
-    are read (`perdura.kernel.context.held_messages`).
+    are read (`perdura.kernel.context.held_messages`). Without
+    `result_bodies`, an Operation whose result is stored as a Resource keeps
+    its reference and no body is read.
     """
 
     high_water_row = connection.execute(HIGH_WATER_QUERY).fetchone()
@@ -394,6 +406,7 @@ def read_current_state_on(
             owner_database=owner_database,
             connection=connection,
             bodies=bodies,
+            result_bodies=result_bodies,
         )
         for row in record_rows
     )
@@ -694,7 +707,10 @@ def read_current_state_record(
     descriptor = next(
         item for item in root.partitions if item.partition is record.partition
     )
-    if record.ordinal >= descriptor.record_count:
+    if (
+        position_in_kind(record.partition, record.record_key, record.ordinal)
+        >= descriptor.record_count
+    ):
         raise ValueError(
             "read_current_state_record: record ordinal lies outside its "
             f"partition descriptor; path={path} partition={partition.value!r} "

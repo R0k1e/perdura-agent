@@ -37,8 +37,11 @@ from .actor_current_state import (
     ActorStateRecordKey,
     ActorStateRecordMove,
     ActorStateRecordValue,
+    kind_band,
     ordered_partition_values,
     ordinal_payloads_by_key,
+    partition_is_kinded,
+    record_ordinals,
 )
 from .actor_state_partitions import ActorStatePartition
 
@@ -76,6 +79,7 @@ class PartitionSegment:
     members: tuple[object, ...]
     key_at: Callable[[int], ActorStateRecordKey]
     payload_at: Callable[[int], BaseModel]
+    kind: str | None = None
 
     def record_at(self, index: int) -> PartitionRecord:
         return self.key_at(index), self.payload_at(index)
@@ -222,24 +226,20 @@ def _plan_projection[StateT: BaseModel](
 ) -> _PlannedPartition:
     previous_segments = projection.read_segments(previous)
     resulting_segments = projection.read_segments(resulting)
-    spans = _segments_spans(previous_segments, resulting_segments)
+    partition = projection.partition
+    spans = _segments_spans(partition, previous_segments, resulting_segments)
     if not spans:
         return _PlannedPartition(delta=None, resulting_index=previous_index)
-    partition = projection.partition
     leaving: dict[ActorStateRecordKey, tuple[int, BaseModel]] = {}
     for span in spans:
-        for ordinal, record_key, payload in _records(
-            previous_segments, span.start, span.previous_stop
-        ):
+        for ordinal, record_key, payload in span.previous_records():
             leaving[record_key] = (ordinal, payload)
     arriving: dict[ActorStateRecordKey, int] = {}
     upserts: list[ActorStateRecordValue] = []
     moves: list[ActorStateRecordMove] = []
     index = previous_index
     for ordinal, record_key, payload in (
-        record
-        for span in spans
-        for record in _records(resulting_segments, span.start, span.resulting_stop)
+        record for span in spans for record in span.resulting_records()
     ):
         if record_key in arriving:
             _refuse_duplicate_key(record_key, ordinal)
@@ -281,49 +281,126 @@ def _plan_projection[StateT: BaseModel](
     )
 
 
-def _segments_spans(
-    previous: tuple[PartitionSegment, ...],
-    resulting: tuple[PartitionSegment, ...],
-) -> tuple[IdentitySpan, ...]:
-    """The spans of flattened ordinals where the two partitions differ.
+@dataclass(frozen=True, slots=True)
+class _SegmentSpan:
+    """Where one pair of segment runs differs, with each run's first ordinal."""
 
-    Segments that keep their place are compared one pair at a time, so a
-    changed singleton before a grown tail costs the two changes, not every
-    member between them. From the first segment whose place moved, or when
-    the segments themselves differ, the rest is one span.
+    previous: tuple[PartitionSegment, ...]
+    resulting: tuple[PartitionSegment, ...]
+    previous_bases: tuple[int, ...]
+    resulting_bases: tuple[int, ...]
+    span: IdentitySpan
+
+    def previous_records(
+        self,
+    ) -> Iterator[tuple[int, ActorStateRecordKey, BaseModel]]:
+        return _records(
+            self.previous,
+            self.previous_bases,
+            self.span.start,
+            self.span.previous_stop,
+        )
+
+    def resulting_records(
+        self,
+    ) -> Iterator[tuple[int, ActorStateRecordKey, BaseModel]]:
+        return _records(
+            self.resulting,
+            self.resulting_bases,
+            self.span.start,
+            self.span.resulting_stop,
+        )
+
+
+def _segment_bases(
+    partition: ActorStatePartition, segments: tuple[PartitionSegment, ...]
+) -> tuple[int, ...]:
+    """The ordinal of each segment's first member.
+
+    A segment holds the records of one kind; a kind's records take the
+    consecutive ordinals of its band in the order of its segments.
     """
 
+    kinded = partition_is_kinded(partition)
+    held: dict[int, int] = {}
+    bases: list[int] = []
+    for segment in segments:
+        if not segment.members:
+            bases.append(0)
+            continue
+        if not kinded:
+            band = 0
+        elif segment.kind is not None:
+            band = kind_band(partition, f"{segment.kind}\0")
+        else:
+            band = kind_band(partition, segment.key_at(0))
+        count = held.get(band, 0)
+        bases.append(band + count)
+        held[band] = count + len(segment.members)
+    return tuple(bases)
+
+
+def _segments_spans(
+    partition: ActorStatePartition,
+    previous: tuple[PartitionSegment, ...],
+    resulting: tuple[PartitionSegment, ...],
+) -> tuple[_SegmentSpan, ...]:
+    """The spans of members where the two partitions differ.
+
+    Segments that keep their place and first ordinal are compared one pair at
+    a time, so a kind that grows costs its own change and not the records of
+    the kinds after it. When the segments themselves differ, every member of
+    both is one span.
+    """
+
+    previous_bases = _segment_bases(partition, previous)
+    resulting_bases = _segment_bases(partition, resulting)
     if len(previous) != len(resulting) or any(
         left.context != right.context
         for left, right in zip(previous, resulting, strict=True)
     ):
         span = _segments_span(previous, resulting)
-        return () if span is None else (span,)
-    spans: list[IdentitySpan] = []
-    offset = 0
-    for position, (left, right) in enumerate(zip(previous, resulting, strict=True)):
-        if left.members is not right.members:
-            if len(left.members) != len(right.members) and position + 1 < len(previous):
-                rest = _segments_span(previous[position:], resulting[position:])
-                if rest is not None:
-                    spans.append(
-                        IdentitySpan(
-                            start=offset + rest.start,
-                            previous_stop=offset + rest.previous_stop,
-                            resulting_stop=offset + rest.resulting_stop,
-                        )
-                    )
-                return tuple(spans)
-            span = _segments_span((left,), (right,))
-            if span is not None:
-                spans.append(
+        return (
+            ()
+            if span is None and previous_bases == resulting_bases
+            else (
+                _SegmentSpan(
+                    previous,
+                    resulting,
+                    previous_bases,
+                    resulting_bases,
                     IdentitySpan(
-                        start=offset + span.start,
-                        previous_stop=offset + span.previous_stop,
-                        resulting_stop=offset + span.resulting_stop,
-                    )
+                        start=0,
+                        previous_stop=sum(len(item.members) for item in previous),
+                        resulting_stop=sum(len(item.members) for item in resulting),
+                    ),
+                ),
+            )
+        )
+    spans: list[_SegmentSpan] = []
+    for position, (left, right) in enumerate(zip(previous, resulting, strict=True)):
+        moved = previous_bases[position] != resulting_bases[position]
+        if left.members is right.members and not moved:
+            continue
+        span = (
+            IdentitySpan(
+                start=0,
+                previous_stop=len(left.members),
+                resulting_stop=len(right.members),
+            )
+            if moved
+            else _segments_span((left,), (right,))
+        )
+        if span is not None:
+            spans.append(
+                _SegmentSpan(
+                    (left,),
+                    (right,),
+                    (previous_bases[position],),
+                    (resulting_bases[position],),
+                    span,
                 )
-        offset += len(left.members)
+            )
     return tuple(spans)
 
 
@@ -331,7 +408,7 @@ def _segments_span(
     previous: tuple[PartitionSegment, ...],
     resulting: tuple[PartitionSegment, ...],
 ) -> IdentitySpan | None:
-    """The one span of flattened ordinals where the two partitions differ."""
+    """The one span of flattened members where the two partitions differ."""
 
     previous_length = sum(len(segment.members) for segment in previous)
     resulting_length = sum(len(segment.members) for segment in resulting)
@@ -388,17 +465,18 @@ def _identical_members(
 
 def _records(
     segments: tuple[PartitionSegment, ...],
+    bases: tuple[int, ...],
     start: int,
     stop: int,
 ) -> Iterator[tuple[int, ActorStateRecordKey, BaseModel]]:
     offset = 0
-    for segment in segments:
+    for segment, base in zip(segments, bases, strict=True):
         length = len(segment.members)
         first = max(start - offset, 0)
         last = min(stop - offset, length)
         for index in range(first, last):
             record_key, payload = segment.record_at(index)
-            yield offset + index, record_key, payload
+            yield base + index, record_key, payload
         offset += length
         if offset >= stop:
             return
@@ -409,10 +487,13 @@ def _full_key_index[StateT: BaseModel](
     state: StateT,
 ) -> PartitionKeyIndex:
     index: dict[ActorStateRecordKey, int] = {}
-    for segment in projection.read_segments(state):
+    segments = projection.read_segments(state)
+    for segment, base in zip(
+        segments, _segment_bases(projection.partition, segments), strict=True
+    ):
         for position in range(len(segment.members)):
             key = segment.key_at(position)
-            ordinal = len(index)
+            ordinal = base + position
             if key in index:
                 _refuse_duplicate_key(key, ordinal)
             index[key] = ordinal
@@ -491,7 +572,11 @@ def _cross_checked_plan[StateT: BaseModel](
     index = planned.resulting_index
     if index is not None and dict(index) != {
         record_key: ordinal
-        for ordinal, (record_key, _payload) in enumerate(resulting_values)
+        for ordinal, (record_key, _payload) in zip(
+            record_ordinals(projection.partition, (key for key, _ in resulting_values)),
+            resulting_values,
+            strict=True,
+        )
     }:
         raise IncrementalStateDiverged(
             "actor_state_planning: the carried key index differs from the "
@@ -547,11 +632,11 @@ def plan_partition_delta(
     can make the planner cheaper and never make it wrong.
     """
 
-    previous_by_key = ordinal_payloads_by_key(previous)
-    resulting_by_key = ordinal_payloads_by_key(resulting)
+    previous_by_key = ordinal_payloads_by_key(previous, partition)
+    resulting_by_key = ordinal_payloads_by_key(resulting, partition)
     changed = tuple(
         (ordinal, record_key, payload)
-        for ordinal, (record_key, payload) in enumerate(resulting)
+        for record_key, (ordinal, payload) in resulting_by_key.items()
         if force
         or not _retains_record(previous_by_key.get(record_key), ordinal, payload)
     )
@@ -601,9 +686,9 @@ def _only_moved(
 ) -> bool:
     """A record that keeps its content and changes only its ordinal.
 
-    Kinds of one partition share its ordinals, so a kind that grows moves
-    every record of the kinds after it. A Message's index row follows its
-    ordinal, so a Message that moves is written again.
+    A record inserted or removed in a kind moves the records after it in
+    that kind. A Message's index row follows its ordinal, so a Message that
+    moves is written again.
     """
 
     if stored is None or partition is ActorStatePartition.CONTEXT_MESSAGE:

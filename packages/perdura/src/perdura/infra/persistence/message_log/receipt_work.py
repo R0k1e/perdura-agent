@@ -19,6 +19,7 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
 from perdura.kernel.messaging.actor_current_state import (
     ActorStateCommitPlan,
+    position_in_kind,
 )
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.payload_digest import structure_digest
@@ -119,27 +120,40 @@ def changed_receipt_buckets(
         ):
             return rebuild_receipt_buckets(state)
         if delta.partition is CONTEXT_CODE_RUN_RECORD.partition:
-            first = (
-                len(code_runs.pending) + len(code_runs.running) + len(code_runs.settled)
-            )
             recorded.extend(
                 ReceiptCodeRunFact.from_record(state, code_run)
                 for record in delta.upserts
                 if CONTEXT_CODE_RUN_RECORD.owns_key(record.record_key)
-                and (code_run := code_runs.records[record.ordinal - first]).settled_at
+                and (
+                    code_run := code_runs.records[
+                        position_in_kind(
+                            delta.partition, record.record_key, record.ordinal
+                        )
+                    ]
+                ).settled_at
                 is not None
             )
         elif delta.partition is CONTEXT_INFERENCE_TURN.partition:
-            first = len(code_runs.admissions) + len(code_runs.notes)
             recorded.extend(
                 ReceiptCodeRunFact.from_turn(turn)
                 for record in delta.upserts
                 if CONTEXT_INFERENCE_TURN.owns_key(record.record_key)
-                and (turn := code_runs.turns[record.ordinal - first]).code_run_id
+                and (
+                    turn := code_runs.turns[
+                        position_in_kind(
+                            delta.partition, record.record_key, record.ordinal
+                        )
+                    ]
+                ).code_run_id
                 is None
             )
         elif delta.partition is ActorStatePartition.CONTEXT_OPERATION_HISTORY and any(
-            _settles_step_model_call(state, state.operations.operations[record.ordinal])
+            _settles_step_model_call(
+                state,
+                state.operations.operations[
+                    position_in_kind(delta.partition, record.record_key, record.ordinal)
+                ],
+            )
             for record in delta.upserts
         ):
             # A model call a retired Step made changes that Step's charges.

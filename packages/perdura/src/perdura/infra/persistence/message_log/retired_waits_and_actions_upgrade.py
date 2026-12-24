@@ -1,6 +1,6 @@
-"""Revision 3 to 4: retire WorkItem waits, timed suspends and old event actions.
+"""Upgrade transform: retire WorkItem waits, timed suspends and old event actions.
 
-A store written before this revision can hold records of mechanisms that no
+A revision 1 store can hold records of mechanisms that no
 longer exist. This step rewrites them to the shapes the running Context writes
 now, or removes them where nothing replaces them:
 
@@ -20,7 +20,7 @@ now, or removes them where nothing replaces them:
   about a retired wait is removed with its deliveries, and the settlement of
   an event `spawn` command is no longer a conversation input.
 
-Record payloads are read unpacked and written back packed as revision 3
+Record payloads are read unpacked and written back packed as the current format
 stores them, with the digest of the unpacked canonical text. The log is
 untouched.
 """
@@ -45,7 +45,6 @@ from perdura.kernel.context.message_migrations import (
 from perdura.primitive.identities import SchemaVersion
 from perdura.primitive.json import canonical_json
 
-from .generation_upgrade import register_generation_migrator
 from .partition_rewrite import reseal_partition_root
 from .record_payload import pack_record_payload, unpack_record_payload
 from .retired_partitions import RetiredPartition
@@ -72,7 +71,6 @@ _REASON_CHARS = 2000
 _EVENT_SHOWN_CHARS = 3000
 
 
-@register_generation_migrator(from_generation=3, to_generation=4)
 def retire_waits_and_event_actions(connection: sqlite3.Connection) -> None:
     connection.execute(f"DROP INDEX IF EXISTS {_RETIRED_INDEX}")
     scope = connection.execute(
@@ -106,7 +104,6 @@ def retire_waits_and_event_actions(connection: sqlite3.Connection) -> None:
             removed = _rewrite_partition(connection, partition, rewrite) or removed
         if removed:
             reseal_partition_root(connection)
-    connection.execute("PRAGMA user_version = 4")
 
 
 def _subscription(record: _Payload) -> _Payload | None:

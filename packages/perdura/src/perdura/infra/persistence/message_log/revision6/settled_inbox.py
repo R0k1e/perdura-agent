@@ -12,12 +12,16 @@ import sqlite3
 from pathlib import Path
 
 from perdura.abi.notice.message_definition import MessageScope
-from perdura.kernel.context.current_state import assemble_context_state
+from perdura.kernel.context.current_state import (
+    CONTEXT_HISTORY_PARTITIONS,
+    assemble_current_context_state,
+)
 from perdura.kernel.context.partitions.inbox import (
     CONTEXT_INBOX_ENTRY,
     CONTEXT_INBOX_SETTLED,
 )
 from perdura.kernel.inbox.settling import settle_ended_inputs
+from perdura.kernel.messaging.actor_current_state import record_ordinals
 
 from ..current_state_record import read_current_state_on
 from ..partition_rewrite import reseal_partition_root
@@ -32,8 +36,17 @@ def settle_inbox(connection: sqlite3.Connection) -> None:
     if root is None or root[0] != "context":
         return
     reseal_partition_root(connection)
-    state = assemble_context_state(
-        read_current_state_on(connection, path=Path(), scope=MessageScope.CONTEXT)
+    state = assemble_current_context_state(
+        # What a Context opens with, without result bodies: they live beside
+        # the canonical store, which an upgraded copy need not sit next to,
+        # and settling an input reads none.
+        read_current_state_on(
+            connection,
+            path=Path(),
+            scope=MessageScope.CONTEXT,
+            omitted_partitions=CONTEXT_HISTORY_PARTITIONS,
+            result_bodies=False,
+        )
     )
     settled = settle_ended_inputs(state).inbox
     if not settled.settled:
@@ -71,6 +84,11 @@ def settle_inbox(connection: sqlite3.Connection) -> None:
                     ),
                 )
             )
+    ordinals = record_ordinals(CONTEXT_INBOX_ENTRY.partition, (row[1] for row in rows))
+    rows = [
+        (row[0], row[1], ordinal, *row[3:])
+        for row, ordinal in zip(rows, ordinals, strict=True)
+    ]
     connection.execute(
         "DELETE FROM actor_state_record WHERE partition = ?", (partition,)
     )

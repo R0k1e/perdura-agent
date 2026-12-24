@@ -1,4 +1,4 @@
-"""Revision 4 to 5: materialize the Context's known Python byte versions."""
+"""Upgrade transform: materialize the Context's known Python byte versions."""
 
 from __future__ import annotations
 
@@ -18,7 +18,6 @@ from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.json import canonical_json
 from pydantic import TypeAdapter
 
-from .generation_upgrade import register_generation_migrator
 from .partition_rewrite import reseal_partition_root
 from .record_payload import pack_record_payload, unpack_record_payload
 from .retired_partitions import RetiredPartition
@@ -55,12 +54,10 @@ def _version_key(version: GroundedWriteVersion) -> str:
     )
 
 
-@register_generation_migrator(from_generation=4, to_generation=5)
 def materialize_grounded_write_versions(connection: sqlite3.Connection) -> None:
     """Build the projection once during storage admission, without replay."""
 
     _materialize_context_projection(connection)
-    connection.execute("PRAGMA user_version = 5")
 
 
 def _materialize_context_projection(connection: sqlite3.Connection) -> None:
