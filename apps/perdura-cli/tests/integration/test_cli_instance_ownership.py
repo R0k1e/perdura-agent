@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 import os
 import platform
+import shutil
 from pathlib import Path
 from time import time
 
 import pytest
 from perdura import __main__ as cli_entrypoint
-from perdura.cli import app as cli
 from perdura.cli.composition import startup
 from perdura.infra.runtime.instance_lock import (
     InstanceLock,
@@ -102,9 +102,9 @@ def test_start_reaches_capability_owner_without_optional_executable(
 ) -> None:
     starts: list[dict[str, object]] = []
     monkeypatch.setattr(platform, "system", lambda: "Linux")
-    real_which = cli.shutil.which
+    real_which = shutil.which
     monkeypatch.setattr(
-        cli.shutil, "which", lambda name: None if name == "bwrap" else real_which(name)
+        shutil, "which", lambda name: None if name == "bwrap" else real_which(name)
     )
     monkeypatch.setattr(startup, "attach_to_running_host", lambda **_options: None)
     monkeypatch.setattr(

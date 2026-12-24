@@ -10,7 +10,7 @@ from uuid import uuid4
 import anyio
 import typer
 from perdura.cli.connection_options import API_TOKEN_FILE_OPTION, CONNECT_OPTION
-from perdura.cli.context import CliDependencies
+from perdura.cli.context import CliDependencies, cli_dependencies
 from perdura.cli.protocol_stdout import protocol_stdout, reserve_protocol_stdout
 from perdura.sdk import (
     Client,
@@ -40,13 +40,6 @@ WAIT_FOR_ARCHIVED_OPTION = typer.Option(
     "--wait-for-archived",
     help="Wait until the workspace is archived.",
 )
-
-
-def _dependencies(context: typer.Context) -> CliDependencies:
-    dependencies = context.find_root().obj
-    if not isinstance(dependencies, CliDependencies):
-        raise RuntimeError("workspace CLI dependencies are unavailable")
-    return dependencies
 
 
 async def _invoke[Outcome: BaseModel](
@@ -88,7 +81,7 @@ def run_remote_operation[Outcome: BaseModel](
 ) -> int:
     return anyio.run(
         _invoke,
-        _dependencies(context),
+        cli_dependencies(context),
         connect,
         api_token_file,
         operation,

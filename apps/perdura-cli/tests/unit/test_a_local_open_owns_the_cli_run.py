@@ -1,4 +1,4 @@
-"""CLI-resolved resident open owns the local cli.run interval."""
+"""A local resident open owns the local cli.run interval."""
 
 from __future__ import annotations
 
@@ -13,12 +13,8 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
     InMemorySpanExporter,
 )
-from perdura.cli.composition.resolution import (
-    HOST_APPLICATION_SERVICES,
-    CliCompositions,
-    ResolvedApplicationServicesFactory,
-)
-from perdura.cli.context import CliCompositionReference
+from perdura.bootstrap import application_host
+from perdura.cli.composition.host import LocalApplicationServicesFactory
 from perdura.infra.telemetry.startup import try_active
 from perdura.infra.transport.remote_access.backend_state import (
     build_local_only_backend_server_state,
@@ -58,23 +54,15 @@ async def _open_inner() -> AsyncIterator[object]:
 
 
 @pytest.mark.anyio
-async def test_resolved_factory_open_emits_cli_run_when_inference_never_arrives(
+async def test_local_open_emits_cli_run_when_inference_never_arrives(
     tmp_path: Path,
     span_recorder: InMemorySpanExporter,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    compositions = CliCompositions()
-    real_resolve = compositions.resolve
-
-    def _resolve(
-        reference: CliCompositionReference[object],
-    ) -> object:
-        if reference is HOST_APPLICATION_SERVICES:
-            return _HostFactory
-        return real_resolve(reference)
-
-    monkeypatch.setattr(compositions, "resolve", _resolve)
-    factory = ResolvedApplicationServicesFactory(compositions)
+    monkeypatch.setattr(
+        application_host, "DefaultApplicationServicesFactory", _HostFactory
+    )
+    factory = LocalApplicationServicesFactory()
     async with factory.open(
         config=None,
         store_root=tmp_path,

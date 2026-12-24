@@ -32,12 +32,9 @@ from perdura.abi.plugin.security import (
     SecretBindingMetadata,
     SecretResolverPort,
 )
-from perdura.app.config.final_bootstrap import FinalBootstrapConfig
 from perdura.app.config.service import resolve_instance_secret_value
-from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.context_secret_writes import ContextSecretWriter
-from perdura.app.email_certificates import EmailCertificateSourcePort
 from perdura.app.email_connection_use_cases import EmailConnectionUseCases
 from perdura.app.email_delivery_use_cases import EmailDeliveryUseCases
 from perdura.app.email_ingress_use_cases import EmailInboundService
@@ -49,7 +46,6 @@ from perdura.app.gateway_session_use_cases import (
     StandardGatewayProfileFailureReporter,
 )
 from perdura.app.im_delivery_use_cases import IMDeliveryUseCases
-from perdura.app.inbound_workspace_delivery import InboundWorkspaces
 from perdura.app.plugin_host.context_secrets import (
     ConfiguredContextSecretResolvers,
     SameRunSecretWrites,
@@ -64,12 +60,12 @@ from perdura.app.plugin_host.runtime_config_binding import (
 from perdura.app.plugin_host.secret_resolver import SecretResolver
 from perdura.app.settings_use_cases import SettingsUseCases, remember_always_allow
 from perdura.app.webhook_ingress_saga import CommittedIMIngressEnricher
+from perdura.bootstrap.context_services import ContextServices
+from perdura.bootstrap.host_services import HostServices
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
-from perdura.infra.plugin.package_root_store import PluginPackageRootStore
-from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.context_residency import ContextResidencyCoordinator
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.gateway.email_operation_port import (
@@ -85,7 +81,6 @@ from perdura.infra.runtime.gateway.im_adapter_coordinator import (
 )
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
 from perdura.infra.setup.service import SetupService
-from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import (
     ContextId,
@@ -106,17 +101,7 @@ class _TelegramWebhookEnricher(Protocol):
 
 
 def compose_email_services(
-    *,
-    registry: PluginRegistry,
-    package_roots: PluginPackageRootStore,
-    context_configurations: ContextRuntimeQueries,
-    secret_backend: SecretOperationBackend,
-    bootstrap: FinalBootstrapConfig,
-    host_egress: HostConfiguredEgressFactory,
-    plugin_library_runtime: ContextHostRuntime,
-    email_certificates: EmailCertificateSourcePort,
-    admission: ContextAdmissionCoordinator,
-    settings: SettingsUseCases,
+    host: HostServices, context: ContextServices, settings: SettingsUseCases
 ) -> tuple[
     Callable[[EmailDeliveryRoute], Awaitable[EmailOperationContext]],
     StandardEmailOperationPort,
@@ -125,15 +110,15 @@ def compose_email_services(
         route: EmailDeliveryRoute,
     ) -> EmailOperationContext:
         name = PluginName("email")
-        configuration = await context_configurations.plugin_configuration(
+        configuration = await context.configurations.plugin_configuration(
             route.execution.context_id, None
         )
-        selected = context_configurations.runtime_for(configuration).registry
+        selected = context.configurations.runtime_for(configuration).registry
         projected = project_context_runtime_config(
             name,
             configuration=configuration,
             registry=selected,
-            secret_backend=secret_backend,
+            secret_backend=host.secret_backend,
         )
         actual_owner = resolve_im_profile_owner(
             projected.read_plugin_config_value_sources(), name=route.name
@@ -146,9 +131,9 @@ def compose_email_services(
             config=projected, owner=actual_owner, execution=route.execution
         )
 
-    email_instance = registry.resolve_system_plugin_instance("email")
+    email_instance = host.registry.resolve_system_plugin_instance("email")
     email_package = (
-        registry.plugin_package("email", email_instance.plugin_version)
+        host.registry.plugin_package("email", email_instance.plugin_version)
         if email_instance is not None
         else None
     )
@@ -158,7 +143,7 @@ def compose_email_services(
             raise ValueError(
                 "The Host Email adapter requires its admitted Builtin package"
             )
-        module_package = package_roots.module_package(
+        module_package = host.package_roots.module_package(
             name=email_package.manifest.name,
             content_digest=email_package.content_digest,
             root=email_package.root,
@@ -180,57 +165,49 @@ def compose_email_services(
     email = StandardEmailOperationPort(
         StandardEmailAdapterFactory(
             adapter_constructor=email_adapter_constructor,
-            queue_config=bootstrap.runtime.ingress_queues.email,
-            egress=host_egress,
+            queue_config=host.bootstrap.runtime.ingress_queues.email,
+            egress=host.egress,
             microsoft_grant=EmailRefreshGrants(
-                coordinator=admission,
-                instance=plugin_library_runtime,
-                contexts=plugin_library_runtime,
+                coordinator=context.admission,
+                instance=context.runtime,
+                contexts=context.runtime,
                 writer=ContextSecretWriter(
-                    instance=plugin_library_runtime,
-                    contexts=plugin_library_runtime,
-                    commands=plugin_library_runtime.commands,
+                    instance=context.runtime,
+                    contexts=context.runtime,
+                    commands=context.runtime.commands,
                     settings=settings,
                     component=RuntimeComponentId("email"),
                 ),
                 settings=settings,
-                backend=secret_backend,
+                backend=host.secret_backend,
             ).select,
         ),
-        inbound=EmailInboundService(plugin_library_runtime),
-        source_failures=plugin_library_runtime,
+        inbound=EmailInboundService(context.runtime),
+        source_failures=context.runtime,
         delivery_configuration=email_configuration,
         delivery_transport=EmailDeliveryUseCases(
-            plugin_library_runtime,
-            context_configurations,
-            secret_backend,
-            email_certificates,
+            context.runtime,
+            context.configurations,
+            host.secret_backend,
+            context.execution_authorities.email_certificates,
         ),
         retained_transport=partial(
             EmailConnectionUseCases(
-                plugin_library_runtime, email_certificates
+                context.runtime, context.execution_authorities.email_certificates
             ).materialize_retained_transport,
-            configurations=context_configurations,
-            backend=secret_backend,
+            configurations=context.configurations,
+            backend=host.secret_backend,
         ),
     )
     return (email_configuration, email)
 
 
 def compose_im_services(
-    *,
-    approval_grants: HostApprovalGrants,
-    inbound_workspaces: InboundWorkspaces,
-    registry: PluginRegistry,
+    host: HostServices,
     runtime: InstanceLifecycle,
-    secret_backend: SecretOperationBackend,
-    bootstrap: FinalBootstrapConfig,
-    plugin_library_runtime: ContextHostRuntime,
-    context_configurations: ContextRuntimeQueries,
-    context_actors: ContextSupervisor,
+    context: ContextServices,
+    *,
     setup: SetupService,
-    package_roots: PluginPackageRootStore,
-    host_egress: HostConfiguredEgressFactory,
 ) -> tuple[IMAdapterRuntime, ScopedIMRuntimeSupervisor, CommittedIMIngressEnricher]:
     def instance_secret_binding(name: str) -> SecretBindingMetadata | None:
         binding = next(
@@ -253,7 +230,7 @@ def compose_im_services(
         runtime=runtime,
         resolver=SecretResolver(
             resolve_instance_secret=lambda name: resolve_instance_secret_value(
-                backend=secret_backend,
+                backend=host.secret_backend,
                 instance_state=runtime.state,
                 name=name,
             ),
@@ -265,37 +242,37 @@ def compose_im_services(
         return remember_always_allow(runtime, entries, seed=seed)
 
     instance_ingress = CommunicationIngressService(
-        plugin_library_runtime,
-        approval_grants=approval_grants,
-        workspaces=inbound_workspaces,
+        context.runtime,
+        approval_grants=host.approval_grants,
+        workspaces=context.inbound_workspaces,
         remember_always=remember,
     )
     im_runtime = IMAdapterRuntime(
         builder=RestoredIMAdapterBuilder(
-            registry=registry,
+            registry=host.registry,
             config=instance_im_config,
-            ingress_queues=bootstrap.runtime.ingress_queues,
-            public_base_url=bootstrap.public_base_url,
+            ingress_queues=host.bootstrap.runtime.ingress_queues,
+            public_base_url=host.bootstrap.public_base_url,
         ),
         ingress=instance_ingress,
         failure_reporter=StandardGatewayProfileFailureReporter(runtime),
         source_failures=instance_ingress,
-        dashboard_base_url=bootstrap.public_base_url,
+        dashboard_base_url=host.bootstrap.public_base_url,
     )
 
     async def scoped_im_config(owner: IMProfileOwner) -> ContextIMAdapterConfig:
         if owner.scope is not OwnerScopeKind.CONTEXT:
             raise ValueError("Scoped IM configuration requires a Context owner")
-        configuration = await context_configurations.plugin_configuration(
+        configuration = await context.configurations.plugin_configuration(
             ContextId(owner.owner_id), None
         )
-        selected = context_configurations.runtime_for(configuration).registry
+        selected = context.configurations.runtime_for(configuration).registry
         return ContextIMAdapterConfig(
             configuration=configuration,
             resolver=ConfiguredContextSecretResolvers(
                 configuration,
-                secret_backend,
-                SameRunSecretWrites(context_actors.resident_state, secret_backend),
+                host.secret_backend,
+                SameRunSecretWrites(context.actors.resident_state, host.secret_backend),
             )(context_id=ContextId(owner.owner_id), run_id=None),
             owner=owner,
             inheritance_units=selected.plugin_config_inheritance_units,
@@ -304,10 +281,10 @@ def compose_im_services(
     async def scoped_im_registry(owner: IMProfileOwner) -> PluginRegistry:
         if owner.scope is not OwnerScopeKind.CONTEXT:
             raise ValueError("Scoped transport registry requires a Context owner")
-        configuration = await context_configurations.plugin_configuration(
+        configuration = await context.configurations.plugin_configuration(
             ContextId(owner.owner_id), None
         )
-        return context_configurations.runtime_for(configuration).registry
+        return context.configurations.runtime_for(configuration).registry
 
     async def enrich_committed_im_event(
         profile: GatewayProfile, event: IMEvent
@@ -327,7 +304,7 @@ def compose_im_services(
                 "Committed IM media belongs to a different authenticated account"
             )
         selected = (
-            registry
+            host.registry
             if profile.owner.scope is OwnerScopeKind.INSTANCE
             else await scoped_im_registry(profile.owner)
         )
@@ -341,7 +318,7 @@ def compose_im_services(
             raise ValueError(
                 "Committed Telegram enrichment requires its admitted package"
             )
-        module_package = package_roots.module_package(
+        module_package = host.package_roots.module_package(
             name=package.manifest.name,
             content_digest=package.content_digest,
             root=package.root,
@@ -363,14 +340,14 @@ def compose_im_services(
                 configuration.restored_config(profile).get("token")
             )
         )
-        return await enrich(event, egress=host_egress, token=token)
+        return await enrich(event, egress=host.egress, token=token)
 
     scoped_im_runtime = ScopedIMRuntimeSupervisor(
         discovery_records=lambda: runtime.state.gateways.im_discoveries,
-        delivery_authorizer=IMDeliveryUseCases(context_configurations).authorize,
-        registry=registry,
-        ingress_queues=bootstrap.runtime.ingress_queues,
-        public_base_url=bootstrap.public_base_url,
+        delivery_authorizer=IMDeliveryUseCases(context.configurations).authorize,
+        registry=host.registry,
+        ingress_queues=host.bootstrap.runtime.ingress_queues,
+        public_base_url=host.bootstrap.public_base_url,
         instance_activator=StandardGatewayProfileActivator(
             runtime=runtime,
             transport=im_runtime,
@@ -379,21 +356,21 @@ def compose_im_services(
         instance_sessions=GatewaySessionUseCases(runtime),
         config_factory=scoped_im_config,
         ingress_factory=lambda owner, sessions: CommunicationIngressService(
-            plugin_library_runtime,
-            approval_grants=approval_grants,
+            context.runtime,
+            approval_grants=host.approval_grants,
             sessions=sessions,
             owner_context_id=ContextId(owner.owner_id),
-            workspaces=inbound_workspaces,
+            workspaces=context.inbound_workspaces,
             remember_always=remember,
         ),
         replay_configs=partial(
-            _scoped_im_replay_configs, context_configurations, secret_backend
+            _scoped_im_replay_configs, context.configurations, host.secret_backend
         ),
         effective_profiles=partial(
-            _effective_im_profiles, context_configurations, secret_backend
+            _effective_im_profiles, context.configurations, host.secret_backend
         ),
         registry_factory=scoped_im_registry,
-        context_is_open=_context_is_open(context_actors),
+        context_is_open=_context_is_open(context.actors),
     )
     setup.bind_profile_activator(scoped_im_runtime)
     setup.bind_im_presence(scoped_im_runtime)
@@ -413,12 +390,11 @@ def _context_is_open(context_actors: ContextSupervisor) -> Callable[[ContextId],
 
 
 def compose_delivery_context_callbacks(
-    *,
-    context_configurations: ContextRuntimeQueries,
-    secret_backend: SecretOperationBackend,
-    context_actors: ContextSupervisor,
-    email: StandardEmailOperationPort,
+    host: HostServices,
     runtime: InstanceLifecycle,
+    context: ContextServices,
+    *,
+    email: StandardEmailOperationPort,
     residencies: Callable[[], ContextResidencyCoordinator],
 ) -> tuple[
     Callable[[ContextState, RunId | None], Awaitable[SecretResolverPort]],
@@ -427,20 +403,20 @@ def compose_delivery_context_callbacks(
     async def delivery_secrets(
         state: ContextState, run_id: RunId | None
     ) -> SecretResolverPort:
-        configuration = await context_configurations.configuration_for(state, run_id)
+        configuration = await context.configurations.configuration_for(state, run_id)
         return ConfiguredContextSecretResolvers(
             configuration,
-            secret_backend,
-            SameRunSecretWrites(context_actors.resident_state, secret_backend),
+            host.secret_backend,
+            SameRunSecretWrites(context.actors.resident_state, host.secret_backend),
         )(context_id=state.record.context_id, run_id=run_id)
 
     async def prepare_email_lease(
-        connection: EmailConnection, context: EmailOperationContext
+        connection: EmailConnection, operation: EmailOperationContext
     ) -> Callable[[], None]:
-        configuration = await context_configurations.plugin_configuration(
+        configuration = await context.configurations.plugin_configuration(
             connection.execution.context_id, None
         )
-        selected = context_configurations.runtime_for(configuration)
+        selected = context.configurations.runtime_for(configuration)
         authority = selected.driver_registry.resolve_runtime_execution_registrar(
             "email.connect",
             chain=contribution_owner_chain(
@@ -453,7 +429,7 @@ def compose_delivery_context_callbacks(
         return partial(
             authority.adopt,
             connection,
-            context,
+            operation,
             email,
             EmailConnectionUseCases(runtime),
         )
