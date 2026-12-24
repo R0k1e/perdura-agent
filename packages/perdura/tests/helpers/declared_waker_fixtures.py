@@ -30,7 +30,6 @@ from perdura.abi.plugin.events import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.results import ToolCallRecord
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.events.models import EventState, EventSubscriptionRecord
@@ -93,8 +92,7 @@ from perdura.primitive.identities import (
 )
 from pydantic import JsonValue
 
-from helpers.context_definitions import context_message_registry
-from helpers.context_definitions import historical_context_commands as context_commands
+from helpers.context_definitions import context_commands, context_message_registry
 from helpers.context_execution import bind_responsible, read_responsible
 from helpers.conversation_state import (
     numbered_in_order,
@@ -255,13 +253,7 @@ def state_with_active_step(mode: StepMode = StepMode.NORMAL) -> ContextState:
 
 
 def _command_definition(name: str) -> CommandDefinition:
-    return next(
-        item
-        for item in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-        if str(item.name) == name
-    )
+    return next(item for item in context_commands() if str(item.name) == name)
 
 
 def reduce_fact(state: ContextState, fact: Message) -> ContextState:

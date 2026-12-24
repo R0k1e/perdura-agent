@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import anyio
+import typer
 from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.execution.syscall import OperationRecord
 from perdura.abi.notice.message_definition import MessageScope
@@ -37,8 +38,8 @@ from perdura.cli.composition.trajectory_inferences import (
 from perdura.cli.protocol_stdout import protocol_stdout
 from perdura.infra.config.paths import (
     PerduraPaths,
-    current_instance_selection,
     ensure_instance_dir,
+    resolve_perdura_paths,
 )
 from perdura.infra.diagnostics.archive import write_zip_exclusive
 from perdura.infra.persistence.context.layout import (
@@ -72,6 +73,7 @@ from perdura.infra.runtime.instance_cache import InstanceCache
 from perdura.infra.runtime.process_scratch import ProcessScratch, open_process_scratch
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
+    legacy_values,
 )
 from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.communication.queries import (
@@ -83,6 +85,7 @@ from perdura.kernel.context.current_state import assemble_context_state
 from perdura.kernel.context.python_value_retention import text_value_refs
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.value_index import ValueKind
 from perdura.kernel.execution.python_value import (
     PythonValueCorrupt,
     PythonValueUnavailable,
@@ -117,6 +120,15 @@ TRAJECTORY_SCHEMA_VERSION = 3
 _AGENT_PROMPT_SNAPSHOT_KEY = "agent_prompt_snapshot"
 _PYTHON_VALUE_BODIES_MEMBER = "canonical/python_value_bodies.jsonl"
 _RUN_MANIFEST_PAGE = 200
+
+CONTEXT_ID_OPTION = typer.Option(
+    ..., "--context-id", help="Context whose trajectory to export."
+)
+OUTPUT_OPTION = typer.Option(
+    None,
+    "--output",
+    help="Trajectory ZIP output path; defaults to perdura-trajectory.zip.",
+)
 
 
 def _json_line(value: object) -> bytes:
@@ -524,27 +536,31 @@ def _python_value_bodies_member(
     state: ContextState,
     context_root: Path | None,
 ) -> bytes:
-    """Each long text body the Context indexed, once."""
+    """Each long text body the Context holds, once.
+
+    A released store kept its values in files of their own. The Context takes
+    them over when it opens, so until then they are read where they lie.
+    """
 
     if context_root is None:
         return b""
     repository = FilesystemPythonValueRepository(context_root)
-    rows: list[dict[str, object]] = []
-    for reference in sorted(
-        text_value_refs(state),
-        key=lambda item: str(item.python_value_id),
-    ):
+    bodies = {
+        str(value.entry.python_value_id): value.payload.decode("utf-8")
+        for value in legacy_values(context_root)
+        if value.entry.kind is ValueKind.LONG_TEXT
+    }
+    for reference in text_value_refs(state):
         try:
-            text = repository.read_text(reference)
+            bodies[str(reference.python_value_id)] = repository.read_text(reference)
         except (PythonValueCorrupt, PythonValueUnavailable):
             continue
-        rows.append(
-            {
-                "python_value_id": str(reference.python_value_id),
-                "text": text,
-            }
-        )
-    return _jsonl(rows)
+    return _jsonl(
+        [
+            {"python_value_id": identity, "text": text}
+            for identity, text in sorted(bodies.items())
+        ]
+    )
 
 
 def _is_complete(state: ContextState) -> bool:
@@ -654,9 +670,6 @@ def build_trajectory_files(
             "(canonical/inference_prompts.jsonl)",
             "CodeRun submissions and settlements (canonical/code_runs.jsonl)",
             "WorkItems and their result versions (canonical/work_items.jsonl)",
-            "StepExecutionRecord",
-            "AgentPromptSnapshot (canonical/step_prompts.jsonl, "
-            "canonical/prompt_definitions.jsonl)",
             "Python value store (canonical/python_value_bodies.jsonl)",
             "Context usage projection",
             "Channel communication projection",
@@ -821,19 +834,14 @@ def run_trajectory_export(
     return 0
 
 
-def trajectory_export_selected(
-    *,
-    context_id: str,
-    output: Path | None,
+def trajectory_command(
+    context_id: str = CONTEXT_ID_OPTION,
+    output: Path | None = OUTPUT_OPTION,
 ) -> int:
-    selection = current_instance_selection()
-    if selection is None:
-        raise RuntimeError("CLI Instance selection is unavailable")
+    """Write one non-overwriting Perdura-native Context trajectory ZIP."""
     return run_trajectory_export(
-        paths=selection.paths,
-        context_id=context_id,
-        output=output,
+        paths=resolve_perdura_paths(), context_id=context_id, output=output
     )
 
 
-__all__ = ["run_trajectory_export", "trajectory_export_selected"]
+__all__ = ["run_trajectory_export", "trajectory_command"]

@@ -371,10 +371,11 @@ async def test_agent_removal_reports_current_context_owners_readably() -> None:
     )
 
     try:
-        await use_cases().agent_remove(
+        await use_cases().agent_remove_prepared(
             runtime,
-            name=TARGET,
-            version=TARGET_VERSION,
+            target=use_cases().prepare_plugin_removal(
+                runtime, name=TARGET, version=TARGET_VERSION
+            ),
             idempotency_key=dashboard_call("agent-remove").idempotency_key,
         )
     except ValueError as error:
@@ -416,10 +417,11 @@ async def test_agent_refusal_names_the_context_retaining_current_execution() -> 
     )
 
     try:
-        await use_cases().agent_remove(
+        await use_cases().agent_remove_prepared(
             runtime,
-            name=TARGET,
-            version=TARGET_VERSION,
+            target=use_cases().prepare_plugin_removal(
+                runtime, name=TARGET, version=TARGET_VERSION
+            ),
             idempotency_key=dashboard_call("agent-remove-run").idempotency_key,
         )
     except ValueError as error:

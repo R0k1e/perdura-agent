@@ -51,10 +51,12 @@ _PAYLOAD_FILENAME = "value-graph.cloudpickle"
 _DATABASE_FILENAME = "domain.db"
 
 
-def _python_value_id(
+def python_value_id(
     producer: PythonValueProducer,
     slot: PythonValueSlot,
 ) -> PythonValueId:
+    """The identity a stored value has by who produced it and for what."""
+
     material = "\x00".join(
         (
             PYTHON_VALUE_FORMAT_ID,
@@ -135,7 +137,7 @@ class FilesystemPythonValueRepository:
     ) -> PythonValueRef:
         written = self._store.put(payload)
         return PythonValueRef(
-            python_value_id=_python_value_id(producer, slot),
+            python_value_id=python_value_id(producer, slot),
             digest=written.digest,
         )
 
@@ -322,6 +324,7 @@ __all__ = [
     "LegacyValue",
     "legacy_values",
     "legacy_values_root",
+    "python_value_id",
     "read_legacy_value",
     "remove_legacy_values",
 ]

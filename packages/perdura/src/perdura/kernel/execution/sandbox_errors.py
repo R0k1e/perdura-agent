@@ -125,25 +125,13 @@ class TaskEnvironmentUnavailable(RuntimeError):
 # no-progress limit; the second discards the
 # residency the failure ran in exactly once per distinct Step regardless of
 # how many times the signature repeats.
-EXEC_DEADLINE_STEP_ERROR_LOCATION = "LiveAgentStepExecution.run.execute"
-EXEC_DEADLINE_STEP_ERROR_SUMMARY = (
-    "Sandbox execution did not complete before the Step's compute deadline. "
-    "A Step does not wait or compute at length: wait across Steps on a Handle, "
-    "a timer, or await suspend(), and run long computation as a uv process spawned "
-    "from a Shell session, then wait on its Handle."
-)
 # A Step whose code was stopped at its compute deadline inside the live
 # process. The category and summary are the deadline kill's; the location is
 # its own, so `is_dead_residency_error` does not match it and the residency
 # that still holds the Step's namespace is not replaced.
-EXEC_DEADLINE_STOP_STEP_ERROR_LOCATION = "LiveAgentStepExecution.run.execute.stopped"
 # SANDBOX-DEATH-002: one signature for a dead subprocess at start, prepare,
 # or execute. The no-progress limit and the dead-residency tracker both
 # read it, so it carries no returncode, pending-future list, or stderr.
-SANDBOX_DEATH_STEP_ERROR_LOCATION = "LiveAgentStepExecution.run.sandbox"
-SANDBOX_DEATH_STEP_ERROR_SUMMARY = (
-    "The sandbox subprocess stopped before this Step finished."
-)
 
 
 def sandbox_process_ending(crash: SandboxCrashError) -> str:
@@ -212,11 +200,6 @@ def runtime_failure_limit(error: BaseException) -> RunLimit | None:
 
 
 __all__ = [
-    "EXEC_DEADLINE_STEP_ERROR_LOCATION",
-    "EXEC_DEADLINE_STEP_ERROR_SUMMARY",
-    "EXEC_DEADLINE_STOP_STEP_ERROR_LOCATION",
-    "SANDBOX_DEATH_STEP_ERROR_LOCATION",
-    "SANDBOX_DEATH_STEP_ERROR_SUMMARY",
     "SandboxComputeCeilingExceeded",
     "SandboxCrashError",
     "SandboxExecDeadlineExceeded",

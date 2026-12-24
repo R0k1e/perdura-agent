@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from time import time
+from collections.abc import Callable
 
 import anyio
 from perdura.abi.execution.run_phase import RunPhase
@@ -12,24 +11,18 @@ from perdura.app.application_services import ApplicationServices
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.step_interruption import derive_step_execution_evidence
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import ContextId, RunId
 
+from helpers.http_app import on_host_loop
 from helpers.queued_inference import NATIVE_REPORT_RETURN_MARKER
-from helpers.runtime_budgets import (
-    EXECUTING_STEP_WAIT_MULTIPLIER,
-    RUNTIME_OBSERVATION_BUDGET_SECONDS,
-)
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 
-# A log advance wakes the waiter at once, but two things can make the
-# predicate true without one reaching it: a predicate that also reads the
-# scripted provider, and a Host publishing from another thread's loop. A
-# predicate found true by a recheck counts only once the Host is quiet, so the
-# waiter never returns ahead of work another Context still has to finish.
+# A log advance wakes the waiter at once, but a predicate that also reads the
+# scripted provider can become true without one. A predicate found true by a
+# recheck counts only once the Host is quiet, so the waiter never returns ahead
+# of work another Context still has to finish.
 _RECHECK_SECONDS = 0.25
 
 
@@ -51,73 +44,21 @@ def _host_is_quiet(services: ApplicationServices) -> bool:
 
 
 def describe_context_progress(snapshot: ContextState) -> str:
-    """The Runs and the current Steps and Operations.
+    """The Inferences and the current Operations.
 
-    Current state holds every active Step and unsettled Operation, so the
-    description reads the same whether or not the Context loaded its history.
+    Current state holds every unsettled Operation, so the description reads the
+    same whether or not the Context loaded its history.
     """
 
-    runs = ", ".join(
+    inferences = ", ".join(
         f"{fact.inference_id}={fact.phase.value}(error={fact.error})"
         for fact in inference_read_facts(snapshot)
-    )
-    steps = ", ".join(
-        f"{step.step_id}@{step.run_id}(terminal={step.terminal is not None})"
-        for step in snapshot.current_steps
     )
     operations = ", ".join(
         f"{item.operation_id}={item.phase.value}"
         for item in snapshot.current_operations.operations
     )
-    return f"context={snapshot.record.context_id} runs=[{runs}] steps=[{steps}] operations=[{operations}]"
-
-
-def _executing_step_limits(
-    snapshot: ContextState, run_id: RunId | None
-) -> Iterator[tuple[StepProjection, float, float]]:
-    # An active Step and the Operations it originated are current state.
-    current = snapshot.current_operations
-    for step in snapshot.current_steps:
-        if step.terminal is not None or run_id not in (None, step.run_id):
-            continue
-        operations = current.submitted_by_step(step.step_id)
-        decision = current.decision_of(step.step_id)
-        evidence = derive_step_execution_evidence(
-            operations, decision=decision, outcome_unknown_operation_ids=()
-        )
-        if not evidence.code_began:
-            continue
-        timeout = run_by_id(
-            snapshot, step.run_id
-        ).configuration.settings.code_program_timeout_seconds
-        if timeout is None or timeout <= 0:
-            raise AssertionError(
-                "Executing Run has no admitted positive compute timeout"
-            )
-        decision_id = None if decision is None else decision.operation_id
-        first_evidence_at = min(
-            operation.requested_at
-            for operation in operations
-            if operation.operation_id != decision_id
-        )
-        yield (
-            step,
-            timeout,
-            first_evidence_at + timeout * EXECUTING_STEP_WAIT_MULTIPLIER,
-        )
-
-
-def executing_step_wait_exceeded(
-    snapshot: ContextState, *, now: float, run_id: RunId | None = None
-) -> str | None:
-    for step, timeout, deadline in _executing_step_limits(snapshot, run_id):
-        if now > deadline:
-            return (
-                f"Step {step.step_id} of Run {step.run_id} exceeds "
-                f"{EXECUTING_STEP_WAIT_MULTIPLIER:g}x its admitted compute timeout "
-                f"({timeout}s) after committed sandbox execution evidence"
-            )
-    return None
+    return f"context={snapshot.record.context_id} inferences=[{inferences}] operations=[{operations}]"
 
 
 async def wait_for_personal_context(services: ApplicationServices) -> ContextId:
@@ -152,35 +93,52 @@ async def wait_for_context_state(
     context_id: str,
     predicate: Callable[[ContextState], bool],
     what: str,
-    run_id: RunId | None = None,
 ) -> ContextState:
-    context = ContextId(context_id)
-    runtime = state.services.runtime
+    """Wait until the Context's state satisfies `predicate`.
+
+    The whole wait, `predicate` included, runs on the loop of the Host.
+    """
+
+    return await on_host_loop(
+        state.services,
+        lambda: _observe_context_state(
+            state.services,
+            context=ContextId(context_id),
+            predicate=predicate,
+            what=what,
+        ),
+    )
+
+
+async def _observe_context_state(
+    services: ApplicationServices,
+    *,
+    context: ContextId,
+    predicate: Callable[[ContextState], bool],
+    what: str,
+) -> ContextState:
+    runtime = services.runtime
+    deadline = anyio.current_time() + RUNTIME_OBSERVATION_BUDGET_SECONDS
     # A Host that has just started may not have opened the Context yet.
-    await runtime.current(context)
+    with anyio.move_on_after(RUNTIME_OBSERVATION_BUDGET_SECONDS) as opening:
+        await runtime.current(context)
+    if opening.cancelled_caught:
+        raise AssertionError(
+            f"Context {context} did not open within {RUNTIME_OBSERVATION_BUDGET_SECONDS}s"
+        )
     subscription = runtime.subscribe(context)
     try:
-        deadline = anyio.current_time() + RUNTIME_OBSERVATION_BUDGET_SECONDS
         advanced = True
         while True:
             snapshot = runtime.resident_state(context)
-            if predicate(snapshot) and (advanced or _host_is_quiet(state.services)):
+            if predicate(snapshot) and (advanced or _host_is_quiet(services)):
                 return snapshot
-            overrun = executing_step_wait_exceeded(snapshot, now=time(), run_id=run_id)
-            if overrun is not None:
-                raise AssertionError(
-                    f"{overrun}; {describe_context_progress(snapshot)}"
-                )
             remaining = deadline - anyio.current_time()
             if remaining <= 0:
                 break
-            executing_limits = tuple(_executing_step_limits(snapshot, run_id))
-            wait_seconds = min(
-                (remaining, *(limit - time() for _, _, limit in executing_limits))
-            )
             advanced = False
-            # product-budget: a recheck interval within the shared backstop and the executing Step limits computed above
-            with anyio.move_on_after(max(0.0, min(_RECHECK_SECONDS, wait_seconds))):
+            # product-budget: a recheck interval within the shared backstop
+            with anyio.move_on_after(max(0.0, min(_RECHECK_SECONDS, remaining))):
                 await subscription.receive()
                 advanced = True
         observed = runtime.resident_state(context)
@@ -214,7 +172,6 @@ async def wait_for_run_phase(
         predicate=lambda current: observed_phase(current) is phase
         or observed_phase(current) in SETTLED_RUN_PHASES,
         what=f"Inference {run_id} phase {phase.value}",
-        run_id=run,
     )
     if observed_phase(snapshot) is not phase:
         raise AssertionError(

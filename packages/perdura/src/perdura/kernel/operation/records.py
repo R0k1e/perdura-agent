@@ -34,6 +34,8 @@ class NativeOperationRecord(OperationRecord):
     host_handle_source_operation_id: OperationId | None
     host_admission: NativeOperationAdmission | None = None
     host_source_operation_id: OperationId | None = None
+    # The calling code holds a Handle to this Operation, whose work goes on.
+    returned_handle: bool = Field(default=False, exclude_if=lambda value: not value)
     shell_execution: ShellExecutionInterval | None = None
     value_ref: ResultValueRef | None = Field(
         default=None, exclude_if=lambda ref: ref is None
@@ -57,6 +59,12 @@ class NativeOperationRecord(OperationRecord):
         )
         return self
 
+    @property
+    def outlives_its_code(self) -> bool:
+        """Whether a Handle stands for this work, which goes on without its code."""
+
+        return self.returned_handle or self.host_handle_source_operation_id is not None
+
     def public_record(self) -> OperationRecord:
         """Project Agent-visible operation data without Host source facts."""
         return OperationRecord.model_validate(
@@ -65,6 +73,7 @@ class NativeOperationRecord(OperationRecord):
                     "host_admission",
                     "host_source_operation_id",
                     "host_handle_source_operation_id",
+                    "returned_handle",
                     "shell_execution",
                     "value_ref",
                     "sources",

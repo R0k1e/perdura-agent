@@ -29,6 +29,7 @@ from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.provider import ProviderErrorCode, UsageMetrics
 from perdura.app.code_run_facts import code_run_facts
+from perdura.app.context_receipt_period import ReceiptPeriodFacts
 from perdura.app.context_receipt_projection import opening_receipt_item
 from perdura.infra.persistence.instance.generation_upgrade_runner import (
     run_message_log_generation_upgrades,
@@ -67,15 +68,17 @@ from perdura.kernel.context.inference_admission import (
 )
 from perdura.kernel.context.partitions.legacy_execution import CONTEXT_RUN_NAME
 from perdura.kernel.context.state import ContextState, CurrentContextState
-from perdura.kernel.execution.usage import job_spend, turn_calls
+from perdura.kernel.execution.conversation_model import previous_conversation_model
+from perdura.kernel.execution.usage import job_spend, recorded_requests, turn_calls
 from perdura.kernel.legacy.steps import retained_steps
 from perdura.kernel.messaging.actor_current_state import KIND_BAND_BITS
 from perdura.kernel.messaging.actor_state_partitions import CONTEXT_STATE_PARTITIONS
 from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.run.display_name import inference_displays
 from perdura.kernel.run.models import RunNameEntry
 from perdura.kernel.run.name_record import RunNameRecord
 from perdura.kernel.syscall.messages import SYSCALL_CANCELLED, SYSCALL_OUTCOME_UNKNOWN
-from perdura.primitive.identities import OccurredAt, RunId
+from perdura.primitive.identities import InferenceAddress, OccurredAt, RunId
 
 pytestmark = [
     pytest.mark.anyio,
@@ -597,6 +600,56 @@ async def test_a_run_name_and_its_cost_stay_with_the_inference(
     spent, before = job_spend(_state(store)).usage, job_spend(_state(unconverted)).usage
     assert spent.input_tokens == (before.input_tokens or 0) + 120
     assert spent.output_tokens == (before.output_tokens or 0) + 7
+
+
+async def test_every_reader_finds_the_name_of_a_released_run(tmp_path: Path) -> None:
+    root = tmp_path / "released"
+    shutil.copytree(_RELEASED / "three_steps", root)
+    (released,) = (root / "instance/contexts").glob("*/domain.db")
+    named = InferenceAddress(_name_its_run(released))
+    (store,) = await _upgraded_from(tmp_path / "after", root)
+    state = _state(store)
+    (admission,) = state.code_runs.admissions
+    assert admission.lifecycle is not None
+    assert admission.lifecycle.settled_at is not None
+    assert admission.name is not None
+    ended = float(admission.lifecycle.settled_at)
+
+    ((_, display),) = inference_displays(state)
+    assert display.name == "Add up the ledger"
+    assert display.recorded == admission.name
+
+    # The naming call counts once, when the work it named ended.
+    assert ReceiptPeriodFacts.from_state(state).named_runs == (
+        (named, ended, admission.name),
+    )
+    calls = [
+        (request.inference_id, request.completed_at, call.usage)
+        for request in recorded_requests(state, named)
+        for call in request.calls
+        if call.model_id == "scripted-model"
+    ]
+    assert calls == [(named, ended, admission.name.usage)]
+
+
+async def test_a_released_turn_that_names_no_model_leaves_it_unknown(
+    tmp_path: Path,
+) -> None:
+    """The next prompt asks which model the last turn ran on."""
+
+    (store,) = await _upgraded(tmp_path, "three_steps")
+    state = _state(store)
+    assert previous_conversation_model(state) == "fake-model"
+
+    *earlier, last = state.code_runs.turns
+    unnamed = state.model_copy(
+        update={
+            "code_runs": state.code_runs.model_copy(
+                update={"turns": (*earlier, last.model_copy(update={"model_id": None}))}
+            )
+        }
+    )
+    assert previous_conversation_model(unnamed) is None
 
 
 def _current(store: Path) -> CurrentContextState:

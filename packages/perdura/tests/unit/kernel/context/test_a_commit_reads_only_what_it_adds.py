@@ -38,7 +38,6 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.commands import OpenContext
 from perdura.kernel.context.context_sections import StoredContextEntry
@@ -143,7 +142,6 @@ async def _reads_of_one_post(
     definitions = EffectiveMessageDefinitionRegistry(registry)
     commands = CommandDefinitionRegistry()
     for definition in context_command_definitions(
-        ExecutionConfig(runtime_operation_timeout_seconds=30),
         message_definitions=definitions,
         skill_is_effective=lambda *_: False,
         delivery_policies=fixture_delivery_policy,

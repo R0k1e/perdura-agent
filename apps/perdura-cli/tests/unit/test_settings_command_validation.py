@@ -14,14 +14,11 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-import typer
 from perdura.app.config.scoped_settings import (
-    INSTANCE_SETTINGS_PLANE_FIELDS,
     instance_settings_scoped_patch_from_fields,
 )
-from perdura.cli.commands.settings import run_settings_set, settings_app
+from perdura.cli.composition.settings import run_settings_set
 from perdura.cli.context import (
-    CliCompositionReference,
     CliDependencies,
     CliProviderDependencies,
 )
@@ -30,15 +27,6 @@ from perdura.infra.transport.remote_access.backend_state import (
 )
 
 _TEST_INSTANCE_ROOT = Path("/tmp/perdura-settings-command-test-instance")
-
-
-class _UnusedCompositions:
-    def resolve[Composition](
-        self, reference: CliCompositionReference[Composition]
-    ) -> Composition:
-        raise AssertionError(
-            f"CliDependencies: unused composition {reference.module}.{reference.attribute}"
-        )
 
 
 def _unused_provider_dependencies() -> CliProviderDependencies:
@@ -80,7 +68,6 @@ def _cli_dependencies(factory: _OpenNeverCalled) -> CliDependencies:
         instance_explicit=False,
         remote_client_factory=_UnusedRemoteClientFactory(),
         backend_server_state=build_local_only_backend_server_state(),
-        compositions=_UnusedCompositions(),
     )
 
 
@@ -111,19 +98,6 @@ def test_a_field_bound_violation_is_refused_before_opening_the_store(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "observation_window_ceiling" in captured.err
-
-
-def _set_command_options() -> set[str]:
-    [set_command] = [
-        command
-        for command in typer.main.get_command(settings_app).commands.values()
-        if command.name == "set"
-    ]
-    return {parameter.name for parameter in set_command.params if parameter.name}
-
-
-def test_set_takes_one_option_per_field_the_settings_plane_writes() -> None:
-    assert _set_command_options() == set(INSTANCE_SETTINGS_PLANE_FIELDS)
 
 
 def test_a_field_the_settings_plane_does_not_write_is_refused(

@@ -11,7 +11,7 @@ from perdura.abi.plugin.surfaces import PluginSurface
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.status import PluginLoadStatus
-from perdura.infra.plugin.manager import PluginManager
+from perdura.infra.plugin.manager import load_plugins
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
@@ -53,7 +53,7 @@ def test_plugin_manager_loads_the_canonical_package_entrypoint(tmp_path: Path) -
             PluginPackageRootStore(cache), (package,)
         ) as admitted,
     ):
-        manager = PluginManager(
+        statuses = load_plugins(
             PluginContext(
                 plugin_name="host",
                 registry=registry,
@@ -65,9 +65,8 @@ def test_plugin_manager_loads_the_canonical_package_entrypoint(tmp_path: Path) -
                     }
                 ),
             ),
-            package_loader=lambda: admitted,
+            admitted,
         )
-        statuses = manager.load_plugins()
 
     assert statuses[0].status is PluginLoadStatus.LOADED
 

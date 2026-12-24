@@ -66,6 +66,7 @@ from perdura.infra.persistence.message_log.sqlite import (
 )
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.context_packages import ContextPackagesUnavailable
+from perdura.infra.runtime.effects.unrecorded import unrecorded_call
 from perdura.infra.runtime.stop_budget import unwind_seconds
 from perdura.infra.runtime.stored_messages import SupervisedStoredMessages
 from perdura.infra.runtime.value_adoption import adopt_legacy_values
@@ -109,9 +110,6 @@ from perdura.kernel.context.partitions.declaration import (
     CONTEXT_SECRET_BINDING,
 )
 from perdura.kernel.context.partitions.inference import CONTEXT_INFERENCE_ADMISSION
-from perdura.kernel.context.partitions.legacy_execution import (
-    CONTEXT_STEP,
-)
 from perdura.kernel.context.partitions.metadata import CONTEXT_METADATA
 from perdura.kernel.context.partitions.operation_history import CONTEXT_OPERATION
 from perdura.kernel.context.partitions.work import CONTEXT_WORK_ITEM
@@ -162,7 +160,6 @@ from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.resource.models import ResourceScope, ResourceState
 from perdura.kernel.run.configuration_parts import restored_configurations
 from perdura.kernel.run.models import RunRecord
-from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import (
     CommandId,
@@ -173,7 +170,6 @@ from perdura.primitive.identities import (
     OperationId,
     RunId,
     RuntimeComponentId,
-    StepId,
     WorkItemId,
 )
 from pydantic import ValidationError
@@ -248,6 +244,11 @@ def _owner_failure(
     if any(isinstance(item, MessageLogOperationFailed) for item in chain):
         return ContextOwnerFailure.STORE_FAILED
     return ContextOwnerFailure.OTHER
+
+
+def _as_its_call_reads(state: ContextState) -> ContextState:
+    call = unrecorded_call()
+    return state if call is None else call.view(state)
 
 
 def _unreadable(
@@ -528,7 +529,11 @@ class ContextSupervisor:
     async def snapshot(self, context_id: ContextId) -> ContextState:
         """The complete state: loads the Context's history on its first read."""
         actor = await self._owner(self._entry(context_id))
-        return await actor.complete_state()
+        return _as_its_call_reads(await actor.complete_state())
+
+    async def load_history(self, context_id: ContextId) -> None:
+        """Hold the Context's history until it goes unused for the idle time."""
+        await (await self._owner(self._entry(context_id))).load_history()
 
     async def current(self, context_id: ContextId) -> ContextState:
         """Current state, without loading history the owner has not loaded.
@@ -537,7 +542,7 @@ class ContextSupervisor:
         history: a Command loads it with only the held Messages, a read of
         every Message the complete state.
         """
-        return (await self._owner(self._entry(context_id))).state
+        return _as_its_call_reads((await self._owner(self._entry(context_id))).state)
 
     async def read_run(self, context_id: ContextId, run_id: RunId) -> RunRecord:
         """One Run with its configuration, which an ended Run holds unread."""
@@ -741,25 +746,6 @@ class ContextSupervisor:
         if operation.context_id != context_id:
             raise ValueError("Operation belongs to another Context")
         return operation
-
-    async def read_replay_step(
-        self, context_id: ContextId, step_id: StepId
-    ) -> StepProjectionFacts:
-        await self._owner(self._entry(context_id))
-        record = await to_thread.run_sync(
-            partial(
-                read_current_state_record,
-                context_store_path(self._instance_root, context_id),
-                scope=MessageScope.CONTEXT,
-                owner_id=ActorStateOwnerId(str(context_id)),
-                partition=CONTEXT_STEP.partition,
-                record_key=CONTEXT_STEP.key(str(step_id)),
-            )
-        )
-        step = CONTEXT_STEP.decode_record(record)
-        if step.context_id != context_id:
-            raise ValueError("Replay Step belongs to another Context")
-        return step
 
     def history_loads(self, context_id: ContextId) -> int:
         """How many times this Host loaded the Context's history.
@@ -1014,7 +1000,7 @@ class ContextSupervisor:
         actor = self._actors.get(context_id)
         if actor is None or context_id in self._quiescing:
             raise ContextRuntimeUnavailableError(context_id)
-        return actor.state
+        return _as_its_call_reads(actor.state)
 
     def artifacts_for(self, context_id: ContextId) -> ContextActorArtifacts:
         self.resident_state(context_id)
@@ -1063,6 +1049,15 @@ class ContextSupervisor:
         return self._hubs[context_id].subscribe()
 
     async def submit(
+        self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
+    ) -> AppendReceipt:
+        if (call := unrecorded_call()) is not None:
+            await call.record_before(
+                command, partial(self._submit_to_owner, deadline=deadline)
+            )
+        return await self._submit_to_owner(context_id, command, deadline=deadline)
+
+    async def _submit_to_owner(
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
     ) -> AppendReceipt:
         actor = await self._owner(self._entry(context_id))

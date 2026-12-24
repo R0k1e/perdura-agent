@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from helpers.context_definitions import historical_context_commands as context_commands
+from helpers.context_definitions import context_commands
 from helpers.declared_waker_fixtures import (
     CONTEXT_ID,
     RUN_ID,
@@ -179,9 +179,7 @@ _EXECUTION_CONFIG = ExecutionConfig(
 
 
 def _apply(state: ContextState, name: str, command) -> ContextState:
-    definition = next(
-        item for item in context_commands(_EXECUTION_CONFIG) if str(item.name) == name
-    )
+    definition = next(item for item in context_commands() if str(item.name) == name)
     assert definition.authorizer(command, state)
     return project_context_batch(state, definition.decision(command, state))
 
@@ -290,7 +288,7 @@ def test_compression_request_rejects_foreign_task_lineage() -> None:
     )
     definition = next(
         item
-        for item in context_commands(_EXECUTION_CONFIG)
+        for item in context_commands()
         if str(item.name) == "run.request_compression"
     )
     with pytest.raises(ValueError, match="Run is absent: foreign-run"):

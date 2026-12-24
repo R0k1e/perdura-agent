@@ -9,8 +9,7 @@ from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
     sandbox_profile_path,
 )
-from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId
 
 
 def _relative_paths(result) -> set[str]:
@@ -33,7 +32,7 @@ def test_sandbox_collector_reads_the_profile(tmp_path: Path) -> None:
     runtime_dir = context_runtime_artifacts_root(tmp_path, ContextId("job-1"))
     _write_profile(
         runtime_dir,
-        derive_run_runtime_identity(ContextId("job-1"), RunId("t1"), 1),
+        "job-1-runtime",
         "# process_boundary=bwrap\n/usr/bin/bwrap\n--ro-bind\n/\n/\n--unshare-pid\n",
     )
 

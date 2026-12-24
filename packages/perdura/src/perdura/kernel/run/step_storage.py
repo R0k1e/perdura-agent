@@ -14,7 +14,6 @@ from perdura.kernel.execution.step_observation_delta import (
     ObservationSnapshot,
     StepObservationWires,
     decode_observation,
-    observation_wire,
 )
 from perdura.kernel.messaging.json_codec import parse_json_value
 from perdura.kernel.run.messages import StepExitFacts, StepExitRecorded
@@ -31,35 +30,6 @@ from perdura.primitive.identities import MessageId
 _SNAPSHOT_WIRES: DerivedIndex[StepExecutionRecord, StepObservationWires] = (
     DerivedIndex()
 )
-
-
-def encode_step_observations(
-    execution: StepExecutionRecord,
-    previous: tuple[MessageId, StepExecutionRecord] | None,
-) -> StepExecutionRecord:
-    if previous is None:
-        return execution
-    identity, prior = previous
-    prior_wires = _wires(prior)
-    namespace = observation_wire(
-        _namespace(execution),
-        (identity, _namespace(prior), prior_wires.namespace),
-    )
-    runtime = observation_wire(
-        execution.runtime_context.data,
-        (identity, prior.runtime_context.data, prior_wires.runtime),
-    )
-    if isinstance(namespace, ObservationSnapshot) and isinstance(
-        runtime, ObservationSnapshot
-    ):
-        return execution
-    return execution.model_copy(
-        update={
-            "observation_wires": StepObservationWires(
-                namespace=namespace, runtime=runtime
-            )
-        }
-    )
 
 
 def _namespace(execution: StepExecutionRecord) -> JsonValue:

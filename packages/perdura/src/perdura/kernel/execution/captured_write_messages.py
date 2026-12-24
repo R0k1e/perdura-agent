@@ -12,11 +12,8 @@ from perdura.abi.json import JsonValue
 def captured_write_arguments(capture: CapturedFileWrite) -> dict[str, JsonValue]:
     """Project one resolved `CapturedFileWrite` onto `SyscallRequest.arguments`.
 
-    The single authority for this shape, shared by the once-per-Step bulk
-    path below and by `RecordedSandboxSyscallDispatcher.record_resolved_writes`
-    (the early-carry path that keeps a killed Step's ledger): both land the identical capture as the
-    identical Operation-authority argument shape, so which path a given entry
-    took is not observable in what gets recorded.
+    The single authority for this shape: a write the ending code reports and one
+    `ContextEffects.record_resolved_writes` records before a call read the same.
     """
     if capture.after_status is None:
         raise ValueError(

@@ -27,7 +27,6 @@ from perdura.abi.notice.message_definition import (
 )
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.primitive.identities import ContextId, RunId, SchemaVersion, StepId
-from perdura.primitive.text import MAILBOX_ITEM_TEXT_CHAR_LIMIT
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 STEP_WRITE_RECEIPT = parse_message_name("step.write_receipt")
@@ -36,24 +35,15 @@ STEP_WRITE_RECEIPT = parse_message_name("step.write_receipt")
 # item's gist: the Python literal of the Agent-visible projection, which is
 # what the Mailbox puts in the item's `gist` line. It is the Mailbox's own bound for one item,
 # so a receipt is shown whole and never folded.
-RECEIPT_RENDERED_CHARACTER_CAP = MAILBOX_ITEM_TEXT_CHAR_LIMIT
 
 # What one entry may cost. Maxima, never promises: whether a given entry gets
 # to spend them is the cap's decision, made in pass order.
-SAMPLED_FILE_LIMIT = 5
-SAMPLE_HEAD_LINES = 8
-SAMPLE_MIDDLE_LINES = 8
-SAMPLE_TAIL_LINES = 6
-SAMPLE_LINE_CHARACTER_LIMIT = 120
-DIRECTORY_LISTING_ENTRY_LIMIT = 8
-DIRECTORY_LISTING_LIMIT = 8
 DIRECTORY_COUNT_LIMIT = 8
 
 # Paths over this many UTF-8 bytes are counted in `paths_not_listed` rather
 # than listed cut. Without a bound, eight directory rows of four-kilobyte
 # paths would exceed the cap on their own and the counts -- the one thing
 # nothing may displace -- would not fit.
-PATH_BYTE_LIMIT = 160
 
 
 @unique
@@ -250,7 +240,6 @@ class WriteReceiptProjection(BaseModel):
 # budget table above and deliberately not spent by it: the sentence is a guide
 # line, rendered outside the projection the cap governs, so it can neither
 # displace a receipt entry nor be displaced by one.
-FIRST_READ_INPUT_LIMIT = 5
 
 
 class WriteReceiptCheckableWorkItem(BaseModel):
@@ -319,15 +308,6 @@ def step_write_receipt_message_definition(
 
 __all__ = [
     "DIRECTORY_COUNT_LIMIT",
-    "DIRECTORY_LISTING_ENTRY_LIMIT",
-    "DIRECTORY_LISTING_LIMIT",
-    "PATH_BYTE_LIMIT",
-    "RECEIPT_RENDERED_CHARACTER_CAP",
-    "SAMPLED_FILE_LIMIT",
-    "SAMPLE_HEAD_LINES",
-    "SAMPLE_LINE_CHARACTER_LIMIT",
-    "SAMPLE_MIDDLE_LINES",
-    "SAMPLE_TAIL_LINES",
     "STEP_WRITE_RECEIPT",
     "StepWriteReceipt",
     "WriteReceiptCheckableWorkItem",

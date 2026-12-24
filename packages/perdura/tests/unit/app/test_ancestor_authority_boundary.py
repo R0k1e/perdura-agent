@@ -69,7 +69,6 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
 )
 from perdura.kernel.communication.queries import interaction_response_for
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
@@ -137,9 +136,7 @@ class _Store:
 
     def _command_definition(self, name):
         if self._definitions is None:
-            self._definitions = context_commands(
-                ExecutionConfig(runtime_operation_timeout_seconds=30)
-            )
+            self._definitions = context_commands()
             self._reducers = {
                 item.name: item.reducer for item in context_message_definitions()
             }
