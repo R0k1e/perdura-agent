@@ -223,7 +223,7 @@ requests and validation. Maintainers own integration and release decisions.
 | Resume, reopen or resettle an ended inference or CodeRun, or retry one by posting a Message or by executing its recorded code again | A settlement is final and its effects are recorded or unknown; a posted Message reads as the person's own words; continuing is a new inference that reads the committed state |
 | Order the context tail by timestamp or by inference order | Order is the commit that appended the entry |
 | Restore an execution-private directory, or a per-execution subdirectory standing in for one | A retained turn names places every later execution must reach |
-| Render a Context title into the prompt | A title is a label for people; the Agent reads its instructions and directed messages |
+| Render a Context title into the prompt, except each Workspace's name in Personal's Workspace directory | A title is a label for people and the Agent reads its instructions and directed messages; the person refers to Workspaces by name, so Personal reads those names to know which Workspace is meant |
 | Restore an `[Invocation]` section or a perpetual pending-definition notice | Fixed Context facts belong in Me; actual definition and model changes are deltas, and actual recovery loss has its own section |
 
 ## Context budget

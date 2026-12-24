@@ -359,7 +359,7 @@ The prompt has five sections, rendered from their snapshots:
 | Standing context | The instructions (read-only, revised by the creator), then lasting facts, decisions and conventions | The Agent, in Maintenance | When Maintenance publishes |
 | Work history | History the Agent wrote | The Agent, in Maintenance | When Maintenance publishes |
 | Tail | Raw messages, code and settlements since the last Maintenance, in arrival order | The Agent, at any time | Next inference |
-| Current state | Inbox, WorkItems, running code (id, title, running time, what it awaits, names it writes), the namespace observation, Personal's Workspace directory (name, status, delegations with their progress) | The Agent, at any time | Next inference |
+| Current state | Inbox, WorkItems, running code (id, title, running time, what it awaits, names it writes), the namespace observation, Personal's Workspace directory (each Workspace's name, the one title the prompt shows; status; delegations with their progress) | The Agent, at any time | Next inference |
 
 `me.context` exposes `standing`, `history`, `tail` and `state` as plain
 lists of `{"id", "kind", "text", "sources"}` entries, a per-CodeRun copy that
