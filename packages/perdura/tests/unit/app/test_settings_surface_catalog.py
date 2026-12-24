@@ -18,7 +18,6 @@ from perdura.app.config.owner_scoped_secrets import ScopedSecretFieldState
 from perdura.app.config.scoped_settings_document import (
     build_context_settings_document,
     build_instance_settings_document,
-    build_instance_settings_surfaces,
 )
 from perdura.contracts.dashboard.scopes import ConfigValueSource
 from perdura.contracts.dashboard.settings import ProviderOptionsCatalogView
@@ -42,7 +41,6 @@ def _instance_document(tmp_path: Path):
     return build_instance_settings_document(
         config_service=_config(tmp_path),
         instance_settings=build_empty_instance_settings(),
-        surfaces=build_instance_settings_surfaces(),
         secret_field_state=ScopedSecretFieldState(),
     )
 
@@ -132,7 +130,6 @@ def test_moving_a_group_keeps_every_field_and_its_persisted_value(
     document = build_instance_settings_document(
         config_service=_config(tmp_path),
         instance_settings=settings,
-        surfaces=build_instance_settings_surfaces(),
         secret_field_state=ScopedSecretFieldState(),
     )
 
@@ -243,7 +240,6 @@ def test_the_instance_permissions_page_reads_the_sandbox_pair(
     document = build_instance_settings_document(
         config_service=_config(tmp_path),
         instance_settings=settings,
-        surfaces=build_instance_settings_surfaces(),
         secret_field_state=ScopedSecretFieldState(),
     )
 

@@ -19,17 +19,17 @@ from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import ContextId, RunId
 
+from helpers.http_app import on_host_loop
 from helpers.queued_inference import NATIVE_REPORT_RETURN_MARKER
 from helpers.runtime_budgets import (
     EXECUTING_STEP_WAIT_MULTIPLIER,
     RUNTIME_OBSERVATION_BUDGET_SECONDS,
 )
 
-# A log advance wakes the waiter at once, but two things can make the
-# predicate true without one reaching it: a predicate that also reads the
-# scripted provider, and a Host publishing from another thread's loop. A
-# predicate found true by a recheck counts only once the Host is quiet, so the
-# waiter never returns ahead of work another Context still has to finish.
+# A log advance wakes the waiter at once, but a predicate that also reads the
+# scripted provider can become true without one. A predicate found true by a
+# recheck counts only once the Host is quiet, so the waiter never returns ahead
+# of work another Context still has to finish.
 _RECHECK_SECONDS = 0.25
 
 
@@ -154,17 +154,46 @@ async def wait_for_context_state(
     what: str,
     run_id: RunId | None = None,
 ) -> ContextState:
-    context = ContextId(context_id)
-    runtime = state.services.runtime
+    """Wait until the Context's state satisfies `predicate`.
+
+    The whole wait, `predicate` included, runs on the loop of the Host.
+    """
+
+    return await on_host_loop(
+        state.services,
+        lambda: _observe_context_state(
+            state.services,
+            context=ContextId(context_id),
+            predicate=predicate,
+            what=what,
+            run_id=run_id,
+        ),
+    )
+
+
+async def _observe_context_state(
+    services: ApplicationServices,
+    *,
+    context: ContextId,
+    predicate: Callable[[ContextState], bool],
+    what: str,
+    run_id: RunId | None,
+) -> ContextState:
+    runtime = services.runtime
+    deadline = anyio.current_time() + RUNTIME_OBSERVATION_BUDGET_SECONDS
     # A Host that has just started may not have opened the Context yet.
-    await runtime.current(context)
+    with anyio.move_on_after(RUNTIME_OBSERVATION_BUDGET_SECONDS) as opening:
+        await runtime.current(context)
+    if opening.cancelled_caught:
+        raise AssertionError(
+            f"Context {context} did not open within {RUNTIME_OBSERVATION_BUDGET_SECONDS}s"
+        )
     subscription = runtime.subscribe(context)
     try:
-        deadline = anyio.current_time() + RUNTIME_OBSERVATION_BUDGET_SECONDS
         advanced = True
         while True:
             snapshot = runtime.resident_state(context)
-            if predicate(snapshot) and (advanced or _host_is_quiet(state.services)):
+            if predicate(snapshot) and (advanced or _host_is_quiet(services)):
                 return snapshot
             overrun = executing_step_wait_exceeded(snapshot, now=time(), run_id=run_id)
             if overrun is not None:

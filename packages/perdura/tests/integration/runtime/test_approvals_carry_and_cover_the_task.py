@@ -18,6 +18,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import anyio
 import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.conversation_runs import personal_context_id, post_directed_message
@@ -591,6 +592,70 @@ async def test_a_watch_allowed_once_fires_without_asking_and_a_new_watch_asks(
                 what="the next goal's watch asking again",
             )
             assert len(_cards(again)) == 2
+
+
+@pytest.mark.anyio
+async def test_a_watch_allowed_for_good_stops_once_settings_no_longer_hold_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protected_folder: Path
+) -> None:
+    scripts = {
+        _AGAIN: (
+            _turn("Watching anew.", _subscribe(protected_folder) + return_expression()),
+            *(_turn("Waiting for the watch.", return_expression()),) * 4,
+        ),
+        _DROPS_GOAL: (
+            _turn("Watching.", _subscribe(protected_folder) + return_expression()),
+            *(_turn("A file arrived.", return_expression()),) * 4,
+        ),
+    }
+    with _ByAgentServer(scripts) as server:
+        await configure_local_provider(tmp_path / "watched", server.port, monkeypatch)
+        async with open_lane_host(tmp_path / "watched") as host:
+            state = host_server_state(host.app)
+            workspace_id = await _workspace(host, _DROPS_GOAL)
+            asked = await wait_for_context_state(
+                state,
+                context_id=workspace_id,
+                predicate=_waiting_on_cards(1),
+                what="the watch asking for its folder",
+            )
+            await _answer_watch(host, workspace_id, asked, protected_folder, _ALWAYS)
+            for fired, name in enumerate(("first.txt", "second.txt")):
+                await wait_for_context_state(
+                    state,
+                    context_id=workspace_id,
+                    predicate=_parked_on_watch(fired),
+                    what=f"the watch parked after {fired} firings",
+                )
+                (protected_folder / name).write_text("arrived", encoding="utf-8")
+            fired_twice = await wait_for_context_state(
+                state,
+                context_id=workspace_id,
+                predicate=_parked_on_watch(2),
+                what="the watch firing for both files",
+            )
+            assert len(_cards(fired_twice)) == 1
+            removed = await host.http.patch(
+                "/ui-api/v1/settings/instance",
+                json={"execution": {"always_allow": []}},
+                headers=headers("remove-the-grant", "remove-the-grant"),
+            )
+            assert removed.status_code == 200, removed.text
+            (protected_folder / "third.txt").write_text("arrived", encoding="utf-8")
+            # A watch that may still read its folder fires well within this.
+            await anyio.sleep(3)
+            stopped = await state.services.runtime.snapshot(workspace_id)
+            assert [count for *_, count in _watches(stopped)] == [2]
+        async with open_lane_host(tmp_path / "watched") as host:
+            state = host_server_state(host.app)
+            await post_directed_message(host, workspace_id, _AGAIN)
+            again = await wait_for_context_state(
+                state,
+                context_id=workspace_id,
+                predicate=_waiting_on_cards(2),
+                what="a new watch asking again after a restart",
+            )
+            assert [count for *_, count in _watches(again)] == [2]
 
 
 @local_launch_effect(

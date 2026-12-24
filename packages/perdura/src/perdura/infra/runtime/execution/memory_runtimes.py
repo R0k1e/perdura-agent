@@ -345,6 +345,10 @@ class _OperatorMemoryAuthority:
                 "Operator memory observation cannot mutate its filesystem"
             )
 
+    def answers_for_entries(self, directory: FilesystemPermissionObject) -> bool:
+        del directory
+        return True
+
 
 @dataclass(frozen=True)
 class OperatorMemoryRuntime:
@@ -390,6 +394,7 @@ class OperatorMemoryRuntime:
         filesystem = self.resource.filesystem(authority)
         try:
             yield self.runtime.with_filesystem(filesystem)
+            self.resource.require_current()
         finally:
             authority.active = False
             filesystem.close()
@@ -543,11 +548,12 @@ class MemoryRuntimes:
 
         if not self._active:
             raise ValueError("Memory binding requires an open Host lifetime")
-        await self._materializer.ensure(configuration)
         key = configuration.model_dump_json()
         async with self._binding_lock:
             if key in self._held:
                 return self._held[key]
+            # Closure can release the view while this waits for the lock.
+            await self._materializer.ensure(configuration)
             configured = self._provider(configuration)
             owner = configuration.lineage[-1].context_id
             if configured is None:

@@ -49,11 +49,11 @@ from perdura.infra.runtime.stop_budget import HOST_STOP_ESCALATION_RESERVE_SECON
 _OUTPUT_CHUNK_BYTES = 16 * 1024
 _BROKER_PROTOCOL_LIMIT_BYTES = 4 * 1024 * 1024
 
-# How long BrokerServer waits for a fresh answer from asyncio's own child-exit
-# notification before independently re-checking whether the process is still
-# alive at all. Not a deadline on the process itself -- a process the check
-# confirms is still alive re-arms this with no total ceiling, exactly as a
-# healthy long-running Task's sandbox is allowed to run indefinitely.
+# How long BrokerServer waits for asyncio's notice of a child's exit before
+# independently re-checking whether the process is still alive at all. Not a
+# deadline on the process itself -- a process the check confirms is still alive
+# re-arms this with no total ceiling, exactly as a healthy long-running Task's
+# sandbox is allowed to run indefinitely.
 _EXIT_LIVENESS_POLL_INTERVAL_S = 30.0
 
 
@@ -506,58 +506,48 @@ class BrokerServer:
             host_load1 = None
         return f"sibling_live_count={len(self._processes)} host_load1={host_load1!r}"
 
-    async def _await_exit_with_fallback(
+    async def _await_exit(
         self,
         process: asyncio.subprocess.Process,
+        leader_exit: asyncio.Future[None],
         identity: ProcessIdentity | None,
     ) -> tuple[int | None, ReapSource]:
-        """Wait for `process` to exit, falling back to an identity check.
+        """Wait for `process` to exit, by its notice or by its identity.
 
-        `process.wait()` is created once and never cancelled: a fallback
-        firing abandons waiting on it, not the wait itself, so a genuine (if
-        late) answer from it is still observable afterward rather than lost
-        to a cancellation racing the OS's own notification.
+        A notice that arrives after the identity check answered is still
+        observed and logged, so a slow one can be told from a lost one.
         """
-        wait_task: asyncio.Task[int] = asyncio.ensure_future(process.wait())
-        if identity is None:
-            # No identity was ever captured (the pid vanished before this
-            # could even snapshot it); there is nothing to re-check against,
-            # so this can only ever wait on the primary path.
-            return await wait_task, ReapSource.OS_WAIT
         while True:
-            try:
-                returncode = await asyncio.wait_for(
-                    asyncio.shield(wait_task), timeout=_EXIT_LIVENESS_POLL_INTERVAL_S
-                )
-                return returncode, ReapSource.OS_WAIT
-            except TimeoutError:
-                if process_identity_still_alive(identity):
-                    continue
-                print(
-                    "[broker_server] reap-fallback: process.wait() has not "
-                    f"resolved but the process is confirmed gone; pid={identity.pid} "
-                    f"{self._diagnostic_snapshot()}",
-                    file=sys.stderr,
-                )
-                wait_task.add_done_callback(self._log_late_reap)
-                return None, ReapSource.LIVENESS_FALLBACK
-
-    @staticmethod
-    def _log_late_reap(wait_task: asyncio.Task[int]) -> None:
-        if wait_task.cancelled():
-            return
-        exception = wait_task.exception()
-        if exception is not None:
+            notified, _pending = await asyncio.wait(
+                (leader_exit,), timeout=_EXIT_LIVENESS_POLL_INTERVAL_S
+            )
+            if notified:
+                return process.returncode, ReapSource.OS_WAIT
+            # Without an identity, captured at spawn, nothing tells this
+            # process from a later one with its pid; only the notice is proof.
+            if identity is None or process_identity_still_alive(identity):
+                continue
             print(
-                f"[broker_server] late-reap: the abandoned wait failed after "
-                f"the fallback already fired: {exception!r}",
+                "[broker_server] reap-fallback: no exit notice arrived but the "
+                f"process is confirmed gone; pid={identity.pid} "
+                f"{self._diagnostic_snapshot()}",
                 file=sys.stderr,
             )
+            leader_exit.add_done_callback(
+                lambda exited: self._log_late_notice(exited, process)
+            )
+            return None, ReapSource.LIVENESS_FALLBACK
+
+    @staticmethod
+    def _log_late_notice(
+        leader_exit: asyncio.Future[None], process: asyncio.subprocess.Process
+    ) -> None:
+        if leader_exit.cancelled():
             return
         print(
-            "[broker_server] late-reap: the primary reap arrived after the "
-            f"fallback already fired; returncode={wait_task.result()!r} -- "
-            "the primitive was slow, not permanently stuck.",
+            "[broker_server] late-reap: the exit notice arrived after the "
+            f"fallback already fired; pid={process.pid} "
+            f"returncode={process.returncode!r}",
             file=sys.stderr,
         )
 
@@ -568,17 +558,12 @@ class BrokerServer:
         output_tasks: tuple[asyncio.Task[None], ...],
         identity: ProcessIdentity | None,
     ) -> None:
-        leader_exit = self._leader_exits.get(str(process_id))
-        if leader_exit is not None:
-            await asyncio.shield(leader_exit)
-            if identity is not None:
-                await release_owned_session(
-                    identity, set(), scan_capacity=self._scan_capacity
-                )
-            returncode, reap_source = process.returncode, ReapSource.OS_WAIT
-        else:
-            returncode, reap_source = await self._await_exit_with_fallback(
-                process, identity
+        returncode, reap_source = await self._await_exit(
+            process, self._leader_exits[str(process_id)], identity
+        )
+        if identity is not None:
+            await release_owned_session(
+                identity, set(), scan_capacity=self._scan_capacity
             )
         if self._failure is None:
             await self.send(

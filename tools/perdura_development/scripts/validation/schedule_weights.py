@@ -218,6 +218,167 @@ def static_test_nodes(tree: ast.Module) -> int:
     return count
 
 
+def _declared_groups(
+    tree: ast.Module, scope: ast.AST, path: str
+) -> dict[ast.Call, str]:
+    """Name the group of each `xdist_group` mark that a part of a file holds."""
+
+    constants = {
+        target.id: node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
+    groups: dict[ast.Call, str] = {}
+    for node in ast.walk(scope):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "xdist_group"
+        ):
+            continue
+        value = (
+            node.args[0]
+            if node.args
+            else next(
+                (keyword.value for keyword in node.keywords if keyword.arg == "name"),
+                ast.Constant(value="default"),
+            )
+        )
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            groups[node] = value.value
+        elif isinstance(value, ast.Name) and value.id in constants:
+            groups[node] = constants[value.id]
+        else:
+            raise ValueError(f"unresolved xdist group in {path}:{node.lineno}")
+    return groups
+
+
+class _TestGroups(BaseModel):
+    """The groups one test function carries, and those of its parameter ids."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    always: frozenset[str]
+    by_parameter: tuple[tuple[str, frozenset[str]], ...]
+
+    def of(self, parameters: str) -> frozenset[str]:
+        groups = set(self.always)
+        for identifier, names in self.by_parameter:
+            # Pytest joins the ids of several parameters with "-".
+            if f"-{identifier}-" in f"-{parameters}-":
+                groups |= names
+        return frozenset(groups)
+
+
+def _test_groups(tree: ast.Module, path: str) -> dict[str, _TestGroups]:
+    """Read the groups of every test of a file, by `Class::function` name.
+
+    A test carries the groups of its decorators, of its classes, of the
+    `pytestmark` of its module and classes, and of a `pytest.param` with a
+    literal `id`. A mark anywhere else cannot be matched to a reported test
+    and is refused.
+    """
+
+    read: set[ast.Call] = set()
+    tests: dict[str, _TestGroups] = {}
+    assigned = {
+        target.id: node.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
+
+    def groups_of(parts: Iterable[ast.AST]) -> frozenset[str]:
+        found: set[str] = set()
+        for part in parts:
+            declared = _declared_groups(tree, part, path)
+            read.update(declared)
+            found.update(declared.values())
+        return frozenset(found)
+
+    def parameters_of(decorator: ast.expr) -> list[tuple[str, frozenset[str]]]:
+        pending = [decorator]
+        named: set[str] = set()
+        found: list[tuple[str, frozenset[str]]] = []
+        while pending:
+            for node in ast.walk(pending.pop()):
+                if (
+                    isinstance(node, ast.Name)
+                    and node.id in assigned
+                    and node.id not in named
+                ):
+                    named.add(node.id)
+                    pending.append(assigned[node.id])
+                elif (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "param"
+                ):
+                    for keyword in node.keywords:
+                        if (
+                            keyword.arg == "id"
+                            and isinstance(keyword.value, ast.Constant)
+                            and isinstance(keyword.value.value, str)
+                            and (groups := groups_of([node]))
+                        ):
+                            found.append((keyword.value.value, groups))
+        return found
+
+    def visit(
+        scope: ast.Module | ast.ClassDef, prefix: str, inherited: frozenset[str]
+    ) -> None:
+        inherited |= groups_of(
+            node.value
+            for node in scope.body
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id == "pytestmark"
+                for target in node.targets
+            )
+        )
+        for node in scope.body:
+            if isinstance(node, ast.ClassDef):
+                visit(
+                    node,
+                    f"{prefix}{node.name}::",
+                    inherited | groups_of(node.decorator_list),
+                )
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                parametrized = [
+                    decorator
+                    for decorator in node.decorator_list
+                    if isinstance(decorator, ast.Call)
+                    and isinstance(decorator.func, ast.Attribute)
+                    and decorator.func.attr == "parametrize"
+                ]
+                tests[prefix + node.name] = _TestGroups(
+                    always=inherited
+                    | groups_of(
+                        decorator
+                        for decorator in node.decorator_list
+                        if decorator not in parametrized
+                    ),
+                    by_parameter=tuple(
+                        entry
+                        for decorator in parametrized
+                        for entry in parameters_of(decorator)
+                    ),
+                )
+
+    visit(tree, "", frozenset())
+    for mark in _declared_groups(tree, tree, path):
+        if mark not in read:
+            raise ValueError(
+                f"xdist group on an unread declaration in {path}:{mark.lineno}"
+            )
+    return tests
+
+
 def file_slices(
     root: Path, paths: Sequence[str], weights: Mapping[str, int], count: int
 ) -> tuple[tuple[str, ...], ...]:
@@ -232,42 +393,8 @@ def file_slices(
     components: list[tuple[set[str], set[str], int]] = []
     for path in sorted(paths):
         tree = ast.parse((root / path).read_bytes())
-        constants = {
-            target.id: node.value.value
-            for node in tree.body
-            if isinstance(node, ast.Assign)
-            and isinstance(node.value, ast.Constant)
-            and isinstance(node.value.value, str)
-            for target in node.targets
-            if isinstance(target, ast.Name)
-        }
-        groups: set[str] = set()
+        groups = set(_declared_groups(tree, tree, path).values())
         tests = static_test_nodes(tree)
-        for node in ast.walk(tree):
-            if not (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "xdist_group"
-            ):
-                continue
-            value = (
-                node.args[0]
-                if node.args
-                else next(
-                    (
-                        keyword.value
-                        for keyword in node.keywords
-                        if keyword.arg == "name"
-                    ),
-                    ast.Constant(value="default"),
-                )
-            )
-            if isinstance(value, ast.Constant) and isinstance(value.value, str):
-                groups.add(value.value)
-            elif isinstance(value, ast.Name) and value.id in constants:
-                groups.add(constants[value.id])
-            else:
-                raise ValueError(f"unresolved xdist group in {path}:{node.lineno}")
         measured = sum(
             weight for unit, weight in weights.items() if unit.startswith(f"{path}::")
         )
@@ -323,33 +450,36 @@ def file_slices(
 
 def derive_weights(
     durations_report: str,
+    root: Path,
     threshold_seconds: int = DERIVE_THRESHOLD_SECONDS,
 ) -> dict[str, int]:
     """Sum a `--durations=0` report into whole seconds per scheduling unit.
 
-    Under `--dist loadgroup` xdist reports a grouped test as `<node id>@<group>`,
-    so the text after the last `@` is the unit. Units lighter than the threshold
-    are left out: their order among themselves does not move the run's end.
+    The report names each test by its pytest node id, so the groups come from
+    the test sources below `root`. Units lighter than the threshold are left
+    out: their order among themselves does not move the run's end.
     """
 
+    files: dict[str, dict[str, _TestGroups]] = {}
     totals: dict[str, float] = {}
     for line in durations_report.splitlines():
         match = _DURATION_LINE.match(line)
         if match is None:
             continue
         seconds, node_id = float(match[1]), match[2]
-        unit = node_id.rpartition("@")[2] if _has_group_suffix(node_id) else node_id
+        test, _, parameters = node_id.removesuffix("]").partition("[")
+        path, _, name = test.partition("::")
+        if path not in files:
+            files[path] = _test_groups(ast.parse((root / path).read_bytes()), path)
+        if name not in files[path]:
+            raise ValueError(f"the sources hold no test {node_id}")
+        unit = scheduling_unit(node_id, files[path][name].of(parameters))
         totals[unit] = totals.get(unit, 0.0) + seconds
     return {
         unit: round(total)
         for unit, total in totals.items()
         if round(total) >= threshold_seconds
     }
-
-
-def _has_group_suffix(node_id: str) -> bool:
-    # xdist's own test: an `@` inside a parameter id is not a group suffix.
-    return node_id.rfind("@") > node_id.rfind("]")
 
 
 def render_weights(weights: Mapping[str, int], source: str) -> str:
@@ -378,6 +508,7 @@ def _toml_key(unit: str) -> str:
 
 
 def _main(argv: Sequence[str]) -> int:
+    root = Path(__file__).resolve().parents[4]
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     derive = commands.add_parser(
@@ -387,12 +518,12 @@ def _main(argv: Sequence[str]) -> int:
     derive.add_argument(
         "--output",
         type=Path,
-        default=Path(__file__).resolve().parents[4] / WEIGHTS_FILE,
+        default=root / WEIGHTS_FILE,
     )
     arguments = parser.parse_args(argv)
     log: Path = arguments.log
     output: Path = arguments.output
-    weights = derive_weights(log.read_text(encoding="utf-8"))
+    weights = derive_weights(log.read_text(encoding="utf-8"), root)
     output.write_text(render_weights(weights, log.name), encoding="utf-8")
     print(f"wrote {len(weights)} weights to {output}", file=sys.stderr)
     return 0

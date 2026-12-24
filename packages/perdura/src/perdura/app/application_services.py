@@ -109,7 +109,7 @@ class SettingsCommandServices:
 
     `settings` and `runtime` expose the same already-built
     `SettingsUseCases`/`InstanceLifecycle` objects this composition already
-    constructs for `provider_configuration`, so `perdura.cli.commands.settings`
+    constructs for `provider_configuration`, so `perdura.cli.composition.settings`
     (`perdura settings get`/`set`) can join this one lighter composition
     instead of opening the full resident `ApplicationServices` for a plain
     instance-settings read or write.

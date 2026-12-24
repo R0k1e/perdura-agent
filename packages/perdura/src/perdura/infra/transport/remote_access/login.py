@@ -29,6 +29,7 @@ from perdura.contracts.dashboard.backend import (
 from pydantic import BaseModel, ConfigDict
 
 from .command import (
+    end_process,
     extract_tailscale_authorization_url,
     run_tailscale_command,
 )
@@ -238,11 +239,14 @@ class _AnyioLoginProcess:
 
     async def aclose(self) -> None:
         with anyio.CancelScope(shield=True):
-            if self._process.returncode is None:
-                with anyio.move_on_after(2):
-                    self._process.terminate()
-                    await self._process.wait()
-            await self._process.aclose()
+            if await end_process(self._process):
+                await self._process.aclose()
+            else:
+                logger.warning(
+                    "[remote-access] the sign-in command could not be stopped and "
+                    "is still running, pid {}",
+                    self._process.pid,
+                )
 
 
 async def _spawn_tailscale_up() -> LoginProcess:

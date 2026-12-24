@@ -639,7 +639,7 @@ async def web_request_execution(
             shared_dir=None,
             settings=run_by_id(boundary.state, executor.run_id).configuration.settings,
             effective_sandbox_profile=executor.services.sandbox_profile,
-            process_boundary=SHARED_LOOPBACK_BOUNDARY,
+            process_boundary_resolver=lambda: SHARED_LOOPBACK_BOUNDARY,
             pending_signals=frozenset(),
             runtime_config_resolver=runtime_config,
             memory_runtime_resolver=MagicMock(),
