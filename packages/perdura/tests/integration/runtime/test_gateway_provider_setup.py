@@ -210,8 +210,7 @@ from perdura.kernel.instance.webhooks import (
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
-    ValidatedMessageDefinitionPublication,
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import LocalDeadline
@@ -1699,17 +1698,6 @@ def _resource_invalid(record: ResourceRecord, state: BaseModel) -> bool:
     return False
 
 
-class _NoPublications:
-    async def load(
-        self, message: Message, state: BaseModel
-    ) -> ValidatedMessageDefinitionPublication:
-        del state
-        raise AssertionError(
-            "test_im_runtime_stop_fact:_NoPublications.load: unexpected "
-            f"publication message_id={message.meta.id!r}"
-        )
-
-
 class _Observer:
     def publish(
         self, through_position: LogPosition
@@ -1796,7 +1784,7 @@ def _status(access: _BackendAccess, profile_id: GatewayProfileId) -> str:
 
 async def _running_backend(path: Path):
     bootstrap = build_instance_message_definitions()
-    definitions, installer = compose_effective_message_definition_registry(bootstrap)
+    definitions = EffectiveMessageDefinitionRegistry(bootstrap)
     message_log = await SQLiteMessageLog.open(
         path,
         definitions=definitions,
@@ -1810,8 +1798,6 @@ async def _running_backend(path: Path):
             resource_integrity_validator=_resource_invalid,
         ),
         message_definitions=definitions,
-        publication_loader=_NoPublications(),
-        publication_installer=installer,
         initial_state=build_empty_instance_state(),
         observer=_Observer(),
         mailbox_capacity=8,

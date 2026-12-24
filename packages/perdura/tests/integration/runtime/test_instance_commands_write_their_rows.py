@@ -17,7 +17,6 @@ from helpers.host_environment import TEST_HOST_DEFAULTS
 from helpers.instance_state import build_empty_instance_state
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.sqlite_transaction import sqlite_transaction
-from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.endpoint import im_session_endpoint_id
 from perdura.abi.plugin.gateway import (
@@ -64,8 +63,7 @@ from perdura.kernel.messaging.actor_current_state import (
 from perdura.kernel.messaging.actor_state_partitions import INSTANCE_STATE_PARTITIONS
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
-    ValidatedMessageDefinitionPublication,
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.message_log import CommandIdReuseDetected
 from perdura.kernel.resource.models import ResourceRecord
@@ -82,14 +80,6 @@ _SLEEP_TARGET = "perdura.infra.persistence.message_log.sqlite.anyio.sleep"
 _OWNER = IMProfileOwner.instance()
 
 
-class _NoPublications:
-    async def load(
-        self, message: Message, state: BaseModel
-    ) -> ValidatedMessageDefinitionPublication:
-        del state
-        raise AssertionError(f"unexpected publication {message.meta.id!r}")
-
-
 class _Observer:
     def publish(
         self, through_position: LogPosition
@@ -104,7 +94,7 @@ def _resource_valid(record: ResourceRecord, state: BaseModel) -> bool:
 
 
 async def _open(path: Path) -> SQLiteMessageLog:
-    definitions, _installer = compose_effective_message_definition_registry(
+    definitions = EffectiveMessageDefinitionRegistry(
         build_instance_message_definitions()
     )
     return await SQLiteMessageLog.open(
@@ -116,7 +106,7 @@ async def _open(path: Path) -> SQLiteMessageLog:
 
 
 def _running(log: SQLiteMessageLog, state: InstanceState):
-    definitions, installer = compose_effective_message_definition_registry(
+    definitions = EffectiveMessageDefinitionRegistry(
         build_instance_message_definitions()
     )
     return InstanceActor.running(
@@ -126,8 +116,6 @@ def _running(log: SQLiteMessageLog, state: InstanceState):
             resource_integrity_validator=_resource_valid,
         ),
         message_definitions=definitions,
-        publication_loader=_NoPublications(),
-        publication_installer=installer,
         initial_state=state,
         observer=_Observer(),
         mailbox_capacity=2,

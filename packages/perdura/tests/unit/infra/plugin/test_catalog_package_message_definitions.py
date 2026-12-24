@@ -31,9 +31,8 @@ from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.app.setup_dashboard_service import SetupDashboardPort
 from perdura.infra.plugin.asset_grants import SignedPluginAssetGrantAuthority
 from perdura.infra.plugin.manager import PluginManager, PluginPackage
-from perdura.infra.plugin.message_definition_package import (
+from perdura.infra.plugin.message_declarations import (
     capture_message_declarations,
-    materialize_message_declarations,
 )
 from perdura.infra.plugin.package_archive import (
     CanonicalPluginArchiveAdapter,
@@ -271,34 +270,6 @@ def test_the_detail_response_carries_the_catalog_payload_shape(
         "revised",
     }
     assert [model["name"] for model in published["nested_models"]] == ["Station"]
-
-
-def test_exact_package_models_are_shared_across_definition_scopes(
-    tmp_path: Path,
-) -> None:
-    manifest = _manifest()
-    root = _write_package(tmp_path, manifest)
-    canonical = build_canonical_source_package(root)
-    package = PluginModulePackage(
-        name=PluginName(manifest.name),
-        content_digest=canonical.content_digest,
-        root=root,
-    )
-    definitions, presentations = capture_message_declarations(
-        package, module="dev.perdura/plugin.py", scope=MessageScope.CONTEXT
-    )
-    context = materialize_message_declarations(
-        definitions, presentations, package=package, scope=MessageScope.CONTEXT
-    )
-    instance = materialize_message_declarations(
-        definitions, presentations, package=package, scope=MessageScope.INSTANCE
-    )
-    assert context.definitions[0].scope is MessageScope.CONTEXT
-    assert instance.definitions[0].scope is MessageScope.INSTANCE
-    assert (
-        context.definitions[0].payload_model()
-        is instance.definitions[0].payload_model()
-    )
 
 
 def test_a_package_declaring_no_message_carries_no_schema(tmp_path: Path) -> None:

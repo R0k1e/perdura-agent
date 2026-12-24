@@ -49,14 +49,7 @@ from perdura.kernel.messaging.command import (
     CommandDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_installation import (
-    CommittedMessageDefinitionInstaller,
     EffectiveMessageDefinitionRegistry,
-)
-from perdura.kernel.messaging.definition_publication import (
-    CommittedDefinitionInstallationFailed,
-    MessageDefinitionPublicationLoader,
-    install_committed_definition_publications,
-    prepare_definition_publications,
 )
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
@@ -108,8 +101,6 @@ class InstanceActor:
         message_log: MessageLog,
         commands: CommandDefinitionRegistry,
         message_definitions: EffectiveMessageDefinitionRegistry,
-        publication_loader: MessageDefinitionPublicationLoader,
-        publication_installer: CommittedMessageDefinitionInstaller,
         initial_state: InstanceState,
         observer: LogAdvanceObserver,
         mailbox_capacity: int,
@@ -132,24 +123,9 @@ class InstanceActor:
                 "InstanceActor.__init__: expected the sole "
                 "EffectiveMessageDefinitionRegistry authority"
             )
-        if not isinstance(publication_loader, MessageDefinitionPublicationLoader):
-            raise ValueError(
-                "InstanceActor.__init__: expected a typed "
-                "MessageDefinitionPublicationLoader composition capability"
-            )
-        if not isinstance(
-            publication_installer,
-            CommittedMessageDefinitionInstaller,
-        ):
-            raise ValueError(
-                "InstanceActor.__init__: expected a private "
-                "CommittedMessageDefinitionInstaller composition capability"
-            )
         self._message_log = message_log
         self._commands = commands
         self._message_definitions = message_definitions
-        self._publication_loader = publication_loader
-        self._publication_installer = publication_installer
         self._state = validated_initial_state
         # Each partition's stored rows, read from the state when first written.
         self._rows: dict[ActorStatePartition, InstanceRows] = {}
@@ -255,9 +231,6 @@ class InstanceActor:
             )
             messages = tuple(self._validated_fact(message) for message in decided)
             changed = self._changed_objects(state, messages)
-        publications = await prepare_definition_publications(
-            messages, state, self._publication_loader, self._publication_installer
-        )
         position = LogPosition(high_water + len(messages))
         resulting = revalidate_replaced_nodes(
             state.model_copy(update={**changed, "log_position": position}),
@@ -305,12 +278,6 @@ class InstanceActor:
             )
         self._state = resulting
         self._rows.update(rows)
-        install_committed_definition_publications(
-            receipt=receipt,
-            messages=messages,
-            publications=publications,
-            installer=self._publication_installer,
-        )
         return receipt, True
 
     def _validated_fact(self, message: Message) -> Message:
@@ -393,10 +360,7 @@ class InstanceActor:
                     await self._process_request(request)
                 except (CommandIdReuseDetected, MessageLogValidationFailed) as exc:
                     await request.fail(exc)
-                except (
-                    CommittedDefinitionInstallationFailed,
-                    MessageLogError,
-                ) as exc:
+                except MessageLogError as exc:
                     # Decided once, here, at the moment the fault happens:
                     # this actor is never rebuilt in its process, so this is
                     # the only place that says why the control plane died, and
@@ -433,8 +397,6 @@ class InstanceActor:
         message_log: MessageLog,
         commands: CommandDefinitionRegistry,
         message_definitions: EffectiveMessageDefinitionRegistry,
-        publication_loader: MessageDefinitionPublicationLoader,
-        publication_installer: CommittedMessageDefinitionInstaller,
         initial_state: InstanceState,
         observer: LogAdvanceObserver,
         mailbox_capacity: int,
@@ -452,8 +414,6 @@ class InstanceActor:
                 message_log=message_log,
                 commands=commands,
                 message_definitions=message_definitions,
-                publication_loader=publication_loader,
-                publication_installer=publication_installer,
                 initial_state=initial_state,
                 observer=observer,
                 mailbox_capacity=mailbox_capacity,

@@ -10,7 +10,6 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
-from perdura.abi.notice.message_definition import MessageScope
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.implementation import (
     PluginImplementations,
@@ -28,9 +27,6 @@ from perdura.infra.plugin.declaration_store import (
     shipped_declaration_documents_root,
 )
 from perdura.infra.plugin.manager import PluginManager, PluginPackage
-from perdura.infra.plugin.message_definition_package import (
-    LoadedPluginMessageArtifacts,
-)
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.infra.plugin.package_archive import (
     CanonicalPluginPackage,
@@ -39,7 +35,6 @@ from perdura.infra.plugin.package_archive import (
 )
 from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
-    load_builtin_plugin_message_artifacts,
     open_builtin_plugin_package_snapshot,
 )
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
@@ -253,22 +248,6 @@ def load_builtin_plugin(ctx: PluginContext, name: str) -> PluginStatus:
         ctx,
         package_loader=lambda: (package,),
     ).load_package(package)
-
-
-def builtin_plugin_message_artifacts(name: str) -> LoadedPluginMessageArtifacts:
-    """Read one builtin's message artifacts from its canonical package root."""
-
-    package = next(
-        (
-            candidate
-            for candidate in builtin_plugin_package_snapshot()
-            if str(candidate.manifest.name) == name
-        ),
-        None,
-    )
-    if package is None:
-        raise LookupError(f"builtin plugin package is absent; name={name!r}")
-    return load_builtin_plugin_message_artifacts((package,), scope=MessageScope.CONTEXT)
 
 
 def builtin_registry() -> PluginRegistry:

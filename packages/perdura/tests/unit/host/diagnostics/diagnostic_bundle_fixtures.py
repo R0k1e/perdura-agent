@@ -21,13 +21,11 @@ from helpers.historical_step_commands import (
 from helpers.instance_state import build_empty_instance_state
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.notice.message import (
-    Message,
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
-from perdura.abi.notice.message_transform import MessagePresentationRegistration
+from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.resource import MediaType, ResourceDigest
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.context.layout import (
@@ -81,8 +79,7 @@ from perdura.kernel.instance.definitions import (
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
-    ValidatedMessageDefinitionPublication,
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.resource.commands import (
@@ -116,20 +113,6 @@ from perdura.primitive.identities import (
 )
 from pydantic import BaseModel
 from returns.result import Result, Success
-
-
-@dataclass(frozen=True)
-class Publication:
-    message: Message
-    definitions: tuple[MessageDefinition, ...] = ()
-    presentations: tuple[MessagePresentationRegistration, ...] = ()
-
-
-class Publications:
-    async def load(self, message: Message, state: BaseModel) -> Publication:
-        if not isinstance(state, ContextState) or state.definition_pins:
-            raise ValueError("Diagnostic fixture admits no pinned package definitions")
-        return Publication(message=message)
 
 
 def seed_message_log(
@@ -202,7 +185,7 @@ async def _seed(
     for definition in context_message_definitions():
         registry.register(definition)
     registry.close()
-    definitions, installer = compose_effective_message_definition_registry(registry)
+    definitions = EffectiveMessageDefinitionRegistry(registry)
     commands = CommandDefinitionRegistry()
     for definition in context_commands(
         ExecutionConfig(runtime_operation_timeout_seconds=5)
@@ -233,8 +216,6 @@ async def _seed(
         initial_state=state,
         commands=commands,
         message_definitions=definitions,
-        publication_installer=installer,
-        publication_loader=Publications(),
         observer=LogAdvanceHub(location="Diagnostic fixture"),
         on_fault=faults.append,
         mailbox_capacity=8,
@@ -453,17 +434,6 @@ def _resource_is_valid(record: ResourceRecord, state: BaseModel) -> bool:
     return False
 
 
-class _NoDirectoryPublications:
-    async def load(
-        self, message: Message, state: BaseModel
-    ) -> ValidatedMessageDefinitionPublication:
-        del state
-        raise AssertionError(
-            "diagnostic directory fixture received an unexpected publication "
-            f"message_id={message.meta.id!r}"
-        )
-
-
 class _DirectoryObserver:
     def publish(
         self, through_position: LogPosition
@@ -523,7 +493,7 @@ async def _seed_directory(
     path = instance_message_log_path(store_root)
     path.parent.mkdir(parents=True, exist_ok=True)
     bootstrap = build_instance_message_definitions()
-    definitions, installer = compose_effective_message_definition_registry(bootstrap)
+    definitions = EffectiveMessageDefinitionRegistry(bootstrap)
     message_log = await SQLiteMessageLog.open(
         path,
         definitions=definitions,
@@ -538,8 +508,6 @@ async def _seed_directory(
             resource_integrity_validator=_resource_is_valid,
         ),
         message_definitions=definitions,
-        publication_loader=_NoDirectoryPublications(),
-        publication_installer=installer,
         initial_state=build_empty_instance_state(),
         observer=_DirectoryObserver(),
         mailbox_capacity=8,

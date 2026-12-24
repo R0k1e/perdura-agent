@@ -30,7 +30,7 @@ from perdura.kernel.messaging.actor_current_state import (
     ActorStateOwnerId,
 )
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.message_log import MessageLogError
 
@@ -38,7 +38,7 @@ from perdura.kernel.messaging.message_log import MessageLogError
 async def _load_committed_instance_state(instance_root: Path) -> InstanceState:
     """Assemble one committed InstanceState from an exact-current snapshot."""
 
-    definitions, _installer = compose_effective_message_definition_registry(
+    definitions = EffectiveMessageDefinitionRegistry(
         build_instance_message_definitions()
     )
     message_log = await SQLiteMessageLog.open_read_only(

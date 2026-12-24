@@ -67,7 +67,7 @@ from perdura.kernel.instance.transitions import (
 )
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.kernel.resource.models import ResourceRecord
@@ -87,9 +87,7 @@ from pydantic import BaseModel
 
 
 def _effective_message_definitions():
-    effective, _installer = compose_effective_message_definition_registry(
-        build_instance_message_definitions()
-    )
+    effective = EffectiveMessageDefinitionRegistry(build_instance_message_definitions())
     return effective
 
 

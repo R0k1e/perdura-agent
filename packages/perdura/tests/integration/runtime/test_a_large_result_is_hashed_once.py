@@ -38,10 +38,7 @@ from perdura.kernel.messaging.command import (
     default_fingerprint_projector,
 )
 from perdura.kernel.messaging.definition_installation import (
-    CommittedMessageDefinitionInstaller,
     EffectiveMessageDefinitionRegistry,
-    ValidatedMessageDefinitionPublication,
-    compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.primitive.identities import (
@@ -124,10 +121,7 @@ def _command_definitions() -> CommandDefinitionRegistry:
     return registry
 
 
-def _message_definitions() -> tuple[
-    EffectiveMessageDefinitionRegistry,
-    CommittedMessageDefinitionInstaller,
-]:
+def _message_definitions() -> EffectiveMessageDefinitionRegistry:
     bootstrap = MessageDefinitionRegistry()
     bootstrap.register(
         MessageDefinition(
@@ -139,20 +133,7 @@ def _message_definitions() -> tuple[
         )
     )
     bootstrap.close()
-    return compose_effective_message_definition_registry(bootstrap)
-
-
-class _NoPublications:
-    async def load(
-        self,
-        message: Message,
-        state: BaseModel,
-    ) -> ValidatedMessageDefinitionPublication:
-        del state
-        raise AssertionError(
-            "_NoPublications.load: this log commits no publication; "
-            f"message_id={message.meta.id!r}"
-        )
+    return EffectiveMessageDefinitionRegistry(bootstrap)
 
 
 class _Observer:
@@ -193,7 +174,7 @@ def _command(command_id: str, *, seed: int) -> Command:
 async def test_a_large_result_keeps_its_stored_fingerprint_and_idempotent_receipt(
     tmp_path: Path,
 ) -> None:
-    message_definitions, publication_installer = _message_definitions()
+    message_definitions = _message_definitions()
     log = await SQLiteMessageLog.open(
         tmp_path / "instance.db",
         definitions=message_definitions,
@@ -205,8 +186,6 @@ async def test_a_large_result_keeps_its_stored_fingerprint_and_idempotent_receip
         message_log=log,
         commands=_command_definitions(),
         message_definitions=message_definitions,
-        publication_loader=_NoPublications(),
-        publication_installer=publication_installer,
         initial_state=InstanceState(
             log_position=LogPosition(0),
             settings=build_empty_instance_settings(),

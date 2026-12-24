@@ -75,21 +75,14 @@ from perdura.infra.persistence.context.layout import (
     context_resources_root,
 )
 from perdura.infra.persistence.fs.backend_files import LocalBackendFileAccess
-from perdura.infra.persistence.instance.store_layout import instance_resources_root
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
 from perdura.infra.plugin.context_package_materialization import ContextPluginRuntime
 from perdura.infra.plugin.install import PluginContextFactory
-from perdura.infra.plugin.message_definition_package import (
-    BuiltinPluginPackageIdentity,
-    LoadedPluginMessageArtifacts,
-    ResourcePluginPackageReader,
-    StoredPluginMessageDeclarationReader,
-)
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
-from perdura.infra.plugin.runtime_artifacts import instance_resource_state
 from perdura.infra.resource.store import ContentAddressedResourceStore
+from perdura.infra.runtime.builtin_plugin_packages import BuiltinPluginPackageIdentity
 from perdura.infra.runtime.config.model_price import read_configured_model_prices
 from perdura.infra.runtime.context_activity_reads import LocalContextActivityReads
 from perdura.infra.runtime.context_artifacts import NativeContextArtifactsFactory
@@ -214,7 +207,6 @@ async def compose_context_owners(
     runtime: InstanceLifecycle,
     config: ConfigService,
     builtin_package_identities: frozenset[BuiltinPluginPackageIdentity],
-    builtin_context_artifacts: LoadedPluginMessageArtifacts,
     bootstrap: FinalBootstrapConfig,
     plugins: PluginUseCases,
     activity: LogAdvanceHub,
@@ -238,18 +230,8 @@ async def compose_context_owners(
         return context_transports(provider, state=state, target=target)
 
     context_artifacts = NativeContextArtifactsFactory(
-        message_declarations=StoredPluginMessageDeclarationReader(package_roots),
         instance_state=lambda: runtime.state,
-        instance_package_reader=ResourcePluginPackageReader(
-            state_selector=instance_resource_state,
-            store=ContentAddressedResourceStore(
-                instance_resources_root(config.instance_dir)
-            ),
-            scope=ResourceScope.INSTANCE,
-        ),
-        builtin_package_identities=builtin_package_identities,
-        builtin_definitions=builtin_context_artifacts.definitions,
-        builtin_presentations=builtin_context_artifacts.presentations,
+        builtin_names=frozenset(name for name, _, _ in builtin_package_identities),
         resource_dependencies=ResourceCommandDependencies(
             state_selector=_context_resource_state,
             integrity_validator=partial(_verify_context_resource, config.instance_dir),

@@ -20,7 +20,6 @@ from perdura.abi.plugin.filesystem import (
     PluginFilesystemPlaneSpec,
 )
 from perdura.abi.plugin.manifest import PluginManifest
-from perdura.infra.plugin.message_definition_package import VerifiedPluginPackage
 from perdura.infra.plugin.package_archive import (
     CanonicalPluginPackage,
     PluginMcpDiscovery,
@@ -75,7 +74,7 @@ class ResolvedPluginPackage(BaseModel):
 def materialize_pinned_plugin_artifacts(
     *,
     binding: PinnedPluginArtifactBinding,
-    package: CanonicalPluginPackage | VerifiedPluginPackage | ResolvedPluginPackage,
+    package: CanonicalPluginPackage | ResolvedPluginPackage,
     scope: ArtifactCopyScope,
     target_root: Path,
     marker_root: Path,
@@ -258,7 +257,7 @@ def artifact_copy_marker_path(
 
 def _validated_package(
     binding: PinnedPluginArtifactBinding,
-    package: CanonicalPluginPackage | VerifiedPluginPackage | ResolvedPluginPackage,
+    package: CanonicalPluginPackage | ResolvedPluginPackage,
 ) -> tuple[PluginManifest, dict[str, bytes]]:
     contents = read_plugin_package_contents(
         package.content, expected_digest=PluginContentDigest(package.content_digest)
@@ -301,7 +300,7 @@ def _select_source_files(
 def _materialize_spec(
     *,
     binding: PinnedPluginArtifactBinding,
-    package: CanonicalPluginPackage | VerifiedPluginPackage | ResolvedPluginPackage,
+    package: CanonicalPluginPackage | ResolvedPluginPackage,
     spec: PluginFilesystemPlaneSpec,
     skill_plane: bool,
     scope: ArtifactCopyScope,

@@ -31,8 +31,8 @@ from perdura.infra.plugin.artifact_materializer import (
     PinnedPluginArtifactBinding,
     materialize_pinned_plugin_artifacts,
 )
-from perdura.infra.plugin.message_definition_package import VerifiedPluginPackage
 from perdura.infra.plugin.package_archive import (
+    CanonicalPluginPackage,
     build_canonical_plugin_package,
 )
 from perdura.infra.process.managed_process import ProcessRegistry
@@ -45,7 +45,6 @@ from perdura.primitive.identities import (
     PluginContentDigest,
     PluginName,
     PluginVersion,
-    ResourceId,
 )
 
 PLUGIN_TARGET = "plugin-notes"
@@ -53,7 +52,7 @@ PLUGIN_TARGET = "plugin-notes"
 
 def build_plugin_package(
     *, seed_files: dict[str, bytes]
-) -> tuple[PinnedPluginArtifactBinding, VerifiedPluginPackage]:
+) -> tuple[PinnedPluginArtifactBinding, CanonicalPluginPackage]:
     """Build one canonical plugin package declaring a per-Task artifact copy."""
 
     manifest_payload = {
@@ -96,8 +95,8 @@ def build_plugin_package(
         content_digest=digest,
         manifest=canonical.manifest,
     )
-    package = VerifiedPluginPackage(
-        resource_id=ResourceId("resource-workspace-notes"),
+    package = CanonicalPluginPackage(
+        manifest=binding.manifest,
         content=content_bytes,
         content_digest=digest,
     )
@@ -106,7 +105,7 @@ def build_plugin_package(
 
 def apply_plugin_artifacts(
     binding: PinnedPluginArtifactBinding,
-    package: VerifiedPluginPackage,
+    package: CanonicalPluginPackage,
     workdir: Path,
     request: pytest.FixtureRequest,
 ) -> tuple[ArtifactCopyDisposition, ...]:

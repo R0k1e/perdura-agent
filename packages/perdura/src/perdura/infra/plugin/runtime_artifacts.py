@@ -35,9 +35,6 @@ from perdura.infra.plugin.manager import (
     PluginPackage,
     PluginRequiredConfigMissingError,
 )
-from perdura.infra.plugin.message_definition_package import (
-    ResourcePluginPackageReader,
-)
 from perdura.infra.plugin.package_archive import CanonicalPluginPackage
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.resource.store import ContentAddressedResourceStore
@@ -320,15 +317,15 @@ class PinnedPluginRuntimeLifecycle:
             raise ValueError(
                 f"Instance Catalog package does not match its binding: {name}"
             )
-        verified = ResourcePluginPackageReader(
-            state_selector=instance_resource_state,
-            store=ContentAddressedResourceStore(self.instance_resources_root),
-            scope=ResourceScope.INSTANCE,
-        ).read_verified(package.package_id, state)
+        record = instance_resource_state(state, ResourceScope.INSTANCE).require(
+            package.package_id
+        )
         return ResolvedPluginPackage(
             name=name,
             version=binding.version,
-            content=verified.content,
+            content=ContentAddressedResourceStore(self.instance_resources_root).read(
+                record
+            ),
             content_digest=package.content_digest,
             manifest=package.manifest,
         )

@@ -10,15 +10,8 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from threading import Lock
 
-from perdura.abi.notice.message_definition import MessageScope
-from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.abi.plugin.surfaces import RESERVED_SURFACE_BUCKET_NAMES
 from perdura.infra.plugin.manager import PluginPackage, PluginPackageLoadError
-from perdura.infra.plugin.message_definition_package import (
-    BuiltinPluginPackageIdentity,
-    LoadedPluginMessageArtifacts,
-    materialize_message_declarations,
-)
 from perdura.infra.plugin.package_archive import (
     CanonicalPluginPackage,
     build_canonical_source_members,
@@ -26,7 +19,15 @@ from perdura.infra.plugin.package_archive import (
     read_plugin_package_contents,
 )
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
-from perdura.primitive.identities import PluginName, PluginVersion
+from perdura.primitive.identities import (
+    PluginContentDigest,
+    PluginName,
+    PluginVersion,
+)
+
+type BuiltinPluginPackageIdentity = tuple[
+    PluginName, PluginVersion, PluginContentDigest
+]
 
 
 def builtin_plugins_root() -> Path:
@@ -189,46 +190,6 @@ def prepare_builtin_plugin_declarations(
             raise
 
 
-def load_builtin_plugin_message_artifacts(
-    packages: Iterable[CanonicalPluginPackage | PluginPackage],
-    *,
-    scope: MessageScope,
-) -> LoadedPluginMessageArtifacts:
-    package_artifacts = []
-    for package in packages:
-        if not isinstance(package, PluginPackage) or package.declarations is None:
-            raise ValueError(
-                "Builtin message metadata requires an admitted declaration document"
-            )
-        if package.content_digest is None:
-            raise ValueError("Builtin message metadata requires a content digest")
-        package_artifacts.append(
-            materialize_message_declarations(
-                package.declarations.message_definitions,
-                package.declarations.message_presentations,
-                package=PluginModulePackage(
-                    name=package.manifest.name,
-                    content_digest=package.content_digest,
-                    root=package.root,
-                    lease_lock=package.lease_lock,
-                ),
-                scope=scope,
-            )
-        )
-    return LoadedPluginMessageArtifacts(
-        definitions=tuple(
-            definition
-            for artifacts in package_artifacts
-            for definition in artifacts.definitions
-        ),
-        presentations=tuple(
-            presentation
-            for artifacts in package_artifacts
-            for presentation in artifacts.presentations
-        ),
-    )
-
-
 def builtin_plugin_package_identities(
     packages: Iterable[CanonicalPluginPackage | PluginPackage],
 ) -> frozenset[BuiltinPluginPackageIdentity]:
@@ -384,12 +345,12 @@ def _imported_plugin_modules(content: bytes) -> tuple[str, ...]:
 
 
 __all__ = [
+    "BuiltinPluginPackageIdentity",
     "PluginPackage",
     "PluginPackageLoadError",
     "builtin_plugin_package_identities",
     "builtin_plugin_package_members",
     "builtin_plugins_root",
     "canonical_builtin_plugin_packages",
-    "load_builtin_plugin_message_artifacts",
     "open_builtin_plugin_package_snapshot",
 ]

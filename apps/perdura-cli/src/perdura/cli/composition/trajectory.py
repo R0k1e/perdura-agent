@@ -15,7 +15,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import anyio
-from anyio import to_thread
 from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import OperationRecord, StepOperationOrigin
@@ -27,9 +26,6 @@ from perdura.app.channel_use_cases import (
     addressable_channel_message_data,
     addressable_channel_message_meta,
     channel_message_view,
-)
-from perdura.app.config.host_environment_defaults import (
-    discover_host_environment_defaults,
 )
 from perdura.cli.composition.trajectory_inferences import (
     NativeMessages,
@@ -55,7 +51,6 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.persistence.instance.store_layout import (
     instance_cache_root,
     instance_message_log_path,
-    instance_resources_root,
 )
 from perdura.infra.persistence.message_log.generation_materialization import (
     materialize_current_message_log,
@@ -69,26 +64,13 @@ from perdura.infra.plugin.external_catalog.manifest_cache import (
     EXTERNAL_CATALOG_AREA,
     MANIFEST_CACHE_KEY,
 )
-from perdura.infra.plugin.message_definition_package import (
-    ResourcePluginPackageReader,
-    StoredPluginMessageDeclarationReader,
-)
-from perdura.infra.plugin.package_archive import CanonicalPluginPackage
 from perdura.infra.plugin.package_root_store import (
     PLUGIN_PACKAGES_AREA,
-    PluginPackageRootStore,
 )
-from perdura.infra.plugin.runtime_artifacts import instance_resource_state
-from perdura.infra.resource.store import ContentAddressedResourceStore
-from perdura.infra.runtime.actor_state_recovery import recover_instance_state
 from perdura.infra.runtime.builtin_plugin_packages import (
-    builtin_plugin_package_identities,
     canonical_builtin_plugin_packages,
-    load_builtin_plugin_message_artifacts,
-    open_builtin_plugin_package_snapshot,
-    prepare_builtin_plugin_declarations,
 )
-from perdura.infra.runtime.context_artifacts import build_context_message_artifacts
+from perdura.infra.runtime.context_artifacts import build_context_message_definitions
 from perdura.infra.runtime.instance_cache import InstanceCache
 from perdura.infra.runtime.process_scratch import ProcessScratch, open_process_scratch
 from perdura.infra.runtime.python_value_repository import (
@@ -132,12 +114,11 @@ from perdura.kernel.legacy.step_prompt import (
 from perdura.kernel.legacy.steps import StepProjection
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.operation.file_paths import (
     recorded_file_operations,
 )
-from perdura.kernel.resource.models import ResourceScope
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.kernel.vfs.policy.access_policy import FileOperationDirection
 from perdura.primitive.identities import (
@@ -649,7 +630,7 @@ async def _recorded_run_manifests(
 ) -> tuple[RecordedRunManifest, ...]:
     """Every run manifest the Instance recorded, in log order."""
 
-    definitions, _ = compose_effective_message_definition_registry(
+    definitions = EffectiveMessageDefinitionRegistry(
         build_instance_message_definitions()
     )
     log = await SQLiteMessageLog.open_read_only(
@@ -728,81 +709,24 @@ async def _load_context_current_state(
     instance_root: Path,
     context_id: str,
     *,
-    package_roots: PluginPackageRootStore,
-    builtin_sources: tuple[CanonicalPluginPackage, ...],
     database_path: Path | None = None,
 ) -> tuple[ContextState, NativeMessages]:
-    instance_definitions, _ = compose_effective_message_definition_registry(
-        build_instance_message_definitions()
-    )
-    instance_log = await SQLiteMessageLog.open_read_only(
-        instance_message_log_path(instance_root),
-        definitions=instance_definitions,
-        scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId(str(LOCAL_INSTANCE_ID)),
+    owner_database = context_store_path(instance_root, ContextId(context_id))
+    log = await SQLiteMessageLog.open_read_only(
+        database_path or owner_database,
+        definitions=build_context_message_definitions(),
+        scope=MessageScope.CONTEXT,
+        owner_id=ActorStateOwnerId(context_id),
         validate_history=False,
+        owner_database=owner_database,
     )
     try:
-        recovered_instance = await recover_instance_state(
-            instance_log, host_defaults=discover_host_environment_defaults()
-        )
-        instance = recovered_instance.state
+        # The export reads the whole history, so it loads it explicitly.
+        state = assemble_context_state(await log.read_complete_state())
+        await log.validate_typed_history()
+        return state, await read_native_messages(log, state)
     finally:
-        await instance_log.close()
-    reader = ResourcePluginPackageReader(
-        state_selector=instance_resource_state,
-        store=ContentAddressedResourceStore(instance_resources_root(instance_root)),
-        scope=ResourceScope.INSTANCE,
-    )
-    message_packages = frozenset(
-        str(package.manifest.name)
-        for package in builtin_sources
-        if package.manifest.definitions
-    )
-    await to_thread.run_sync(
-        functools.partial(
-            prepare_builtin_plugin_declarations,
-            package_roots,
-            builtin_sources,
-            names=message_packages,
-        )
-    )
-    with open_builtin_plugin_package_snapshot(
-        package_roots, builtin_sources, names=message_packages
-    ) as builtin_packages:
-        builtin = load_builtin_plugin_message_artifacts(
-            builtin_packages, scope=MessageScope.CONTEXT
-        )
-        artifacts = build_context_message_artifacts(
-            instance_state=lambda: instance,
-            instance_package_reader=reader,
-            message_declarations=StoredPluginMessageDeclarationReader(package_roots),
-            builtin_package_identities=builtin_plugin_package_identities(
-                builtin_sources
-            ),
-            builtin_definitions=builtin.definitions,
-            builtin_presentations=builtin.presentations,
-        )
-        owner_database = context_store_path(instance_root, ContextId(context_id))
-        log = await SQLiteMessageLog.open_read_only(
-            database_path or owner_database,
-            definitions=artifacts.message_definitions,
-            scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId(context_id),
-            validate_history=False,
-            owner_database=owner_database,
-        )
-        try:
-            # The export reads the whole history, so it loads it explicitly.
-            state = assemble_context_state(await log.read_complete_state())
-            current = await artifacts.publication_loader.load_current(state)
-            artifacts.publication_installer.install_current(
-                definitions=current.definitions, presentations=current.presentations
-            )
-            await log.validate_typed_history()
-            return state, await read_native_messages(log, state)
-        finally:
-            await log.close()
+        await log.close()
 
 
 def _context_budget_crossings(state: ContextState) -> list[dict[str, object]]:
@@ -1182,8 +1106,6 @@ def _export_current_files(
     message_log_path: Path,
     *,
     scratch: ProcessScratch,
-    package_roots: PluginPackageRootStore,
-    builtin_sources: tuple[CanonicalPluginPackage, ...],
     instance_dir: Path,
     context_id: str,
     context_root: Path,
@@ -1197,8 +1119,6 @@ def _export_current_files(
                     instance_dir,
                     context_id,
                     database_path=current_log_path,
-                    package_roots=package_roots,
-                    builtin_sources=builtin_sources,
                 )
             )
             run_manifests = anyio.run(_recorded_run_manifests, instance_dir)
@@ -1257,8 +1177,6 @@ def run_trajectory_export(
             files = _export_current_files(
                 message_log_path,
                 scratch=scratch,
-                package_roots=PluginPackageRootStore(instance_cache),
-                builtin_sources=builtin_sources,
                 instance_dir=selected_paths.instance_dir,
                 context_id=context_id,
                 context_root=context_root,

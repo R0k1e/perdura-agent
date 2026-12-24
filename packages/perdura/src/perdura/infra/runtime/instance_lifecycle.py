@@ -72,10 +72,7 @@ from perdura.kernel.instance.webhooks import (
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
-)
-from perdura.kernel.messaging.definition_publication import (
-    StartupMessageDefinitionLoader,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
@@ -446,7 +443,6 @@ async def _open_validated_instance_lifecycle[CapabilitiesT](
     *,
     instance_root: Path,
     inspection: InstanceStoreInspection,
-    instance_publication_loader: StartupMessageDefinitionLoader,
     observer: LogAdvanceObserver,
     mailbox_capacity: int,
     runtime_operation_timeout_seconds: float,
@@ -462,7 +458,7 @@ async def _open_validated_instance_lifecycle[CapabilitiesT](
     if inspection.instance_root != instance_root:
         raise ValueError("Instance inspection does not match the requested root")
     store = ContentAddressedResourceStore(instance_resources_root(instance_root))
-    definitions, installer = compose_effective_message_definition_registry(
+    definitions = EffectiveMessageDefinitionRegistry(
         build_instance_message_definitions()
     )
     message_log = await SQLiteMessageLog.open(
@@ -479,10 +475,6 @@ async def _open_validated_instance_lifecycle[CapabilitiesT](
         await to_thread.run_sync(
             store.reconcile_unpublished, recovered.state.resources.records
         )
-        artifacts = await instance_publication_loader.load_current(recovered.state)
-        installer.install_current(
-            definitions=artifacts.definitions, presentations=artifacts.presentations
-        )
         commands = build_instance_command_definitions(
             message_definitions=definitions,
             resource_integrity_validator=lambda record, state: store.verify(record),
@@ -492,8 +484,6 @@ async def _open_validated_instance_lifecycle[CapabilitiesT](
             message_log=message_log,
             commands=commands,
             message_definitions=definitions,
-            publication_loader=instance_publication_loader,
-            publication_installer=installer,
             initial_state=recovered.state,
             observer=observer,
             mailbox_capacity=mailbox_capacity,
@@ -530,7 +520,6 @@ async def open_instance_lifecycle[CapabilitiesT](
     *,
     instance_root: Path,
     holder: InstanceLockHolder,
-    instance_publication_loader: StartupMessageDefinitionLoader,
     observer: LogAdvanceObserver,
     mailbox_capacity: int,
     runtime_operation_timeout_seconds: float,
@@ -546,7 +535,6 @@ async def open_instance_lifecycle[CapabilitiesT](
         async with _open_validated_instance_lifecycle(
             instance_root=instance_root,
             inspection=inspection,
-            instance_publication_loader=instance_publication_loader,
             observer=observer,
             mailbox_capacity=mailbox_capacity,
             runtime_operation_timeout_seconds=runtime_operation_timeout_seconds,

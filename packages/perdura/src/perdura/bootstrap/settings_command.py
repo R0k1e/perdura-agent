@@ -34,7 +34,6 @@ from perdura.infra.config.paths import (
 from perdura.infra.config.store import ConfigStore
 from perdura.infra.persistence.instance.store_layout import (
     instance_cache_root,
-    instance_resources_root,
 )
 from perdura.infra.persistence.instance.store_readiness import (
     hold_validated_instance_store,
@@ -53,21 +52,11 @@ from perdura.infra.plugin.external_catalog.manifest_cache import (
     EXTERNAL_CATALOG_AREA,
     MANIFEST_CACHE_KEY,
 )
-from perdura.infra.plugin.message_definition_package import (
-    PinnedPluginMessageDefinitionPublicationLoader,
-    ResourcePluginPackageReader,
-    StoredPluginMessageDeclarationReader,
-)
 from perdura.infra.plugin.package_root_store import (
     PLUGIN_PACKAGES_AREA,
     PluginPackageRootStore,
 )
-from perdura.infra.plugin.runtime_artifacts import (
-    instance_resource_state,
-)
-from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.builtin_plugin_packages import (
-    builtin_plugin_package_identities,
     prepare_builtin_plugin_declarations,
     shipped_builtin_plugin_packages,
 )
@@ -87,7 +76,6 @@ from perdura.infra.runtime.runtime_observer import (
     LogAdvanceObservation,
 )
 from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.resource.models import ResourceScope
 from pydantic import BaseModel
 
 
@@ -201,27 +189,9 @@ async def open_settings_command(
                 instance_state=instance_state_provider,
                 plugin_registry=plugin_registry,
             )
-            builtin_package_identities = builtin_plugin_package_identities(
-                builtin_sources
-            )
             async with _open_validated_instance_lifecycle(
                 instance_root=paths.instance_dir,
                 inspection=inspection,
-                instance_publication_loader=(
-                    PinnedPluginMessageDefinitionPublicationLoader(
-                        ResourcePluginPackageReader(
-                            state_selector=instance_resource_state,
-                            store=ContentAddressedResourceStore(
-                                instance_resources_root(paths.instance_dir)
-                            ),
-                            scope=ResourceScope.INSTANCE,
-                        ),
-                        builtin_package_identities,
-                        declarations=StoredPluginMessageDeclarationReader(
-                            package_roots
-                        ),
-                    )
-                ),
                 observer=LogAdvanceObservation(),
                 mailbox_capacity=bootstrap.runtime.mailbox_queue_maxsize,
                 runtime_operation_timeout_seconds=bootstrap.runtime.execution.runtime_operation_timeout_seconds,

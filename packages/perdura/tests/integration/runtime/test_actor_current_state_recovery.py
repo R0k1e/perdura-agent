@@ -62,13 +62,7 @@ from perdura.kernel.messaging.command import (
     FingerprintProjector,
 )
 from perdura.kernel.messaging.definition_installation import (
-    CommittedMessageDefinitionInstaller,
     EffectiveMessageDefinitionRegistry,
-    ValidatedMessageDefinitionPublication,
-    compose_effective_message_definition_registry,
-)
-from perdura.kernel.messaging.definition_publication import (
-    MessageDefinitionPublicationLoader,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.idempotency import derive_message_id
@@ -195,10 +189,7 @@ def _seed_transitions(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def _definitions() -> tuple[
-    EffectiveMessageDefinitionRegistry,
-    CommittedMessageDefinitionInstaller,
-]:
+def _definitions() -> EffectiveMessageDefinitionRegistry:
     registry = MessageDefinitionRegistry()
     registry.register(
         MessageDefinition(
@@ -219,7 +210,7 @@ def _definitions() -> tuple[
         )
     )
     registry.close()
-    return compose_effective_message_definition_registry(registry)
+    return EffectiveMessageDefinitionRegistry(registry)
 
 
 def _commands() -> CommandDefinitionRegistry:
@@ -258,23 +249,6 @@ def _commands() -> CommandDefinitionRegistry:
     return registry
 
 
-class _NoPublications:
-    async def load(
-        self,
-        message: Message,
-        state: BaseModel,
-    ) -> ValidatedMessageDefinitionPublication:
-        del state
-        raise AssertionError(
-            "_NoPublications.load: unexpected definition publication; "
-            f"message_id={message.meta.id!r}"
-        )
-
-
-def _publication_loader() -> MessageDefinitionPublicationLoader:
-    return _NoPublications()
-
-
 class _Observer:
     def publish(
         self,
@@ -296,8 +270,6 @@ async def _commit_seed(path: Path, seed: int) -> None:
         message_log=message_log,
         commands=_commands(),
         message_definitions=definitions,
-        publication_loader=_publication_loader(),
-        publication_installer=installer,
         initial_state=build_empty_instance_state(),
         observer=_Observer(),
         mailbox_capacity=2,
@@ -347,8 +319,6 @@ async def test_a_command_that_replaced_a_node_its_model_refuses_commits_nothing(
         message_log=message_log,
         commands=_commands(),
         message_definitions=definitions,
-        publication_loader=_publication_loader(),
-        publication_installer=installer,
         initial_state=build_empty_instance_state(),
         observer=_Observer(),
         mailbox_capacity=2,

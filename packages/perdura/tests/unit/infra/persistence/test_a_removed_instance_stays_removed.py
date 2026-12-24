@@ -57,7 +57,7 @@ from perdura.kernel.execution.profile_config import OTelConfig, OTelExporterType
 from perdura.kernel.instance.definitions import build_instance_message_definitions
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.primitive.identities import ContextId
 
@@ -66,7 +66,7 @@ type Write = Callable[[], Awaitable[object]]
 
 def _instance_message_log(root: Path) -> Write:
     async def write() -> object:
-        definitions, _ = compose_effective_message_definition_registry(
+        definitions = EffectiveMessageDefinitionRegistry(
             build_instance_message_definitions()
         )
         log = await SQLiteMessageLog.create_exclusive(

@@ -6,7 +6,6 @@ import pytest
 from helpers.context_execution import responsible_descriptor
 from helpers.host_environment import TEST_HOST_DEFAULTS
 from helpers.instance_state import build_empty_instance_state
-from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
@@ -28,8 +27,7 @@ from perdura.kernel.instance.setup import CHANGE_SETUP_PHASE_NAME, ChangeSetupPh
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
-    ValidatedMessageDefinitionPublication,
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.identities import (
@@ -50,17 +48,6 @@ from packages.perdura.tests.helpers.actor_deadline import actor_test_deadline
 def _resource_invalid(record: ResourceRecord, state: BaseModel) -> bool:
     del record, state
     return False
-
-
-class _NoPublications:
-    async def load(
-        self, message: Message, state: BaseModel
-    ) -> ValidatedMessageDefinitionPublication:
-        del state
-        raise AssertionError(
-            "test_instance_state_restart:_NoPublications.load: unexpected "
-            f"publication message_id={message.meta.id!r}"
-        )
 
 
 class _Observer:
@@ -109,7 +96,7 @@ def _provision_context_command() -> Command:
 
 async def _recover(path: Path) -> InstanceState:
     bootstrap = build_instance_message_definitions()
-    definitions, installer = compose_effective_message_definition_registry(bootstrap)
+    definitions = EffectiveMessageDefinitionRegistry(bootstrap)
     message_log = await SQLiteMessageLog.open(
         path,
         definitions=definitions,
@@ -133,7 +120,7 @@ async def test_instance_state_restart_rebuilds_setup_and_context_directory(
 ) -> None:
     path = tmp_path / "domain.db"
     bootstrap = build_instance_message_definitions()
-    definitions, installer = compose_effective_message_definition_registry(bootstrap)
+    definitions = EffectiveMessageDefinitionRegistry(bootstrap)
     message_log = await SQLiteMessageLog.open(
         path,
         definitions=definitions,
@@ -148,8 +135,6 @@ async def test_instance_state_restart_rebuilds_setup_and_context_directory(
             resource_integrity_validator=_resource_invalid,
         ),
         message_definitions=definitions,
-        publication_loader=_NoPublications(),
-        publication_installer=installer,
         initial_state=build_empty_instance_state(),
         observer=_Observer(),
         mailbox_capacity=2,

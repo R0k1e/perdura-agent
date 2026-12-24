@@ -19,7 +19,7 @@ from perdura.kernel.instance.plugin_messages import INSTANCE_PLUGIN_PAYLOADS
 from perdura.kernel.instance.plugins import InstancePluginState
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.resource.models import ResourceRecord
@@ -69,7 +69,7 @@ def _dependencies() -> InstancePluginCommandDependencies:
     registry = MessageDefinitionRegistry()
     registry.register(_definition())
     registry.close()
-    effective, _installer = compose_effective_message_definition_registry(registry)
+    effective = EffectiveMessageDefinitionRegistry(registry)
     return InstancePluginCommandDependencies(
         state_selector=_select_state,
         package_validator=_validate_package,

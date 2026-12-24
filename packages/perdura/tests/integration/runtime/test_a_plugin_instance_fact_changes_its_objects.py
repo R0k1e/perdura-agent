@@ -45,10 +45,7 @@ from perdura.kernel.messaging.command import (
     FingerprintProjector,
 )
 from perdura.kernel.messaging.definition_installation import (
-    CommittedMessageDefinitionInstaller,
     EffectiveMessageDefinitionRegistry,
-    ValidatedMessageDefinitionPublication,
-    compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.primitive.identities import (
@@ -112,9 +109,7 @@ def _authorize(data: BaseModel, state: BaseModel) -> bool:
     return True
 
 
-def _definitions() -> tuple[
-    EffectiveMessageDefinitionRegistry, CommittedMessageDefinitionInstaller
-]:
+def _definitions() -> EffectiveMessageDefinitionRegistry:
     registry = MessageDefinitionRegistry()
     for definition in instance_message_definitions():
         registry.register(definition)
@@ -128,7 +123,7 @@ def _definitions() -> tuple[
         )
     )
     registry.close()
-    return compose_effective_message_definition_registry(registry)
+    return EffectiveMessageDefinitionRegistry(registry)
 
 
 def _commands() -> CommandDefinitionRegistry:
@@ -150,14 +145,6 @@ def _commands() -> CommandDefinitionRegistry:
     )
     registry.close()
     return registry
-
-
-class _NoPublications:
-    async def load(
-        self, message: Message, state: BaseModel
-    ) -> ValidatedMessageDefinitionPublication:
-        del state
-        raise AssertionError(f"unexpected publication {message.meta.id!r}")
 
 
 class _Observer:
@@ -200,8 +187,6 @@ async def test_a_plugin_fact_writes_the_objects_its_reducer_replaced(
         message_log=await _open(path),
         commands=_commands(),
         message_definitions=definitions,
-        publication_loader=_NoPublications(),
-        publication_installer=installer,
         initial_state=build_empty_instance_state(),
         observer=_Observer(),
         mailbox_capacity=2,

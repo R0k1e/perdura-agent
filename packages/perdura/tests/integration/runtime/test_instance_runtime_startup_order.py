@@ -60,13 +60,7 @@ from perdura.kernel.messaging.command import (
     CommandFingerprint,
 )
 from perdura.kernel.messaging.definition_installation import (
-    CommittedMessageDefinitionInstaller,
     EffectiveMessageDefinitionRegistry,
-    ValidatedMessageDefinitionPublication,
-)
-from perdura.kernel.messaging.definition_publication import (
-    CurrentMessageDefinitionArtifacts,
-    MessageDefinitionPublicationLoader,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.message_log import (
@@ -77,7 +71,6 @@ from perdura.kernel.messaging.message_tombstone import MessageTombstone
 from perdura.kernel.resource.definitions import ResourceIntegrityValidator
 from perdura.primitive.identities import CommandId, CommandName, LogPosition
 from perdura.primitive.setup_phase import SetupPhase
-from pydantic import BaseModel
 from returns.result import Result, Success
 
 open_instance_lifecycle = partial(
@@ -96,7 +89,6 @@ class _StartupStage(StrEnum):
     CURRENT_STATE = "current_state"
     ACTOR = "actor"
     CAPABILITIES = "capabilities"
-    LOADER = "loader"
     OBSERVER = "observer"
     EXTERNAL_INGRESS_CLOSED = "external_ingress_closed"
     ACTOR_INGRESS_CLOSED = "actor_ingress_closed"
@@ -126,29 +118,6 @@ class _TrackingCapabilityFactory:
             )
         finally:
             self._stages.append(_StartupStage.RESOURCES_CLOSED)
-
-
-class _TrackingLoader:
-    def __init__(self, stages: list[_StartupStage]) -> None:
-        self._stages = stages
-
-    async def load_current(
-        self,
-        state: BaseModel,
-    ) -> CurrentMessageDefinitionArtifacts:
-        del state
-        self._stages.append(_StartupStage.LOADER)
-        return CurrentMessageDefinitionArtifacts(definitions=(), presentations=())
-
-    async def load(
-        self, message: Message, state: BaseModel
-    ) -> ValidatedMessageDefinitionPublication:
-        del state
-        self._stages.append(_StartupStage.LOADER)
-        raise AssertionError(
-            "test_instance_runtime_startup_order:_TrackingLoader.load: "
-            f"unexpected publication message_id={message.meta.id!r}"
-        )
 
 
 class _TrackingObserver:
@@ -276,8 +245,6 @@ def _install_order_tracking(
         message_log: MessageLog,
         commands: CommandDefinitionRegistry,
         message_definitions: EffectiveMessageDefinitionRegistry,
-        publication_loader: MessageDefinitionPublicationLoader,
-        publication_installer: CommittedMessageDefinitionInstaller,
         initial_state: InstanceState,
         observer: LogAdvanceObserver,
         mailbox_capacity: int,
@@ -289,8 +256,6 @@ def _install_order_tracking(
             message_log=message_log,
             commands=commands,
             message_definitions=message_definitions,
-            publication_loader=publication_loader,
-            publication_installer=publication_installer,
             initial_state=initial_state,
             observer=observer,
             mailbox_capacity=mailbox_capacity,
@@ -330,7 +295,6 @@ async def test_open_instance_lifecycle_has_one_fixed_startup_order(
     async with open_instance_lifecycle(
         instance_root=instance_root,
         holder=_holder("ordered-startup"),
-        instance_publication_loader=_TrackingLoader(stages),
         observer=_TrackingObserver(stages),
         mailbox_capacity=2,
         capability_factory=_TrackingCapabilityFactory(stages),
@@ -341,7 +305,6 @@ async def test_open_instance_lifecycle_has_one_fixed_startup_order(
             _StartupStage.DEFINITIONS,
             _StartupStage.LOG,
             _StartupStage.CURRENT_STATE,
-            _StartupStage.LOADER,
             _StartupStage.COMMANDS,
             _StartupStage.ACTOR,
             _StartupStage.CAPABILITIES,
@@ -371,7 +334,6 @@ async def test_rejected_layout_stops_after_gate_without_touching_instance_root(
         async with open_instance_lifecycle(
             instance_root=instance_root,
             holder=_holder("rejected-startup"),
-            instance_publication_loader=_TrackingLoader(stages),
             observer=_TrackingObserver(stages),
             mailbox_capacity=2,
             capability_factory=_TrackingCapabilityFactory(stages),
@@ -459,7 +421,6 @@ async def test_sigterm_closes_ingress_and_durably_finishes_in_flight_before_lock
             async with open_instance_lifecycle(
                 instance_root=instance_root,
                 holder=_holder("sigterm-order"),
-                instance_publication_loader=_TrackingLoader(stages),
                 observer=_TrackingObserver(stages),
                 mailbox_capacity=2,
                 capability_factory=_TrackingCapabilityFactory(stages),

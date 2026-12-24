@@ -19,7 +19,7 @@ from perdura.kernel.instance.run_manifest import (
     decide_record_run_manifest,
 )
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.identities import MessageId, OccurredAt, SchemaVersion
@@ -67,7 +67,7 @@ def test_the_fact_states_the_bounds_the_run_started_with() -> None:
 
 def test_the_manifest_is_a_registered_instance_command_and_message() -> None:
     messages = build_instance_message_definitions()
-    effective, _installer = compose_effective_message_definition_registry(messages)
+    effective = EffectiveMessageDefinitionRegistry(messages)
     commands = build_instance_command_definitions(
         message_definitions=effective,
         resource_integrity_validator=_resource_invalid,

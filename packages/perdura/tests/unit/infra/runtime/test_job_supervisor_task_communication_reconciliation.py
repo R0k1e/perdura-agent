@@ -29,21 +29,10 @@ from perdura.kernel.instance.context_provisioning import (
 )
 from perdura.kernel.messaging.command import CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
-)
-from perdura.kernel.messaging.definition_publication import (
-    CurrentMessageDefinitionArtifacts,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt, OperationId
-
-
-class _Publications:
-    async def load(self, message, state):
-        raise ValueError("The fixture admits no package publications")
-
-    async def load_current(self, state):
-        return CurrentMessageDefinitionArtifacts(definitions=(), presentations=())
 
 
 class _Artifacts:
@@ -52,7 +41,7 @@ class _Artifacts:
         for definition in context_message_definitions():
             messages.register(definition)
         messages.close()
-        effective, installer = compose_effective_message_definition_registry(messages)
+        effective = EffectiveMessageDefinitionRegistry(messages)
         commands = CommandDefinitionRegistry()
         for definition in context_command_definitions(
             ExecutionConfig(runtime_operation_timeout_seconds=5),
@@ -65,8 +54,6 @@ class _Artifacts:
         return ContextActorArtifacts(
             commands=commands,
             message_definitions=effective,
-            publication_loader=_Publications(),
-            publication_installer=installer,
         )
 
 

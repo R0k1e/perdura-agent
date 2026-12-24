@@ -16,7 +16,6 @@ from helpers.native_external_runs import native_external_runs
 from helpers.workspace_folders import workspace_folder_policy
 from httpx import ASGITransport, AsyncClient
 from perdura.abi.execution.context import ExecutionSettings
-from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.tool.availability import AgentRole
@@ -94,11 +93,7 @@ from perdura.kernel.instance.definitions import (
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
-    ValidatedMessageDefinitionPublication,
-    compose_effective_message_definition_registry,
-)
-from perdura.kernel.messaging.definition_publication import (
-    CurrentMessageDefinitionArtifacts,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.idempotency import (
@@ -132,13 +127,6 @@ from starlette.responses import Response
 pytestmark = pytest.mark.contract_family("runtime.context")
 
 
-class NoPublications:
-    async def load(
-        self, message: Message, state: BaseModel
-    ) -> ValidatedMessageDefinitionPublication:
-        raise ValueError(f"Unexpected publication {message.meta.id}")
-
-
 class Observer:
     def publish(
         self, through_position: LogPosition
@@ -155,7 +143,7 @@ async def test_context_directory_intent_and_ack_recover_without_reprovision(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "domain.db"
-    definitions, installer = compose_effective_message_definition_registry(
+    definitions = EffectiveMessageDefinitionRegistry(
         build_instance_message_definitions()
     )
     log = await SQLiteMessageLog.open(
@@ -189,8 +177,6 @@ async def test_context_directory_intent_and_ack_recover_without_reprovision(
             resource_integrity_validator=resource_invalid,
         ),
         message_definitions=definitions,
-        publication_loader=NoPublications(),
-        publication_installer=installer,
         initial_state=build_empty_instance_state(),
         observer=Observer(),
         mailbox_capacity=4,
@@ -339,7 +325,7 @@ async def test_source_retry_recovers_provisioning_crash_gaps_without_duplicate_f
             await again.contexts.read_after(owner, LogPosition(0), limit=100) == facts
         )
 
-    definitions, _installer = compose_effective_message_definition_registry(
+    definitions = EffectiveMessageDefinitionRegistry(
         build_instance_message_definitions()
     )
     log = await SQLiteMessageLog.open(
@@ -421,7 +407,7 @@ class FileActorControl(ActorControl):
 async def test_provisioning_service_crosses_both_actual_owners_and_retries(
     tmp_path: Path,
 ):
-    definitions, installer = compose_effective_message_definition_registry(
+    definitions = EffectiveMessageDefinitionRegistry(
         build_instance_message_definitions()
     )
     log = await SQLiteMessageLog.open(
@@ -437,8 +423,6 @@ async def test_provisioning_service_crosses_both_actual_owners_and_retries(
             resource_integrity_validator=resource_invalid,
         ),
         message_definitions=definitions,
-        publication_loader=NoPublications(),
-        publication_installer=installer,
         initial_state=build_empty_instance_state(),
         observer=Observer(),
         mailbox_capacity=4,
@@ -723,11 +707,6 @@ async def test_provisioning_service_crosses_both_actual_owners_and_retries(
                     assert fetched.headers["content-type"].startswith("text/plain")
 
 
-class NativePublications(NoPublications):
-    async def load_current(self, state: BaseModel):
-        return CurrentMessageDefinitionArtifacts(definitions=(), presentations=())
-
-
 @dataclass(frozen=True)
 class NativeArtifacts:
     instance_root: Path
@@ -744,7 +723,7 @@ class NativeArtifacts:
         for definition in context_message_definitions():
             registry.register(definition)
         registry.close()
-        definitions, installer = compose_effective_message_definition_registry(registry)
+        definitions = EffectiveMessageDefinitionRegistry(registry)
         commands = CommandDefinitionRegistry()
         for definition in context_command_definitions(
             ExecutionConfig(runtime_operation_timeout_seconds=5),
@@ -765,6 +744,4 @@ class NativeArtifacts:
         return ContextActorArtifacts(
             commands=commands,
             message_definitions=definitions,
-            publication_loader=NativePublications(),
-            publication_installer=installer,
         )

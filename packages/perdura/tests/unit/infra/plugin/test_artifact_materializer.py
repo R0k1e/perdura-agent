@@ -20,14 +20,15 @@ from perdura.infra.plugin.artifact_materializer import (
     artifact_copy_marker_path,
     materialize_pinned_plugin_artifacts,
 )
-from perdura.infra.plugin.message_definition_package import VerifiedPluginPackage
-from perdura.infra.plugin.package_archive import build_canonical_plugin_package
+from perdura.infra.plugin.package_archive import (
+    CanonicalPluginPackage,
+    build_canonical_plugin_package,
+)
 from perdura.primitive.identities import (
     ContextId,
     PluginContentDigest,
     PluginName,
     PluginVersion,
-    ResourceId,
 )
 from pydantic import ValidationError
 
@@ -36,7 +37,7 @@ def _package(
     *,
     target: str = "weather",
     package_id: str = "resource-weather",
-) -> tuple[PinnedPluginArtifactBinding, VerifiedPluginPackage]:
+) -> tuple[PinnedPluginArtifactBinding, CanonicalPluginPackage]:
     manifest_bytes = json.dumps(
         {
             "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
@@ -79,8 +80,8 @@ def _package(
         content_digest=content_digest,
         manifest=canonical.manifest,
     )
-    package = VerifiedPluginPackage(
-        resource_id=ResourceId(package_id),
+    package = CanonicalPluginPackage(
+        manifest=binding.manifest,
         content=content,
         content_digest=content_digest,
     )

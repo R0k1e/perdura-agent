@@ -92,7 +92,6 @@ from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.message_log import AppendReceipt, MessageLog
@@ -157,7 +156,7 @@ def _message_definitions() -> EffectiveMessageDefinitionRegistry:
     for definition in syscall_message_definitions(reduce_syscall_message):
         bootstrap.register(definition)
     bootstrap.close()
-    definitions, _installer = compose_effective_message_definition_registry(bootstrap)
+    definitions = EffectiveMessageDefinitionRegistry(bootstrap)
     return definitions
 
 

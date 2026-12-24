@@ -6,7 +6,6 @@ unit/app/test_context_search.py; this file retains the durable restart traversal
 
 from dataclasses import dataclass
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
@@ -58,10 +57,7 @@ from perdura.kernel.execution.step_prompt_state import StepPromptState
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
-)
-from perdura.kernel.messaging.definition_publication import (
-    MessageDefinitionPublicationLoader,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.syscall.step_decision_command import (
@@ -151,7 +147,7 @@ async def test_found_after_restart_equals_the_search_before_it(tmp_path: Path) -
     for definition in context_message_definitions():
         bootstrap.register(definition)
     bootstrap.close()
-    definitions, installer = compose_effective_message_definition_registry(bootstrap)
+    definitions = EffectiveMessageDefinitionRegistry(bootstrap)
     commands = CommandDefinitionRegistry()
     for definition in context_commands(
         ExecutionConfig(runtime_operation_timeout_seconds=5)
@@ -172,8 +168,6 @@ async def test_found_after_restart_equals_the_search_before_it(tmp_path: Path) -
         initial_state=state,
         commands=commands,
         message_definitions=definitions,
-        publication_loader=MagicMock(spec=MessageDefinitionPublicationLoader),
-        publication_installer=installer,
         observer=LogAdvanceHub(location="Observation restart"),
         on_fault=faults.append,
         mailbox_capacity=8,

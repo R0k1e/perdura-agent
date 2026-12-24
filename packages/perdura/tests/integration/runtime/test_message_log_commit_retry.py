@@ -63,13 +63,7 @@ from perdura.kernel.messaging.command import (
     FingerprintProjector,
 )
 from perdura.kernel.messaging.definition_installation import (
-    CommittedMessageDefinitionInstaller,
     EffectiveMessageDefinitionRegistry,
-    ValidatedMessageDefinitionPublication,
-    compose_effective_message_definition_registry,
-)
-from perdura.kernel.messaging.definition_publication import (
-    MessageDefinitionPublicationLoader,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.message_log import MessageLogOperationFailed
@@ -147,10 +141,7 @@ def _command(command_id: str, value: int) -> Command:
     )
 
 
-def _message_definitions() -> tuple[
-    EffectiveMessageDefinitionRegistry,
-    CommittedMessageDefinitionInstaller,
-]:
+def _message_definitions() -> EffectiveMessageDefinitionRegistry:
     bootstrap = MessageDefinitionRegistry()
     bootstrap.register(
         MessageDefinition(
@@ -162,24 +153,7 @@ def _message_definitions() -> tuple[
         )
     )
     bootstrap.close()
-    return compose_effective_message_definition_registry(bootstrap)
-
-
-class _UnexpectedPublicationLoader:
-    async def load(
-        self,
-        message: Message,
-        state: BaseModel,
-    ) -> ValidatedMessageDefinitionPublication:
-        del state
-        raise AssertionError(
-            "_UnexpectedPublicationLoader.load: core-only integration test "
-            f"received a publication; message_id={message.meta.id!r}"
-        )
-
-
-def _publication_loader() -> MessageDefinitionPublicationLoader:
-    return _UnexpectedPublicationLoader()
+    return EffectiveMessageDefinitionRegistry(bootstrap)
 
 
 def _command_definitions() -> CommandDefinitionRegistry:
@@ -235,16 +209,15 @@ async def _open_log(
 ) -> tuple[
     SQLiteMessageLog,
     EffectiveMessageDefinitionRegistry,
-    CommittedMessageDefinitionInstaller,
 ]:
-    message_definitions, publication_installer = _message_definitions()
+    message_definitions = _message_definitions()
     log = await SQLiteMessageLog.open(
         path,
         definitions=message_definitions,
         scope=MessageScope.INSTANCE,
         owner_id=ActorStateOwnerId("local"),
     )
-    return log, message_definitions, publication_installer
+    return log, message_definitions
 
 
 @pytest.mark.anyio
@@ -254,7 +227,7 @@ async def test_a_contended_write_replies_after_its_start_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     path = tmp_path / "domain.db"
-    log, message_definitions, publication_installer = await _open_log(path)
+    log, message_definitions = await _open_log(path)
     await log_connections[log].execute("PRAGMA busy_timeout = 200")
 
     lock_connection = _acquire_write_lock(path)
@@ -278,8 +251,6 @@ async def test_a_contended_write_replies_after_its_start_budget(
                 message_log=log,
                 commands=_command_definitions(),
                 message_definitions=message_definitions,
-                publication_loader=_publication_loader(),
-                publication_installer=publication_installer,
                 initial_state=InstanceState(
                     log_position=LogPosition(0),
                     settings=build_empty_instance_settings(),
@@ -331,7 +302,7 @@ async def test_a_persistently_locked_store_gives_up_in_bounded_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     path = tmp_path / "domain.db"
-    log, message_definitions, publication_installer = await _open_log(path)
+    log, message_definitions = await _open_log(path)
     await log_connections[log].execute("PRAGMA busy_timeout = 100")
 
     lock_connection = _acquire_write_lock(path)  # never released
@@ -349,8 +320,6 @@ async def test_a_persistently_locked_store_gives_up_in_bounded_time(
             message_log=log,
             commands=_command_definitions(),
             message_definitions=message_definitions,
-            publication_loader=_publication_loader(),
-            publication_installer=publication_installer,
             initial_state=InstanceState(
                 log_position=LogPosition(0),
                 settings=build_empty_instance_settings(),
@@ -461,7 +430,7 @@ async def test_durable_damage_is_not_retried(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     path = tmp_path / "domain.db"
-    log, message_definitions, publication_installer = await _open_log(path)
+    log, message_definitions = await _open_log(path)
     with sqlite_transaction(path) as connection:
         connection.execute(
             """
@@ -484,8 +453,6 @@ async def test_durable_damage_is_not_retried(
         message_log=log,
         commands=_command_definitions(),
         message_definitions=message_definitions,
-        publication_loader=_publication_loader(),
-        publication_installer=publication_installer,
         initial_state=InstanceState(
             log_position=LogPosition(0),
             settings=build_empty_instance_settings(),

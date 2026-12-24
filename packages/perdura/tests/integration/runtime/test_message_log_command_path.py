@@ -33,13 +33,7 @@ from perdura.kernel.messaging.command import (
     FingerprintProjector,
 )
 from perdura.kernel.messaging.definition_installation import (
-    CommittedMessageDefinitionInstaller,
     EffectiveMessageDefinitionRegistry,
-    ValidatedMessageDefinitionPublication,
-    compose_effective_message_definition_registry,
-)
-from perdura.kernel.messaging.definition_publication import (
-    MessageDefinitionPublicationLoader,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.message_log import (
@@ -121,10 +115,7 @@ def _command(command_id: str, value: int) -> Command:
     )
 
 
-def _message_definitions() -> tuple[
-    EffectiveMessageDefinitionRegistry,
-    CommittedMessageDefinitionInstaller,
-]:
+def _message_definitions() -> EffectiveMessageDefinitionRegistry:
     bootstrap = MessageDefinitionRegistry()
     bootstrap.register(
         MessageDefinition(
@@ -136,24 +127,7 @@ def _message_definitions() -> tuple[
         )
     )
     bootstrap.close()
-    return compose_effective_message_definition_registry(bootstrap)
-
-
-class _UnexpectedPublicationLoader:
-    async def load(
-        self,
-        message: Message,
-        state: BaseModel,
-    ) -> ValidatedMessageDefinitionPublication:
-        del state
-        raise AssertionError(
-            "_UnexpectedPublicationLoader.load: core-only integration test received "
-            f"a publication; message_id={message.meta.id!r}"
-        )
-
-
-def _publication_loader() -> MessageDefinitionPublicationLoader:
-    return _UnexpectedPublicationLoader()
+    return EffectiveMessageDefinitionRegistry(bootstrap)
 
 
 def _command_definitions() -> CommandDefinitionRegistry:
@@ -191,7 +165,7 @@ class _RecordingObserver:
 
 @pytest.mark.anyio
 async def test_backend_command_path_is_exactly_idempotent(tmp_path: Path) -> None:
-    message_definitions, publication_installer = _message_definitions()
+    message_definitions = _message_definitions()
     log = await SQLiteMessageLog.open(
         tmp_path / "domain.db",
         definitions=message_definitions,
@@ -204,8 +178,6 @@ async def test_backend_command_path_is_exactly_idempotent(tmp_path: Path) -> Non
         message_log=log,
         commands=_command_definitions(),
         message_definitions=message_definitions,
-        publication_loader=_publication_loader(),
-        publication_installer=publication_installer,
         initial_state=InstanceState(
             log_position=LogPosition(0),
             settings=build_empty_instance_settings(),
@@ -290,8 +262,6 @@ async def test_store_admission_rejects_command_history_without_definitions(
         message_log=original_log,
         commands=_command_definitions(),
         message_definitions=original_definitions,
-        publication_loader=_publication_loader(),
-        publication_installer=original_installer,
         initial_state=InstanceState(
             log_position=LogPosition(0),
             settings=build_empty_instance_settings(),
@@ -307,9 +277,7 @@ async def test_store_admission_rejects_command_history_without_definitions(
     del original_receipt
     empty = MessageDefinitionRegistry()
     empty.close()
-    current_definitions, _installer = compose_effective_message_definition_registry(
-        empty
-    )
+    current_definitions = EffectiveMessageDefinitionRegistry(empty)
     with pytest.raises(MessageLogDecodeFailed, match=r"instance\.recorded"):
         await SQLiteMessageLog.open(
             path,
@@ -324,7 +292,7 @@ async def test_unchanged_state_records_are_not_rewritten_by_later_command(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "domain.db"
-    message_definitions, publication_installer = _message_definitions()
+    message_definitions = _message_definitions()
     log = await SQLiteMessageLog.open(
         path,
         definitions=message_definitions,
@@ -336,8 +304,6 @@ async def test_unchanged_state_records_are_not_rewritten_by_later_command(
         message_log=log,
         commands=_command_definitions(),
         message_definitions=message_definitions,
-        publication_loader=_publication_loader(),
-        publication_installer=publication_installer,
         initial_state=InstanceState(
             log_position=LogPosition(0),
             settings=build_empty_instance_settings(),
@@ -393,7 +359,7 @@ async def test_current_state_write_failure_rolls_back_message_batch(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "domain.db"
-    message_definitions, publication_installer = _message_definitions()
+    message_definitions = _message_definitions()
     log = await SQLiteMessageLog.open(
         path,
         definitions=message_definitions,
@@ -415,8 +381,6 @@ async def test_current_state_write_failure_rolls_back_message_batch(
         message_log=log,
         commands=_command_definitions(),
         message_definitions=message_definitions,
-        publication_loader=_publication_loader(),
-        publication_installer=publication_installer,
         initial_state=InstanceState(
             log_position=LogPosition(0),
             settings=build_empty_instance_settings(),
@@ -471,7 +435,7 @@ async def test_stale_writer_faults_backend_without_retry_or_notification(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "domain.db"
-    message_definitions, publication_installer = _message_definitions()
+    message_definitions = _message_definitions()
     actor_log = await SQLiteMessageLog.open(
         path,
         definitions=message_definitions,
@@ -490,8 +454,6 @@ async def test_stale_writer_faults_backend_without_retry_or_notification(
         message_log=actor_log,
         commands=_command_definitions(),
         message_definitions=message_definitions,
-        publication_loader=_publication_loader(),
-        publication_installer=publication_installer,
         initial_state=InstanceState(
             log_position=LogPosition(0),
             settings=build_empty_instance_settings(),
@@ -530,7 +492,7 @@ async def test_stale_writer_faults_backend_without_retry_or_notification(
 async def test_concrete_message_log_read_failure_faults_backend(
     tmp_path: Path,
 ) -> None:
-    message_definitions, publication_installer = _message_definitions()
+    message_definitions = _message_definitions()
     log = await SQLiteMessageLog.open(
         tmp_path / "domain.db",
         definitions=message_definitions,
@@ -544,8 +506,6 @@ async def test_concrete_message_log_read_failure_faults_backend(
         message_log=log,
         commands=_command_definitions(),
         message_definitions=message_definitions,
-        publication_loader=_publication_loader(),
-        publication_installer=publication_installer,
         initial_state=InstanceState(
             log_position=LogPosition(0),
             settings=build_empty_instance_settings(),

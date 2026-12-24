@@ -51,16 +51,11 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 from perdura.infra.plugin.context_package_materialization import ContextPluginRuntime
 from perdura.infra.plugin.install import PluginContextFactory
 from perdura.infra.plugin.manager import PluginPackage
-from perdura.infra.plugin.message_definition_package import (
-    ResourcePluginPackageReader,
-    StoredPluginMessageDeclarationReader,
-)
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.actor_state_recovery import recover_instance_state
 from perdura.infra.runtime.builtin_plugin_packages import (
     builtin_plugin_package_identities,
-    load_builtin_plugin_message_artifacts,
 )
 from perdura.infra.runtime.context_artifacts import NativeContextArtifactsFactory
 from perdura.infra.runtime.context_delivery_targets import ContextDeliveryTargets
@@ -85,14 +80,13 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
 from perdura.kernel.instance.context_provisioning_definitions import PROVISION_CONTEXT
-from perdura.kernel.instance.definition_state import select_resources
 from perdura.kernel.instance.definitions import (
     build_instance_command_definitions,
     build_instance_message_definitions,
 )
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -103,7 +97,7 @@ from perdura.kernel.resource.definitions import ResourceCommandDependencies
 from perdura.kernel.resource.models import ResourceScope
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import ContextId, OccurredAt, OperationId
+from perdura.primitive.identities import ContextId, OccurredAt, OperationId, PluginName
 from returns.result import Success
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -122,13 +116,6 @@ from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.instance_state import build_empty_instance_state
 from helpers.process_scratch import process_scratch_for_tests
 from helpers.workspace_folders import workspace_folder_policy
-
-
-class _NoInstancePublications:
-    async def load(self, message, state):
-        raise AssertionError(
-            "Catalog admission does not bind Instance package definitions"
-        )
 
 
 class _Observer:
@@ -286,11 +273,8 @@ async def native_external_runs(
             ),
             str(package.manifest.name),
         )
-    core_artifacts = load_builtin_plugin_message_artifacts(
-        core, scope=MessageScope.CONTEXT
-    )
     store = ContentAddressedResourceStore(instance_resources_root(root))
-    definitions, installer = compose_effective_message_definition_registry(
+    definitions = EffectiveMessageDefinitionRegistry(
         build_instance_message_definitions()
     )
     log = await SQLiteMessageLog.open(
@@ -315,8 +299,6 @@ async def native_external_runs(
                 resource_integrity_validator=lambda record, state: store.verify(record),
             ),
             message_definitions=definitions,
-            publication_loader=_NoInstancePublications(),
-            publication_installer=installer,
             initial_state=initial,
             observer=_Observer(),
             mailbox_capacity=4,
@@ -374,18 +356,10 @@ async def native_external_runs(
                     else ExecutionConfig(runtime_operation_timeout_seconds=5)
                 )
                 artifacts = NativeContextArtifactsFactory(
-                    message_declarations=StoredPluginMessageDeclarationReader(
-                        plugin_package_root_store_for_tests()
-                    ),
                     instance_state=lambda: actor.state,
-                    instance_package_reader=ResourcePluginPackageReader(
-                        state_selector=select_resources,
-                        store=store,
-                        scope=ResourceScope.INSTANCE,
+                    builtin_names=frozenset(
+                        PluginName(package.manifest.name) for package in core
                     ),
-                    builtin_package_identities=builtin_plugin_package_identities(core),
-                    builtin_definitions=core_artifacts.definitions,
-                    builtin_presentations=core_artifacts.presentations,
                     resource_dependencies=ResourceCommandDependencies(
                         state_selector=select_context_resources,
                         integrity_validator=partial(_verify_context_resource, root),

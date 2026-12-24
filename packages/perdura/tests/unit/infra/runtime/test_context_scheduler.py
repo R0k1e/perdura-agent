@@ -2,7 +2,6 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
@@ -47,14 +46,9 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneNamespaceObservation,
 )
 from perdura.abi.notice.message import (
-    Message,
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
-)
-from perdura.abi.notice.message_definition import MessageDefinition
-from perdura.abi.notice.message_transform import (
-    MessagePresentationRegistration,
 )
 from perdura.abi.notice.retained_turn_window import (
     RetainedTurnWindow,
@@ -182,11 +176,7 @@ from perdura.kernel.instance.context_provisioning import (
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
-    ValidatedMessageDefinitionPublication,
-    compose_effective_message_definition_registry,
-)
-from perdura.kernel.messaging.definition_publication import (
-    CurrentMessageDefinitionArtifacts,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.operation.deadline import create_local_deadline
@@ -218,26 +208,6 @@ from perdura.primitive.identities import (
     StepSeq,
     WorkItemId,
 )
-from pydantic import BaseModel
-
-
-@dataclass(frozen=True)
-class _RunPublication:
-    message: Message
-    definitions: tuple[MessageDefinition, ...] = ()
-    presentations: tuple[MessagePresentationRegistration, ...] = ()
-
-
-class Publications:
-    async def load(
-        self, message: Message, state: BaseModel
-    ) -> ValidatedMessageDefinitionPublication:
-        if not isinstance(state, ContextState) or state.definition_pins:
-            raise ValueError("This composition admits Runs with no package pins")
-        return _RunPublication(message=message)
-
-    async def load_current(self, state: BaseModel) -> CurrentMessageDefinitionArtifacts:
-        return CurrentMessageDefinitionArtifacts(definitions=(), presentations=())
 
 
 class Artifacts:
@@ -249,7 +219,7 @@ class Artifacts:
         for definition in context_message_definitions():
             registry.register(definition)
         registry.close()
-        definitions, installer = compose_effective_message_definition_registry(registry)
+        definitions = EffectiveMessageDefinitionRegistry(registry)
         commands = CommandDefinitionRegistry()
         command_definitions = (
             historical_context_command_definitions
@@ -272,8 +242,6 @@ class Artifacts:
         return ContextActorArtifacts(
             commands=commands,
             message_definitions=definitions,
-            publication_loader=Publications(),
-            publication_installer=installer,
         )
 
 

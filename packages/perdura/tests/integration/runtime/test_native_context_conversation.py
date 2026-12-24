@@ -16,9 +16,7 @@ from helpers.context_execution import responsible_descriptor
 from helpers.historical_step_commands import (
     historical_context_command_definitions,
 )
-from helpers.instance_state import build_empty_instance_state
 from helpers.long_context_reads import call_context
-from helpers.plugin_message_package import stored_message_declarations
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.deadline import LocalDeadline
@@ -53,7 +51,7 @@ from perdura.contracts.messaging.cursor import (
 )
 from perdura.infra.persistence.context.layout import context_resources_root
 from perdura.infra.resource.store import ContentAddressedResourceStore
-from perdura.infra.runtime.context_artifacts import build_context_message_artifacts
+from perdura.infra.runtime.context_artifacts import build_context_message_definitions
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
 from perdura.infra.runtime.context_resources import ContextResourceServices
 from perdura.infra.runtime.context_supervisor import (
@@ -104,7 +102,6 @@ from perdura.primitive.identities import (
     OperationId,
     PrincipalId,
     RequestId,
-    ResourceId,
     RunId,
     RuntimeComponentId,
 )
@@ -123,11 +120,6 @@ class _UnusedSettingsConfig:
         raise AssertionError("No provider catalog is read by secret rejection")
 
 
-class _NoPackageResources:
-    def read_verified(self, resource_id: ResourceId, state: BaseModel) -> Never:
-        raise ValueError("This traversal has no pinned package resource")
-
-
 class _Artifacts:
     def __init__(self, instance_root: Path, *, historical: bool = False):
         self.instance_root = instance_root
@@ -141,15 +133,7 @@ class _Artifacts:
         ).verify(record)
 
     async def build(self) -> ContextActorArtifacts:
-        messages = build_context_message_artifacts(
-            message_declarations=stored_message_declarations,
-            instance_state=build_empty_instance_state,
-            instance_package_reader=_NoPackageResources(),
-            builtin_package_identities=frozenset(),
-            builtin_definitions=(),
-            builtin_presentations=(),
-        )
-        definitions = messages.message_definitions
+        definitions = build_context_message_definitions()
         commands = CommandDefinitionRegistry()
         command_definitions = (
             historical_context_command_definitions
@@ -176,8 +160,6 @@ class _Artifacts:
         return ContextActorArtifacts(
             commands=commands,
             message_definitions=definitions,
-            publication_loader=messages.publication_loader,
-            publication_installer=messages.publication_installer,
         )
 
 

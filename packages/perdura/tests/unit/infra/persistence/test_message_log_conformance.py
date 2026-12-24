@@ -24,7 +24,7 @@ from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.message_log import (
@@ -98,7 +98,7 @@ async def _sqlite_log(root: Path) -> AsyncIterator[MessageLog]:
         )
     )
     registry.close()
-    definitions, _installer = compose_effective_message_definition_registry(registry)
+    definitions = EffectiveMessageDefinitionRegistry(registry)
     log = await SQLiteMessageLog.open(
         root / "conformance.db",
         definitions=definitions,
@@ -488,7 +488,7 @@ async def test_named_page_yields_during_decode_and_keeps_all_rows_in_order(
         )
     )
     registry.close()
-    definitions, _installer = compose_effective_message_definition_registry(registry)
+    definitions = EffectiveMessageDefinitionRegistry(registry)
     log = await SQLiteMessageLog.open(
         tmp_path / "conformance.db",
         definitions=definitions,
