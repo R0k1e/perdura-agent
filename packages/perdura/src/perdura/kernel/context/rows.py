@@ -112,6 +112,7 @@ from perdura.kernel.messaging.rows import (
     RowReader,
     RowStore,
     Transaction,
+    row_key,
 )
 from perdura.kernel.operation.handle_terminal_command import handle_public_identity
 from perdura.kernel.operation.records import NativeOperationRecord
@@ -280,6 +281,7 @@ MESSAGE = RowKind(
     lambda row: (str(row.message_id),),
     lookups={
         "channel": lambda row: str(row.channel_id),
+        "sender": lambda row: row_key(row.channel_id, row.sender_endpoint_id),
         "reply_to": lambda row: _text(row.reply_to),
         "figures": _message_figures,
         # Who wrote a text to the Agent, not beside the conversation.

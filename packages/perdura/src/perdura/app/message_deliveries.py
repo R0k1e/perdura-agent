@@ -1,0 +1,309 @@
+"""Which Inferences a Message reached, as a Channel shows it beside the Message.
+
+An Inference that takes a Message takes it alone or beside others, and one that
+goes on after a failure takes it again. A Message that arrives while another
+Inference runs is shown as waiting beside that one until something takes it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+
+from perdura.abi.execution.run_inbox_delivery import (
+    InputClaim,
+    InputClaimKind,
+    RunInboxDeliveryPhase,
+)
+from perdura.abi.plugin.channel import (
+    ChannelInferenceInboxDeliveryPhase,
+    ChannelInferenceInboxDeliveryView,
+)
+from perdura.kernel.communication.models import PostedCommunicationMessage
+from perdura.kernel.context.code_run_state import (
+    InferenceAdmission,
+    InferencePhase,
+    inference_public_id,
+)
+from perdura.kernel.context.rows import (
+    INFERENCE,
+    addressed_inference,
+    context_of,
+    latest,
+)
+from perdura.kernel.inbox.claims import find_input
+from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.messaging.rows import RowPage, RowReader
+from perdura.primitive.identities import (
+    ContextId,
+    InferenceAddress,
+    MessageId,
+    OccurredAt,
+    RunId,
+)
+
+_PAGE = 20
+
+
+class InferencesAtArrival:
+    """The Inferences that ran while the Messages of one page arrived.
+
+    The rows of a kind are numbered in the order of their times, so the first
+    one is found by halving, and the page reads only what ran in its own time.
+    """
+
+    def __init__(
+        self, rows: RowReader, messages: tuple[PostedCommunicationMessage, ...]
+    ) -> None:
+        times = tuple(message.occurred_at for message in messages)
+        self._ran = (
+            tuple(_running_between(rows, min(times), max(times))) if times else ()
+        )
+
+    def beside(
+        self, arrived: OccurredAt, received: InboxEntry
+    ) -> InferenceAdmission | None:
+        """The Inference in flight when an input arrived, if one was.
+
+        One that took the input is its reader, not the one it arrived beside.
+        What the input set off is admitted at its time or later.
+        """
+
+        for admission in reversed(self._ran):
+            if (
+                admission.lifecycle is None
+                or admission.admitted_at >= arrived
+                or _took(admission, received)
+            ):
+                continue
+            settled = admission.lifecycle.settled_at
+            return admission if settled is None or settled >= arrived else None
+        return None
+
+
+def message_deliveries(
+    rows: RowReader,
+    message: PostedCommunicationMessage,
+    arrivals: InferencesAtArrival,
+) -> list[ChannelInferenceInboxDeliveryView]:
+    """Each Inference the Message reached, in the order they were admitted."""
+
+    received = find_input(rows, message.message_id)
+    if received is None:
+        return []
+    context_id = context_of(rows).context_id
+    # A Run's read is its delivery's phase, not a claim of the input.
+    claim = (
+        None
+        if received.claimed_by is None or received.claimed_by.kind is InputClaimKind.RUN
+        else received.claimed_by
+    )
+    holder = (
+        rows.get(INFERENCE, claim.consumer_id)
+        if claim is not None and claim.kind is InputClaimKind.INFERENCE
+        else None
+    )
+    shown = _recorded(rows, context_id, message.message_id, received, claim)
+    beside = (
+        None
+        if received.run_deliveries
+        else arrivals.beside(message.occurred_at, received)
+    )
+    if beside is not None:
+        shown.append(
+            ChannelInferenceInboxDeliveryView(
+                context_id=context_id,
+                inference_id=inference_public_id(beside.origin),
+                phase=ChannelInferenceInboxDeliveryPhase.PENDING
+                if claim is None
+                else ChannelInferenceInboxDeliveryPhase.CONSUMED,
+                read_by_inference_id=None
+                if holder is None
+                else inference_public_id(holder.origin),
+                claimed_by=None if holder is not None else claim,
+                inference_failed=_failed(beside),
+            )
+        )
+    known = {delivery.inference_id for delivery in shown}
+    for admission in _readers(rows, message, received, holder):
+        address = inference_public_id(admission.origin)
+        if admission.lifecycle is None or address in known:
+            continue
+        known.add(address)
+        shown.append(
+            ChannelInferenceInboxDeliveryView(
+                context_id=context_id,
+                inference_id=address,
+                phase=ChannelInferenceInboxDeliveryPhase.CONSUMED,
+                read_by_inference_id=address,
+                inference_failed=_failed(admission),
+            )
+        )
+    return shown
+
+
+def _recorded(
+    rows: RowReader,
+    context_id: ContextId,
+    message_id: MessageId,
+    received: InboxEntry,
+    claim: InputClaim | None,
+) -> list[ChannelInferenceInboxDeliveryView]:
+    """What was recorded per Run, before an Inference took its input itself."""
+
+    inferences = tuple(
+        (delivery, _recorded_inference(rows, delivery.run_id))
+        for delivery in received.run_deliveries
+    )
+    # The Inference opened for the Message read it for every other one.
+    reading = next(
+        (
+            inference_public_id(admission.origin)
+            for delivery, admission in inferences
+            if delivery.read
+            and admission.lifecycle is not None
+            and admission.lifecycle.phase is InferencePhase.SUCCEEDED
+            and message_id
+            == (
+                admission.origin.input_message_id
+                if admission.communication_origin is None
+                else admission.communication_origin.message_id
+            )
+        ),
+        None,
+    )
+    shown = []
+    for delivery, admission in inferences:
+        # A claim consumes the Message without an Inference, so the delivery one
+        # ended without reading stays recorded as pending.
+        taken = claim if delivery.phase is RunInboxDeliveryPhase.PENDING else None
+        address = InferenceAddress(str(delivery.run_id))
+        shown.append(
+            ChannelInferenceInboxDeliveryView(
+                context_id=context_id,
+                inference_id=address,
+                phase=ChannelInferenceInboxDeliveryPhase(delivery.phase.value)
+                if taken is None
+                else ChannelInferenceInboxDeliveryPhase.CONSUMED,
+                read_by_inference_id=(reading or address) if delivery.read else None,
+                claimed_by=taken,
+                inference_failed=_failed(admission),
+            )
+        )
+    return shown
+
+
+def _recorded_inference(rows: RowReader, run_id: RunId) -> InferenceAdmission:
+    admission = addressed_inference(rows, run_id)
+    if admission is None:
+        raise ValueError(f"A Message was delivered to an unknown Run; {run_id=!r}")
+    return admission
+
+
+def _readers(
+    rows: RowReader,
+    message: PostedCommunicationMessage,
+    received: InboxEntry,
+    holder: InferenceAdmission | None,
+) -> tuple[InferenceAdmission, ...]:
+    """Every Inference that took the input, in the order they were admitted.
+
+    Those it started are found by it. One that took it beside its own input
+    was admitted after it arrived, and none after the one that holds it now.
+    """
+
+    took = {
+        str(admission.origin.operation_id): admission
+        for input_id in {received.message_id, received.source_message_id}
+        for admission in rows.where(INFERENCE, "input", str(input_id))
+    }
+    if holder is not None:
+        identity = str(holder.origin.operation_id)
+        took[identity] = holder
+        for admission in _admitted_before(rows, rows.number(INFERENCE, identity)):
+            if admission.admitted_at < message.occurred_at:
+                break
+            if _took(admission, received):
+                took[str(admission.origin.operation_id)] = admission
+    return tuple(sorted(took.values(), key=lambda admission: admission.admitted_at))
+
+
+def _took(admission: InferenceAdmission, received: InboxEntry) -> bool:
+    return not {received.message_id, received.source_message_id}.isdisjoint(
+        (admission.origin.input_message_id, *admission.additional_input_ids)
+    )
+
+
+def _failed(admission: InferenceAdmission) -> bool:
+    return (
+        admission.lifecycle is not None
+        and admission.lifecycle.phase is InferencePhase.FAILED
+    )
+
+
+def _admitted_before(
+    rows: RowReader, number: int | None
+) -> Iterator[InferenceAdmission]:
+    """The Inferences before a row's number, or all of them, newest first."""
+
+    while True:
+        page = rows.page(
+            INFERENCE, RowPage(before=number, limit=_PAGE, newest_first=True)
+        )
+        for _number, admission in page:
+            yield admission
+        if len(page) < _PAGE:
+            return
+        number = page[-1][0]
+
+
+def _running_between(
+    rows: RowReader, since: OccurredAt, until: OccurredAt
+) -> Iterator[InferenceAdmission]:
+    """The Agent's own Inferences from the one in flight at `since` to `until`."""
+
+    first = _first_admitted_at(rows, since)
+    before = next(
+        (item for item in _admitted_before(rows, first) if not item.maintenance), None
+    )
+    if before is not None:
+        yield before
+    if first is None:
+        return
+    after = first - 1
+    while True:
+        page = rows.page(INFERENCE, RowPage(after=after, limit=_PAGE))
+        for _number, admission in page:
+            if admission.admitted_at >= until:
+                return
+            if not admission.maintenance:
+                yield admission
+        if len(page) < _PAGE:
+            return
+        after = page[-1][0]
+
+
+def _first_admitted_at(rows: RowReader, at: OccurredAt) -> int | None:
+    """The number of the first Inference admitted at this time or later."""
+
+    newest = latest(rows, INFERENCE)
+    if newest is None or newest.admitted_at < at:
+        return None
+    found = rows.number(INFERENCE, str(newest.origin.operation_id))
+    if found is None:
+        raise LookupError("The newest Inference has no row")
+    earlier = 0
+    # Every row up to `earlier` was admitted before `at`, and `found` was not.
+    while earlier + 1 < found:
+        middle = (earlier + found) // 2
+        page = rows.page(
+            INFERENCE,
+            RowPage(after=earlier, before=middle + 1, limit=1, newest_first=True),
+        )
+        if page and page[0][1].admitted_at >= at:
+            found = page[0][0]
+        else:
+            earlier = middle
+    return found
+
+
+__all__ = ["InferencesAtArrival", "message_deliveries"]

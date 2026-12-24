@@ -9,7 +9,7 @@ neither and is answered as before; both give the same answer.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Iterable, Mapping
 from typing import Protocol, runtime_checkable
 
 from perdura.app.application_boundary import BoundaryCallContext
@@ -32,7 +32,6 @@ from perdura.kernel.communication.stored_messages import (
     StoredMessage,
     StoredMessageReads,
 )
-from perdura.kernel.context.history_not_loaded import MessageNotLoaded
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import (
     ChannelId,
@@ -113,28 +112,6 @@ async def holding(
             stored for stored in found if str(stored.message.message_id) not in done
         ]
     return state
-
-
-async def resolving[ResultT](
-    reads: StoredMessageReads,
-    state: ContextState,
-    read: Callable[[ContextState], Awaitable[ResultT]],
-) -> ResultT:
-    """`read` of the state, given each Message by id that it finds missing.
-
-    A read that meets a Message the view does not hold refuses with
-    `MessageNotLoaded`; that Message is read from the store with what a view
-    of it reads, and the read runs again. Each retry holds one more Message.
-    """
-
-    while True:
-        try:
-            return await read(state)
-        except MessageNotLoaded as refusal:
-            found = (await reads.by_id((refusal.message_id,))).get(refusal.message_id)
-            if found is None or state.communication.holds_message(refusal.message_id):
-                raise
-            state = await holding(reads, state, (found,))
 
 
 # How many Messages one page of a walk over the store reads.
@@ -296,7 +273,6 @@ __all__ = [
     "holding",
     "read_through",
     "readers_channels",
-    "resolving",
     "stored_attention_facts",
     "stored_channel_attention",
     "stored_delivered",

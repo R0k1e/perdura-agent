@@ -150,13 +150,15 @@ again.
 A Dashboard or API query over a current view reads the Messages it lacks
 through `ContextSupervisor.stored_messages`
 (`perdura.kernel.communication.stored_messages`): explicit paged reads bounded
-to the Messages the served state knows. A Channel history page reads one page
-newest first past a cursor; attention counts unread Messages in the store and
-reads only open requests and unread alerts; reply counts and threads read a
-Channel's reply edges; search and receipts walk stored records a page at a
-time. A view of a Message is given its reply parents and its request's response
-(`perdura.app.stored_message_views.holding`). Each answer equals the complete
-state's.
+to the Messages the served state knows; search and receipts walk stored records
+a page at a time.
+
+The page of a Channel asks the rows of its Context in one question
+(`perdura.kernel.communication.channel_reads`), so a Message, its thread, its
+card and the Inferences it reached are shown at one position. A page reads its
+own Messages; unread Messages and the length of the Channel are counted without
+reading a row, and a thread reads only the replies it shows. A reader who
+follows a Channel is sent the Messages each logged fact names, read again.
 
 An Inference owns one keyed current record under its admitted Inference
 identity. Its admission freezes its input, model, configuration reference and

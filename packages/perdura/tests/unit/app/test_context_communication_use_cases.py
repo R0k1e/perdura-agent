@@ -1,41 +1,37 @@
-"""Native conversation reads retain canonical identity and stream lifetime."""
+"""A person reads and writes the Channels of a Context, and follows one as it changes."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_plugin_services import _call
+from helpers.channel_runtime import ChannelRuntime, said
+from helpers.context_store import CONTEXT
 from helpers.context_stream_reads import ContextStreamReads
-from helpers.long_context_history import LONG_CONTEXT_ID, LongContext, long_context
+from helpers.conversation_rows import AGENT, PERSON, im_endpoint
+from helpers.lived_context import LivedContext, open_lived_context
+from helpers.long_context_history import LONG_CONTEXT_ID
 from helpers.long_context_reads import call_context
-from helpers.native_external_runs import native_external_runs
-from helpers.upgraded_history import upgraded_state
-from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.notice.message import (
-    Message,
-    MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
+from helpers.stored_cards import operator_call
 from perdura.abi.notice.message_definition import MessageScope
-from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.channel import (
     ChannelInferenceInboxDeliveryPhase,
     ChannelInferenceInboxDeliveryView,
+    ChannelInteractionRequestData,
     ChannelMessageView,
+    InteractionRequestLifecycleState,
 )
-from perdura.abi.plugin.endpoint import EndpointKind, im_session_endpoint_id
+from perdura.abi.plugin.endpoint import im_session_endpoint_id
+from perdura.abi.plugin.interaction_protocol import (
+    ConfirmationRequest,
+    ConfirmationResponse,
+    InteractionIntent,
+)
 from perdura.abi.plugin.resource import MediaType, ResourceDigest
 from perdura.abi.resource_attachment import ResourceAttachment
-from perdura.app.channel_use_cases import (
-    ChannelUseCases,
-    channel_message_view,
-    endpoint_identity,
-)
+from perdura.app.channel_use_cases import ChannelUseCases
+from perdura.app.channel_views import message_views, sender_identity
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.contracts.messaging.cursor import encode_message_log_cursor
 from perdura.contracts.public.channels.commands import (
@@ -44,75 +40,51 @@ from perdura.contracts.public.channels.commands import (
 )
 from perdura.contracts.public.channels.views import ChannelEventKind
 from perdura.kernel.communication.channel_commands import RENAME_CHANNEL
+from perdura.kernel.communication.channel_rows import message_row
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import POST_MESSAGE
-from perdura.kernel.communication.messages import (
-    MessagePosted,
-)
 from perdura.kernel.communication.models import (
-    CommunicationEndpoint,
-    ImEndpointDescriptor,
+    InteractionRequestContent,
+    InteractionResponseContent,
+    MessageContentKind,
 )
 from perdura.kernel.communication.read_cursor_commands import ADVANCE_READ_CURSOR
-from perdura.kernel.communication.reducer import EndpointProjection
-from perdura.kernel.context.lifecycle_commands import (
-    FINALIZE_CONTEXT_CLOSE,
-    REQUEST_CONTEXT_CLOSE,
-    FinalizeContextClose,
-    RequestContextClose,
-)
-from perdura.kernel.execution.models import (
-    AttemptOrdinal,
-    ErrorCategory,
-    StepError,
-    StepTerminal,
-    StepTerminalKind,
-)
-from perdura.kernel.execution.step_interruption import (
-    InterruptedInboxDisposition,
-    StepExecutionEvidence,
-    StepFailureOrigin,
-    StepInterruptionEvidence,
-)
-from perdura.kernel.inbox.frame import RunInboxFrame
-from perdura.kernel.inbox.models import InboxEntry, InboxState, RunDelivery
-from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.idempotency import (
-    derive_ingress_command_id,
-    derive_message_id,
-)
+from perdura.kernel.context.rows import MEMBERSHIP, MESSAGE
+from perdura.kernel.messaging.idempotency import derive_ingress_command_id
 from perdura.kernel.messaging.message_log import MessageLogClosed
-from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.resource.models import (
-    ResourceRecord,
-    ResourceScope,
-    ResourceState,
-    canonical_resource_locator,
-)
-from perdura.kernel.run.commands import RunContinue
-from perdura.kernel.run.messages import (
-    STEP_EXIT_RECORDED,
-    STEP_STARTED,
-    StepExitRecorded,
-    StepStarted,
-)
-from perdura.kernel.run.projections import StepProjection
+from perdura.kernel.resource.models import ResourceRecord, canonical_resource_locator
 from perdura.primitive.identities import (
-    CommandId,
     ContextId,
     InferenceAddress,
-    LogPosition,
     MessageId,
-    OccurredAt,
     ResourceId,
-    RunId,
-    RuntimeComponentId,
-    SchemaVersion,
-    StepId,
-    StepSeq,
 )
 from pydantic import ValidationError
 from returns.result import Failure
+
+pytestmark = pytest.mark.contract_family("runtime.context")
+
+_CHANNEL = operator_channel_id(CONTEXT)
+_CARD = InteractionRequestContent(
+    kind=MessageContentKind.INTERACTION_REQUEST,
+    context_id=CONTEXT,
+    run_id=None,
+    request=ConfirmationRequest(
+        intent=InteractionIntent.CONFIRMATION, title="Go on?", body="Go on?"
+    ),
+)
+
+
+@asynccontextmanager
+async def _opened(
+    tmp_path: Path,
+) -> AsyncIterator[tuple[LivedContext, ChannelRuntime, ChannelUseCases]]:
+    context = await open_lived_context(tmp_path / "context.db")
+    runtime = ChannelRuntime(context)
+    try:
+        yield context, runtime, ChannelUseCases(runtime)
+    finally:
+        await context.close()
 
 
 class _EndingReads(ContextStreamReads):
@@ -130,16 +102,20 @@ class _ClosedLogReads(ContextStreamReads):
         )
 
 
-@pytest.mark.parametrize("runtime_type", [_EndingReads, _ClosedLogReads])
-async def test_channel_stream_ends_normally_when_its_source_closes(runtime_type):
-    runtime = runtime_type()
-    stream = (
+async def _long_stream(runtime: ContextStreamReads):
+    return (
         await ChannelUseCases(runtime).open_stream(
             LONG_CONTEXT_ID,
             operator_channel_id(LONG_CONTEXT_ID),
             call_context=call_context(),
         )
     ).unwrap()
+
+
+@pytest.mark.parametrize("runtime_type", [_EndingReads, _ClosedLogReads])
+async def test_channel_stream_ends_normally_when_its_source_closes(runtime_type):
+    runtime = runtime_type()
+    stream = await _long_stream(runtime)
     try:
         assert [event async for event in stream] == []
         assert runtime.subscriptions[0].closed
@@ -157,13 +133,7 @@ async def test_channel_stream_propagates_authorization_and_unknown_failures(erro
             raise error
 
     runtime = FailingReads()
-    stream = (
-        await ChannelUseCases(runtime).open_stream(
-            LONG_CONTEXT_ID,
-            operator_channel_id(LONG_CONTEXT_ID),
-            call_context=call_context(),
-        )
-    ).unwrap()
+    stream = await _long_stream(runtime)
     try:
         with pytest.raises(error_type) as failure:
             await anext(stream)
@@ -184,13 +154,7 @@ async def test_channel_stream_cancellation_propagates_and_closes_subscription():
             return ()
 
     runtime = WaitingReads()
-    stream = (
-        await ChannelUseCases(runtime).open_stream(
-            LONG_CONTEXT_ID,
-            operator_channel_id(LONG_CONTEXT_ID),
-            call_context=call_context(),
-        )
-    ).unwrap()
+    stream = await _long_stream(runtime)
 
     async def consume():
         try:
@@ -211,96 +175,18 @@ async def test_channel_stream_cancellation_propagates_and_closes_subscription():
         await runtime.close()
 
 
-_RUN_IDS = (RunId("run-0"), RunId("run-1"))
-
-
-def _replace_state(runtime, state):
-    runtime.fixture = LongContext(state=state, log=runtime.fixture.log)
-
-
-def _receiving_step(state, message_id, *, identity="receiver", requeued=False):
-    terminal = None
-    if requeued:
-        terminal = StepTerminal(
-            kind=StepTerminalKind.FAILED,
-            output=None,
-            error=StepError(
-                category=ErrorCategory.UNKNOWN,
-                developer=DeveloperDiagnostic(summary="Interrupted"),
-                agent_sentence="Interrupted",
-                location="test",
-            ),
-            failure_origin=StepFailureOrigin.RUNTIME_INTERRUPTED,
-            interruption=StepInterruptionEvidence(
-                recovered_by=RuntimeComponentId("test.recovery"),
-                execution=StepExecutionEvidence(
-                    code_began=False, outcome_unknown_operation_ids=()
-                ),
-                inbox_disposition=InterruptedInboxDisposition.REQUEUED,
-            ),
-        )
-    return StepProjection(
-        context_id=state.record.context_id,
-        run_id=_RUN_IDS[0],
-        step_id=StepId(identity),
-        seq=StepSeq(0),
-        attempt=AttemptOrdinal(1),
-        started_message_id=MessageId(f"{identity}:started"),
-        started_at=OccurredAt(100),
-        inbox_message_ids=(message_id,),
-        terminal=terminal,
-        terminal_message_id=MessageId(f"{identity}:exit") if terminal else None,
-        terminal_at=OccurredAt(101) if terminal else None,
-    )
-
-
-def _inbox(state, message, *phases):
-    """The message as an input given to the first Runs, one phase per Run."""
-
-    source = _message_fact(message)
-    return InboxState(
-        entries=(
-            InboxEntry(
-                message_id=message.message_id,
-                position=LogPosition(1),
-                source_context_id=state.record.context_id,
-                source_message_id=message.message_id,
-                channel_id=message.channel_id,
-                frame=RunInboxFrame(
-                    message_id=message.message_id,
-                    schema_version=SchemaVersion(1),
-                    meta=source.meta,
-                    payload=source.data.model_dump(mode="json"),
-                ),
-                run_deliveries=tuple(
-                    RunDelivery(run_id=run_id, phase=phase)
-                    for run_id, phase in zip(_RUN_IDS, phases, strict=False)
-                ),
-            ),
-        ),
-    )
-
-
-def _message_fact(message):
-    return Message(
-        meta=MessageMeta(
-            id=message.message_id,
-            name=MESSAGE_POSTED,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("test.channel"),
-            ),
-            at=message.occurred_at,
-        ),
-        data=MessagePosted(
-            channel_id=message.channel_id,
-            sender_endpoint_id=message.sender_endpoint_id,
-            content=message.content,
-            attachments=message.attachments,
-            origin=message.origin,
-        ),
-    )
+async def test_channel_stream_rechecks_authority_before_reading_changed_history():
+    runtime = ContextStreamReads()
+    stream = await _long_stream(runtime)
+    runtime.denied = True
+    try:
+        with pytest.raises(ContextAccessDenied):
+            await anext(stream)
+        assert runtime.history_reads == []
+        assert runtime.subscriptions[0].closed
+    finally:
+        await stream.aclose()
+        await runtime.close()
 
 
 @pytest.mark.parametrize(
@@ -309,50 +195,34 @@ def _message_fact(message):
 def test_sender_operator_role_comes_from_the_typed_transport_not_the_name(
     platform, is_operator
 ):
-    state = long_context(runs=1, steps_per_run=1, messages_per_run=1).state
     endpoint_id = im_session_endpoint_id(platform, "default", "named-user")
-    endpoint = EndpointProjection(
-        endpoint=CommunicationEndpoint(
-            endpoint_id=endpoint_id,
-            descriptor=ImEndpointDescriptor(
-                kind=EndpointKind.IM,
-                platform=platform,
-                connection="default",
-                session="named-user",
-                name="Operator",
-                owner_context_id=state.record.context_id,
-                profile_id=None,
-                profile_owner=None,
-            ),
-        ),
-        registered_at=OccurredAt(1),
+    endpoint = im_endpoint(endpoint_id, platform, "default", "named-user")
+    identity = sender_identity(
+        endpoint.model_copy(
+            update={
+                "descriptor": endpoint.descriptor.model_copy(
+                    update={"name": "Operator"}
+                )
+            }
+        )
     )
-    state = state.model_copy(
-        update={
-            "communication": state.communication.model_copy(
-                update={"endpoints": (*state.communication.endpoints, endpoint)}
-            )
-        }
-    )
-    identity = endpoint_identity(state, endpoint_id)
     assert identity.is_operator is is_operator
     assert identity.is_user is True
     assert identity.display_name == "Operator"
 
 
-def test_a_message_names_each_inference_it_was_delivered_to_once():
+async def test_a_message_names_each_inference_it_was_delivered_to_once(tmp_path):
     pending = ChannelInferenceInboxDeliveryView(
-        context_id=LONG_CONTEXT_ID,
+        context_id=CONTEXT,
         inference_id=InferenceAddress("run-0"),
         phase=ChannelInferenceInboxDeliveryPhase.PENDING,
         inference_failed=False,
     )
-    state = long_context(
-        runs=1,
-        steps_per_run=1,
-        messages_per_run=1,
-    ).state
-    view = channel_message_view(state.communication.all_messages()[0], state=state)
+    async with _opened(tmp_path) as (context, _runtime, _channels):
+        await context.hears("first")
+        (view,) = await context.store.read(
+            lambda rows: message_views(rows, rows.all(MESSAGE))
+        )
     with pytest.raises(ValidationError):
         ChannelMessageView.model_validate(
             {**view.model_dump(), "inference_inbox_deliveries": [pending, pending]}
@@ -366,93 +236,6 @@ def test_a_message_names_each_inference_it_was_delivered_to_once():
         )
         == 2
     )
-
-
-@pytest.mark.parametrize(
-    "phase",
-    [
-        RunInboxDeliveryPhase.PENDING,
-        RunInboxDeliveryPhase.RESERVED,
-        RunInboxDeliveryPhase.CONSUMED,
-    ],
-)
-@pytest.mark.parametrize("closed", [False, True])
-async def test_channel_history_states_how_far_a_delivery_went(phase, closed):
-    runtime = ContextStreamReads()
-    state = upgraded_state(runtime.fixture.state)
-    message = state.communication.all_messages()[0]
-    state = state.model_copy(
-        update={
-            "inbox": _inbox(state, message, phase),
-            "record": state.record.model_copy(
-                update={
-                    "lifecycle": ContextLifecycle.CLOSED
-                    if closed
-                    else ContextLifecycle.OPEN
-                }
-            ),
-        }
-    )
-    _replace_state(runtime, state)
-    try:
-        page = (
-            await ChannelUseCases(runtime).list_messages(
-                LONG_CONTEXT_ID, message.channel_id, call_context=call_context()
-            )
-        ).unwrap()
-        projected = next(
-            item for item in page.messages if item.message_id == message.message_id
-        )
-        assert [
-            item.model_dump(mode="json")
-            for item in projected.inference_inbox_deliveries
-        ] == [
-            {
-                "context_id": "long-context",
-                "inference_id": "run-0",
-                "phase": phase.value,
-                # The upgrade ended the Run a stopped Host left running.
-                "inference_failed": True,
-            }
-            | (
-                {"read_by_inference_id": "run-0"}
-                if phase is RunInboxDeliveryPhase.CONSUMED
-                else {}
-            )
-        ]
-        assert runtime.history_reads == []
-    finally:
-        await runtime.close()
-
-
-def test_group_channel_projects_each_run_delivery_once_in_canonical_order():
-    state = upgraded_state(
-        long_context(runs=2, steps_per_run=1, messages_per_run=1).state
-    )
-    message = state.communication.all_messages()[0]
-    state = state.model_copy(
-        update={
-            "inbox": _inbox(
-                state,
-                message,
-                RunInboxDeliveryPhase.PENDING,
-                RunInboxDeliveryPhase.RESERVED,
-            ),
-        }
-    )
-    deliveries = channel_message_view(message, state=state).inference_inbox_deliveries
-    assert [(d.context_id, d.inference_id, d.phase) for d in deliveries] == [
-        (
-            LONG_CONTEXT_ID,
-            InferenceAddress("run-0"),
-            ChannelInferenceInboxDeliveryPhase.PENDING,
-        ),
-        (
-            LONG_CONTEXT_ID,
-            InferenceAddress("run-1"),
-            ChannelInferenceInboxDeliveryPhase.RESERVED,
-        ),
-    ]
 
 
 @pytest.mark.parametrize(
@@ -490,339 +273,359 @@ def test_a_delivery_names_the_one_receiver_its_phase_requires(
             ChannelInferenceInboxDeliveryView.model_validate(row)
 
 
-def test_channel_attachment_projects_resource_identity_without_a_filesystem_path():
-    state = long_context(
-        runs=1,
-        steps_per_run=1,
-        messages_per_run=1,
-    ).state
-    message = state.communication.all_messages()[0].model_copy(
-        update={
-            "attachments": (
-                ResourceAttachment(resource_id=ResourceId("report"), name="report.txt"),
-            )
-        }
-    )
+async def test_channel_attachment_projects_resource_identity_without_a_filesystem_path(
+    tmp_path,
+):
     digest = ResourceDigest("a" * 64)
-    state = state.model_copy(
-        update={
-            "resources": ResourceState(
-                scope=ResourceScope.CONTEXT,
-                records=(
-                    ResourceRecord(
-                        resource_id=ResourceId("report"),
-                        digest=digest,
-                        size=7,
-                        media_type=MediaType("text/plain"),
-                        locator=canonical_resource_locator(digest),
-                    ),
-                ),
+    async with _opened(tmp_path) as (context, _runtime, _channels):
+        await context.store.step(
+            lambda tx: tx.put(
+                ResourceRecord(
+                    resource_id=ResourceId("report"),
+                    digest=digest,
+                    size=7,
+                    media_type=MediaType("text/plain"),
+                    locator=canonical_resource_locator(digest),
+                )
             )
-        }
-    )
-    view = channel_message_view(message, state=state)
+        )
+        await said(
+            context,
+            "Here it is",
+            attachments=(
+                ResourceAttachment(resource_id=ResourceId("report"), name="report.txt"),
+            ),
+        )
+        (view,) = await context.store.read(
+            lambda rows: message_views(rows, rows.all(MESSAGE))
+        )
     assert [item.model_dump(mode="json") for item in view.attachments] == [
         {"resource_id": "report", "name": "report.txt", "media_type": "text/plain"}
     ]
 
 
-async def test_channel_queries_and_mutations_use_native_owner_state_and_canonical_receipts(
+async def test_channel_queries_and_mutations_ask_rows_and_leave_canonical_receipts(
     tmp_path,
 ):
-    context_id = ContextId("personal")
-    channel_id = operator_channel_id(context_id)
-    async with native_external_runs(tmp_path) as opened:
-        service = ChannelUseCases(opened.bootstrap.runtime)
+    async with _opened(tmp_path) as (context, _runtime, service):
         channels = (
-            await service.list_channels(context_id, call_context=call_context())
+            await service.list_channels(CONTEXT, call_context=call_context())
         ).unwrap()
-        assert [channel.channel_id for channel in channels] == [channel_id]
+        assert [channel.channel_id for channel in channels] == [_CHANNEL]
         first = (
             await service.send_message(
-                context_id,
-                channel_id,
+                CONTEXT,
+                _CHANNEL,
                 MessageRequest(message="hello"),
-                call_context=_call("send"),
+                call_context=operator_call("send"),
             )
         ).unwrap()
         reply = (
             await service.send_message(
-                context_id,
-                channel_id,
+                CONTEXT,
+                _CHANNEL,
                 MessageRequest(
                     message="reply body", reply_to_message_id=first.message_id
                 ),
-                call_context=_call("reply"),
+                call_context=operator_call("reply"),
             )
         ).unwrap()
         renamed = (
             await service.rename_channel(
-                context_id, channel_id, "Operations", call_context=_call("rename")
+                CONTEXT, _CHANNEL, "Operations", call_context=operator_call("rename")
             )
         ).unwrap()
         assert renamed.name == "Operations"
         seen = (
             await service.mark_channel_seen(
-                context_id,
-                channel_id,
+                CONTEXT,
+                _CHANNEL,
                 MarkChannelSeenRequest(through_message_id=reply.message_id),
-                call_context=_call("seen"),
+                call_context=operator_call("seen"),
             )
         ).unwrap()
         assert seen.last_seen_info_message_id == reply.message_id
         page = (
-            await service.list_messages(
-                context_id, channel_id, call_context=call_context()
-            )
+            await service.list_messages(CONTEXT, _CHANNEL, call_context=call_context())
         ).unwrap()
-        response = next(
-            item for item in page.messages if item.message_id == reply.message_id
-        )
+        response, question = page.messages
+        assert response.message_id == reply.message_id
         assert response.meta.reply_parent.message_id == first.message_id
-        assert response.meta.sender_identity.context_id == context_id
+        assert response.meta.reply_parent.preview == "hello"
+        assert response.meta.sender_identity.context_id == CONTEXT
         assert response.meta.sender_identity.is_user
-        state = await opened.contexts.snapshot(context_id)
-        assert (
-            state.communication.posted_message(reply.message_id).reply_to
-            == first.message_id
-        )
+        assert question.meta.reply_summary.reply_count == 1
         for key, name in (
             ("send", POST_MESSAGE),
             ("reply", POST_MESSAGE),
             ("rename", RENAME_CHANNEL),
             ("seen", ADVANCE_READ_CURSOR),
         ):
-            receipt = await opened.contexts.read_command_receipt(
-                context_id, derive_ingress_command_id(_call(key).idempotency_key, name)
+            receipt = await context.read_command_receipt(
+                CONTEXT,
+                derive_ingress_command_id(operator_call(key).idempotency_key, name),
             )
             assert receipt is not None
 
 
-async def _close_context(opened, context_id):
-    for name, model in (
-        (REQUEST_CONTEXT_CLOSE, RequestContextClose),
-        (FINALIZE_CONTEXT_CLOSE, FinalizeContextClose),
-    ):
-        state = await opened.contexts.snapshot(context_id)
-        command_id = CommandId(f"close:{name}")
-        await opened.commands.submit(
-            context_id,
-            Command(
-                command_id=command_id,
-                name=name,
-                data=model(
-                    context_id=context_id,
-                    expected_revision=state.record.revision,
-                    message_id=derive_message_id(command_id, 0),
-                    occurred_at=opened.instance.command_time(),
-                    source=RuntimeMessageSource(
-                        kind=MessageSourceKind.RUNTIME,
-                        content_authority=MessageAuthority.RUNTIME,
-                        component_id=RuntimeComponentId("test.close"),
-                    ),
-                ),
-            ),
-            deadline=create_local_deadline(5),
+async def test_a_channel_counts_what_the_person_did_not_read_and_did_not_write(
+    tmp_path,
+):
+    async def shown():
+        (channel,) = (
+            await service.list_channels(CONTEXT, call_context=call_context())
+        ).unwrap()
+        return channel
+
+    async with _opened(tmp_path) as (context, _runtime, service):
+        empty = await shown()
+        assert (empty.message_count, empty.unread_count, empty.last_message) == (
+            0,
+            0,
+            None,
         )
-    closed = await opened.contexts.snapshot(context_id)
-    assert closed.record.lifecycle is ContextLifecycle.CLOSED
-    return closed
+
+        await context.hears("mine")
+        await said(context, "one")
+        await said(context, "card", content=_CARD)
+        await said(context, "two")
+        channel = await shown()
+        assert channel.message_count == 4
+        assert (channel.unread_count, channel.first_unread_message_id) == (2, "one")
+        assert channel.pending_request_count == 1
+        assert channel.last_message.preview == "two"
+        assert channel.last_message.sender_display_name
+        assert channel.is_default
+        assert not channel.has_active_run
+
+        await service.mark_channel_seen(
+            CONTEXT,
+            _CHANNEL,
+            MarkChannelSeenRequest(through_message_id=MessageId("one")),
+            call_context=operator_call("seen"),
+        )
+        running = await context.answers(MessageId("mine"))
+        channel = await shown()
+        assert (channel.unread_count, channel.first_unread_message_id) == (1, "two")
+        assert channel.has_active_run
+
+        await context.concludes(running)
+        await context.closes()
+        # Nobody can answer a card of a closed Context.
+        assert (await shown()).pending_request_count == 0
+
+
+async def test_a_card_reads_answered_and_its_answer_is_named_by_the_question(tmp_path):
+    async def states() -> list[object]:
+        page = (
+            await service.list_messages(CONTEXT, _CHANNEL, call_context=call_context())
+        ).unwrap()
+        return [
+            message.data.lifecycle.state
+            for message in page.messages
+            if isinstance(message.data, ChannelInteractionRequestData)
+        ]
+
+    async with _opened(tmp_path) as (context, _runtime, service):
+        await said(context, "card", content=_CARD)
+        assert await states() == [InteractionRequestLifecycleState.AWAITING_RESPONSE]
+
+        await context.store.step(
+            lambda tx: tx.put(
+                message_row(tx, MessageId("card")).model_copy(
+                    update={
+                        "message_id": MessageId("answer"),
+                        "sender_endpoint_id": PERSON,
+                        "reply_to": MessageId("card"),
+                        "content": InteractionResponseContent(
+                            kind=MessageContentKind.INTERACTION_RESPONSE,
+                            response=ConfirmationResponse(
+                                intent=InteractionIntent.CONFIRMATION, confirmed=True
+                            ),
+                        ),
+                    }
+                )
+            )
+        )
+        assert await states() == [InteractionRequestLifecycleState.ANSWERED]
+        (channel,) = (
+            await service.list_channels(CONTEXT, call_context=call_context())
+        ).unwrap()
+        assert channel.last_message.preview == "Go on?"
+
+
+async def test_a_channel_is_paged_by_message_sender_and_kind(tmp_path):
+    async def page(**asked):
+        return (
+            await service.list_messages(
+                CONTEXT, _CHANNEL, call_context=call_context(), **asked
+            )
+        ).unwrap()
+
+    async with _opened(tmp_path) as (context, _runtime, service):
+        for number in range(6):
+            await context.hears(f"mine {number}")
+            await said(context, f"theirs {number}")
+        await said(context, "card", content=_CARD)
+
+        found, cursor = [], None
+        while True:
+            part = await page(limit=5, cursor=cursor)
+            found += [message.message_id for message in part.messages]
+            cursor = part.next_cursor
+            assert part.has_more is (cursor is not None)
+            if cursor is None:
+                break
+        assert found == ["card"] + [
+            name
+            for number in range(5, -1, -1)
+            for name in (f"theirs {number}", f"mine {number}")
+        ]
+
+        mine = await page(limit=2, sender=PERSON)
+        assert [message.message_id for message in mine.messages] == ["mine 5", "mine 4"]
+        assert mine.next_cursor == "mine 4"
+        texts = await page(limit=2, sender=AGENT, kind="text")
+        assert [item.message_id for item in texts.messages] == ["theirs 5", "theirs 4"]
+        cards = await page(limit=1, kind="interaction_request")
+        assert [item.message_id for item in cards.messages] == ["card"]
+        assert not cards.has_more
+
+        refused = await service.list_messages(
+            CONTEXT,
+            _CHANNEL,
+            cursor=MessageId("nowhere"),
+            call_context=call_context(),
+        )
+        assert isinstance(refused, Failure)
+
+
+async def test_a_thread_is_the_same_from_any_of_its_messages(tmp_path):
+    async def thread(anchor: str, **asked):
+        return (
+            await service.get_reply_thread(
+                CONTEXT,
+                _CHANNEL,
+                anchor=MessageId(anchor),
+                call_context=call_context(),
+                **asked,
+            )
+        ).unwrap()
+
+    async with _opened(tmp_path) as (context, _runtime, service):
+        await context.hears("root")
+        await said(context, "answer", reply_to="root")
+        await said(context, "beside")
+        await said(context, "deeper", reply_to="answer")
+        await said(context, "second", reply_to="root")
+
+        for anchor in ("root", "answer", "deeper"):
+            page = await thread(anchor)
+            assert page.root.message_id == "root"
+            assert page.root.meta.reply_summary.reply_count == 3
+            assert [reply.message_id for reply in page.replies] == [
+                "answer",
+                "deeper",
+                "second",
+            ]
+            assert not page.has_more
+        part = await thread("root", limit=2)
+        assert (part.has_more, part.next_cursor) == (True, "deeper")
+        rest = await thread("root", limit=2, cursor=part.next_cursor)
+        assert [reply.message_id for reply in rest.replies] == ["second"]
+        assert (await thread("beside")).root.meta.reply_summary is None
 
 
 @pytest.mark.parametrize("operation", ["send", "rename"])
 async def test_closed_context_history_remains_readable_but_mutations_refuse(
     tmp_path, operation
 ):
-    context_id = ContextId("personal")
-    channel_id = operator_channel_id(context_id)
-    async with native_external_runs(tmp_path) as opened:
-        service = ChannelUseCases(opened.bootstrap.runtime)
-        posted = (
-            await service.send_message(
-                context_id,
-                channel_id,
-                MessageRequest(message="Retained"),
-                call_context=_call("before-close"),
-            )
+    async with _opened(tmp_path) as (context, _runtime, service):
+        await context.hears("Retained")
+        await context.closes()
+        before = await context.store.everything()
+        page = (
+            await service.list_messages(CONTEXT, _CHANNEL, call_context=call_context())
         ).unwrap()
-        before = await _close_context(opened, context_id)
-        assert (
-            await service.list_messages(
-                context_id, channel_id, call_context=call_context()
-            )
-        ).unwrap().messages[0].message_id == posted.message_id
+        assert page.messages[0].message_id == "Retained"
         if operation == "send":
             result = await service.send_message(
-                context_id,
-                channel_id,
+                CONTEXT,
+                _CHANNEL,
                 MessageRequest(message="Refused"),
-                call_context=_call("denied"),
+                call_context=operator_call("denied"),
             )
         else:
             result = await service.rename_channel(
-                context_id, channel_id, "Refused", call_context=_call("denied")
+                CONTEXT, _CHANNEL, "Refused", call_context=operator_call("denied")
             )
         assert isinstance(result, Failure)
         assert result.failure().kind.value == "forbidden"
-        assert await opened.contexts.snapshot(context_id) == before
+        assert await context.store.everything() == before
 
 
-async def test_a_closed_context_admits_the_readers_cursor_advance_and_nothing_else(
-    tmp_path,
-):
-    context_id = ContextId("personal")
-    channel_id = operator_channel_id(context_id)
-    async with native_external_runs(tmp_path) as opened:
-        service = ChannelUseCases(opened.bootstrap.runtime)
-        posted = (
-            await service.send_message(
-                context_id,
-                channel_id,
-                MessageRequest(message="Retained"),
-                call_context=_call("before-close"),
-            )
-        ).unwrap()
-        before = await _close_context(opened, context_id)
+async def test_a_closed_context_admits_the_readers_cursor_advance(tmp_path):
+    async with _opened(tmp_path) as (context, _runtime, service):
+        await context.hears("Retained")
+        await context.closes()
+        before = await context.store.everything()
         seen = (
             await service.mark_channel_seen(
-                context_id,
-                channel_id,
-                MarkChannelSeenRequest(through_message_id=posted.message_id),
-                call_context=_call("read-after-close"),
+                CONTEXT,
+                _CHANNEL,
+                MarkChannelSeenRequest(through_message_id=MessageId("Retained")),
+                call_context=operator_call("read-after-close"),
             )
         ).unwrap()
-        assert seen.last_seen_info_message_id == posted.message_id
-        after = await opened.contexts.snapshot(context_id)
-        assert after.record == before.record
-        assert after.communication.all_messages() == before.communication.all_messages()
+        assert seen.last_seen_info_message_id == "Retained"
+        after = await context.store.everything()
+        assert after.pop("read_cursor")
+        assert after == before
 
 
-class _DrainingReads(ContextStreamReads):
-    async def read_after(self, context_id, position, *, limit):
-        page = await super().read_after(context_id, position, limit=limit)
-        if not page:
-            await self.local.aclose()
-        return page
-
-
-@pytest.mark.parametrize("cause", ["message", "reserved", "requeued", "internal"])
-async def test_channel_stream_resumes_cursor_and_projects_only_affected_messages(cause):
-    runtime = _DrainingReads()
-    state = upgraded_state(runtime.fixture.state)
-    message = state.communication.all_messages()[0]
-    at = LogPosition(100)
-    if cause == "message":
-        fact = _message_fact(message)
-    else:
-        step = _receiving_step(state, message.message_id, requeued=cause == "requeued")
-        if cause == "internal":
-            step = step.model_copy(
-                update={"inbox_message_ids": (MessageId("internal-receipt"),)}
-            )
-        if cause == "requeued":
-            fact = Message(
-                meta=MessageMeta(
-                    id=step.terminal_message_id,
-                    name=STEP_EXIT_RECORDED,
-                    source=RuntimeMessageSource(
-                        kind=MessageSourceKind.RUNTIME,
-                        content_authority=MessageAuthority.RUNTIME,
-                        component_id=RuntimeComponentId("test.stream"),
-                    ),
-                    at=OccurredAt(101),
-                ),
-                data=StepExitRecorded(
-                    context_id=LONG_CONTEXT_ID,
-                    run_id=step.run_id,
-                    step_id=step.step_id,
-                    attempt=step.attempt,
-                    terminal=step.terminal,
-                    execution=None,
-                    transition=RunContinue(),
-                    phase=RunPhase.RUNNING,
-                ),
-            )
-            inbox = _inbox(state, message, RunInboxDeliveryPhase.PENDING)
-        else:
-            fact = Message(
-                meta=MessageMeta(
-                    id=step.started_message_id,
-                    name=STEP_STARTED,
-                    source=RuntimeMessageSource(
-                        kind=MessageSourceKind.RUNTIME,
-                        content_authority=MessageAuthority.RUNTIME,
-                        component_id=RuntimeComponentId("test.stream"),
-                    ),
-                    at=OccurredAt(100),
-                ),
-                data=StepStarted(step=step),
-            )
-            inbox = _inbox(state, message, RunInboxDeliveryPhase.RESERVED)
-        state = state.model_copy(update={"inbox": inbox})
-    _replace_state(runtime, state.model_copy(update={"log_position": at}))
-    runtime.messages = (
-        (LogPosition(99), SchemaVersion(1), _message_fact(message)),
-        (at, SchemaVersion(1), fact),
-    )
-    stream = (
-        await ChannelUseCases(runtime).open_stream(
-            LONG_CONTEXT_ID,
-            message.channel_id,
-            after_cursor=encode_message_log_cursor(
-                LogPosition(99),
-                context_id=LONG_CONTEXT_ID,
-                channel_id=message.channel_id,
-            ),
-            call_context=call_context(),
+async def test_only_a_member_reads_a_channel(tmp_path):
+    async with _opened(tmp_path) as (context, _runtime, service):
+        await context.hears("Private")
+        await context.store.step(
+            lambda tx: tx.delete(tx.get(MEMBERSHIP, str(_CHANNEL), str(PERSON)))
         )
-    ).unwrap()
-    try:
-        events = [event async for event in stream]
-        if cause == "internal":
-            assert events == []
-        else:
-            assert len(events) == 1
-            event = events[0]
-            assert event.kind is (
-                ChannelEventKind.MESSAGE
-                if cause == "message"
-                else ChannelEventKind.MESSAGE_UPDATED
-            )
-            assert event.data.message_id == message.message_id
-            if cause in ("reserved", "requeued"):
-                delivery = event.data.inference_inbox_deliveries[0]
-                assert delivery.phase is (
-                    ChannelInferenceInboxDeliveryPhase.RESERVED
-                    if cause == "reserved"
-                    else ChannelInferenceInboxDeliveryPhase.PENDING
-                )
-            assert event.cursor == encode_message_log_cursor(
-                at,
-                context_id=LONG_CONTEXT_ID,
-                channel_id=message.channel_id,
-                event_index=0,
-            )
-        assert runtime.subscriptions[0].closed
-    finally:
-        await stream.aclose()
-        await runtime.close()
-
-
-async def test_channel_stream_rechecks_authority_before_reading_changed_history():
-    runtime = ContextStreamReads()
-    stream = (
-        await ChannelUseCases(runtime).open_stream(
-            LONG_CONTEXT_ID,
-            operator_channel_id(LONG_CONTEXT_ID),
-            call_context=call_context(),
+        result = await service.list_messages(
+            CONTEXT, _CHANNEL, call_context=call_context()
         )
-    ).unwrap()
-    runtime.denied = True
-    try:
-        with pytest.raises(ContextAccessDenied):
-            await anext(stream)
-        assert runtime.history_reads == []
-        assert runtime.subscriptions[0].closed
-    finally:
-        await stream.aclose()
-        await runtime.close()
+        assert isinstance(result, Failure)
+        assert result.failure().kind.value == "forbidden"
+        listed = await service.list_channels(CONTEXT, call_context=call_context())
+        assert listed.unwrap() == []
+
+
+async def test_a_channel_stream_resumes_inside_one_change(tmp_path):
+    async def events(after):
+        stream = (
+            await ChannelUseCases(ChannelRuntime(context)).open_stream(
+                CONTEXT, _CHANNEL, after_cursor=after, call_context=call_context()
+            )
+        ).unwrap()
+        return [event async for event in stream]
+
+    async with _opened(tmp_path) as (context, _runtime, _service):
+        first = await context.hears("first")
+        start = await context.store.read(lambda rows: rows.position)
+        beginning = encode_message_log_cursor(
+            start, context_id=CONTEXT, channel_id=_CHANNEL
+        )
+        await said(context, "answer", reply_to="first")
+        await context.answers(first)
+
+        seen = await events(beginning)
+        assert [(event.kind, event.data.message_id) for event in seen] == [
+            (ChannelEventKind.MESSAGE, "answer"),
+            (ChannelEventKind.MESSAGE_UPDATED, "first"),
+            (ChannelEventKind.MESSAGE_UPDATED, "first"),
+        ]
+        assert seen[1].data.meta.reply_summary.reply_count == 1
+        assert [
+            delivery.phase for delivery in seen[2].data.inference_inbox_deliveries
+        ] == [ChannelInferenceInboxDeliveryPhase.CONSUMED]
+        # One fact changed two Messages: a reader that got one gets the other.
+        assert await events(seen[0].cursor) == seen[1:]
+        assert await events(seen[2].cursor) == []

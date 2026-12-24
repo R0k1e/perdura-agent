@@ -9,6 +9,7 @@ what a Command costs depends on the rows it names, never on how many exist.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -22,12 +23,22 @@ from pydantic import BaseModel, TypeAdapter
 
 # The one row of this kind says that a store is a Context's, and its key says whose.
 CONTEXT_ROW_KIND = "context"
+_ESCAPED = re.compile(r"\\(.)", re.DOTALL)
 
 
 def row_key(*parts: str) -> str:
     """One key of a row's identity parts, unambiguous for any text."""
 
     return "\0".join(part.replace("\\", "\\\\").replace("\0", "\\0") for part in parts)
+
+
+def key_parts(key: str) -> tuple[str, ...]:
+    """The identity parts `row_key` made this key of."""
+
+    return tuple(
+        _ESCAPED.sub(lambda found: "\0" if found[1] == "0" else found[1], part)
+        for part in key.split("\0")
+    )
 
 
 @dataclass(frozen=True)
@@ -132,6 +143,10 @@ class RowStore(Protocol):
 
     def values(self, kind: str, lookup: str) -> Iterable[str]: ...
 
+    def count(self, kind: str, lookup: tuple[str, str], after: int) -> int: ...
+
+    def keys(self, kind: str, lookup: tuple[str, str]) -> Iterable[tuple[int, str]]: ...
+
     def put(
         self, kind: str, key: str, body: str, lookups: tuple[tuple[str, str], ...]
     ) -> None: ...
@@ -176,8 +191,7 @@ class RowReader:
     ) -> tuple[RowT, ...]:
         """The rows whose declared lookup has this value."""
 
-        if lookup not in kind.lookups:
-            raise ValueError(f"{kind.name!r} declares no lookup {lookup!r}")
+        self._require_lookup(kind, lookup)
         page = RowPage(lookup=(lookup, value))
         return tuple(row for _number, row in self.page(kind, page))
 
@@ -190,6 +204,30 @@ class RowReader:
             model.model_validate_json(value)
             for value in self._store.values(kind.name, "figures")
         )
+
+    def count[RowT: BaseModel](
+        self, kind: RowKind[RowT], lookup: str, value: str, *, after: int | None = None
+    ) -> int:
+        """How many rows have this lookup value. It reads no row."""
+
+        self._require_lookup(kind, lookup)
+        return self._store.count(kind.name, (lookup, value), after or 0)
+
+    def keys[RowT: BaseModel](
+        self, kind: RowKind[RowT], lookup: str, value: str
+    ) -> tuple[tuple[int, tuple[str, ...]], ...]:
+        """The number and the identity of each row, without its body."""
+
+        self._require_lookup(kind, lookup)
+        return tuple(
+            (number, key_parts(key))
+            for number, key in self._store.keys(kind.name, (lookup, value))
+        )
+
+    @staticmethod
+    def _require_lookup[RowT: BaseModel](kind: RowKind[RowT], lookup: str) -> None:
+        if lookup not in kind.lookups:
+            raise ValueError(f"{kind.name!r} declares no lookup {lookup!r}")
 
     def page[RowT: BaseModel](
         self, kind: RowKind[RowT], page: RowPage
@@ -259,5 +297,6 @@ __all__ = [
     "RowStore",
     "StoredRow",
     "Transaction",
+    "key_parts",
     "row_key",
 ]

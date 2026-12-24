@@ -66,6 +66,19 @@ class _WithCall:
             *(own if kind == self._row.kind else ()),
         )
 
+    def count(self, kind: str, lookup: tuple[str, str], after: int) -> int:
+        return self._stored.count(kind, lookup, after) + self._has(kind, lookup)
+
+    def keys(self, kind: str, lookup: tuple[str, str]) -> Iterable[tuple[int, str]]:
+        own = ((self._row.number, self._row.key),)
+        return (
+            *self._stored.keys(kind, lookup),
+            *(own if self._has(kind, lookup) else ()),
+        )
+
+    def _has(self, kind: str, lookup: tuple[str, str]) -> bool:
+        return kind == self._row.kind and lookup in self._lookups
+
     def put(
         self, kind: str, key: str, body: str, lookups: tuple[tuple[str, str], ...]
     ) -> None:

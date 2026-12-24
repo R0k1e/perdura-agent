@@ -22,6 +22,8 @@ from perdura.kernel.communication.transform import (
     MESSAGE_PREVIEW_CHARS,
     project_agent_interaction_request,
 )
+from perdura.kernel.context.rows import MESSAGE
+from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.text import clip_cell
 from pydantic import BaseModel
 
@@ -54,6 +56,26 @@ def message_preview_text(
 ) -> str:
     """One bounded preview, using the answered request's title when available."""
 
+    asked = (
+        None
+        if communication is None or message.reply_to is None
+        else message_by_id(communication, message.reply_to)
+    )
+    return _preview(message, asked)
+
+
+def message_preview(rows: RowReader, message: PostedCommunicationMessage) -> str:
+    """One bounded preview; an answer is stated by the title of what was asked."""
+
+    return _preview(
+        message,
+        None if message.reply_to is None else rows.get(MESSAGE, str(message.reply_to)),
+    )
+
+
+def _preview(
+    message: PostedCommunicationMessage, request: PostedCommunicationMessage | None
+) -> str:
     content = message.content
     if isinstance(content, TextMessageContent):
         raw = content.text
@@ -67,11 +89,6 @@ def message_preview_text(
     elif isinstance(content, InteractionResponseContent):
         # What was answered, in the Agent's own words; the intent is a wire
         # discriminator, not something a reader asked.
-        request = (
-            message_by_id(communication, message.reply_to)
-            if communication is not None and message.reply_to is not None
-            else None
-        )
         raw = (
             interaction_request_headline(
                 project_agent_interaction_request(request.content)

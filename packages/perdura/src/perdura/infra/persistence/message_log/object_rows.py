@@ -61,6 +61,15 @@ FROM object_lookup AS l CROSS JOIN object AS o ON o.number = l.number
 WHERE l.kind = ? AND l.name = ? AND l.value = ? AND l.number > ? AND l.number < ?
 ORDER BY l.number {order} LIMIT ?
 """
+_LOOKUP_COUNT_SQL: Final[str] = """
+SELECT count(*) FROM object_lookup
+WHERE kind = ? AND name = ? AND value = ? AND number > ?
+"""
+_LOOKUP_KEYS_SQL: Final[str] = """
+SELECT o.number, o.key
+FROM object_lookup AS l CROSS JOIN object AS o ON o.number = l.number
+WHERE l.kind = ? AND l.name = ? AND l.value = ? ORDER BY l.number
+"""
 
 
 _PACKED = b"\x01"
@@ -140,6 +149,15 @@ class SQLiteRows:
             (kind, lookup),
         ):
             yield value
+
+    def count(self, kind: str, lookup: tuple[str, str], after: int) -> int:
+        found = self._connection.execute(_LOOKUP_COUNT_SQL, (kind, *lookup, after))
+        return int(found.fetchone()[0])
+
+    def keys(self, kind: str, lookup: tuple[str, str]) -> Iterator[tuple[int, str]]:
+        yield from self._connection.execute(
+            _LOOKUP_KEYS_SQL, (kind, *lookup)
+        ).fetchall()
 
     def put(
         self, kind: str, key: str, body: str, lookups: tuple[tuple[str, str], ...]

@@ -119,6 +119,25 @@ def test_rows_are_found_by_key_by_lookup_and_in_the_order_they_were_put() -> Non
     assert [number for number, _task in rows.page(_TASK, older)] == [5, 2]
 
 
+def test_rows_are_counted_and_named_without_their_bodies() -> None:
+    connection = _database()
+    rows = _rows(connection)
+    names = ("plain", "a\0b", "a\\b", "a\\0b")
+    for name in names:
+        rows.put(_Task(name=name, owner="me"))
+    rows.put(_Task(name="other", owner="you"))
+    connection.execute("UPDATE object SET checksum = checksum + 1")
+
+    assert rows.count(_TASK, "owner", "me") == 4
+    assert rows.count(_TASK, "owner", "me", after=3) == 1
+    assert rows.count(_TASK, "owner", "nobody") == 0
+    assert rows.keys(_TASK, "owner", "me") == tuple(
+        (number, (name,)) for number, name in enumerate(names, start=1)
+    )
+    with pytest.raises(ValueError, match="declares no lookup"):
+        rows.count(_TASK, "colour", "red")
+
+
 def test_an_equal_row_writes_nothing_and_a_deleted_row_leaves_no_lookup() -> None:
     connection = _database()
     rows = _rows(connection)

@@ -43,8 +43,13 @@ class HeldContext:
         with self._connection:
             change(ContextTransaction(self._store, _START))
 
-    def ask[AnswerT](self, question: Callable[[ContextRows], AnswerT]) -> AnswerT:
-        return question(ContextRows(self._store, _START))
+    def ask[AnswerT](
+        self,
+        question: Callable[[ContextRows], AnswerT],
+        *,
+        position: LogPosition = _START,
+    ) -> AnswerT:
+        return question(ContextRows(self._store, position))
 
 
 class HeldContexts:

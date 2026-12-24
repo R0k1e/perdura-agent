@@ -1,9 +1,10 @@
 """Behavior contracts for Context-owned Event subscriptions and scheduling."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 
 import pytest
+from helpers.held_contexts import HeldContext
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.notice.message import (
     Message,
@@ -83,6 +84,8 @@ from perdura.kernel.context.events.messages import (
 from perdura.kernel.context.events.models import EventFired, EventState
 from perdura.kernel.context.events.timer_reduction import reduce_event_timer
 from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.now import ContextNow, context_now
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.scheduling.models import (
     EventTimerTarget,
     SchedulePhase,
@@ -93,8 +96,6 @@ from perdura.kernel.messaging.message_log import PositionedMessage
 from perdura.kernel.resource.models import (
     ByteCount,
     ResourceRecord,
-    ResourceScope,
-    ResourceState,
     canonical_resource_locator,
 )
 from perdura.plugins.builtin.events.events import (
@@ -153,6 +154,16 @@ def _one_shot_subscription() -> EventSubscription:
     return _subscription(TimerEverySource(seconds=60.0, max_fires=1))
 
 
+def _context_record() -> ContextRecord:
+    return ContextRecord(
+        context_id=_OWNER_CONTEXT,
+        parent_context_id=None,
+        layer=AgentRole.PERSONAL,
+        title="Event owner",
+        instructions="Own the Event subscription",
+    )
+
+
 def _context_state(
     *,
     log_position: int,
@@ -161,13 +172,7 @@ def _context_state(
 ) -> ContextState:
     return ContextState(
         log_position=LogPosition(log_position),
-        record=ContextRecord(
-            context_id=_OWNER_CONTEXT,
-            parent_context_id=None,
-            layer=AgentRole.PERSONAL,
-            title="Event owner",
-            instructions="Own the Event subscription",
-        ),
+        record=_context_record(),
         events=events,
         schedules=ScheduleState() if schedules is None else schedules,
     )
@@ -315,37 +320,43 @@ class _ChannelAccess:
         channels: tuple[tuple[str, ChannelId], ...],
         posted: tuple[Message, ...],
         wake_positions: tuple[LogPosition, ...] = (),
-        resources: ResourceState | None = None,
+        resources: tuple[ResourceRecord, ...] = (),
     ) -> None:
         self.frames: tuple[PositionedMessage, ...] = tuple(
             (LogPosition(index), SchemaVersion(1), message)
             for index, message in enumerate(posted, start=1)
         )
-        self.state = _context_state(
-            log_position=len(posted), events=EventState()
-        ).model_copy(
-            update={
-                "communication": _channel_communication(channels, posted),
-                "resources": (
-                    ResourceState(scope=ResourceScope.CONTEXT)
-                    if resources is None
-                    else resources
-                ),
-            }
+        communication = _channel_communication(channels, posted)
+        self.context = HeldContext(_context_record())
+        self.context.write(
+            lambda tx: tx.put(
+                *communication.endpoints,
+                *communication.channels,
+                *communication.memberships,
+                *communication.all_messages(),
+                *resources,
+            )
         )
         self.subscription = _WakeSubscription(wake_positions)
         self.read_limits: list[int] = []
         self.trace: list[str] = []
         self.withhold_first_read = False
 
-    async def snapshot(self, call_context, context_id: ContextId) -> ContextState:
-        del call_context
+    async def read[AnswerT](
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        question: Callable[[ContextRows], AnswerT],
+    ) -> AnswerT:
+        del call
         if context_id != _OWNER_CONTEXT:
             raise KeyError(context_id)
-        return self.state
+        return self.context.ask(question, position=LogPosition(len(self.frames)))
 
-    async def current(self, call_context, context_id: ContextId) -> ContextState:
-        return await self.snapshot(call_context, context_id)
+    async def current(
+        self, call_context: BoundaryCallContext, context_id: ContextId
+    ) -> ContextNow:
+        return await self.read(call_context, context_id, context_now)
 
     def subscribe(self, context_id: ContextId) -> _WakeSubscription:
         if context_id != _OWNER_CONTEXT:
@@ -818,22 +829,17 @@ async def test_heavy_channel_payload_is_projected_without_unsafe_raw_data() -> N
             ),
         ),
     )
-    resources = ResourceState(
-        scope=ResourceScope.CONTEXT,
-        records=(
-            ResourceRecord(
-                resource_id=ResourceId("resource-report"),
-                digest=digest,
-                size=ByteCount(6),
-                media_type=MediaType("application/octet-stream"),
-                locator=canonical_resource_locator(digest),
-            ),
-        ),
+    resource = ResourceRecord(
+        resource_id=ResourceId("resource-report"),
+        digest=digest,
+        size=ByteCount(6),
+        media_type=MediaType("application/octet-stream"),
+        locator=canonical_resource_locator(digest),
     )
     access = _ChannelAccess(
         channels=(("Owner conversation", channel),),
         posted=(heavy,),
-        resources=resources,
+        resources=(resource,),
     )
     stream = await _open_channel_stream(
         access,

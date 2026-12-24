@@ -18,7 +18,7 @@ from perdura.api.http.response_docs import (
 )
 from perdura.api.http.streaming import ServerSentEventResponse, event_stream_response
 from perdura.app.application_boundary import BoundarySourcePlane
-from perdura.app.channel_use_cases import (
+from perdura.app.channel_views import (
     addressable_channel_message_data,
     addressable_channel_message_meta,
 )
