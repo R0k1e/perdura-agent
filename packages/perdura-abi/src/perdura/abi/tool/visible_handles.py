@@ -636,16 +636,6 @@ def _encode_choice_option(option: InteractionChoiceOption) -> JsonValue:
 _REQUESTED_PERMISSIONS = TypeAdapter(tuple[PermissionRequest, ...])
 
 
-class _InteractionProjectionOwnerBase:
-    _interaction_fields: ClassVar[tuple[str, ...]] = (
-        "message_id",
-        "interaction_intent",
-        "error",
-        "error_type",
-    )
-    _interaction_method_name: ClassVar[str] = ""
-
-
 class _ChannelSendProjectionOwnerBase:
     """Shared notice-classification owner for channel `send` tool methods.
 
@@ -653,18 +643,6 @@ class _ChannelSendProjectionOwnerBase:
     channel handle and IM session override) shares one authoritative reduce /
     guide policy without re-subclassing a metaclass-descriptor nested class.
     """
-
-
-class _ChannelMessagesProjectionOwnerBase:
-    """Shared notice-classification owner for channel `messages` tool methods."""
-
-
-class _ChannelThreadProjectionOwnerBase(_ChannelMessagesProjectionOwnerBase):
-    """Shared notice projection owner for bounded reply-thread reads."""
-
-
-class _MailboxReplyProjectionOwnerBase(_ChannelSendProjectionOwnerBase):
-    """Shared notice owner for anchored mailbox replies."""
 
 
 _MESSAGE_TEXT_CHARS = 120
@@ -718,7 +696,7 @@ def _thread_page_digest(page: JsonObject) -> object:
     return digest
 
 
-class _ChannelMessagesTool(_ChannelMessagesProjectionOwnerBase, HandleTool):
+class _ChannelMessagesTool(HandleTool):
     async def __call__(
         self,
         *,
@@ -733,7 +711,7 @@ class _ChannelMessagesTool(_ChannelMessagesProjectionOwnerBase, HandleTool):
         )
 
 
-class _ChannelThreadTool(_ChannelThreadProjectionOwnerBase, HandleTool):
+class _ChannelThreadTool(HandleTool):
     async def __call__(
         self,
         *,
@@ -764,7 +742,7 @@ class _ChannelThreadTool(_ChannelThreadProjectionOwnerBase, HandleTool):
         )
 
 
-class _ChannelReplyTool(_MailboxReplyProjectionOwnerBase, HandleTool):
+class _ChannelReplyTool(_ChannelSendProjectionOwnerBase, HandleTool):
     async def __call__(
         self,
         text: str | OpaqueSecretRef,
@@ -948,30 +926,6 @@ def channel_endpoint_protocol(
     )
 
 
-class _RequestApprovalProjectionOwnerBase(_InteractionProjectionOwnerBase):
-    _interaction_method_name: ClassVar[str] = "request_approval"
-
-
-class _RequestConfirmationProjectionOwnerBase(_InteractionProjectionOwnerBase):
-    _interaction_method_name: ClassVar[str] = "request_confirmation"
-
-
-class _RequestInputProjectionOwnerBase(_InteractionProjectionOwnerBase):
-    _interaction_method_name: ClassVar[str] = "request_input"
-
-
-class _RequestSecretProjectionOwnerBase(_InteractionProjectionOwnerBase):
-    _interaction_method_name: ClassVar[str] = "request_secret"
-
-
-class _RequestChoiceProjectionOwnerBase(_InteractionProjectionOwnerBase):
-    _interaction_method_name: ClassVar[str] = "request_choice"
-
-
-class _RequestChoicesProjectionOwnerBase(_InteractionProjectionOwnerBase):
-    _interaction_method_name: ClassVar[str] = "request_choices"
-
-
 _SIGNED_USER_REQUEST_METHODS = ("request_confirmation", *sorted(PERSON_PRESENT_METHODS))
 
 
@@ -1058,7 +1012,7 @@ class ChannelHandle(BaseHandle):
     messages: ClassVar[type[HandleTool]] = _ChannelMessagesTool
     thread: ClassVar[type[HandleTool]] = _ChannelThreadTool
 
-    class request_approval(_RequestApprovalProjectionOwnerBase, HandleTool):
+    class request_approval(HandleTool):
         async def __call__(
             self,
             permissions: list[dict[str, object]],
@@ -1079,7 +1033,7 @@ class ChannelHandle(BaseHandle):
                 handle_class=ApprovalRequestHandle,
             )
 
-    class request_confirmation(_RequestConfirmationProjectionOwnerBase, HandleTool):
+    class request_confirmation(HandleTool):
         async def __call__(
             self,
             title: str,
@@ -1102,7 +1056,7 @@ class ChannelHandle(BaseHandle):
                 handle_class=ConfirmationRequestHandle,
             )
 
-    class request_input(_RequestInputProjectionOwnerBase, HandleTool):
+    class request_input(HandleTool):
         async def __call__(
             self,
             title: str,
@@ -1121,7 +1075,7 @@ class ChannelHandle(BaseHandle):
                 handle_class=InputRequestHandle,
             )
 
-    class request_secret(_RequestSecretProjectionOwnerBase, HandleTool):
+    class request_secret(HandleTool):
         async def __call__(
             self,
             title: str,
@@ -1149,7 +1103,7 @@ class ChannelHandle(BaseHandle):
                 handle_class=SecretRequestHandle,
             )
 
-    class request_choice(_RequestChoiceProjectionOwnerBase, HandleTool):
+    class request_choice(HandleTool):
         async def __call__(
             self,
             title: str,
@@ -1176,7 +1130,7 @@ class ChannelHandle(BaseHandle):
                 handle_class=ChooseOneRequestHandle,
             )
 
-    class request_choices(_RequestChoicesProjectionOwnerBase, HandleTool):
+    class request_choices(HandleTool):
         async def __call__(
             self,
             title: str,
