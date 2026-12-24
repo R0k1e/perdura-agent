@@ -612,7 +612,8 @@ async def test_no_closed_owner_surface_remains_callable_after_unload() -> None:
         )
         is None
     )
-    assert registry.resolve_callable_owner("alpha.visible") is None
+    assert registry.list_plugin_tools_for_owner("closing-owner") == ()
+    assert registry.iter_tool_specs() == ()
     assert registry.list_plugin_ports_for_owner("closing-owner") == ()
     with pytest.raises(ValueError, match="unknown platform"):
         registry.require_gateway_spec("alphagram")

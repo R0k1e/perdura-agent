@@ -12,8 +12,6 @@ from perdura.abi.plugin.manifest import PluginManifest
 from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.abi.plugin.ownership import (
     INSTANCE_CONTRIBUTION_OWNER,
-    OwnerScopeKind,
-    PluginInstanceKey,
 )
 from perdura.abi.plugin.provider import ProviderSpec
 from perdura.abi.tool.definition import (
@@ -106,66 +104,6 @@ def test_list_plugin_packages_orders_versions_naturally_not_lexicographically() 
     assert versions == ("0.9.0", "0.10.0")
 
 
-def test_callable_owner_resolves_registered_nameentity() -> None:
-    registry = PluginRegistry()
-    register_tool_classes(
-        registry,
-        "unit",
-        tools=(_PingTool,),
-        owner="owner-a",
-    )
-
-    assert registry.resolve_callable_owner("unit.ping") == PluginName("owner-a")
-    assert registry.resolve_callable_owner("missing") is None
-
-
-def test_context_registration_uses_the_declared_package_as_result_source() -> None:
-    registry = PluginRegistry()
-    plugin = PluginInstanceKey(
-        owner_kind=OwnerScopeKind.CONTEXT,
-        owner_id="context-1",
-        name="acme",
-        plugin_version="1.0.0",
-    )
-    registry.register_tool_result_source_name(
-        owner=plugin.registry_key,
-        source_name="acme",
-    )
-    register_tool_classes(
-        registry,
-        "unit",
-        tools=(_PingTool,),
-        owner=plugin.registry_key,
-    )
-
-    assert registry.resolve_callable_owner("unit.ping") == PluginName("acme")
-    assert registry.resolve_visible_tool_result_owner("unit.ping") == PluginName("acme")
-
-    registry.unregister_owner(plugin.registry_key)
-
-    assert registry.resolve_callable_owner("unit.ping") is None
-
-
-def test_suppressed_emission_tool_has_owner_but_no_visible_result_owner() -> None:
-    registry = PluginRegistry()
-    register_tool_classes(
-        registry,
-        "unit",
-        tools=(_PingTool, _SilentTool),
-        owner="owner-a",
-    )
-
-    # A SUPPRESS-emission callable keeps a real callable owner...
-    assert registry.resolve_callable_owner("unit.silent") == PluginName("owner-a")
-    # ...but emits no visible tool_result, so it has no visible-result owner.
-    assert registry.resolve_visible_tool_result_owner("unit.silent") is None
-    # An EMIT callable still emits its visible tool_result.
-    assert registry.resolve_visible_tool_result_owner("unit.ping") == PluginName(
-        "owner-a"
-    )
-    assert registry.resolve_visible_tool_result_owner("missing") is None
-
-
 def test_repeated_tool_registration_cannot_transfer_static_owner() -> None:
     registry = PluginRegistry()
     register_tool_classes(registry, "unit", tools=(_PingTool,), owner="plugin")
@@ -173,7 +111,9 @@ def test_repeated_tool_registration_cannot_transfer_static_owner() -> None:
 
     registry.unregister_owner("job")
 
-    assert registry.resolve_callable_owner("unit.ping") == PluginName("plugin")
+    assert [tool.name for tool in registry.list_plugin_tools_for_owner("plugin")] == [
+        "ping"
+    ]
 
 
 def test_a_shared_handle_still_loads_after_one_owner_leaves() -> None:

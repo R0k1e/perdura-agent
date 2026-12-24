@@ -1,12 +1,9 @@
 """Where an IM platform's onboarding callables live, and how they are named.
 
 Every IM platform exposes onboarding under the ``comms.<platform>.setup``
-module. That path is one knowledge point with two directions of use: a renderer
-turns a platform and a member into the callable's name, and a reader turns a
-registered callable's name back into the platform it onboards. Both directions
-live here so the module a plugin registers under, a tool contract's signature,
-a profile recovery hint and a next-call guide cannot disagree about where
-onboarding is reached.
+module. The path is stated here alone, so the module a plugin registers under, a
+tool contract's signature, a profile recovery hint and a next-call guide cannot
+disagree about where onboarding is reached.
 
 Renderings differ by call site and stay there: a bare qualified name is what a
 tool registry is keyed by, while an awaited expression is what a human-readable
@@ -65,24 +62,6 @@ def gateway_setup_begin_expression(
     return f"await {begin}(name={name!r}, scope={scope.value!r}, **fields)"
 
 
-def gateway_setup_platform(qualified_name: str) -> str | None:
-    """Read back the platform a registered onboarding callable onboards.
-
-    Returns ``None`` for any name that is not an IM setup callable, so a
-    caller scanning a mixed tool registry needs no second shape check.
-    """
-
-    segments = qualified_name.split(".")
-    if len(segments) != 4:
-        return None
-    root, platform, leaf, member = segments
-    if root != IM_MODULE_ROOT or leaf != SETUP_MODULE_LEAF:
-        return None
-    if member not in frozenset(item.value for item in GatewaySetupMember):
-        return None
-    return platform
-
-
 __all__ = [
     "IM_MODULE_ROOT",
     "SETUP_MODULE_LEAF",
@@ -90,6 +69,5 @@ __all__ = [
     "gateway_module",
     "gateway_setup_begin_expression",
     "gateway_setup_module",
-    "gateway_setup_platform",
     "gateway_setup_tool",
 ]

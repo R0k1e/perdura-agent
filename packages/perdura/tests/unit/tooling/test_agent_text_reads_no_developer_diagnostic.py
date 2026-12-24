@@ -13,7 +13,7 @@ _CHECKER = (
     Path(__file__).resolve().parents[5]
     / ".github/ci/checks/check_architecture_boundaries.py"
 )
-_MODULE = "packages/perdura/src/perdura/kernel/execution/code_history_entry.py"
+_MODULE = "packages/perdura/src/perdura/kernel/execution/agent_prompt_rendering.py"
 
 
 def _checker() -> ModuleType:

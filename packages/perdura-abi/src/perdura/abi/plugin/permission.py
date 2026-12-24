@@ -843,14 +843,6 @@ class PermissionCancelledError(PermissionDeniedError):
     """The operator cancelled this authorization before its effect started."""
 
 
-class PermissionWaitDeferredError(PermissionCancelledError):
-    """The wait ended before a decision so the Step that made the call can end.
-
-    The call did not run and its card is still pending. A later decision is
-    delivered to the Context; it does not resume this call.
-    """
-
-
 class PermissionUnavailableReason(StrEnum):
     NON_INTERACTIVE = "non_interactive"
     SOURCE_NOT_LIVE = "source_not_live"
