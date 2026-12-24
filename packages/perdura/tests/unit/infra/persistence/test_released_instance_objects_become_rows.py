@@ -149,7 +149,7 @@ def _text(body: bytes) -> str | bytes:
             "UPDATE actor_state_record SET payload_json = "
             "replace(payload_json, 'false', 'true') "
             "WHERE partition = 'instance.settings'",
-            "instance.settings|kind='settings'",
+            "record is damaged.*instance.settings",
         ),
         (
             "INSERT INTO actor_state_partition SELECT 'instance.unheard', "
