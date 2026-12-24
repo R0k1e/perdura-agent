@@ -4,6 +4,8 @@ workspace grants."""
 from __future__ import annotations
 
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
+from perdura.abi.execution.source_version import SourceVersion
+from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.primitive.identities import OperationId, PluginName, SecretName
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -46,3 +48,13 @@ class SourceReaders(BaseModel):
     read_by: OperationId
     # The last download that wrote or fetched it, which names where it came from.
     downloaded_by: OperationId | None = None
+
+
+class SourceVersionReader(BaseModel):
+    """The CodeRun that settled last of those that read one version of a source."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source: str = Field(min_length=1)
+    version: SourceVersion
+    code_run_id: CodeRunId

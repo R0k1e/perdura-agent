@@ -36,6 +36,7 @@ from perdura.kernel.context.archived_code_run import ArchivedCodeRun
 from perdura.kernel.context.code_run_state import (
     CodeGoalRevision,
     CodeRunClaim,
+    CodeRunId,
     CodeRunRecord,
     CodeRunSettlement,
     CodeRunSubmission,
@@ -55,6 +56,7 @@ from perdura.kernel.context.current_state_records import (
     ContextSecretDisabled,
     ContextWorkspaceGrants,
     SourceReaders,
+    SourceVersionReader,
 )
 from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.events.models import (
@@ -457,6 +459,11 @@ REFERENCE = RowKind(
     "reference", (ReferenceRecord,), lambda row: (str(row.reference_id),)
 )
 SOURCE_READERS = RowKind("source_readers", (SourceReaders,), lambda row: (row.source,))
+SOURCE_VERSION_READER = RowKind(
+    "source_version_reader",
+    (SourceVersionReader,),
+    lambda row: (row.source, row.version.kind.value, row.version.value),
+)
 GROUNDED_WRITE_VERSION = RowKind(
     "grounded_write_version",
     (GroundedWriteVersion,),
@@ -518,6 +525,7 @@ CONTEXT_KINDS = KindTable(
     RESOURCE_EXPORT,
     REFERENCE,
     SOURCE_READERS,
+    SOURCE_VERSION_READER,
     GROUNDED_WRITE_VERSION,
     VALUE,
 )
@@ -580,7 +588,11 @@ class ContextTransaction(Transaction):
         return context_of(self)
 
     def put(self, *rows: BaseModel) -> None:
-        """Store each row; an Operation becomes the last reader of its sources."""
+        """Store each row, and with a finished read who made it.
+
+        An Operation becomes the last reader of its sources. A CodeRun becomes
+        the reader of each version it read when it settles.
+        """
 
         for row in rows:
             if (
@@ -592,7 +604,62 @@ class ContextTransaction(Transaction):
                 )
             ):
                 self._read_last_by(row)
+                self._read_after_settling(row)
+            elif (
+                isinstance(row, CodeRunSettlement)
+                and self.get(CODE_RUN_SETTLEMENT, str(row.claim.code_run_id)) is None
+            ):
+                for operation in self.where(
+                    OPERATION, "claim", str(row.claim.claim_id)
+                ):
+                    self._read_by_code(operation, row.claim.code_run_id)
             super().put(row)
+
+    def _read_by_code(
+        self, operation: NativeOperationRecord, code_run_id: CodeRunId
+    ) -> None:
+        super().put(
+            *(
+                SourceVersionReader(
+                    source=read.source, version=read.version, code_run_id=code_run_id
+                )
+                for read in operation.sources
+                if read.version is not None
+            )
+        )
+
+    def _read_after_settling(self, operation: NativeOperationRecord) -> None:
+        """A call can end after its code did; code that settled later stays."""
+
+        if not isinstance(operation.origin, CodeRunOperationOrigin):
+            return
+        claim_id = str(operation.origin.claim_message_id)
+        for record in self.where(CODE_RUN_RECORD, "claim", claim_id):
+            settled = self._settled_as(record.code_run_id)
+            if settled is None:
+                return
+            for read in operation.sources:
+                held = (
+                    None
+                    if read.version is None
+                    else self.get(
+                        SOURCE_VERSION_READER,
+                        read.source,
+                        read.version.kind.value,
+                        read.version.value,
+                    )
+                )
+                if held is None or (self._settled_as(held.code_run_id) or 0) < settled:
+                    self._read_by_code(
+                        operation.model_copy(update={"sources": (read,)}),
+                        record.code_run_id,
+                    )
+
+    def _settled_as(self, code_run_id: CodeRunId) -> int | None:
+        """The place of a CodeRun in the order in which they settled."""
+
+        stored = self._store.get(CODE_RUN_SETTLEMENT.name, str(code_run_id))
+        return None if stored is None else stored.number
 
     def _read_last_by(self, operation: NativeOperationRecord) -> None:
         for source in {read.source for read in operation.sources}:
@@ -694,6 +761,7 @@ __all__ = [
     "SECTION_ENTRY",
     "SETTINGS",
     "SOURCE_READERS",
+    "SOURCE_VERSION_READER",
     "SUBSCRIPTION",
     "TURN",
     "VALUE",
