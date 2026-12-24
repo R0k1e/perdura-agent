@@ -103,7 +103,7 @@ class _MemoryAuthority:
             raise PermissionUnavailableError(decision.missing)
 
     def answers_for_entries(self, directory: FilesystemPermissionObject) -> bool:
-        return self.policy.reads_every_entry_of(PurePath(directory.path))
+        return self.policy.protects_nothing_in(PurePath(directory.path))
 
 
 class MemorySharingContexts(ContextRuntimeSnapshotPort, Protocol):

@@ -503,18 +503,6 @@ def escalation_item(
     return AlwaysAllowEntry(kind=kind, target="*")
 
 
-def protected_read_paths(
-    lineage: ContextLineage, *, home: PurePath
-) -> tuple[PurePath, ...]:
-    """Every path whose reading, with all below it, needs a grant."""
-
-    private = lineage.instance_private_root
-    return (
-        *protected_path_roots(home, None if private is None else PurePath(private)),
-        *(PurePath(root) for root in lineage.protected_read_roots),
-    )
-
-
 def grant_scope_options(
     lineage: ContextLineage,
     asks: tuple[AlwaysAllowEntry, ...],
@@ -531,7 +519,15 @@ def grant_scope_options(
     and a plugin do not widen.
     """
 
-    protected = protected_read_paths(lineage, home=home)
+    private = (
+        None
+        if lineage.instance_private_root is None
+        else PurePath(lineage.instance_private_root)
+    )
+    protected = (
+        *protected_path_roots(home, private),
+        *(PurePath(root) for root in lineage.protected_read_roots),
+    )
     options: list[AlwaysAllowEntry] = []
     for item in asks:
         for option in _item_scope_options(item, home=home, protected=protected):

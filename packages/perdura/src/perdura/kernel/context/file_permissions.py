@@ -7,6 +7,7 @@ from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox_policy import (
     AlwaysAllowEntry,
     EscalationKind,
+    protected_path_roots,
 )
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
@@ -20,10 +21,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permission_match import level_covers
-from perdura.kernel.context.permissions import (
-    protected_read_paths,
-    resolve_context_permissions,
-)
+from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.primitive.identities import ContextId, InstanceId
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -90,19 +88,19 @@ class CurrentFilePolicy(BaseModel):
             )
         )
 
-    def reads_every_entry_of(self, directory: PurePath) -> bool:
-        """Whether ``resolve`` allows reading every path in this directory.
+    def protects_nothing_in(self, directory: PurePath) -> bool:
+        """Whether no protected path is, holds or lies in this directory."""
 
-        Only a protected path needs a grant to be read, and a grant may name
-        the directory without its entries. So this holds only when no
-        protected path is, holds or lies in the directory.
-        """
-
+        private = self.lineage.instance_private_root
+        roots = (
+            *protected_path_roots(
+                self.home or Path.home(), None if private is None else PurePath(private)
+            ),
+            *(PurePath(root) for root in self.lineage.protected_read_roots),
+        )
         return not any(
             root.is_relative_to(directory) or directory.is_relative_to(root)
-            for root in protected_read_paths(
-                self.lineage, home=self.home or Path.home()
-            )
+            for root in roots
         )
 
     def resolve(

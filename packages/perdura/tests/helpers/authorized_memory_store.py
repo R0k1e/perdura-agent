@@ -82,7 +82,7 @@ class _Authority:
             raise PermissionUnavailableError(decision.missing)
 
     def answers_for_entries(self, directory: FilesystemPermissionObject) -> bool:
-        return self.policy.reads_every_entry_of(Path(directory.path))
+        return self.policy.protects_nothing_in(Path(directory.path))
 
 
 class _ObservedFilesystem:
