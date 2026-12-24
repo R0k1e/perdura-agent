@@ -16,7 +16,8 @@ forwarded SIGTERM asks the Host for the same graceful stop twice.
 
 The child's standard input is its lifeline: the Host stops when it reaches end
 of file. A supervisor that was given a lifeline hands its own standard input
-on; otherwise it holds the write end of a fresh pipe, so a supervisor that
+on, and the end of that input is a stop asked of the supervisor too: whatever
+the child then reports, it is not started again. Otherwise it holds the write end of a fresh pipe, so a supervisor that
 dies, even by SIGKILL, still stops its Host.
 """
 
@@ -26,6 +27,7 @@ import os
 import select
 import signal
 import subprocess
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -35,6 +37,8 @@ from types import FrameType
 from perdura.infra.runtime.host_restart import HOST_RESTART_EXIT_STATUS
 
 _STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
+# Bytes on a lifeline are not a request; only its end of file is.
+_LIFELINE_READ_BYTES = 4096
 
 
 class HostLaunch(StrEnum):
@@ -101,9 +105,10 @@ class SupervisedHost:
 class _StopRequest:
     """The one stop asked of the supervisor, and the wake of its pauses."""
 
-    def __init__(self) -> None:
+    def __init__(self, lifeline: int | None) -> None:
         self.requested = False
         self.child: subprocess.Popen[bytes] | None = None
+        self._lifeline = lifeline
         self._wake_read, self._wake_write = os.pipe()
         os.set_blocking(self._wake_write, False)
 
@@ -118,10 +123,25 @@ class _StopRequest:
             return
 
     def pause(self, seconds: float) -> bool:
-        """Wait ``seconds`` unless a stop arrives; return whether one did."""
+        """Wait ``seconds`` unless a stop arrives; return whether one did.
 
-        if not self.requested and seconds > 0:
-            select.select([self._wake_read], [], [], seconds)
+        The end of the supervisor's own lifeline is such a stop, so a pause of
+        no length still hears it.
+        """
+
+        deadline = monotonic() + seconds
+        lifeline = [] if self._lifeline is None else [self._lifeline]
+        while not self.requested:
+            remaining = max(0.0, deadline - monotonic())
+            ready, _, _ = select.select([self._wake_read, *lifeline], [], [], remaining)
+            if not ready:
+                break
+            if any(
+                fd in ready and not os.read(fd, _LIFELINE_READ_BYTES) for fd in lifeline
+            ):
+                self.requested = True
+            elif self._wake_read in ready:
+                break
         return self.requested
 
     def close(self) -> None:
@@ -159,7 +179,7 @@ def supervise_host(
     a signal), before supervision decides whether to start it again.
     """
 
-    stop = _StopRequest()
+    stop = _StopRequest(sys.stdin.fileno() if hand_on_stdin else None)
     wait_before_restart = stop.pause if pause is None else pause
     previous = {sig: signal.signal(sig, stop.handle) for sig in _STOP_SIGNALS}
     try:
@@ -169,7 +189,7 @@ def supervise_host(
         while True:
             ended = _run_once(command, launch, stop, hand_on_stdin)
             returncode = ended.returncode
-            if stop.requested:
+            if stop.pause(0):
                 status = 0 if returncode == HOST_RESTART_EXIT_STATUS else returncode
                 return SupervisedHost(
                     end=SupervisionEnd.STOPPED,

@@ -463,11 +463,9 @@ def path_is_temporary(path: PurePath) -> bool:
 
 
 def _is_relative_to(path: PurePath, root: PurePath) -> bool:
-    try:
-        path.relative_to(root)
-    except ValueError:
-        return False
-    return True
+    # Every checked file asks this of every root; `relative_to` builds a path
+    # for each parent.
+    return path.parts[: len(root.parts)] == root.parts
 
 
 def _token(value: object) -> str | None:

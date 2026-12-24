@@ -70,6 +70,10 @@ class ShellCommandOutlivedItsEnd(RuntimeError):
     """A command asked to end did not report its end within the control bound."""
 
 
+class ShellCommandOutcomeUnknown(RuntimeError):
+    """A command may have run, and its end was not seen."""
+
+
 class ShellSessionEndedItself(RuntimeError):
     """The session's bash exited while it was running a command itself.
 
@@ -352,6 +356,7 @@ __all__ = [
     "PersistentShellPort",
     "ShellBoundaryViolationDetector",
     "ShellCancelOutcome",
+    "ShellCommandOutcomeUnknown",
     "ShellCommandOutlivedItsEnd",
     "ShellInvocationPort",
     "ShellRunningAs",

@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "an-always-answer-lives-in-settings-only"
+
+[change.source]
+kind = "human_direction"
+summary = "Follow-up within the architecture consolidation plan approved 2026-12-23/24: a permission allowed for good and revoked in Settings still admits the same call in the workspace that asked for it."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized having the permission in force at the moment of an access decide it, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "d068154008c8db40843317b904c0661f492968e3" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An answer that allows for good is held in Settings and nowhere else."
+acceptance = ["After the entry is removed from Settings, the next equal call asks, in the same workspace and on the same Host.", "This holds for code that runs while the entry is removed, and after a restart.", "The call that was answered runs once.", "A card still open when another card is allowed for good is settled by that entry, and no longer once the entry is removed."]
+
+[change.contract.autonomy]
+allowed = ["Choose where the standing entries are read", "Extend shared test doubles"]
+requires_confirmation = ["A change of what an approval card offers", "A storage format change"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reproduce the revoked permission that still admits, then stop recording the answer as a workspace grant and read Settings where an earlier answer was read."

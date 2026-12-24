@@ -164,6 +164,7 @@ from perdura.abi.plugin.shell_runtime import (
     PersistentShellPort,
     ShellBoundaryViolationDetector,
     ShellCancelOutcome,
+    ShellCommandOutcomeUnknown,
     ShellExecutionEnvironmentPort,
     ShellInvocationPort,
     ShellLaunchContext,
@@ -3998,6 +3999,32 @@ class ShellDriver(ResourceDriver):
                         invocation_id=identity.invocation_id,
                         timeout_seconds=timeout_seconds,
                         injected_secrets=injected_secrets,
+                    ),
+                )
+            )
+            return
+        except ShellCommandOutcomeUnknown as error:
+            await complete(
+                HandleCompletionWithError(
+                    operation_id=operation_id,
+                    identity=identity,
+                    operation="shell.invocation",
+                    status=OperationOutcome.OUTCOME_UNKNOWN,
+                    error=SyscallError(
+                        category=SyscallErrorCategory.EXTERNAL,
+                        code=SyscallErrorCode("shell_invocation_outcome_unknown"),
+                        developer=DeveloperDiagnostic(
+                            summary=(
+                                f"Shell invocation {identity.invocation_id!r} has an "
+                                f"unknown outcome: {error}"
+                            )
+                        ),
+                        agent_sentence=call_outcome_sentence(
+                            _shell_call_label(identity, injected_secrets),
+                            CallOutcome.OUTCOME_UNKNOWN,
+                            str(error),
+                        ),
+                        details={"invocation_id": identity.invocation_id},
                     ),
                 )
             )
