@@ -394,6 +394,14 @@ WORK_ITEM = RowKind(
     lambda row: (str(row.work_item_id),),
     lookups={
         "live": lambda row: _when(not row.phase.is_terminal),
+        # A delegated item that was taken up again and ended once more: created,
+        # ended, started, ended. Its delegator may know only the first end.
+        "ended_again": lambda row: _when(
+            row.phase.is_terminal
+            and row.delegation is not None
+            and row.delegation.delegator_context_id is not None
+            and len(row.clock.events) > 3
+        ),
         "request": lambda row: (
             None if row.delegation is None else str(row.delegation.request_message_id)
         ),
@@ -431,6 +439,7 @@ SUBSCRIPTION = RowKind(
     lambda row: (str(row.subscription.subscription_id),),
     lookups={
         "live": lambda row: _when(row.status is EventSubscriptionStatus.ACTIVE),
+        "paused": lambda row: _when(row.status is EventSubscriptionStatus.PAUSED),
         "source": lambda row: row.subscription.source.kind.value,
     },
 )
