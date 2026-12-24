@@ -16,6 +16,7 @@ from typing import Protocol
 import anyio
 from loguru import logger
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
+from perdura.app.config.scoped_settings_document import ScopedSettingsPatchRejected
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.instance.settings_models import (
     CHANGE_ALWAYS_ALLOW_NAME,
@@ -107,6 +108,42 @@ async def change_always_allow(
     )
 
 
+def complete_always_allow(
+    named: tuple[AlwaysAllowEntry, ...], stored: tuple[AlwaysAllowEntry, ...]
+) -> tuple[AlwaysAllowEntry, ...]:
+    """The list a caller names, with what it leaves out of a stored entry.
+
+    An entry may be named by kind and target alone. Its command and extent then
+    come from Settings: their defaults would be another permission. Several
+    stored entries can share a kind and target; a list that names only some of
+    them that way does not say which ones stay, so it is refused.
+    """
+
+    whole = {"command", "extent"}
+    stated_whole = [entry for entry in named if whole <= entry.model_fields_set]
+    left = [entry for entry in stored if entry not in stated_whole]
+    completed: list[AlwaysAllowEntry] = []
+    for entry in named:
+        if whole <= entry.model_fields_set:
+            completed.append(entry)
+            continue
+        meant = _agreeing(entry, left)
+        if len(meant) > sum(entry == other for other in named):
+            raise ScopedSettingsPatchRejected(
+                f"Several Always allow entries have kind {entry.kind.value!r} and "
+                f"target {entry.target!r}; state the command and extent of each"
+            )
+        completed.extend(meant or (entry,))
+    return tuple(dict.fromkeys(completed))
+
+
+def _agreeing(
+    entry: AlwaysAllowEntry, stored: list[AlwaysAllowEntry]
+) -> list[AlwaysAllowEntry]:
+    stated = entry.model_dump(include=set(entry.model_fields_set))
+    return [item for item in stored if item.model_dump(include=set(stated)) == stated]
+
+
 @asynccontextmanager
 async def saved_before_the_answer(
     settings: AlwaysAllowSettings,
@@ -146,5 +183,6 @@ async def saved_before_the_answer(
 __all__ = [
     "AlwaysAllowSettings",
     "change_always_allow",
+    "complete_always_allow",
     "saved_before_the_answer",
 ]

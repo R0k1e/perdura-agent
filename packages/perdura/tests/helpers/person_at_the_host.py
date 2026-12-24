@@ -60,7 +60,7 @@ class AgentScript(QueuedInferenceServer):
 
         turn = execute_python_turn("Do what was asked.", code)
         self._programs[id(turn)] = said
-        self.answer_when(said, turn, by_input=True)
+        self.answer_when(said, turn)
 
     def _answer_outside_the_script(self, request: ProviderRequest) -> ScriptedTurn:
         return self.answer(request.payload)

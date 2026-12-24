@@ -225,6 +225,50 @@ async def test_interaction_notification_preferences_are_instance_state(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_whole_always_allow_list_keeps_each_command_and_extent(
+    host: LaneHost,
+) -> None:
+    """A caller may send back what it read, whole or by kind and target alone."""
+
+    command: dict[str, object] = {
+        "kind": "shell-external",
+        "target": "make build",
+        "extent": "containing",
+        "command": {
+            "argv": ["make", "build"],
+            "cwd": "/srv/project",
+            "elevated": False,
+            "input_digest": None,
+        },
+    }
+    host_name: dict[str, object] = {
+        "kind": "network",
+        "target": "example.test:443",
+        "extent": "exact",
+        "command": None,
+    }
+
+    async def write(step: str, entries: list[dict[str, object]]) -> object:
+        response = await host.http.patch(
+            "/ui-api/v1/settings/instance",
+            params=_RUNTIME_MODE,
+            json={"execution": {"always_allow": entries}},
+            headers=headers(f"always-allow-{step}", f"always-allow-{step}-key"),
+        )
+        assert response.status_code == 200, response.text
+        document = await _document(
+            host, "/ui-api/v1/settings/instance", request_id=f"always-allow-{step}-read"
+        )
+        return _field(document, "execution.always_allow")["effective_value"]
+
+    assert await write("first", [command, host_name]) == [command, host_name]
+    assert await write("whole", [command]) == [command]
+    named = {"kind": command["kind"], "target": command["target"]}
+    assert await write("named", [host_name, named]) == [host_name, command]
+    assert await write("none", []) == []
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_sandbox_and_approval_are_instance_settings(
     host: LaneHost,
 ) -> None:

@@ -6,9 +6,13 @@ from collections.abc import Callable, Mapping
 from typing import Protocol
 
 from anyio import to_thread
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.abi.plugin.security import SecretLocalDecision
-from perdura.app.always_allow_settings import change_always_allow
+from perdura.app.always_allow_settings import (
+    change_always_allow,
+    complete_always_allow,
+)
 from perdura.app.application_boundary import (
     BoundaryCallContext,
     BoundaryError,
@@ -366,6 +370,14 @@ class SettingsUseCases:
                 runtime, idempotency_key, remove=patch.revoke_always_allow
             )
         stated = patch.stated()
+        allowed = stated.get("always_allow")
+        if isinstance(allowed, tuple):
+            stated["always_allow"] = complete_always_allow(
+                tuple(
+                    entry for entry in allowed if isinstance(entry, AlwaysAllowEntry)
+                ),
+                runtime.state.settings.always_allow,
+            )
         entries = stated.get("models")
         if isinstance(entries, tuple):
             stated["models"] = await self._bind_model_secrets(
