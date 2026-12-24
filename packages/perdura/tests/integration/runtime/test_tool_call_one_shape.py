@@ -224,7 +224,11 @@ _PROBE_HANDLE = IMConfiguredProfileHandle(
 
 @pytest.mark.asyncio
 async def test_a_tool_call_outcome_gives_each_plane_what_the_tool_authored() -> None:
-    """GIST-PLANE-001: the code and the row each take their own plane."""
+    """GIST-PLANE-001: the code and the row each take their own plane.
+
+    A plugin built for an earlier release also names a receipt; it changes
+    neither.
+    """
 
     context = _RecordingInvocationContext()
     returned = {"alpha": "the value"}
@@ -275,7 +279,6 @@ async def test_a_value_callable_cannot_author_another_gist() -> None:
         return ToolCallOutcome(
             return_value={"alpha": "the value"},
             gist={"alpha": "something else"},
-            receipt_payload=None,
         )
 
     with pytest.raises(ValueError):

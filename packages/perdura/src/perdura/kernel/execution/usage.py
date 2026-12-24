@@ -707,20 +707,6 @@ def price_recorded_usage(
     )
 
 
-def summarize_spend(
-    requests: tuple[UsageMetrics, ...], *, includes_subscription: bool = False
-) -> JobSpend:
-    """Sum provider calls that were already priced."""
-
-    total_cost, cost_basis = _known_cost(requests)
-    return JobSpend(
-        usage=total_usage(requests),
-        total_cost=total_cost,
-        cost_basis=cost_basis,
-        includes_subscription=includes_subscription and total_cost is not None,
-    )
-
-
 def operation_duration_ms(operation: OperationRecord) -> int | None:
     """Return how long one operation took, or None while it has not settled.
 
@@ -814,7 +800,6 @@ __all__ = [
     "step_execution_ms",
     "step_inference_ms",
     "sum_failed_calls",
-    "summarize_spend",
     "total_usage",
     "turn_calls",
     "turn_duration_ms",

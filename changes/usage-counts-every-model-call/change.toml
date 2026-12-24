@@ -40,6 +40,11 @@ id = "REQ-005"
 outcome = "One unmeasured call does not hide the known cost: outputs state the measured cost beside the number of unmeasured calls, in an added field."
 acceptance = ["The Dashboard and observe usage show the measured cost with the unmeasured count; the existing cost fields keep their meaning."]
 
+[[change.contract.requirements]]
+id = "REQ-006"
+outcome = "Code that the shared usage function and the deleted accounting query left without a reader goes: the second spend sum, the model name of a receipt charge and the receipt a tool call produced."
+acceptance = ["No caller, stored record or plugin contract needs what is deleted; a plugin that still passes a receipt keeps working."]
+
 [change.contract.autonomy]
 allowed = ["Choose field names and the shape of the shared function", "Update tests whose expected numbers change by this decision"]
 requires_confirmation = ["Removing an existing response field", "A new storage revision"]
@@ -53,3 +58,8 @@ action = "Record the current responses, keep reason codes in turn records, repla
 id = "STEP-002"
 requirements = ["REQ-004", "REQ-005"]
 action = "Reproduce each interruption, record the open request with the fact that ends its inference, add the measured cost to the outputs, and state the limits in the docs."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-006"]
+action = "Check readers in code, stored records and plugins, then delete what none of them needs."
