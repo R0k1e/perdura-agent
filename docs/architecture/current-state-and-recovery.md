@@ -176,8 +176,8 @@ the stored body and refuses any other read. Loading history follows the same
 rule.
 
 A native query asks `ContextRuntimeQueries.inference_execution` for the exact
-admitted configuration. A historical query asks `ContextRuntimeQueries.run_configuration`, which
-also resolves its Builtins, or `run_with_configuration` for it as admitted; the
+admitted configuration. A historical query asks
+`ContextRuntimeQueries.run_with_configuration` for it as admitted; the
 Context's owner then reads that one record and its parts and keeps them. A
 Command decision is pure and cannot read the store, so one that needs the
 configuration of an ended Run stops before anything is written, and the owner
@@ -213,9 +213,8 @@ Builtin pins and retags compatible declarations of local or inherited
 configuration with unchanged values, removals and credential admissions,
 including their verified secret revisions. A closing or closed Context keeps
 its close-cascade revision. History, Messages, settled executions,
-permissions and Context identity are unchanged. The Command also gives each
-unfinished Run and the unfinished Inference the Builtins this Host ships, in
-its saved configuration, and releases one the Host no longer ships unless an
+permissions and Context identity are unchanged. The Command also gives the
+unfinished Inference the Builtins this Host ships, in its saved configuration, and releases one the Host no longer ships unless an
 active Skill of it needs it; its third-party Plugins keep their exact pin. The
 Inference then names the new stored configuration. The configuration a
 recorded fact names stays stored, so history reads back as it was written. It
@@ -224,13 +223,11 @@ the configuration it was claimed with. A configuration the shipped Builtin does
 not accept stays stored for its old digest and out of effect, and each start
 records a `context.builtin_pin_retained` diagnostic with the cause until a
 person configures the Plugin again or a release accepts the values. The
-Context works without it; an unfinished Run that was admitted with it ends
-with the cause. Otherwise the next start finds nothing to change.
+Context works without it; an unfinished Inference that was admitted with it
+ends with the cause. Otherwise the next start finds nothing to change.
 
-A settled Run, a waiting one included, keeps its saved configuration as it was
-admitted. Reads that need its Plugins, such as a Handle it produced, an email
-delivery it routed or its configuration view, resolve its Builtin pins to the
-shipped Builtins (`settled_run_configuration`).
+A released Run keeps its saved configuration as it was admitted. An email
+delivery it routed is sent under the Context's own configuration.
 
 A pin nothing in the running Host answers resolves to no package: no shipped
 Builtin and no stored Catalog package answers its name, which means a Builtin
