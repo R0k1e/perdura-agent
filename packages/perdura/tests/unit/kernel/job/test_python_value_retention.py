@@ -1,28 +1,36 @@
-"""Retention follows native typed Run/Step/Operation references."""
+"""Retention follows the typed references of CodeRuns and code Handles."""
 
-from helpers.context_definitions import context_commands
-from helpers.declared_waker_fixtures import (
-    STEP_ID,
-    execution_record,
-    exit_command,
-    reduce_fact,
-    state_with_active_step,
-    state_with_prior_run,
-    tool_operation,
+from helpers.native_work import (
+    CODE_CLAIM,
+    CONTEXT_ID,
+    SOURCE,
+    happens,
+    opened_context,
+    with_code,
+    with_inference,
 )
-from helpers.historical_step_commands import RECORD_STEP_EXIT
 from helpers.python_values import python_value_ref
 from perdura.abi.execution.long_text import LongTextMarker, LongTextMarkerBody
 from perdura.abi.execution.python_value import PythonValueId, PythonValueRef
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationOutcome,
+    OperationPhase,
+    SyscallName,
+    SyscallRequest,
+    SyscallResult,
+)
 from perdura.abi.json import project_boundary_model
+from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.resource import ResourceDigest
 from perdura.abi.tool.handle_ready import CodeHandleIdentity
+from perdura.kernel.context.code_run_definitions import SETTLE_CODE_RUN, SettleCodeRun
+from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
 from perdura.kernel.context.python_value_retention import (
     discardable_value_digests,
     retained_python_value_refs,
     text_value_refs,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.value_index import (
     ResultBodyValue,
     StoredValue,
@@ -30,108 +38,88 @@ from perdura.kernel.context.value_index import (
     ValueKind,
     message_values,
 )
-from perdura.kernel.execution.models import (
-    StepExecutionRecord,
-)
-from perdura.kernel.execution.runtime_context import RecordedStepRuntimeContext
+from perdura.kernel.operation.records import NativeOperationRecord as OperationRecord
 from perdura.kernel.operation.records import (
     NativeOperationState as OperationState,
 )
-from perdura.kernel.run.commands import RunContinue, RunReturn
+from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 
 
-def _completed(
-    execution: StepExecutionRecord,
-    *,
-    returned: PythonValueRef | None = None,
-    state: ContextState | None = None,
-) -> ContextState:
-    state = state_with_active_step() if state is None else state
-    execution = execution.model_copy(
-        update={
-            "runtime_context": RecordedStepRuntimeContext.record(
-                execution.runtime_context.decode().model_copy(
-                    update={"step": state.step(STEP_ID).seq}
-                )
-            )
-        }
-    )
-    command = exit_command(execution=execution)
-    command = command.model_copy(
-        update={
-            "terminal": command.terminal.model_copy(
-                update={"output": execution.execution_result}
+def _operation(tool_name: str, arguments: object, result: object) -> OperationRecord:
+    """One settled call of the Context's code."""
+
+    return OperationRecord.model_validate(
+        {
+            "host_handle_source_operation_id": None,
+            "operation_id": OperationId(f"call-{tool_name}"),
+            "context_id": CONTEXT_ID,
+            "run_id": None,
+            "origin": CodeRunOperationOrigin(claim_message_id=CODE_CLAIM),
+            "request": SyscallRequest(
+                name=SyscallName(tool_name),
+                result_authority=MessageAuthority.RUNTIME,
+                arguments=arguments,
             ),
-            "transition": RunContinue()
-            if returned is None
-            else RunReturn(value=returned),
+            "request_message_id": MessageId(f"{tool_name}:request"),
+            "requested_at": OccurredAt(3),
+            "deadline_at": OccurredAt(30),
+            "phase": OperationPhase.SETTLED,
+            "outcome": OperationOutcome.SUCCEEDED,
+            "terminal_message_id": MessageId(f"{tool_name}:done"),
+            "terminal_at": OccurredAt(4),
+            "result": SyscallResult(value=result),
         }
     )
-    definition = next(
-        item for item in context_commands() if item.name == RECORD_STEP_EXIT
-    )
-    for fact in definition.decision(command, state):
-        state = reduce_fact(state, fact)
-    return state
 
 
-def test_retained_python_values_follow_typed_run_and_code_result_references() -> None:
-    run_result_ref = python_value_ref("run", "result")
-    code_result_ref = python_value_ref("code", "result")
-    step_result_ref = python_value_ref("step-output")
-    state = _completed(
-        execution_record(value=step_result_ref), state=state_with_prior_run()
+def test_retained_python_values_are_what_code_and_code_handles_returned() -> None:
+    code_result = python_value_ref("code", "result")
+    handle_result = python_value_ref("handle", "result")
+    working = with_code(with_inference(opened_context()))
+    (claim,) = working.code_runs.running
+    ended = happens(
+        working,
+        SETTLE_CODE_RUN,
+        SettleCodeRun(
+            settlement=CodeRunSettlement(
+                claim=claim, outcome=CodeRunOutcome.SUCCEEDED, result=code_result
+            ),
+            message_id=MessageId("code-run:settled"),
+            occurred_at=OccurredAt(5),
+            source=SOURCE,
+        ),
     )
-    prior = state.steps[0]
-    prior = prior.model_copy(
-        update={
-            "terminal": prior.terminal.model_copy(
-                update={
-                    "output": prior.terminal.output.model_copy(
-                        update={"value": run_result_ref}
-                    )
-                }
-            )
-        }
-    )
-    code = tool_operation(
-        operation_id="code",
-        tool_name="code",
-        arguments={
+    handle = _operation(
+        "code",
+        {
             "identity": CodeHandleIdentity(code_id="code-1", name="watcher").model_dump(
                 mode="json"
             )
         },
-        result_value=code_result_ref.model_dump(mode="json"),
+        handle_result.model_dump(mode="json"),
     )
-    updated = ContextState.model_validate(
-        {
-            **state.model_dump(mode="python"),
-            "steps": (prior, *state.steps[1:]),
-            "operations": OperationState(operations=(code,)),
-        }
-    )
-    assert retained_python_value_refs(updated) == frozenset(
-        {run_result_ref, code_result_ref, step_result_ref}
-    )
+
+    assert retained_python_value_refs(
+        ended.model_copy(update={"operations": OperationState(operations=(handle,))})
+    ) == frozenset({code_result, handle_result})
 
 
 def test_retained_python_values_do_not_infer_references_from_arbitrary_json() -> None:
-    state = state_with_active_step()
-    fake_ref = python_value_ref("untrusted-json")
-    operation = tool_operation(
-        operation_id="arbitrary",
-        tool_name="plugin.call",
-        arguments=fake_ref.model_dump(mode="json"),
-        result_value=fake_ref.model_dump(mode="json"),
+    fake = python_value_ref("untrusted-json").model_dump(mode="json")
+    state = with_code(with_inference(opened_context()))
+
+    assert (
+        retained_python_value_refs(
+            state.model_copy(
+                update={
+                    "operations": OperationState(
+                        operations=(_operation("plugin.call", fake, fake),)
+                    )
+                }
+            )
+        )
+        == frozenset()
     )
-    updated = ContextState.model_validate(
-        {
-            **state.model_dump(mode="python"),
-            "operations": OperationState(operations=(operation,)),
-        }
-    )
-    assert retained_python_value_refs(updated) == frozenset()
 
 
 def _stored(kind: ValueKind, character: str, digest: str | None = None) -> StoredValue:
@@ -148,7 +136,7 @@ def test_cleanup_deletes_only_python_values_nothing_retained_names() -> None:
     shares_text_bytes = _stored(ValueKind.PYTHON_VALUE, "c", digest="d")
     long_text = _stored(ValueKind.LONG_TEXT, "d")
     result_body = ResultBodyValue(digest=ResourceDigest("e" * 64), size=4096)
-    state = state_with_active_step().model_copy(
+    state = opened_context().model_copy(
         update={
             "value_index": ValueIndex(
                 entries=(

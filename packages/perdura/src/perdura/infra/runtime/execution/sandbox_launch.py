@@ -1,4 +1,4 @@
-"""Production sandbox launch from one admitted Context and Run."""
+"""Production sandbox launch from one admitted Context."""
 
 from pathlib import Path
 from typing import Protocol
@@ -11,24 +11,9 @@ from perdura.kernel.context.filesystem import (
     ContextFilesystemProjection,
 )
 from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.execution.directives import RunActivation
 
 
 class RunSandboxProfileResolver(Protocol):
-    def __call__(
-        self,
-        *,
-        activation: RunActivation,
-        projection: ContextFilesystemProjection,
-        runtime_root: Path,
-        environment_root: Path,
-        media_inputs_root: Path,
-        constructor_private_tmp: bool,
-        runtime_ipc_root: Path | None = None,
-        isolation_released: bool = False,
-        constructs_process_home: bool = True,
-    ) -> CompiledRunSandboxProfile: ...
-
     def compile_for_owner(
         self,
         *,
