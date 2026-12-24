@@ -23,6 +23,7 @@ from typing import Any, Never
 
 import anyio
 import pytest
+from helpers.idle_maintenance import worth_folding
 from helpers.native_external_runs import native_external_runs
 from helpers.native_run_execution import (
     CallbackCodeRuns,
@@ -1657,7 +1658,8 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                             channel_id=operator_channel_id(owner),
                             sender_endpoint_id=dashboard_endpoint_id(owner),
                             content=TextMessageContent(
-                                kind=MessageContentKind.TEXT, text="Check an invoice"
+                                kind=MessageContentKind.TEXT,
+                                text=worth_folding("Check an invoice"),
                             ),
                             attachments=(),
                             message_id=route_anchor,
@@ -1678,7 +1680,22 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                         while True:
                             state = await contexts.current(owner)
-                            if len(state.code_runs.settled) == 2:
+                            # Idle Maintenance below is asked for once, so the
+                            # inference that submitted the second code must
+                            # have ended too; its end is a later record.
+                            last = state.code_runs.admissions[-1].lifecycle
+                            print(
+                                "D1A-PROBE",
+                                len(state.code_runs.settled),
+                                last is not None
+                                and last.terminal_message_id is not None,
+                                flush=True,
+                            )
+                            if (
+                                len(state.code_runs.settled) == 2
+                                and last is not None
+                                and last.terminal_message_id is not None
+                            ):
                                 break
                             await subscription.receive()
                 finally:
