@@ -70,7 +70,7 @@ from perdura.abi.execution.sandbox import (
 from perdura.abi.plugin.capability import AccessScope
 from perdura.infra.persistence.context.layout import (
     runtime_environment_root,
-    writable_artifact_roots,
+    writable_media_inputs_root,
 )
 from perdura.infra.process.parent_death import arm_parent_death_signal
 from perdura.infra.runtime.sandbox import python_file_io
@@ -465,7 +465,6 @@ def _build_workdir_confinement_checker(
     profile_write_roots: list[str],
     profile_runtime_roots: list[str],
     profile_excluded_roots: list[str],
-    runtime_artifacts_root: str,
     environment_directory: str,
     media_inputs_root: str,
     *,
@@ -492,10 +491,8 @@ def _build_workdir_confinement_checker(
             str(root.resolve())
             for root in (
                 environment_root,
-                *writable_artifact_roots(
-                    Path(runtime_artifacts_root),
-                    Path(media_inputs_root),
-                    is_symlink=Path.is_symlink,
+                writable_media_inputs_root(
+                    Path(media_inputs_root), is_symlink=Path.is_symlink
                 ),
             )
         )
@@ -595,7 +592,6 @@ def _configured_checker(cfg: _PatchConfig, tmp_roots: list[str]) -> _Confinement
         roots("file_write_roots"),
         roots("runtime_ro_paths"),
         roots("file_excluded_roots"),
-        os.path.realpath(cfg["runtime_artifacts_root"]),
         os.path.realpath(cfg["environment_root"]),
         os.path.realpath(cfg["media_inputs_root"]),
         profile_scoped_roots=tuple(roots("file_scoped_roots")),
