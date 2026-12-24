@@ -195,8 +195,10 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
         descriptions={
             "path": (
                 "The document's name inside its store, ending in .md: what "
-                "wiki.read takes, and the path joined onto me.jobdir/memory "
-                "or me.homedir/memory to edit or delete."
+                "wiki.read takes, and the path to edit or delete inside "
+                "me.userdir/memory for scope='personal', else inside "
+                "me.workspace/memory, or me.workspace/.perdura/memory in a "
+                "workspace opened on a folder."
             ),
             "context_id": "The exact Context that owns this memory document.",
             "title": "Concept title.",

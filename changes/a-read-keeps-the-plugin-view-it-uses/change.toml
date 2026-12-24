@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-read-keeps-the-plugin-view-it-uses"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24: the pages of a closed Context open again after closed Contexts stay closed at Host start."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized making every read of a closed Context keep the Plugin view it uses while the Context's residency is released, as a repair within the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "fc89f395e022f0561d26c0d970f181e7e69e3229" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A read of a Context that is closed, or closes meanwhile, is answered while its Plugin views are released."
+acceptance = ["Every read route of a Context answers the same status while its views are released as it does undisturbed.", "This holds for a Context archived in a running Host and for one closed when the Host started.", "The Workspaces Personal is given and the Workspace list are answered under the same condition."]
+
+[change.contract.autonomy]
+allowed = ["Choose the interfaces and names", "Repair test helpers that watch a Context"]
+requires_confirmation = ["A new durable fact", "Keeping the views of closed Contexts open"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Build a view immediately before its use, and read every route of a closed Context while its views are released."

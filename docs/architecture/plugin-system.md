@@ -731,13 +731,16 @@ kind outside that set, so the Data Plane's section vocabulary as a whole is
 open.
 
 Skill availability comes from effective Plugin bindings. Context-owned Skill state
-has exactly two FSM states, ACTIVE and INACTIVE. The current-state section lists
-the effective Skills that are not yet active, by name and description, while
-each complete ACTIVE `SKILL.md` body is an attributed entry of that section: a
-Skill activated by one CodeRun is an added entry in the next Inference's
-current state, and a deactivated Skill is a removed entry there. `skill.list()` remains the explicit inventory and lifecycle
-surface for both states, and System Capabilities names no Skill and no MCP
-server. An ACTIVE binding pins the exact
+has exactly two FSM states, ACTIVE and INACTIVE. The [Agent] part of every
+Inference's prompt lists the effective Skills that are not active: the name and
+when to use it, or else the description, in one line of at most 320 characters.
+It lists 24, ordered by name, and states how many more `skill.list()` returns.
+The list changes only with the installed or active Skills. Each complete ACTIVE
+`SKILL.md` body is an entry of [Instructions]: a Skill that a CodeRun activates
+arrives with that CodeRun's result and is an entry from the next Inference on,
+and a deactivated Skill is a removed entry there. `skill.list()` remains the
+explicit inventory and lifecycle surface for both states, and [Capabilities]
+names no Skill and no MCP server. An ACTIVE binding pins the exact
 package version, digest, Resource, and member. `skill://` resolves only that
 binding through a verified immutable Sandbox binding snapshot and never exposes source
 or Catalog Host paths.

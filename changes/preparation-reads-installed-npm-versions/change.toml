@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "preparation-reads-installed-npm-versions"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24: after a lock-only npm update, preparation kept the old package and a check ran against it."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized, as part of the approved architecture consolidation plan, fixing the cause of preparation not installing a new locked npm version."
+
+[change.contract]
+version = 1
+approved_base = "fc922798ddb6ff3b7682dff10de475c1fef6a9dd" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Preparation judges an npm install by the version each installed package states, so a tree holding an older package than the lock pins is installed again."
+acceptance = ["A tree whose npm record names the locked version while the package directory holds an older one is refused by the check and reinstalled by preparation."]
+
+[change.contract.autonomy]
+allowed = ["Change repository preparation tooling and its tests"]
+requires_confirmation = ["A change of locked dependency versions"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Read installed versions from the package directories in the one npm install judgement and use it for the copy decision too."

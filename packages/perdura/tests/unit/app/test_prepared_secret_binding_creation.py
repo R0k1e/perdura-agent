@@ -85,7 +85,6 @@ from perdura.abi.plugin.security import (
 )
 from perdura.abi.tool.handle_ready import HandleOperationSubmission, WebSearchIdentity
 from perdura.app.config.scoped_settings import (
-    ScopedModelsSettingsPatch,
     ScopedSettingsPatch,
 )
 from perdura.app.context_agent_secrets import ContextAgentSecrets
@@ -450,7 +449,7 @@ async def _fixture(
             shared_dir=root / "shared",
             settings=run_by_id(family.state, caller.run_id).configuration.settings,
             effective_sandbox_profile=profile,
-            process_boundary=SHARED_LOOPBACK_BOUNDARY,
+            process_boundary_resolver=lambda: SHARED_LOOPBACK_BOUNDARY,
             pending_signals=frozenset(),
             runtime_config_resolver=MagicMock(),
             memory_runtime_resolver=MagicMock(),
@@ -1997,10 +1996,10 @@ async def _native_search_profile(
         assert model_id is not None
         await settings.patch_instance(
             instance,
-            ScopedSettingsPatch(
-                models=ScopedModelsSettingsPatch(
-                    default_model_id=model_id,
-                    models=(
+            ScopedSettingsPatch.of(
+                {
+                    "default_model_id": model_id,
+                    "models": (
                         ModelEntryPatch(
                             model_id=model_id,
                             protocol="responses",
@@ -2009,7 +2008,7 @@ async def _native_search_profile(
                             api_key="isolated-native-search-model-key",
                         ),
                     ),
-                )
+                }
             ),
             IdempotencyKey("native-search-model-source"),
         )

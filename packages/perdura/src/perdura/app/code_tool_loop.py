@@ -45,6 +45,7 @@ from perdura.kernel.execution.agent_provider_message import (
     required_reasoning,
 )
 from perdura.kernel.execution.inference_prompt import MEDIA_CHARS
+from perdura.kernel.execution.models import StepProgress
 from perdura.primitive.identities import ContextId, MessageId, OperationId
 
 
@@ -87,26 +88,23 @@ async def await_code_result(
 ) -> CodeRunSettlement | None:
     """The settlement this inference claims inline, or None once it runs on.
 
-    The caller opened the turn's window before it submitted the code. The
-    window ends at its wait, or earlier when input that would wake the Agent
-    arrives; closing it waits for a settlement deciding meanwhile, so one read
-    afterwards tells whether the result came inside the window. The code runs
-    on untouched either way, and nothing is recorded for the window.
+    The window ends at its wait, or earlier when input that would wake the
+    Agent arrives; closing it waits for a settlement deciding meanwhile, so one
+    read afterwards tells whether the result came inside the window. The code
+    runs on untouched either way, and nothing is recorded for the window.
 
-    Replaying a turn reads the answer its settlement recorded; code still
-    running then never answers inline, since its window closed with the Host.
+    Replaying a turn reads the answer its settlement recorded, that of code the
+    Host's stop interrupted included.
 
     Raises:
-        ProviderRequestStopped: the Host stops. Its stop interrupts the code,
-            and the next start goes on with this inference.
+        ProviderRequestStopped: the Host stops. The window stays open: the stop
+            interrupts the code, and the next start goes on with this inference.
     """
 
     code_run_id = receipt.code_run_id
-    try:
-        if receipt.wait_seconds > 0:
-            await _wait_in_window(access, context_id, code_run_id, receipt.wait_seconds)
-    finally:
-        await windows.close(context_id, inference_id, turn)
+    if receipt.wait_seconds > 0:
+        await _wait_in_window(access, context_id, code_run_id, receipt.wait_seconds)
+    await windows.close(context_id, inference_id, turn)
     settled = (await access.current(context_id)).code_runs.settlement(code_run_id)
     return settled if settled is not None and settled.claimed_inline else None
 
@@ -261,7 +259,22 @@ def answer_messages(
     )
 
 
-def render_rejected_answer(problem: str, *, closed: bool) -> str:
+_LAST_ONE_NOTE = (
+    "Several consecutive answers made no progress. One more like them switches "
+    "code off until your next inference: change what you do, wait for an "
+    "event, or end this one."
+)
+
+
+def one_before_the_limit(progress: StepProgress | None, limit: int) -> bool:
+    """Whether one more answer without progress switches code off."""
+
+    return progress is not None and 0 < progress.streak == limit - 1
+
+
+def render_rejected_answer(
+    problem: str, *, closed: bool, last_one: bool = False
+) -> str:
     """What the model is told about an answer that could not run."""
 
     body: dict[str, object] = {"outcome": "not run", "error": problem}
@@ -271,6 +284,8 @@ def render_rejected_answer(problem: str, *, closed: bool) -> str:
             "until your next inference. End this one with a note of where you "
             "stopped."
         )
+    elif last_one:
+        body["note"] = _LAST_ONE_NOTE
     return json.dumps(body, ensure_ascii=False)
 
 
@@ -283,6 +298,7 @@ def render_code_tool_result(
     skill_update: str = "",
     waiting: tuple[MessageId, ...] = (),
     ended: CodeRunSettlement | None = None,
+    last_one: bool = False,
 ) -> str | tuple[JsonObject, ...]:
     """The code tool's result: the outcome, or that it runs on.
 
@@ -371,6 +387,8 @@ def render_code_tool_result(
             "until your next inference. End this one with a note of where you "
             "stopped."
         )
+    elif last_one:
+        body["note"] = _LAST_ONE_NOTE
     text = json.dumps(body, ensure_ascii=False)
     media = delivery.media
     if not media:

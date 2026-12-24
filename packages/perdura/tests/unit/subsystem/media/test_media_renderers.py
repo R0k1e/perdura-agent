@@ -8,129 +8,140 @@ from pathlib import Path
 import perdura.plugins.media_renderer as media_renderer
 import pypdfium2 as pdfium
 import pytest
-from perdura.abi.plugin.media import MediaPresentationKind
+from perdura.abi.plugin.media import MediaBoundaryError, MediaPresentationKind
 from perdura.abi.plugin.media_models import (
     MediaInputRef,
     MediaPresentationPlan,
 )
-from perdura.plugins.media_renderer import MediaRenderer
+from perdura.plugins.media_renderer import render_presentation_artifacts
 from reportlab.pdfgen import canvas
 
 
-def _write_pdf(path: Path, text: str) -> str:
-    pdf_canvas = canvas.Canvas(str(path))
-    pdf_canvas.drawString(72, 700, text)
-    pdf_canvas.save()
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _pdf_source(path: Path, sha256: str) -> MediaInputRef:
-    return MediaInputRef(
-        path=str(path),
-        filename=path.name,
-        media_type="application/pdf",
-        sha256=sha256,
-        source_path=path.name,
-        page_count=1,
-    )
-
-
-def test_pdf_markdown_renderer_writes_artifact_ref(tmp_path: Path) -> None:
-    pdf_path = tmp_path / "report.pdf"
-    source_sha = _write_pdf(pdf_path, "Alpha report")
-    renderer = MediaRenderer(tmp_path / "artifacts")
-    plan = MediaPresentationPlan(
-        kind=MediaPresentationKind.PDF_EXTRACTED_MARKDOWN,
-        source=_pdf_source(pdf_path, source_sha),
-        paths=(str(pdf_path),),
-        output_media_type="text/markdown",
-    )
-
-    result = renderer.render(plan)
-
-    assert result.diagnostics == ()
-    assert len(result.artifacts) == 1
-    artifact = result.artifacts[0]
-    artifact_path = Path(artifact.path)
-    assert artifact.media_type == "text/markdown"
-    assert artifact.source_sha256 == source_sha
-    assert artifact_path.is_file()
-    assert artifact_path.is_relative_to(tmp_path / "artifacts")
-    assert "Alpha report" in artifact_path.read_text(encoding="utf-8")
-    assert (
-        "kind",
-        MediaPresentationKind.PDF_EXTRACTED_MARKDOWN.value,
-    ) in artifact.transform
-
-
-def test_pdf_page_renderer_writes_png_artifact_ref(tmp_path: Path) -> None:
-    pdf_path = tmp_path / "visual.pdf"
-    source_sha = _write_pdf(pdf_path, "Visual page")
-    renderer = MediaRenderer(tmp_path / "artifacts")
-    plan = MediaPresentationPlan(
-        kind=MediaPresentationKind.PDF_RENDERED_PAGES,
-        source=_pdf_source(pdf_path, source_sha),
-        pages=(1,),
-        output_media_type="image/png",
-    )
-
-    result = renderer.render(plan)
-
-    assert result.diagnostics == ()
-    assert len(result.artifacts) == 1
-    artifact = result.artifacts[0]
-    artifact_path = Path(artifact.path)
-    assert artifact.media_type == "image/png"
-    assert artifact.source_sha256 == source_sha
-    assert artifact_path.is_file()
-    assert artifact_path.is_relative_to(tmp_path / "artifacts")
-    assert artifact_path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
-    assert ("page", "1") in artifact.transform
-
-
-def test_invalid_source_digest_returns_diagnostic_without_writing_artifact(
+def _plan(
     tmp_path: Path,
-) -> None:
-    pdf_path = tmp_path / "report.pdf"
-    _write_pdf(pdf_path, "Bad digest")
-    artifact_root = tmp_path / "artifacts"
-    plan = MediaPresentationPlan(
-        kind=MediaPresentationKind.PDF_EXTRACTED_MARKDOWN,
-        source=_pdf_source(pdf_path, "not-a-sha"),
-        paths=(str(pdf_path),),
-        output_media_type="text/markdown",
-    )
-
-    result = MediaRenderer(artifact_root).render(plan)
-
-    assert result.artifacts == ()
-    assert len(result.diagnostics) == 1
-    assert result.diagnostics[0].location == "MediaRenderer._validate_source"
-    assert not artifact_root.exists()
-
-
-def test_pdf_markdown_renderer_extracts_only_the_planned_pages(tmp_path: Path) -> None:
-    pdf_path = tmp_path / "two-pages.pdf"
-    pdf_canvas = canvas.Canvas(str(pdf_path))
-    for text in ("Alpha page", "Beta page"):
+    kind: MediaPresentationKind,
+    *texts: str,
+    pages: tuple[int, ...] = (),
+    sha256: str | None = None,
+) -> MediaPresentationPlan:
+    """A plan for a PDF in a Task workdir that holds one page for each text."""
+    path = tmp_path / "workdir" / "report.pdf"
+    path.parent.mkdir()
+    pdf_canvas = canvas.Canvas(str(path))
+    for text in texts:
         pdf_canvas.drawString(72, 700, text)
         pdf_canvas.showPage()
     pdf_canvas.save()
-    source = _pdf_source(pdf_path, hashlib.sha256(pdf_path.read_bytes()).hexdigest())
-    plan = MediaPresentationPlan(
-        kind=MediaPresentationKind.PDF_EXTRACTED_MARKDOWN,
-        source=source,
-        paths=(str(pdf_path),),
-        pages=(2,),
-        output_media_type="text/markdown",
+    return MediaPresentationPlan(
+        kind=kind,
+        source=MediaInputRef(
+            path=str(path),
+            filename=path.name,
+            media_type="application/pdf",
+            sha256=sha256 or hashlib.sha256(path.read_bytes()).hexdigest(),
+            source_path=str(path),
+            page_count=len(texts),
+        ),
+        pages=pages,
     )
 
-    result = MediaRenderer(tmp_path / "artifacts").render(plan)
 
-    assert result.diagnostics == ()
-    markdown = Path(result.artifacts[0].path).read_text(encoding="utf-8")
+def test_markdown_holds_the_text_of_every_page(tmp_path: Path) -> None:
+    plan = _plan(
+        tmp_path, MediaPresentationKind.PDF_EXTRACTED_MARKDOWN, "Alpha", "Beta"
+    )
+
+    (artifact,) = render_presentation_artifacts(plan)
+
+    assert artifact.media_type == "text/markdown"
+    assert Path(artifact.path).is_relative_to(tmp_path / "runtime")
+    markdown = Path(artifact.path).read_text(encoding="utf-8")
+    assert "Alpha" in markdown
+    assert "Beta" in markdown
+
+
+def test_markdown_holds_only_the_planned_pages(tmp_path: Path) -> None:
+    plan = _plan(
+        tmp_path,
+        MediaPresentationKind.PDF_EXTRACTED_MARKDOWN,
+        "Alpha",
+        "Beta",
+        pages=(2,),
+    )
+
+    (artifact,) = render_presentation_artifacts(plan)
+
+    markdown = Path(artifact.path).read_text(encoding="utf-8")
     assert "## Page 2" in markdown
-    assert "Beta page" in markdown
+    assert "Beta" in markdown
+    assert "Alpha" not in markdown
+
+
+def test_each_planned_page_becomes_one_png(tmp_path: Path) -> None:
+    plan = _plan(
+        tmp_path,
+        MediaPresentationKind.PDF_RENDERED_PAGES,
+        "One",
+        "Two",
+        "Three",
+        pages=(1, 3),
+    )
+
+    artifacts = render_presentation_artifacts(plan)
+
+    contents = [Path(artifact.path).read_bytes() for artifact in artifacts]
+    assert [artifact.media_type for artifact in artifacts] == ["image/png"] * 2
+    assert all(content.startswith(b"\x89PNG\r\n\x1a\n") for content in contents)
+    assert contents[0] != contents[1]
+
+
+def test_a_page_extract_holds_only_the_planned_pages(tmp_path: Path) -> None:
+    texts = tuple(f"unique-content-of-page-{number}" for number in range(1, 5))
+    plan = _plan(tmp_path, MediaPresentationKind.DIRECT_DOCUMENT, *texts, pages=(3,))
+
+    (artifact,) = render_presentation_artifacts(plan)
+
+    assert artifact.media_type == "application/pdf"
+    document = pdfium.PdfDocument(Path(artifact.path))
+    try:
+        assert len(document) == 1
+        text = document[0].get_textpage().get_text_range()
+    finally:
+        document.close()
+    assert texts[2] in text
+    assert Path(artifact.path).stat().st_size < Path(plan.source.path).stat().st_size
+
+
+@pytest.mark.parametrize(
+    ("pages", "sha256", "reason"),
+    [((), "not-a-sha", "digest"), ((2,), None, "page 2"), ((0,), None, "page 0")],
+)
+def test_a_plan_that_cannot_be_rendered_is_refused_and_writes_nothing(
+    tmp_path: Path, pages: tuple[int, ...], sha256: str | None, reason: str
+) -> None:
+    plan = _plan(
+        tmp_path,
+        MediaPresentationKind.PDF_EXTRACTED_MARKDOWN,
+        "Only page",
+        pages=pages,
+        sha256=sha256,
+    )
+
+    with pytest.raises(MediaBoundaryError, match=reason):
+        render_presentation_artifacts(plan)
+
+    assert not (tmp_path / "runtime").exists()
+
+
+def test_a_file_that_is_not_a_pdf_or_is_gone_is_refused(tmp_path: Path) -> None:
+    plan = _plan(tmp_path, MediaPresentationKind.PDF_EXTRACTED_MARKDOWN, "Alpha")
+
+    Path(plan.source.path).write_bytes(b"not a PDF")
+    with pytest.raises(MediaBoundaryError):
+        render_presentation_artifacts(plan)
+    Path(plan.source.path).unlink()
+    with pytest.raises(MediaBoundaryError):
+        render_presentation_artifacts(plan)
 
 
 @pytest.mark.parametrize(
@@ -140,17 +151,12 @@ def test_pdf_markdown_renderer_extracts_only_the_planned_pages(tmp_path: Path) -
         MediaPresentationKind.PDF_RENDERED_PAGES,
     ],
 )
-def test_pdf_renderer_reuses_complete_artifacts_and_rebuilds_removed_artifact(
+def test_artifacts_are_reused_until_one_is_removed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     kind: MediaPresentationKind,
 ) -> None:
-    source_path = tmp_path / "retained.pdf"
-    digest = _write_pdf(source_path, "Retained presentation")
-    plan = MediaPresentationPlan(
-        kind=kind, source=_pdf_source(source_path, digest), pages=(1,)
-    )
-    root = tmp_path / "presentations"
+    plan = _plan(tmp_path, kind, "Retained presentation", pages=(1,))
     pdf_document = media_renderer.pdfium.PdfDocument
     opens = 0
 
@@ -160,44 +166,9 @@ def test_pdf_renderer_reuses_complete_artifacts_and_rebuilds_removed_artifact(
         return pdf_document(path)
 
     monkeypatch.setattr(media_renderer.pdfium, "PdfDocument", document)
-    first = MediaRenderer(root).render(plan)
-    retained = MediaRenderer(root).render(plan)
-    assert retained == first
+    first = render_presentation_artifacts(plan)
+    assert render_presentation_artifacts(plan) == first
     assert opens == 1
-    Path(first.artifacts[0].path).unlink()
-    rebuilt = MediaRenderer(root).render(plan)
-    assert rebuilt == first
+    Path(first[0].path).unlink()
+    assert render_presentation_artifacts(plan) == first
     assert opens == 2
-
-
-def test_pdf_document_renderer_extracts_only_the_planned_pages(
-    tmp_path: Path,
-) -> None:
-    pdf_path = tmp_path / "report.pdf"
-    pdf_canvas = canvas.Canvas(str(pdf_path))
-    for number in range(1, 5):
-        pdf_canvas.drawString(72, 700, f"unique-content-of-page-{number}")
-        pdf_canvas.showPage()
-    pdf_canvas.save()
-    source = _pdf_source(pdf_path, hashlib.sha256(pdf_path.read_bytes()).hexdigest())
-    plan = MediaPresentationPlan(
-        kind=MediaPresentationKind.DIRECT_DOCUMENT,
-        source=source,
-        paths=(str(pdf_path),),
-        pages=(3,),
-        output_media_type="application/pdf",
-    )
-
-    result = MediaRenderer(tmp_path / "artifacts").render(plan)
-
-    assert result.diagnostics == ()
-    artifact = result.artifacts[0]
-    assert artifact.media_type == "application/pdf"
-    document = pdfium.PdfDocument(Path(artifact.path))
-    try:
-        assert len(document) == 1
-        text = document[0].get_textpage().get_text_range()
-    finally:
-        document.close()
-    assert "unique-content-of-page-3" in text
-    assert Path(artifact.path).stat().st_size < pdf_path.stat().st_size

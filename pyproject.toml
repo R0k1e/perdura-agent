@@ -13,7 +13,9 @@ dev-dependencies = [
     "pre-commit",
     "pytest",
     "pytest-asyncio",
-    "pytest-xdist",
+    # From 3.9.0 a worker that replaces a crashed one is given work it can start;
+    # earlier versions can leave the whole run waiting.
+    "pytest-xdist>=3.9.0",
     "pytest-cov",
     "pytest-timeout",
     # `--report-log` was removed from pytest core; this restores the identical
@@ -419,6 +421,9 @@ known-third-party = ["litellm"]
 # interpolation.
 "scripts/task_api_live_smoke.py" = ["S603"]
 ".github/ci/release/_release/distribution_isolation.py" = ["S603"]
+# generate_icons.py runs the workspace's Tauri CLI through npm with fixed
+# arguments and scratch paths it created itself.
+"apps/dashboard-desktop/scripts/generate_icons.py" = ["S603", "S607"]
 # Release tooling executes only fixed npm/uv commands and manifest-verified
 # absolute wheel paths; subprocesses are the public artifact proof boundary.
 ".github/ci/release/python_release.py" = ["S603", "S607"]

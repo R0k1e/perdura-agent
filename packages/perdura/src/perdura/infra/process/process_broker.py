@@ -9,7 +9,7 @@ import socket
 import stat
 import sys
 from collections import deque
-from collections.abc import AsyncIterator, Buffer, Callable
+from collections.abc import AsyncIterator, Buffer, Callable, Coroutine
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from enum import StrEnum
@@ -72,6 +72,27 @@ class ProcessBrokerLost(ProcessBrokerError):
 
 class ProcessSpawnError(ProcessBrokerError):
     pass
+
+
+class ProcessStartUnanswered(ProcessBrokerError):
+    """No answer to a start request arrived within the launch backstop.
+
+    ``may_have_run`` is false only while the command was never released to
+    run: it then never runs. Otherwise nobody knows whether it did. The broker
+    ends and collects the process whenever its answer arrives.
+    """
+
+    def __init__(self, command: str, *, may_have_run: bool) -> None:
+        outcome = (
+            "it may have run"
+            if may_have_run
+            else "the command did not run and will not run"
+        )
+        super().__init__(
+            f"the start of {command!r} got no answer within "
+            f"{LAUNCH_BACKSTOP_SECONDS:g} seconds; {outcome}"
+        )
+        self.may_have_run = may_have_run
 
 
 class BrokerStartFailure(StrEnum):
@@ -264,6 +285,8 @@ class _ProcessState:
     identity: ProcessIdentity | None = None
     input_lock: asyncio.Lock | None = None
     output_pending: int = 0
+    released_to_run: bool = False
+    abandoned: bool = False
 
 
 def _release_unpublished_future[T](future: asyncio.Future[T]) -> None:
@@ -586,27 +609,45 @@ class ProcessBroker:
         accepted = False
         handed_off = False
         try:
-            await self._requests.put(request)
-            accepted = True
-            self._request_ready.set()
-            response = await asyncio.shield(waiter)
+            async with asyncio.timeout(LAUNCH_BACKSTOP_SECONDS):
+                await self._requests.put(request)
+                accepted = True
+                self._request_ready.set()
+                response = await asyncio.shield(waiter)
+        except TimeoutError as error:
+            if accepted:
+                handed_off = True
+                state.abandoned = True
+                self._start_spawn_cleanup(
+                    self._end_abandoned_spawn(
+                        request_id, process_id, waiter, exited, descriptors
+                    )
+                )
+            else:
+                self._forget_unsent_spawn(request_id, process_id, waiter, exited)
+            unanswered = ProcessStartUnanswered(
+                argv[0], may_have_run=state.released_to_run
+            )
+            logger.error(
+                "[process_broker] {}; broker_pid={} process_id={} pid={}",
+                unanswered,
+                self._process.pid,
+                process_id,
+                None if state.identity is None else state.identity.pid,
+            )
+            raise unanswered from error
         except asyncio.CancelledError:
             if accepted:
                 handed_off = True
-                cleanup = asyncio.create_task(
+                cleanup = self._start_spawn_cleanup(
                     self._cancel_spawn(
                         request_id, process_id, waiter, exited, descriptors
                     )
                 )
-                self._spawn_cleanup_tasks.add(cleanup)
-                cleanup.add_done_callback(self._spawn_cleanup_done)
                 with CancelScope(shield=True):
                     await asyncio.shield(cleanup)
             else:
-                self._spawn_waiters.pop(str(request_id), None)
-                self._processes.pop(str(process_id), None)
-                _release_unpublished_future(waiter)
-                _release_unpublished_future(exited)
+                self._forget_unsent_spawn(request_id, process_id, waiter, exited)
             raise
         except BaseException:
             self._spawn_waiters.pop(str(request_id), None)
@@ -630,6 +671,66 @@ class ProcessBroker:
             exited=state.exited,
         )
 
+    def _forget_unsent_spawn(
+        self,
+        request_id: BrokerRequestId,
+        process_id: BrokerProcessId,
+        waiter: asyncio.Future[ProcessSpawned],
+        exited: asyncio.Future[ExitOutcome],
+    ) -> None:
+        self._spawn_waiters.pop(str(request_id), None)
+        self._processes.pop(str(process_id), None)
+        _release_unpublished_future(waiter)
+        _release_unpublished_future(exited)
+
+    def _start_spawn_cleanup(
+        self, awaitable: Coroutine[object, object, None]
+    ) -> asyncio.Task[None]:
+        cleanup = asyncio.create_task(awaitable)
+        self._spawn_cleanup_tasks.add(cleanup)
+        cleanup.add_done_callback(self._spawn_cleanup_done)
+        return cleanup
+
+    async def _end_abandoned_spawn(
+        self,
+        request_id: BrokerRequestId,
+        process_id: BrokerProcessId,
+        waiter: asyncio.Future[ProcessSpawned],
+        exited: asyncio.Future[ExitOutcome],
+        descriptors: tuple[int, ...],
+    ) -> None:
+        """End a process whose start nobody waits for any more.
+
+        No caller waits here, so this has no limit of its own: it lasts until
+        the broker answers, fails or closes.
+        """
+        self._kill_unwanted(process_id)
+        try:
+            await asyncio.shield(waiter)
+            self._kill_unwanted(process_id)
+            await asyncio.shield(exited)
+        except ProcessBrokerError:
+            # The command never ran, or the broker's own end took it along.
+            return
+        finally:
+            self._release_unpublished_spawn(request_id, waiter, exited, descriptors)
+
+    def _kill_unwanted(self, process_id: BrokerProcessId) -> None:
+        self.signal_nowait(process_id, signal.SIGKILL, process_group=True)
+
+    def _release_unpublished_spawn(
+        self,
+        request_id: BrokerRequestId,
+        waiter: asyncio.Future[ProcessSpawned],
+        exited: asyncio.Future[ExitOutcome],
+        descriptors: tuple[int, ...],
+    ) -> None:
+        _release_unpublished_future(waiter)
+        _release_unpublished_future(exited)
+        self._spawn_descriptors.pop(str(request_id), None)
+        for descriptor in descriptors:
+            os.close(descriptor)
+
     async def _cancel_spawn(
         self,
         request_id: BrokerRequestId,
@@ -642,7 +743,7 @@ class ProcessBroker:
         try:
             async with asyncio.timeout(LAUNCH_BACKSTOP_SECONDS):
                 await asyncio.shield(waiter)
-                self.signal_nowait(process_id, signal.SIGKILL, process_group=True)
+                self._kill_unwanted(process_id)
                 awaited = "killed child exit"
                 await asyncio.shield(exited)
         except ProcessSpawnError:
@@ -657,11 +758,7 @@ class ProcessBroker:
                 )
             )
         finally:
-            _release_unpublished_future(waiter)
-            _release_unpublished_future(exited)
-            self._spawn_descriptors.pop(str(request_id), None)
-            for descriptor in descriptors:
-                os.close(descriptor)
+            self._release_unpublished_spawn(request_id, waiter, exited, descriptors)
 
     def _spawn_cleanup_done(self, task: asyncio.Task[None]) -> None:
         self._spawn_cleanup_tasks.discard(task)
@@ -845,7 +942,11 @@ class ProcessBroker:
             state = self._processes.get(str(response.process_id))
             if state is not None:
                 state.identity = capture_process_identity(response.pid)
-                self._control_nowait(ConfirmProcess(process_id=response.process_id))
+                if state.abandoned:
+                    self._kill_unwanted(response.process_id)
+                else:
+                    state.released_to_run = True
+                    self._control_nowait(ConfirmProcess(process_id=response.process_id))
             return
         if isinstance(response, ProcessSpawned):
             state = self._processes.get(str(response.process_id))
@@ -1144,4 +1245,5 @@ __all__ = [
     "ProcessBrokerLost",
     "ProcessBrokerStartFailed",
     "ProcessSpawnError",
+    "ProcessStartUnanswered",
 ]

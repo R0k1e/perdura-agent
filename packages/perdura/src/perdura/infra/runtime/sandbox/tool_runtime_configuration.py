@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from contextlib import ExitStack
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
@@ -32,9 +33,15 @@ from perdura.abi.execution.process_environment import (
 from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.syscall import AppPortOperationOrigin
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
-from perdura.abi.plugin.shell_runtime import AgentShellLaunchOwner, ShellLaunchOwner
+from perdura.abi.plugin.shell_runtime import (
+    AgentShellLaunchOwner,
+    ShellCommandOutcomeUnknown,
+    ShellLaunchOwner,
+)
 from perdura.infra.persistence.context.layout import context_runtime_cache_key
+from perdura.infra.process.launch_backstop import LAUNCH_BACKSTOP_SECONDS
 from perdura.infra.process.managed_process import ManagedProcess, ProcessRegistry
+from perdura.infra.process.process_broker import ProcessStartUnanswered
 from perdura.infra.process.protocol import ManagedProcessKind
 from perdura.infra.runtime.instance_cache import CacheArea
 from perdura.infra.runtime.process_scratch import ProcessScratch
@@ -218,6 +225,20 @@ async def open_persistent_shell_session(
     return shell
 
 
+@contextmanager
+def _a_command_that_may_have_run() -> Iterator[None]:
+    """State an unanswered start as unknown when the command may have run."""
+
+    try:
+        yield
+    except ProcessStartUnanswered as error:
+        if not error.may_have_run:
+            raise
+        raise ShellCommandOutcomeUnknown(
+            f"its start got no answer within {LAUNCH_BACKSTOP_SECONDS:g} seconds"
+        ) from error
+
+
 async def open_one_shot_shell_process(
     *,
     host_environment: HostExecutionSnapshot,
@@ -313,9 +334,12 @@ async def open_one_shot_shell_process(
             guarantee_executables=True,
             invocation=environment,
         )
-        with native_seccomp_launch(
-            namespaces.wrap_with_credential(isolated, credential=credential)
-        ) as (launch_argv, seccomp_descriptors):
+        with (
+            _a_command_that_may_have_run(),
+            native_seccomp_launch(
+                namespaces.wrap_with_credential(isolated, credential=credential)
+            ) as (launch_argv, seccomp_descriptors),
+        ):
             process = await ManagedProcess.spawn(
                 launch_argv,
                 kind=ManagedProcessKind.SHELL,
@@ -397,7 +421,10 @@ async def open_external_shell_process(
         runtime={},
         guarantee_executables=True,
     )
-    with launch_directory.borrow_descriptor() as cwd_descriptor:
+    with (
+        _a_command_that_may_have_run(),
+        launch_directory.borrow_descriptor() as cwd_descriptor,
+    ):
         process = await ManagedProcess.spawn(
             command,
             kind=ManagedProcessKind.SHELL,

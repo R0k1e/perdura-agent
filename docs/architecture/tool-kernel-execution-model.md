@@ -166,7 +166,7 @@ endpoint, for every port; or a leading argv of at least two arguments in the
 same cwd, matched by whole arguments. A command item also names the digest of
 its standard input, so an exact grant covers only that input. A program that
 runs any code it is given is offered no wider scope and no Always allow. A
-command run as root is offered only Allow once. The answer can
+`shell.sudo` command is offered only Allow once. The answer can
 select only a scope shown on that card. The pending operation retains its
 original target for rechecking and execution.
 Object answers update the existing object-rule authority on the requesting

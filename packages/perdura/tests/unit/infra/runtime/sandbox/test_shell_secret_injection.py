@@ -24,7 +24,7 @@ import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import MethodType
+from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -103,11 +103,13 @@ from perdura.infra.persistence.security.secrets.backend import LocalSecretBacken
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
-from perdura.infra.process.managed_process import ProcessRegistry
+from perdura.infra.process.managed_process import ProcessOutput, ProcessRegistry
+from perdura.infra.process.process_broker import ProcessStartUnanswered
 from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
 from perdura.infra.runtime.instance_cache import InstanceCache
 from perdura.infra.runtime.sandbox.shell import PersistentShell
 from perdura.infra.runtime.sandbox.shell_runtime_ports import (
+    bind_external_shell_process_port,
     detect_boundary_violation,
     open_persistent_shell_session,
 )
@@ -470,7 +472,7 @@ class _FakeHandleOperations:
             deadline_at=OccurredAt(60.0),
             requested_at=OccurredAt(1.0),
             phase=OperationPhase.SETTLED,
-            outcome=(OperationOutcome.FAILED if failed else OperationOutcome.SUCCEEDED),
+            outcome=completion.status,
             terminal_message_id=MessageId("terminal-1"),
             terminal_at=OccurredAt(2.0),
             result=None if failed else completion.result,
@@ -759,6 +761,94 @@ async def test_one_shot_process_failure_masks_the_credentials_it_used(
             assert _TOKEN_VALUE not in record.error.developer.summary
             assert "isolated process rejected" in record.error.developer.summary
             assert record.error.details == {"exception_type": "RuntimeError"}
+        finally:
+            await driver.release_context(ctx.context_id)
+
+
+class _AnsweringRegistry(ProcessRegistry):
+    """Answers the start of a one-shot command with one prepared result."""
+
+    def __init__(self, answer: ProcessStartUnanswered | ProcessOutput) -> None:
+        super().__init__(MagicMock())
+        self._answer = answer
+
+    async def spawn(self, *args: object, **kwargs: object):
+        if isinstance(self._answer, ProcessStartUnanswered):
+            raise self._answer
+        return SimpleNamespace(
+            returncode=self._answer.returncode,
+            communicate=AsyncMock(return_value=self._answer),
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answer", "outcome", "statement"),
+    [
+        pytest.param(
+            ProcessStartUnanswered("send-once", may_have_run=True),
+            OperationOutcome.OUTCOME_UNKNOWN,
+            "may or may not have taken effect: its start got no answer",
+            id="start-unanswered",
+        ),
+        pytest.param(
+            ProcessStartUnanswered("send-once", may_have_run=False),
+            OperationOutcome.FAILED,
+            "the command did not run and will not run",
+            id="never-released-to-run",
+        ),
+        pytest.param(
+            ProcessOutput(stdout=b"", stderr=b"", returncode=None),
+            OperationOutcome.OUTCOME_UNKNOWN,
+            "may or may not have taken effect: the command ended, but its exit "
+            "status was lost",
+            id="exit-status-lost",
+        ),
+    ],
+)
+async def test_a_one_shot_command_is_recorded_by_what_is_known_of_its_run(
+    tmp_path: Path,
+    answer: ProcessStartUnanswered | ProcessOutput,
+    outcome: OperationOutcome,
+    statement: str,
+) -> None:
+    driver = ShellDriver(
+        [],
+        execution_environment=default_shell_runtime_services().execution_environment,
+        open_shell_session=open_persistent_shell_session,
+        boundary_violation_detector=detect_boundary_violation,
+        open_external_shell_process=bind_external_shell_process_port(
+            host_environment=real_host_execution_snapshot(),
+            host_execution=HostExecutionPolicy(),
+            process_registry=_AnsweringRegistry(answer),
+        ),
+    )
+    operations = _FakeHandleOperations()
+    async with _prepared_shell_context(tmp_path, operations) as (ctx, policies):
+        await driver.open_context(ctx.context_id)
+        try:
+            prepared = await driver.prepare_external(
+                {
+                    "command": ["send-once"],
+                    "timeout": 1,
+                    "justification": "Exercise a command that must not run twice",
+                },
+                ctx,
+            )
+            policies.grant(prepared.requirements, ownership=prepared.ownership)
+            try:
+                submitted = await prepared.invoke(ctx)
+            finally:
+                prepared.close()
+            operation_id = OperationId(str(submitted["operation_id"]))
+            await asyncio.wait_for(
+                operations.completed[operation_id].wait(),
+                timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS,
+            )
+            record = operations.handle_operation_record(operation_id)
+            assert record is not None and record.error is not None
+            assert record.outcome is outcome
+            assert statement in record.error.agent_sentence
         finally:
             await driver.release_context(ctx.context_id)
 
