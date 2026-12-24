@@ -90,10 +90,15 @@ from perdura.kernel.context.partitions.inference import (
     CONTEXT_INFERENCE_TURN,
 )
 from perdura.kernel.context.partitions.metadata import CONTEXT_METADATA
+from perdura.kernel.context.partitions.namespace import CONTEXT_NAMESPACE_HEAD
 from perdura.kernel.context.partitions.operation import CONTEXT_CURRENT_OPERATION
 from perdura.kernel.context.partitions.operation_history import CONTEXT_OPERATION
 from perdura.kernel.context.partitions.subscription import CONTEXT_EVENT_SUBSCRIPTION
 from perdura.kernel.execution.models import ErrorCategory
+from perdura.kernel.execution.namespace_generation import (
+    NamespaceGenerationCommit,
+    NamespaceLineageEntry,
+)
 from perdura.kernel.messaging.actor_state_contracts import ActorStatePartitionContract
 from perdura.kernel.messaging.command import Command, default_fingerprint_projector
 from perdura.kernel.messaging.command_registry import hash_command_fingerprint
@@ -1000,10 +1005,11 @@ def convert_retired_work(connection: sqlite3.Connection) -> None:
         CONTEXT_CODE_RUN_RECORD,
         [(str(item.code_run_id), item, position) for item in work.records],
     )
+    settled = _commit_namespace_head(connection, work.settled, position=position)
     write_retired(
         connection,
         CONTEXT_CODE_RUN_SETTLED,
-        [(str(item.claim.code_run_id), item, position) for item in work.settled],
+        [(str(item.claim.code_run_id), item, position) for item in settled],
     )
     write_retired(
         connection,
@@ -1053,6 +1059,62 @@ def convert_retired_work(connection: sqlite3.Connection) -> None:
     )
     # The merged legacy partition stays in the catalog, empty or not.
     _recount(connection, _LEGACY, required=True)
+
+
+def _commit_namespace_head(
+    connection: sqlite3.Connection,
+    settled: tuple[CodeRunSettlement, ...],
+    *,
+    position: int,
+) -> tuple[CodeRunSettlement, ...]:
+    """Name the Step whose namespace the Context holds by its CodeRun.
+
+    The generation stays where the Step published it; the CodeRun that Step
+    became commits it, with no predecessor, as the start of its lineage.
+    """
+
+    partition = stored_under(CONTEXT_NAMESPACE_HEAD)
+    rows = connection.execute(
+        "SELECT record_key, payload_json FROM actor_state_record WHERE partition = ?",
+        (partition,),
+    ).fetchall()
+    for key, stored in rows:
+        head = CONTEXT_NAMESPACE_HEAD.decode_payload(unpack_record_payload(stored))
+        if head.step_id is None:
+            continue
+        index = next(
+            (
+                index
+                for index, item in enumerate(settled)
+                if str(item.claim.code_run_id) == str(head.step_id)
+            ),
+            None,
+        )
+        if index is None or settled[index].outcome is CodeRunOutcome.INTERRUPTED:
+            raise ValueError("A namespace head names a Step that ended in its process")
+        claim = settled[index].claim.claim_id
+        text, digest = captured_payload(
+            NamespaceLineageEntry(code_run_claim_id=claim, generation=head.generation)
+        )
+        connection.execute(
+            "UPDATE actor_state_record SET payload_json = ?, payload_sha256 = ?, "
+            "last_changed_position = ? WHERE partition = ? AND record_key = ?",
+            (pack_record_payload(text), digest, position, partition, key),
+        )
+        connection.execute(
+            "UPDATE actor_state_partition SET last_changed_position = "
+            "max(last_changed_position, ?) WHERE partition = ?",
+            (position, partition),
+        )
+        committed = settled[index].model_copy(
+            update={
+                "namespace_commit": NamespaceGenerationCommit(
+                    generation=head.generation, predecessor=None
+                )
+            }
+        )
+        settled = (*settled[:index], committed, *settled[index + 1 :])
+    return settled
 
 
 def _subscribed_by_context(
