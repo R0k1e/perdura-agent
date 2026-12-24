@@ -122,7 +122,7 @@ class AppShellExecutor:
                         )
                     member = invocation.command.script
                     script = (
-                        None if member is None else view.package_root(binding) / member
+                        None if member is None else view.package(binding).root / member
                     )
                     data_dir = context_app_data_dir(
                         self._instance_root, context_id, origin.name

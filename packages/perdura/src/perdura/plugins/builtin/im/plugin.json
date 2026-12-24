@@ -10,17 +10,7 @@
       "description": {
         "en": "Lets Agents send and receive messages in connected chat apps.",
         "zh-CN": "让 Agent 在已连接的聊天应用中收发消息。"
-      },
-      "definitions": [
-        {
-          "name": "plugin.im.tool_result",
-          "schema_version": 1
-        },
-        {
-          "name": "plugin.im.setup_session_settled",
-          "schema_version": 1
-        }
-      ]
+      }
     }
   }
 }

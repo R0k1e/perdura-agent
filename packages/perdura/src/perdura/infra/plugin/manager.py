@@ -2,25 +2,24 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
-from hashlib import sha256
-from pathlib import Path
+from dataclasses import replace
 from typing import Protocol
 
 from perdura.abi.notice.message_definition_schema import (
     MessageDefinitionSchema,
     stored_message_definition_schema,
 )
-from perdura.abi.plugin.declaration_document import PluginDeclarationDocument
 from perdura.abi.plugin.manifest import PluginManifest
-from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.abi.plugin.surfaces import (
     PluginSurface,
     PluginSurfaceSet,
     plugin_surfaces_from_manifest,
 )
 from perdura.app.plugin_host.context import PluginContext
-from perdura.app.plugin_host.registry_contracts import PluginPackageRegistration
+from perdura.app.plugin_host.registry_contracts import (
+    PluginPackage,
+    PluginPackageRegistration,
+)
 from perdura.app.plugin_host.status import (
     PluginDiagnostic,
     PluginLoadPhase,
@@ -32,7 +31,6 @@ from perdura.app.plugin_host.validation.topology import resolve_dependency_order
 from perdura.infra.plugin.abi_validation import enforce_abi_compatibility
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.infra.plugin.package_archive import (
-    build_canonical_source_package,
     read_plugin_package_contents,
 )
 from perdura.infra.plugin.validation_rules import (
@@ -40,7 +38,6 @@ from perdura.infra.plugin.validation_rules import (
     check_python_dependencies,
 )
 from perdura.primitive.identities import (
-    PluginContentDigest,
     PluginName,
     PluginVersion,
 )
@@ -48,16 +45,6 @@ from perdura.primitive.identities import (
 
 class PluginPackageLoadError(ValueError):
     pass
-
-
-@dataclass(frozen=True)
-class PluginPackage:
-    manifest: PluginManifest
-    root: Path
-    content: bytes | None = None
-    content_digest: PluginContentDigest | None = None
-    declarations: PluginDeclarationDocument | None = None
-    lease_lock: Path | None = None
 
 
 class PluginPackageLoader(Protocol):
@@ -98,10 +85,7 @@ class PluginManager:
             else _selected_packages(packages, target_names=target_names)
         )
         self._active_allowed_surfaces = allowed_surfaces
-        resolved_packages = tuple(
-            self._resolve_package(package) for package in selected_packages
-        )
-        ordered_plugins = _topological_order(resolved_packages)
+        ordered_plugins = _topological_order(selected_packages)
         loaded: list[PluginStatus] = []
         loaded_ok_packages: set[tuple[PluginName, PluginVersion]] = set()
         try:
@@ -152,10 +136,9 @@ class PluginManager:
         *,
         allowed_surfaces: PluginSurfaceSet | None = None,
     ) -> PluginStatus:
-        resolved_plugin = self._resolve_package(plugin)
         self._active_allowed_surfaces = allowed_surfaces
         try:
-            return self._load_package(resolved_plugin)
+            return self._load_package(plugin)
         finally:
             self._active_allowed_surfaces = None
 
@@ -165,8 +148,9 @@ class PluginManager:
             PluginPackageRegistration(
                 manifest=package.manifest,
                 root=package.root,
-                content=_require_package_content(package),
-                content_digest=_require_package_digest(package),
+                content=package.content,
+                content_digest=package.content_digest,
+                lease_lock=package.lease_lock,
                 provided_surfaces=status.provided_surfaces,
                 message_definitions=_declared_message_definitions(
                     package, status=status.status
@@ -175,32 +159,6 @@ class PluginManager:
                 declarations=package.declarations,
             )
         )
-
-    @staticmethod
-    def _resolve_package(plugin: PluginPackage) -> PluginPackage:
-        content = plugin.content
-        content_digest = plugin.content_digest
-        if content is None and content_digest is None:
-            canonical = build_canonical_source_package(plugin.root)
-            return replace(
-                plugin,
-                manifest=canonical.manifest,
-                content=canonical.content,
-                content_digest=canonical.content_digest,
-            )
-        if content is None or content_digest is None:
-            raise ValueError(
-                "PluginPackage requires content and content_digest together; "
-                f"name={plugin.manifest.name!r} version={plugin.manifest.version!r}"
-            )
-        actual_digest = PluginContentDigest(sha256(content).hexdigest())
-        if actual_digest != content_digest:
-            raise ValueError(
-                "PluginPackage content digest mismatch; "
-                f"name={plugin.manifest.name!r} version={plugin.manifest.version!r} "
-                f"expected={content_digest!r} actual={actual_digest!r}"
-            )
-        return plugin
 
     def _load_package(self, plugin: PluginPackage) -> PluginStatus:
         enforce_abi_compatibility(plugin.manifest, origin=str(plugin.root))
@@ -234,9 +192,6 @@ class PluginManager:
             document = plugin.declarations
             if document is None:
                 raise ValueError("Plugin package has no admitted declaration document")
-            digest = _require_package_digest(plugin)
-            if document.content_digest != digest:
-                raise ValueError("Plugin declaration document content digest mismatch")
             missing_config = _missing_required_config_for_context(
                 plugin.manifest, context
             )
@@ -245,26 +200,17 @@ class PluginManager:
                     plugin_name=str(plugin.manifest.name),
                     missing_fields=missing_config,
                 )
-            before = self._context.registration_snapshot()
             context.apply_document(
                 document,
-                package=PluginModulePackage(
-                    name=plugin.manifest.name,
-                    content_digest=digest,
-                    root=plugin.root,
-                    lease_lock=plugin.lease_lock,
-                ),
+                package=plugin.module,
                 resolve_reference=PLUGIN_MODULE_LOADER.resolve,
                 load_module=PLUGIN_MODULE_LOADER.load_module,
             )
             return PluginStatus(
                 status=PluginLoadStatus.LOADED,
                 phase=PluginLoadPhase.REGISTERED,
-                provided_surfaces=_manifest_declared_surfaces(
-                    plugin.manifest,
-                    content=plugin.content,
-                    content_digest=digest,
-                    registered=self._context.provided_surfaces_since(before),
+                provided_surfaces=_package_declared_surfaces(
+                    plugin, context.installed_surfaces(document)
                 ),
                 diagnostics=diagnostics,
             )
@@ -310,39 +256,21 @@ def _declared_message_definitions(
     )
 
 
-def _manifest_declared_surfaces(
-    manifest: PluginManifest,
-    *,
-    content: bytes | None = None,
-    content_digest: PluginContentDigest | None = None,
-    registered: PluginSurfaceSet = frozenset(),
+def _package_declared_surfaces(
+    package: PluginPackage, registered: PluginSurfaceSet = frozenset()
 ) -> PluginSurfaceSet:
-    declared = set(plugin_surfaces_from_manifest(manifest, registered))
-    if content is None or content_digest is None:
-        return frozenset(declared)
-    contents = read_plugin_package_contents(
-        content,
-        expected_digest=content_digest,
-    )
+    declared = plugin_surfaces_from_manifest(package.manifest, registered)
     try:
-        discovered = contents.skills()
+        discovered = read_plugin_package_contents(
+            package.content, expected_digest=package.content_digest
+        ).skills()
     except ValueError:
-        discovered = None
-    if discovered is None:
-        return frozenset(declared)
+        return declared
     if discovered.declarations:
-        declared.add(PluginSurface.SKILL)
+        declared |= {PluginSurface.SKILL}
     if discovered.filesystem:
-        declared.add(PluginSurface.FILESYSTEM_PLANE)
-    return frozenset(declared)
-
-
-def _package_declared_surfaces(plugin: PluginPackage) -> PluginSurfaceSet:
-    return _manifest_declared_surfaces(
-        plugin.manifest,
-        content=plugin.content,
-        content_digest=plugin.content_digest,
-    )
+        declared |= {PluginSurface.FILESYSTEM_PLANE}
+    return declared
 
 
 # Loader projection of validator dependency rule ids onto the load-diagnostic
@@ -402,24 +330,6 @@ def _failed_plugin_status(
         provided_surfaces=_package_declared_surfaces(plugin),
         diagnostics=diagnostics,
     )
-
-
-def _require_package_content(plugin: PluginPackage) -> bytes:
-    if plugin.content is None:
-        raise ValueError(
-            "Plugin package was not resolved before registration; "
-            f"name={plugin.manifest.name!r} version={plugin.manifest.version!r}"
-        )
-    return plugin.content
-
-
-def _require_package_digest(plugin: PluginPackage) -> PluginContentDigest:
-    if plugin.content_digest is None:
-        raise ValueError(
-            "Plugin package digest was not resolved before registration; "
-            f"name={plugin.manifest.name!r} version={plugin.manifest.version!r}"
-        )
-    return plugin.content_digest
 
 
 def _selected_packages(

@@ -18,7 +18,6 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
@@ -30,7 +29,7 @@ pytestmark = pytest.mark.contract_family("runtime.storage")
 def _definitions() -> EffectiveMessageDefinitionRegistry:
     registry = MessageDefinitionRegistry()
     registry.close()
-    definitions, _installer = compose_effective_message_definition_registry(registry)
+    definitions = EffectiveMessageDefinitionRegistry(registry)
     return definitions
 
 

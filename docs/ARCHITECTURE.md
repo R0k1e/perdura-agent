@@ -135,7 +135,7 @@ current state and its high-water position; it never rebuilds state by replaying
 history. Context state retains exact Plugin definition pins as immutable
 identity evidence for committed records; the core capabilities are Host code and
 have none. Those historical pins do
-not retain executable package artifacts: recovery loads exact packages only for
+not retain executable package artifacts: recovery requires exact packages only for
 current live bindings and nonterminal execution snapshots. Settled Plugin Message
 history remains readable through the definition-independent raw-history path.
 

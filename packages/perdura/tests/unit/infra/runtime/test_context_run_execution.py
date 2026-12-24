@@ -19,7 +19,6 @@ from helpers.historical_step_commands import (
 from helpers.historical_step_commands import (
     historical_context_command_definitions as context_command_definitions,
 )
-from helpers.instance_state import build_empty_instance_state
 from helpers.runtime_context import runtime_context
 from perdura.abi.execution.python_value import PythonValueId, PythonValueRef
 from perdura.abi.execution.run_phase import RunPhase
@@ -43,11 +42,6 @@ from perdura.abi.plugin.events import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.infra.plugin.message_definition_package import (
-    PinnedPluginMessageDefinitionPublicationLoader,
-    ResourcePluginPackageReader,
-)
-from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.kernel.actor.domain_command import ObserverPublishFailure
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.actor import ContextActor
@@ -83,7 +77,7 @@ from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.operation.deadline import create_local_deadline
@@ -147,7 +141,7 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
         additional_registrations=(),
     )
     registry.close()
-    definitions, installer = compose_effective_message_definition_registry(registry)
+    definitions = EffectiveMessageDefinitionRegistry(registry)
     commands = CommandDefinitionRegistry()
     for definition in context_command_definitions(
         ExecutionConfig(runtime_operation_timeout_seconds=5),
@@ -171,14 +165,6 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
         initial_state=initial,
         commands=commands,
         message_definitions=definitions,
-        publication_loader=PinnedPluginMessageDefinitionPublicationLoader(
-            ResourcePluginPackageReader(
-                ContentAddressedResourceStore(tmp_path / "resources")
-            ),
-            frozenset(),
-            instance_catalog=build_empty_instance_state,
-        ),
-        publication_installer=installer,
         observer=_Observer(),
         on_fault=faults.append,
         mailbox_capacity=4,

@@ -67,7 +67,7 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
@@ -84,7 +84,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 def _definitions():
     registry = MessageDefinitionRegistry()
     registry.close()
-    definitions, _installer = compose_effective_message_definition_registry(registry)
+    definitions = EffectiveMessageDefinitionRegistry(registry)
     return definitions
 
 

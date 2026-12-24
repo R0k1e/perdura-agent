@@ -38,7 +38,6 @@ from perdura.kernel.messaging.actor_current_state import (
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.idempotency import derive_message_id
@@ -134,7 +133,7 @@ def _registry() -> EffectiveMessageDefinitionRegistry:
         )
     )
     registry.close()
-    resolver, _installer = compose_effective_message_definition_registry(registry)
+    resolver = EffectiveMessageDefinitionRegistry(registry)
     return resolver
 
 
@@ -426,7 +425,7 @@ async def test_store_admission_requires_current_domain_definitions(
     await writer.close()
     empty = MessageDefinitionRegistry()
     empty.close()
-    definitions, _installer = compose_effective_message_definition_registry(empty)
+    definitions = EffectiveMessageDefinitionRegistry(empty)
     with pytest.raises(MessageLogDecodeFailed, match=r"task\.created"):
         await SQLiteMessageLog.open(
             db_path,

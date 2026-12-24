@@ -24,9 +24,8 @@ from perdura.kernel.vfs.dispatcher import VFSDispatcher
 def _builtin_registry() -> PluginRegistry:
     """Load every builtin package with no surface restriction.
 
-    The memory and message-guide surfaces only register when the loading
-    context admits them, so a restricted context would make these assertions
-    vacuously true.
+    The memory surface only registers when the loading context admits it, so a
+    restricted context would make this assertion vacuously true.
     """
 
     registry = PluginRegistry()
@@ -42,40 +41,6 @@ def _builtin_registry() -> PluginRegistry:
         package_loader=builtin_plugin_package_snapshot,
     ).load_plugins()
     return registry
-
-
-def test_every_builtin_guide_contribution_declares_its_injection_rule() -> None:
-    registrations = _builtin_registry().message_guide_registry.registrations()
-
-    assert registrations, "no builtin package registered a guide contribution"
-
-    unexplained = [
-        (registered.owner, registered.contribution.contributor_id)
-        for registered in registrations
-        if not registered.contribution.injection_rule.strip()
-    ]
-
-    assert unexplained == []
-
-
-def test_a_guide_rule_says_more_than_its_own_identifier() -> None:
-    """The rule must carry the trigger and what the contribution adds.
-
-    A rule that only restates the contributor id or the target name would leave
-    the page exactly as uninformative as it was before the field existed.
-    """
-
-    for registered in _builtin_registry().message_guide_registry.registrations():
-        contribution = registered.contribution
-        rule = contribution.injection_rule
-        identity = f"{registered.owner} {contribution.contributor_id}"
-
-        assert rule.strip() == rule, identity
-        assert rule != contribution.contributor_id, identity
-        assert rule != str(contribution.target), identity
-        assert len(rule) > len(contribution.contributor_id) + len(
-            str(contribution.target)
-        ), identity
 
 
 def test_every_builtin_memory_runtime_declares_its_injection_rule() -> None:

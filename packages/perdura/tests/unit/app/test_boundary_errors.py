@@ -31,9 +31,6 @@ from perdura.kernel.actor.ref import (
     ActorFaultedError,
     ActorReplyTimeoutError,
 )
-from perdura.kernel.messaging.definition_publication import (
-    CommittedDefinitionInstallationFailed,
-)
 from perdura.kernel.messaging.message_log import MessageLogOperationFailed
 from perdura.kernel.resource.errors import ResourceNotRegistered
 from perdura.primitive.idempotency import IdempotencyKey
@@ -231,14 +228,6 @@ def test_a_message_log_operation_failure_is_unavailable_not_internal() -> None:
             path=Path("/tmp/domain.db"),
             reason="IntegrityError: injected",
         )
-    )
-
-    assert isinstance(error, UnavailableBoundaryError)
-
-
-def test_a_definition_installation_failure_is_unavailable_not_internal() -> None:
-    error = boundary_error_from_exception(
-        CommittedDefinitionInstallationFailed("a prevalidated publication failed")
     )
 
     assert isinstance(error, UnavailableBoundaryError)

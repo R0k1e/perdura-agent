@@ -10,13 +10,7 @@
       "description": {
         "en": "Connects email accounts so Agents can read and send mail.",
         "zh-CN": "连接邮箱，让 Agent 收发邮件。"
-      },
-      "definitions": [
-        {
-          "name": "plugin.email.tool_result",
-          "schema_version": 1
-        }
-      ]
+      }
     }
   }
 }

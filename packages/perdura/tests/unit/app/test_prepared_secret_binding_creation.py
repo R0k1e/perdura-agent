@@ -2044,8 +2044,8 @@ async def _native_search_profile(
             plugin_version=str(model_package.manifest.version),
         ).registry_key
         # Bind the actual packaged provider declaration in its actual native scope.
-        (spec,) = materializer.registry.list_plugin_providers_for_owner("litellm")
-        materializer.registry.register_provider(
+        (spec,) = materializer.registry.provider_registry.specs_for_owner("litellm")
+        materializer.registry.provider_registry.register(
             spec, owner=model_owner, scope=(OwnerScopeKind.CONTEXT, context_id)
         )
         model_id = runtime.states[context_id].code_runs.admissions[-1].model_id

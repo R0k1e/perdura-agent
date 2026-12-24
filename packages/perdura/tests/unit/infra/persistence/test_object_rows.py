@@ -29,7 +29,7 @@ from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.command_refusal import CommandDecisionRefused
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.message_log import (
     ActorCurrentStateInvalid,
@@ -249,7 +249,7 @@ async def _run(log: SQLiteMessageLog, command: Command) -> AppendReceipt:
 
 
 async def _open(path: Path) -> SQLiteMessageLog:
-    definitions, _installer = compose_effective_message_definition_registry(
+    definitions = EffectiveMessageDefinitionRegistry(
         build_instance_message_definitions()
     )
     return await SQLiteMessageLog.open(
@@ -310,7 +310,7 @@ async def test_a_damaged_row_is_no_refusal_of_the_command_that_reads_it(
 
 
 async def _create_context(path: Path, *first: BaseModel) -> SQLiteMessageLog:
-    definitions, _installer = compose_effective_message_definition_registry(
+    definitions = EffectiveMessageDefinitionRegistry(
         build_instance_message_definitions()
     )
     return await SQLiteMessageLog.create_exclusive(
@@ -336,7 +336,7 @@ async def test_a_context_store_starts_with_its_rows_and_belongs_to_its_context(
         await log.close()
 
     validate_existing_store(path)
-    definitions, _installer = compose_effective_message_definition_registry(
+    definitions = EffectiveMessageDefinitionRegistry(
         build_instance_message_definitions()
     )
     for scope, owner in (

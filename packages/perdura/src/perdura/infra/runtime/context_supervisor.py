@@ -63,10 +63,8 @@ from perdura.infra.persistence.message_log.sqlite import (
     MessageLogStoreAlreadyExists,
     SQLiteMessageLog,
 )
-from perdura.infra.plugin.message_definition_package import (
-    ContextDefinitionPinUnavailable,
-)
 from perdura.infra.resource.store import ContentAddressedResourceStore
+from perdura.infra.runtime.context_packages import ContextPackagesUnavailable
 from perdura.infra.runtime.stop_budget import unwind_seconds
 from perdura.infra.runtime.stored_messages import SupervisedStoredMessages
 from perdura.infra.runtime.value_adoption import adopt_legacy_values
@@ -102,7 +100,6 @@ from perdura.kernel.context.partitions.configuration import (
     CONTEXT_RUN_CONFIGURATION_PART,
 )
 from perdura.kernel.context.partitions.declaration import (
-    CONTEXT_DEFINITION_PIN,
     CONTEXT_PERMISSION_RULE,
     CONTEXT_PLUGIN_BINDING,
     CONTEXT_PLUGIN_CONFIGURATION,
@@ -138,11 +135,7 @@ from perdura.kernel.messaging.command import (
     CommandDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_installation import (
-    CommittedMessageDefinitionInstaller,
     EffectiveMessageDefinitionRegistry,
-)
-from perdura.kernel.messaging.definition_publication import (
-    StartupMessageDefinitionLoader,
 )
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
@@ -188,8 +181,7 @@ from returns.result import Failure
 class ContextActorArtifacts:
     commands: CommandDefinitionRegistry
     message_definitions: EffectiveMessageDefinitionRegistry
-    publication_loader: StartupMessageDefinitionLoader
-    publication_installer: CommittedMessageDefinitionInstaller
+    require_packages: Callable[[ContextState], None]
 
 
 class ContextActorArtifactsFactory(Protocol):
@@ -213,7 +205,6 @@ class _OpeningStep(StrEnum):
 
     STORE = "store"
     RECORDS = "records"
-    PLUGINS = "plugins"
     ACTOR = "actor"
 
 
@@ -240,7 +231,7 @@ def _owner_failure(
     """The kind of an owner's first failure, from its exception and its step.
 
     A record that fails validation while the owner opens is a records failure
-    whichever step read it, a Plugin's definition loader included.
+    whichever step read it.
     """
 
     chain = _failure_chain(error)
@@ -249,8 +240,6 @@ def _owner_failure(
             return ContextOwnerFailure.RECORDS_INVALID
         if step is _OpeningStep.RECORDS:
             return ContextOwnerFailure.RECORDS_INVALID
-        if step is _OpeningStep.PLUGINS:
-            return ContextOwnerFailure.PLUGIN_FAILED
         if step is _OpeningStep.STORE:
             return ContextOwnerFailure.STORE_FAILED
     if any(isinstance(item, MessageLogOperationFailed) for item in chain):
@@ -366,11 +355,11 @@ class ContextSupervisor:
         seen: set[int] = set()
         while failure is not None and id(failure) not in seen:
             seen.add(id(failure))
-            if isinstance(failure, ContextDefinitionPinUnavailable):
+            if isinstance(failure, ContextPackagesUnavailable):
                 return ContextRuntimeUnavailableError(
                     context_id,
                     cause=ContextUnavailableCause.DEFINITION_PIN_UNAVAILABLE,
-                    plugins=tuple(sorted({str(name) for name, _ in failure.pins})),
+                    plugins=tuple(sorted({str(name) for name, _ in failure.packages})),
                 )
             failure = failure.__cause__ or failure.__context__
         return ContextRuntimeUnavailableError(
@@ -788,7 +777,6 @@ class ContextSupervisor:
                     CONTEXT_PLUGIN_BINDING.partition,
                     CONTEXT_PLUGIN_CONFIGURATION.partition,
                     CONTEXT_PLUGIN_DISABLEMENT.partition,
-                    CONTEXT_DEFINITION_PIN.partition,
                     CONTEXT_INFERENCE_ADMISSION.partition,
                 ),
             )
@@ -819,7 +807,6 @@ class ContextSupervisor:
                 item.name
                 for item in CONTEXT_PLUGIN_DISABLEMENT.payloads(materialization)
             ),
-            definition_pins=CONTEXT_DEFINITION_PIN.payloads(materialization),
             unfinished_inference=None
             if inference is None
             else InferenceExecution(
@@ -939,11 +926,6 @@ class ContextSupervisor:
                 try:
                     state = assemble_context_state(await log.read_complete_state())
                     require_context_store_owner(state, entry)
-                    current = await artifacts.publication_loader.load_current(state)
-                    artifacts.publication_installer.install_current(
-                        definitions=current.definitions,
-                        presentations=current.presentations,
-                    )
                     await log.validate_typed_history()
                     receipt, _batch = await _process_domain_command(
                         command=command,
@@ -954,8 +936,6 @@ class ContextSupervisor:
                         message_scope=MessageScope.CONTEXT,
                         commands=artifacts.commands,
                         message_definitions=artifacts.message_definitions,
-                        publication_loader=artifacts.publication_loader,
-                        publication_installer=artifacts.publication_installer,
                         message_log=log,
                         state_commit_planner=partial(
                             plan_context_state_commit, owner_id=log.owner_id
@@ -1312,15 +1292,7 @@ class ContextSupervisor:
                     reconciled = True
                 self._history_loads[context_id] = self.history_loads(context_id) + 1
 
-            self._opening_steps[context_id] = _OpeningStep.PLUGINS
-            current_artifacts = await artifacts.publication_loader.load_current(
-                recovered
-            )
-            artifacts.publication_installer.install_current(
-                definitions=current_artifacts.definitions,
-                presentations=current_artifacts.presentations,
-            )
-            self._opening_steps[context_id] = _OpeningStep.RECORDS
+            artifacts.require_packages(recovered)
             await log.validate_typed_history()
             self._opening_steps[context_id] = _OpeningStep.ACTOR
             actor = ContextActor(
@@ -1328,8 +1300,6 @@ class ContextSupervisor:
                 initial_state=recovered,
                 commands=artifacts.commands,
                 message_definitions=artifacts.message_definitions,
-                publication_loader=artifacts.publication_loader,
-                publication_installer=artifacts.publication_installer,
                 observer=CombinedLogAdvanceObserver(
                     hub, self._activity.scoped(context_id)
                 ),
