@@ -11,8 +11,8 @@ from perdura.abi.plugin.permission import (
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.app.context_runtime_queries import (
+    ContextQuestions,
     ContextRuntimeQueries,
-    ContextSnapshotPort,
 )
 from perdura.infra.runtime.context_workspace import CurrentRunFilesystem
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
@@ -21,13 +21,13 @@ from perdura.primitive.identities import ContextId
 
 @dataclass(frozen=True)
 class HeldPermissionLineage:
-    contexts: ContextSnapshotPort
+    contexts: ContextQuestions
     configurations: ContextRuntimeQueries
     coordinator: ContextAdmissionCoordinator
 
     async def lineage(self, context_id: ContextId) -> ContextLineage:
         self.coordinator.require_held()
-        state = await self.contexts.snapshot(context_id)
+        state = await self.contexts.now(context_id)
         return await self.configurations.lineage_for_held(state)
 
     def resolve_lineage(self, lineage: ContextLineage) -> ResolvedContext:
@@ -44,7 +44,7 @@ class CodeRunLivePermissions:
 
     context_id: ContextId
     security: RequestFlags
-    contexts: ContextSnapshotPort
+    contexts: ContextQuestions
     configurations: ContextRuntimeQueries
     live_permissions: ContextLivePermissions
     filesystems: CurrentRunFilesystem
@@ -62,7 +62,7 @@ class CodeRunLivePermissions:
                 return await self.resolve(
                     requirements, ownership=ownership, refusal_aliases=refusal_aliases
                 )
-        state = await self.contexts.snapshot(self.context_id)
+        state = await self.contexts.now(self.context_id)
         projection = self.filesystems.context_projection_held(
             await self.configurations.configuration_for_held(state)
         )
@@ -79,7 +79,7 @@ class CodeRunLivePermissions:
 
 @dataclass(frozen=True)
 class RunLivePermissionFactory:
-    contexts: ContextSnapshotPort
+    contexts: ContextQuestions
     configurations: ContextRuntimeQueries
     coordinator: ContextAdmissionCoordinator
     filesystems: CurrentRunFilesystem

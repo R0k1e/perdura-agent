@@ -11,8 +11,8 @@ from perdura.abi.plugin.email import (
 )
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_runtime_queries import (
+    ContextQuestions,
     ContextRuntimeQueries,
-    ContextSnapshotPort,
 )
 from perdura.infra.persistence.context.layout import (
     ContextDirectories,
@@ -27,7 +27,7 @@ from perdura.infra.runtime.host_file_read import authorized_host_file
 
 @dataclass(frozen=True)
 class EmailCertificateAuthority:
-    contexts: ContextSnapshotPort
+    contexts: ContextQuestions
     configurations: ContextRuntimeQueries
     coordinator: ContextAdmissionCoordinator
     filesystems: CurrentRunFilesystem
@@ -39,7 +39,7 @@ class EmailCertificateAuthority:
         self, execution: EmailExecutionOwner, path: str
     ) -> AsyncIterator[AdmittedEmailCertificate]:
         async with self.coordinator.hold():
-            state = await self.contexts.snapshot(execution.context_id)
+            state = await self.contexts.now(execution.context_id)
             policy = await self.configurations.runtime_file_policy(state)
             root = self.directories.instance_root
             runtime_root = context_runtime_root(root, execution.context_id)
