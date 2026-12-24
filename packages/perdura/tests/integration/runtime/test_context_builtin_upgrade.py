@@ -6,14 +6,13 @@ from pathlib import Path
 
 import pytest
 from helpers.builtin_plugins import builtins_with_edited_source
-from helpers.conversation_runs import converse, permitted_personal_context
+from helpers.conversation_runs import permitted_personal_context, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.sqlite_transaction import sqlite_transaction
 from loguru import logger
-from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.bootstrap import application_host
 from perdura.infra.persistence.context.layout import context_store_path
@@ -21,6 +20,7 @@ from perdura.infra.persistence.message_log.current_state_record import (
     read_current_state_on,
 )
 from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
+from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
 from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
@@ -60,29 +60,38 @@ def _pins(state: ContextState) -> dict[str, str]:
 
 
 async def _personal_with_open_workspace(host: LaneHost, inference) -> tuple[str, str]:
-    """Personal opens a continuing workspace whose creator Operation never settles."""
+    """Personal opens a continuing workspace, which waits for its next request."""
 
     personal_id = await permitted_personal_context(host)
     inference.enqueue_response(
-        execute_python_turn(
+        code_tool_turn(
             "Give the project its own workspace.",
-            'await workspace.open("Keep this project going.")\nreturn',
+            'await workspace.open("Keep this project going.")',
         )
     )
-    inference.enqueue_response(
-        execute_python_turn("Wait for the next request.", "await suspend()")
+    inference.enqueue_response("The workspace is open.")
+    inference.answer_when(
+        r"{\"opening\": {\"message_id\"", "Ready for the next request."
     )
-    await converse(host, personal_id, "Start the project.")
-    (workspace_id,) = _children(host, personal_id)
+    message = await post_directed_message(host, personal_id, "Start the project.")
     await wait_for_context_state(
         host_server_state(host.app),
         context_id=personal_id,
         predicate=lambda state: any(
-            item.request.name == "workspace.open"
-            and item.phase is OperationPhase.EXECUTING
-            for item in state.operations.operations
+            note.text == "The workspace is open."
+            and str(note.input_message_id) == message
+            for note in state.code_runs.notes
         ),
-        what="the workspace.open Operation stays executing",
+        what="Personal to finish opening the workspace",
+    )
+    (workspace_id,) = _children(host, personal_id)
+    await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=workspace_id,
+        predicate=lambda state: any(
+            note.text == "Ready for the next request." for note in state.code_runs.notes
+        ),
+        what="the workspace to wait for its next request",
     )
     return personal_id, workspace_id
 
@@ -133,7 +142,7 @@ async def test_a_builtin_source_change_repins_at_start_and_every_context_opens(
         assert after.record.revision == before.record.revision + 1
         assert after.log_position == before.log_position + 1
         assert after.operations.operations == before.operations.operations
-        assert after.record.goal == before.record.goal
+        assert after.record.instructions == before.record.instructions
         assert (
             after.record.declarations.permissions
             == before.record.declarations.permissions
@@ -255,7 +264,7 @@ def _pin_an_absent_version(store: Path, context_id: str) -> None:
                     repin(item, partition)
 
         for partition, key, payload_json in rows:
-            record = json.loads(payload_json)
+            record = json.loads(unpack_record_payload(payload_json))
             before = len(changed)
             repin(record, partition)
             if len(changed) == before:

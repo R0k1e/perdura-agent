@@ -203,15 +203,6 @@
     },
     {
       "ecosystem": "python",
-      "name": "pyzmq",
-      "version": "27.1.0",
-      "declared": "License text SHA-256:f110c7b884fa8593c8f5c5dd847dd6861e767a7213cac2733db36c8bbfc3ce79",
-      "expression": "BSD-3-Clause",
-      "evidence": "https://files.pythonhosted.org/packages/78/c2/c012beae5f76b72f007a9e91ee9401cb88c51d0f83c6257a03e785c81cc2/pyzmq-27.1.0-cp312-abi3-win_arm64.whl.metadata",
-      "reason": "Normalize legacy or omitted metadata from the locked upstream distribution; preserve shipped attribution and native material."
-    },
-    {
-      "ecosystem": "python",
       "name": "qrcode",
       "version": "8.2",
       "declared": "BSD",

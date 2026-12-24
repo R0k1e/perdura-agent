@@ -36,7 +36,14 @@ from perdura.infra.telemetry.otel import CompletionCaptureConfig, get_tracer
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.infra.telemetry.startup import try_active
 from perdura.kernel.execution.profile_config import RetryConfig
-from perdura.primitive.identities import ContextId, RunId, StepId
+from perdura.kernel.execution.provider_calls import ProviderCallLog
+from perdura.primitive.identities import (
+    ContextId,
+    InferenceAddress,
+    OperationId,
+    RunId,
+    StepId,
+)
 from perdura.primitive.text_redaction import redact_exact_text
 from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
@@ -101,6 +108,8 @@ class RetryWrappedLLMService:
         context_id: ContextId | None = None,
         run_id: RunId | None = None,
         step_id: StepId | None = None,
+        inference_id: OperationId | None = None,
+        calls: ProviderCallLog | None = None,
     ) -> InferenceResult:
         startup = try_active()
         if startup is not None:
@@ -137,6 +146,8 @@ class RetryWrappedLLMService:
                 context_id=context_id,
                 run_id=run_id,
                 step_id=step_id,
+                inference_id=inference_id,
+                calls=ProviderCallLog() if calls is None else calls,
             )
             if not is_successful(result):
                 # One choke point for every _complete_with_retries exit path
@@ -177,6 +188,7 @@ class RetryWrappedLLMService:
                     context_id=context_id,
                     run_id=run_id,
                     step_id=step_id,
+                    inference_id=inference_id,
                     provider_category=error.category.value,
                     provider_code=error.code.value,
                     cause_type=_str_context_value(
@@ -197,9 +209,11 @@ class RetryWrappedLLMService:
         stream_idle_timeout_seconds: float,
         temperature: float,
         request_kwargs: dict[str, object] | None,
+        calls: ProviderCallLog,
         context_id: ContextId | None = None,
         run_id: RunId | None = None,
         step_id: StepId | None = None,
+        inference_id: OperationId | None = None,
     ) -> InferenceResult:
         # The count lives on the span, not on the service: one service instance
         # serves concurrent inferences, so per-request state must not be shared.
@@ -213,7 +227,9 @@ class RetryWrappedLLMService:
                 # The host has already asked this wait to end. Another
                 # provider call would spend the stop budget on a retry.
                 raise _stopped_by_host(
-                    model_name=model_name, attempt=attempt, during="before_attempt"
+                    model_name=model_name,
+                    attempt=attempt,
+                    during="before_attempt",
                 )
             remaining = deadline.remaining_seconds(anyio.current_time())
             if remaining <= 0.0:
@@ -225,6 +241,7 @@ class RetryWrappedLLMService:
                         prior_attempts=prior_attempts,
                     )
                 )
+            calls.start()
             try:
                 result = await self._one_provider_attempt(
                     messages,
@@ -239,6 +256,7 @@ class RetryWrappedLLMService:
             except TimeoutError:
                 # The call was made and cancelled; whatever it measured is
                 # lost with it.
+                calls.end(ProviderAttempt(code=ProviderErrorCode.TIMEOUT))
                 return Failure(
                     _inference_deadline_error(
                         model_name=model_name,
@@ -250,6 +268,7 @@ class RetryWrappedLLMService:
                 )
             if is_successful(result):
                 completion = result.unwrap()
+                calls.answer(completion)
                 _record_received_calls(request_span, completion)
                 _attach_completion_capture(
                     request_span,
@@ -271,6 +290,7 @@ class RetryWrappedLLMService:
                 )
 
             error = result.failure()
+            calls.end(*error.calls())
             if provider_stop_marked():
                 # The stop ended this attempt's wait, or raced its answer:
                 # either way the request ends with the stop, not this error.
@@ -316,6 +336,7 @@ class RetryWrappedLLMService:
                     context_id=context_id,
                     run_id=run_id,
                     step_id=step_id,
+                    inference_id=inference_id,
                 )
                 return Failure(exhausted_error)
             # From here the failed call is an earlier attempt of this request.
@@ -358,6 +379,7 @@ class RetryWrappedLLMService:
                 context_id=context_id,
                 run_id=run_id,
                 step_id=step_id,
+                inference_id=inference_id,
             )
             request_span.add_event(
                 "llm.backoff",
@@ -442,7 +464,9 @@ class RetryWrappedLLMService:
             return result
         if provider_stop_marked():
             raise _stopped_by_host(
-                model_name=model_name, attempt=attempt, during="attempt"
+                model_name=model_name,
+                attempt=attempt,
+                during="attempt",
             )
         error = settled.get("error")
         if isinstance(error, Exception):
@@ -462,6 +486,7 @@ class RetryWrappedLLMService:
         context_id: ContextId | None,
         run_id: RunId | None,
         step_id: StepId | None,
+        inference_id: OperationId | None,
         provider_category: str | None = None,
         provider_code: str | None = None,
         cause_type: str | None = None,
@@ -479,13 +504,18 @@ class RetryWrappedLLMService:
                 provider=provider,
                 delay_ms=delay_ms,
                 context_id=context_id,
-                run_id=run_id,
-                step_id=step_id,
+                inference_id=_inference_address(inference_id or run_id),
+                code_run_id=None if step_id is None else str(step_id),
+                operation_id=inference_id,
                 provider_category=provider_category,
                 provider_code=provider_code,
                 cause_type=cause_type,
             )
         )
+
+
+def _inference_address(identity: str | None) -> InferenceAddress | None:
+    return None if identity is None else InferenceAddress(str(identity))
 
 
 def _str_context_value(context: dict[str, JsonValue], *keys: str) -> str | None:

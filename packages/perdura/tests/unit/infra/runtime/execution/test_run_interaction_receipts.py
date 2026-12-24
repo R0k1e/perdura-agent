@@ -14,7 +14,7 @@ from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.actor.domain_command import ObserverPublishFailure
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.current_state import plan_initial_context_state
 from perdura.kernel.context.definitions import context_message_definitions
@@ -111,7 +111,7 @@ async def test_reconciled_interaction_replays_the_real_sqlite_receipt(tmp_path):
     definitions, installer = compose_effective_message_definition_registry(registry)
     commands = CommandDefinitionRegistry()
     for definition in context_commands(
-        StepExecutionConfig(runtime_operation_timeout_seconds=5)
+        ExecutionConfig(runtime_operation_timeout_seconds=5)
     ):
         commands.register(definition)
     commands.close()
@@ -159,8 +159,8 @@ async def test_reconciled_interaction_replays_the_real_sqlite_receipt(tmp_path):
             assert actor.state.log_position == before
             assert executor.committed_message_ids == (first["request_message_id"],)
             assert (
-                len(actor.state.communication.messages)
-                == len(initial.communication.messages) + 1
+                len(actor.state.communication.all_messages())
+                == len(initial.communication.all_messages()) + 1
             )
         assert faults == []
     finally:

@@ -1,0 +1,142 @@
+"""Upgrade transform: release settled-execution deliveries and prompt copies.
+
+A revision 1 Context store holds two kinds of dead weight in
+its current state. Executions that ended unread each kept a pending delivery
+of every Message they carried, which a later execution reads through the
+Message's first delivery instead; and every Step's prompt record held a full
+copy of the prompt its request Message already stores in the immutable log.
+This step releases the first and replaces the second with a log reference. The
+log is untouched, and the rows it rewrites are checked against the same rules
+the running Context applies when an execution ends (`release_ended_run_carries`)
+and when a prompt is recorded (`referencing_payload`).
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from hashlib import sha256
+
+from perdura.kernel.legacy.stored_execution import (
+    STORED_PENDING_DELIVERY_PHASE,
+    STORED_SETTLED_RUN_PHASES,
+)
+from perdura.kernel.messaging.actor_current_state import actor_state_record_key
+from perdura.primitive.json import canonical_json
+
+from .partition_rewrite import delete_partition_records
+from .payload_bytes import decode_payload_bytes
+from .prompt_reference import is_prompt_reference, prompt_reference_payload
+from .retired_partitions import RetiredPartition
+
+_DELIVERY = RetiredPartition.RUN_INBOX_DELIVERY.value
+_PROMPT = RetiredPartition.STEP_PROMPT.value
+_RUN = RetiredPartition.RUN.value
+_STEP = RetiredPartition.STEP.value
+_INPUT = RetiredPartition.CONVERSATION_INPUT.value
+
+
+def release_settled_input_and_prompt_copies(connection: sqlite3.Connection) -> None:
+    scope = connection.execute(
+        "SELECT scope FROM actor_state_root WHERE singleton = 1"
+    ).fetchone()
+    if scope is not None and scope[0] == "context":
+        _reference_prompts(connection)
+        _release_ended_run_carries(connection)
+
+
+def _reference_prompts(connection: sqlite3.Connection) -> None:
+    held = {
+        key: digest
+        for key, digest, payload in connection.execute(
+            "SELECT record_key, payload_sha256, substr(payload_json, 1, 20) "
+            "FROM actor_state_record WHERE partition = ?",
+            (_PROMPT,),
+        )
+        if not is_prompt_reference(payload)
+    }
+    if not held:
+        return
+    updates: list[tuple[str, str, str]] = []
+    requests = connection.execute(
+        "SELECT seq, data_json FROM message_log WHERE name = 'syscall.requested' "
+        "ORDER BY seq"
+    )
+    for seq, frame in requests:
+        payload = json.loads(decode_payload_bytes(frame))
+        prompt = payload.get("prompt") if isinstance(payload, dict) else None
+        if not isinstance(prompt, dict):
+            continue
+        key = actor_state_record_key(str(prompt.get("step_id")))
+        digest = held.get(key)
+        if digest is None:
+            continue
+        body = canonical_json(prompt)
+        if sha256(body.encode("utf-8")).hexdigest() != digest:
+            continue
+        reference = prompt_reference_payload(seq, digest)
+        updates.append((reference, sha256(reference.encode("utf-8")).hexdigest(), key))
+    connection.executemany(
+        "UPDATE actor_state_record SET payload_json = ?, payload_sha256 = ? "
+        "WHERE partition = ? AND record_key = ?",
+        [(payload, digest, _PROMPT, key) for payload, digest, key in updates],
+    )
+
+
+def _release_ended_run_carries(connection: sqlite3.Connection) -> None:
+    settled_runs = {
+        run_id
+        for run_id, phase in connection.execute(
+            "SELECT json_extract(payload_json, '$.invocation.run_id'), "
+            "json_extract(payload_json, '$.phase') "
+            "FROM actor_state_record WHERE partition = ?",
+            (_RUN,),
+        )
+        if phase in STORED_SETTLED_RUN_PHASES
+    }
+    channel_inputs = {
+        message_id
+        for (message_id,) in connection.execute(
+            "SELECT json_extract(payload_json, '$.message_id') "
+            "FROM actor_state_record WHERE partition = ? "
+            "AND json_extract(payload_json, '$.channel_id') IS NOT NULL",
+            (_INPUT,),
+        )
+    }
+    listed: set[tuple[str, str]] = set()
+    for run_id, message_ids in connection.execute(
+        "SELECT json_extract(payload_json, '$.run_id'), "
+        "json_extract(payload_json, '$.inbox_message_ids') "
+        "FROM actor_state_record WHERE partition = ?",
+        (_STEP,),
+    ):
+        listed.update((run_id, message_id) for message_id in json.loads(message_ids))
+    seen: set[str] = set()
+    kept: list[str] = []
+    released: list[str] = []
+    rows = connection.execute(
+        "SELECT record_key, payload_json FROM actor_state_record "
+        "WHERE partition = ? ORDER BY ordinal",
+        (_DELIVERY,),
+    ).fetchall()
+    for key, payload_json in rows:
+        delivery = json.loads(payload_json)
+        message_id = delivery["message_id"]
+        run_id = delivery["run_id"]
+        first = message_id not in seen
+        seen.add(message_id)
+        if (
+            not first
+            and delivery.get("phase", STORED_PENDING_DELIVERY_PHASE)
+            == STORED_PENDING_DELIVERY_PHASE
+            and run_id in settled_runs
+            and message_id not in channel_inputs
+            and (run_id, message_id) not in listed
+        ):
+            released.append(key)
+        else:
+            kept.append(key)
+    delete_partition_records(connection, _DELIVERY, released)
+
+
+__all__ = ["release_settled_input_and_prompt_copies"]

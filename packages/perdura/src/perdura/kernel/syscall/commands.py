@@ -12,12 +12,14 @@ from __future__ import annotations
 from typing import Annotated
 
 from perdura.abi.execution.native_admission import NativeOperationAdmission
+from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import (
-    EventOperationOrigin,
     OperationAuthorization,
     OperationOrigin,
+    OperationRecord,
     OperationState,
     SyscallError,
+    SyscallName,
     SyscallRequest,
     SyscallResult,
     require_run_id,
@@ -32,10 +34,11 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_name import MessageName
-from perdura.abi.tool.handle_ready import HandleReady
+from perdura.abi.tool.handle_ready import HandleOperationSubmission
 from perdura.abi.tool.results import ShellExecutionInterval
 from perdura.kernel.context.resolution import ContextLineage
-from perdura.kernel.operation.handle_ready import HANDLE_READY
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.operation.records import validate_native_source
 from perdura.kernel.operation.result_storage import result_value_ref
 from perdura.kernel.syscall.messages import (
@@ -52,8 +55,10 @@ from perdura.kernel.syscall.messages import (
     SyscallRequested,
     SyscallSettledInError,
     SyscallSucceeded,
+    reduce_syscall_message,
 )
 from perdura.primitive.identities import (
+    CommandId,
     CommandName,
     ContextId,
     MessageId,
@@ -80,7 +85,7 @@ RECORD_SYSCALL_FAILURE = CommandName("syscall.record_failure")
 RECORD_SYSCALL_OUTCOME_UNKNOWN = CommandName("syscall.record_outcome_unknown")
 RECORD_SYSCALL_TIMED_OUT = CommandName("syscall.record_timed_out")
 RECORD_SYSCALL_CANCELLED = CommandName("syscall.record_cancelled")
-RESTATE_HANDLE_READY = CommandName("syscall.restate_handle_ready")
+RECORD_SOURCE_READS = CommandName("syscall.record_source_reads")
 
 
 class RecordSyscallRequest(BaseModel):
@@ -120,6 +125,59 @@ class RecordSyscallRequest(BaseModel):
         return self
 
 
+def handle_command_id(operation_id: OperationId, transition: str) -> CommandId:
+    return CommandId(f"handle:{operation_id}:{transition}")
+
+
+def handle_started_command(
+    operation_id: OperationId, occurred_at: OccurredAt
+) -> Command:
+    command_id = handle_command_id(operation_id, "execution-started")
+    return Command(
+        command_id=command_id,
+        name=RECORD_SYSCALL_EXECUTION_STARTED,
+        data=RecordSyscallExecutionStarted(
+            operation_id=operation_id,
+            message_id=derive_message_id(command_id, 0),
+            occurred_at=occurred_at,
+        ),
+    )
+
+
+def record_handle_request(
+    source: OperationRecord,
+    submission: HandleOperationSubmission,
+    *,
+    admission: NativeOperationAdmission | None,
+    requested_at: OccurredAt,
+) -> RecordSyscallRequest:
+    """Build a durable Handle request with the exact recorded caller identity."""
+    command_id = handle_command_id(submission.operation_id, "request")
+    return RecordSyscallRequest(
+        context_id=source.context_id,
+        run_id=source.run_id,
+        operation_id=submission.operation_id,
+        origin=source.origin,
+        request=SyscallRequest(
+            name=SyscallName(submission.operation),
+            result_authority=source.request.result_authority,
+            tool_name=source.request.tool_name,
+            invocation_key=source.request.invocation_key,
+            arguments={"identity": submission.identity.model_dump(mode="json")},
+        ),
+        message_id=derive_message_id(command_id, 0),
+        occurred_at=requested_at,
+        deadline_at=(
+            None
+            if submission.timeout_seconds is None
+            else OccurredAt(requested_at + submission.timeout_seconds)
+        ),
+        host_admission=admission,
+        host_handle_source_operation_id=source.operation_id,
+        host_source_operation_id=None if admission is None else source.operation_id,
+    )
+
+
 class _VisibleSyscallTerminal(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -143,6 +201,7 @@ class _VisibleSyscallTerminal(BaseModel):
 
 class RecordSyscallSuccess(_VisibleSyscallTerminal):
     result: SyscallResult
+    sources: tuple[SourceRead, ...] = ()
 
 
 class RecordSyscallExecutionStarted(BaseModel):
@@ -162,6 +221,17 @@ class RecordSyscallAuthorization(BaseModel):
     authorization: OperationAuthorization
     message_id: MessageId
     occurred_at: OccurredAt
+
+
+class RecordSourceReads(BaseModel):
+    """Record reads a CodeRun already made, as one finished Operation."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    request: RecordSyscallRequest
+    sources: tuple[SourceRead, ...] = Field(min_length=1)
+    started_message_id: MessageId
+    settled_message_id: MessageId
 
 
 class _RecordSyscallSettlementError(_VisibleSyscallTerminal):
@@ -184,45 +254,6 @@ class RecordSyscallTimedOut(_RecordSyscallSettlementError):
 
 class RecordSyscallCancelled(_RecordSyscallSettlementError):
     """Record that cancellation occurred before any external effect."""
-
-
-class RestateHandleReady(BaseModel):
-    """Tell a settled Operation's owner that what it settled on changed.
-
-    A creator's result Operation settles once, at its child's first goal
-    outcome; each later outcome reaches the creator as this readiness, which
-    records nothing on the Operation.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    ready: HandleReady
-    message_id: MessageId
-    occurred_at: OccurredAt
-
-
-def decide_restate_handle_ready(
-    command: RestateHandleReady,
-    state: OperationState,
-) -> tuple[Message, ...]:
-    """The restated readiness; no Operation terminal causes it."""
-
-    operation = state.require(command.ready.operation_id)
-    if operation.outcome is None:
-        raise ValueError(
-            "syscall.restate_handle_ready: the Operation has not settled; "
-            f"operation_id={operation.operation_id!r}"
-        )
-    return (
-        _message(
-            name=HANDLE_READY,
-            message_id=command.message_id,
-            occurred_at=command.occurred_at,
-            data=command.ready,
-            caused_by=None,
-            content_authority=operation.request.result_authority,
-        ),
-    )
 
 
 def decide_record_request(
@@ -251,12 +282,7 @@ def decide_record_request(
             host_source_operation_id=command.host_source_operation_id,
             host_handle_source_operation_id=command.host_handle_source_operation_id,
         ),
-        caused_by=(
-            command.origin.fired_message_id
-            if isinstance(command.origin, EventOperationOrigin)
-            and command.request.name == "shell.invocation"
-            else None
-        ),
+        caused_by=None,
         content_authority=MessageAuthority.RUNTIME,
     )
     return (message,)
@@ -278,6 +304,7 @@ def decide_record_success(
             result=command.result,
             shell_execution=command.shell_execution,
             value_ref=result_value_ref(operation.request.name, command.result.value),
+            sources=command.sources,
         ),
         caused_by=operation.request_message_id,
         content_authority=MessageAuthority.RUNTIME,
@@ -286,6 +313,39 @@ def decide_record_success(
         command, state, internal=message, payload=visible_payload
     )
     return (message,) if visible is None else (message, visible)
+
+
+def decide_record_source_reads(
+    command: RecordSourceReads,
+    state: OperationState,
+    *,
+    origin_is_active: bool,
+) -> tuple[Message, ...]:
+    """Request, start and settle one read Operation in a single commit."""
+
+    request = command.request
+    requested = decide_record_request(request, origin_is_active=origin_is_active)
+    for message in requested:
+        state = reduce_syscall_message(state, message)
+    started = decide_record_execution_started(
+        RecordSyscallExecutionStarted(
+            operation_id=request.operation_id,
+            message_id=command.started_message_id,
+            occurred_at=request.occurred_at,
+        ),
+        state,
+    )
+    settled = decide_record_success(
+        RecordSyscallSuccess(
+            operation_id=request.operation_id,
+            message_id=command.settled_message_id,
+            occurred_at=request.occurred_at,
+            result=SyscallResult(value={}),
+            sources=command.sources,
+        ),
+        state,
+    )
+    return (*requested, *started, *settled)
 
 
 def decide_record_authorization(
@@ -487,6 +547,7 @@ def _message(
 
 
 __all__ = [
+    "RECORD_SOURCE_READS",
     "RECORD_SYSCALL_AUTHORIZATION",
     "RECORD_SYSCALL_CANCELLED",
     "RECORD_SYSCALL_EXECUTION_STARTED",
@@ -495,7 +556,7 @@ __all__ = [
     "RECORD_SYSCALL_REQUEST",
     "RECORD_SYSCALL_SUCCESS",
     "RECORD_SYSCALL_TIMED_OUT",
-    "RESTATE_HANDLE_READY",
+    "RecordSourceReads",
     "RecordSyscallAuthorization",
     "RecordSyscallCancelled",
     "RecordSyscallExecutionStarted",
@@ -504,14 +565,13 @@ __all__ = [
     "RecordSyscallRequest",
     "RecordSyscallSuccess",
     "RecordSyscallTimedOut",
-    "RestateHandleReady",
     "decide_record_authorization",
     "decide_record_cancelled",
     "decide_record_execution_started",
     "decide_record_failure",
     "decide_record_outcome_unknown",
     "decide_record_request",
+    "decide_record_source_reads",
     "decide_record_success",
     "decide_record_timed_out",
-    "decide_restate_handle_ready",
 ]

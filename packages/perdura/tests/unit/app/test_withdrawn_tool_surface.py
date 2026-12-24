@@ -78,7 +78,7 @@ def _lineage(*rules: ObjectPermissionRule, worker: bool = False) -> ContextLinea
         parent_context_id=parent,
         layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
         title="Catalog",
-        goal="Read Contexts",
+        instructions="Read Contexts",
         declarations=ContextDeclarations(
             permissions=PermissionConfiguration(rules=rules)
         ),
@@ -90,7 +90,7 @@ def _lineage(*rules: ObjectPermissionRule, worker: bool = False) -> ContextLinea
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Parent",
-                goal="Delegate",
+                instructions="Delegate",
             ),
             caller,
         )

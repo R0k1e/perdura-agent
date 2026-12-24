@@ -38,7 +38,6 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import AgentViewContext
 from perdura.abi.plugin.tool_result import (
-    PERMISSION_DENIAL_CONTRIBUTOR_ID,
     PluginToolResultPayload,
 )
 from perdura.abi.tool.documentation_snapshot import (
@@ -48,16 +47,6 @@ from perdura.abi.tool.documentation_snapshot import (
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.kernel.agent.notice.message_transform_pipeline import (
-    run_message_presentation_pipeline,
-)
-from perdura.kernel.context.presentation_catalog import (
-    install_context_message_presentations,
-)
-from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
-)
-from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.builtin.im.configured_profile_guide import (
     IM_TOOL_RESULT_MESSAGE,
@@ -69,7 +58,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     RuntimeComponentId,
-    SchemaVersion,
 )
 
 _SUPPORTED_PLATFORMS = ("email", "feishu", "telegram", "weixin")
@@ -143,31 +131,6 @@ def test_the_im_plugin_installs_the_empty_listing_contribution() -> None:
     assert installed == {
         "im-no-configured-profile",
     }
-
-
-def test_the_kernel_catalog_no_longer_contributes_an_im_guide() -> None:
-    """The knowledge has one home, and it is not the kernel."""
-
-    registry = MessageDefinitionRegistry()
-    for definition in _im_message_definitions():
-        registry.register(definition)
-    guides = _im_plugin_registry().message_guide_registry
-    install_context_message_presentations(
-        registry=registry,
-        guide_registry=guides,
-        additional_presentations=_im_message_presentations(),
-    )
-
-    # The permission-denial guide is the one contribution the kernel catalog
-    # makes to every Plugin's tool result, and it knows nothing about IM. What
-    # this test protects is that no IM knowledge lives beside it.
-    im_knowledge_owners = {
-        item.owner
-        for item in guides.resolve(IM_TOOL_RESULT_MESSAGE)
-        if item.contribution.contributor_id != PERMISSION_DENIAL_CONTRIBUTOR_ID
-    }
-
-    assert im_knowledge_owners == {"im"}
 
 
 def test_the_list_configured_tool_name_is_the_one_the_runtime_publishes() -> None:
@@ -270,36 +233,3 @@ def test_a_foreign_message_and_a_missing_snapshot_add_nothing(
         == ()
     )
     assert im_no_configured_profile_guide(published, AgentViewContext()) == ()
-
-
-def test_the_empty_listing_reaches_the_agent_view_through_the_plugin_surface(
-    tool_docs: ToolDocsSnapshot,
-) -> None:
-    """The plugin-declared surface projects into the same pipeline the kernel used."""
-
-    registry = MessageDefinitionRegistry()
-    for definition in _im_message_definitions():
-        registry.register(definition)
-    guides = _im_plugin_registry().message_guide_registry
-    install_context_message_presentations(
-        registry=registry,
-        guide_registry=guides,
-        additional_presentations=_im_message_presentations(),
-    )
-    registry.close()
-    definitions, _installer = compose_effective_message_definition_registry(registry)
-
-    visible = run_message_presentation_pipeline(
-        ((SchemaVersion(1), _im_result(LIST_CONFIGURED_TOOL_NAME, [])),),
-        definitions=definitions,
-        guide_registry=guides,
-        context=AgentViewContext(tool_docs_snapshot=tool_docs),
-    )
-
-    assert len(visible) == 1
-    # agent_projections.toml invariant 1: {tool, gist}, not tool_name;
-    # MAILBOX-ITEM-002/the "an empty list renders as a list" scenario: an
-    # empty `gist` list is the tool result's own value and is kept, not
-    # dropped as if absent.
-    assert visible[0].data["tool"] == LIST_CONFIGURED_TOOL_NAME
-    assert visible[0].data["gist"] == []

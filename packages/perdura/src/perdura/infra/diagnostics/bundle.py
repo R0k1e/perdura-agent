@@ -7,13 +7,13 @@ import json
 import os
 import platform
 from collections.abc import Iterable, Iterator, Sequence
-from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
 from zipfile import BadZipFile, ZipFile
 
 import anyio
+import anyio.to_thread
 from perdura.abi.observability import SpanRecord
 from perdura.abi.runtime_diagnostics import RuntimeDiagnosticRecord
 from perdura.app.context_actor_access import require_context_store_owner
@@ -51,11 +51,13 @@ from perdura.infra.diagnostics.diagnostic_bundle_observability import (
     collect_diagnostic_bundle_observability,
 )
 from perdura.infra.diagnostics.diagnostic_bundle_sandbox import (
+    collect_context_core_dumps,
     collect_diagnostic_bundle_sandbox,
 )
 from perdura.infra.diagnostics.message_log_access import (
     DiagnosticsMessageRecord,
     SqliteDiagnosticsMessageLogReader,
+    inference_ids,
     iter_context_roots,
     run_ids,
 )
@@ -74,20 +76,28 @@ from perdura.infra.persistence.instance.store_layout import (
 from perdura.infra.runtime.actor_state_recovery import (
     read_committed_context_directory,
 )
-from perdura.infra.telemetry.capture import resolve_trace_database_path
-from perdura.infra.telemetry.runtime_diagnostics import SQLiteRuntimeDiagnosticStore
-from perdura.infra.telemetry.trace_store import KernelTraceStore, TraceRetentionState
+from perdura.infra.telemetry.runtime_diagnostics import (
+    RuntimeDiagnosticFileReader,
+    resolve_runtime_diagnostic_file_path,
+)
+from perdura.infra.telemetry.span_file import SpanFileReader, resolve_span_file_path
 from perdura.infra.update_surface import resolve_product_version
+from perdura.kernel.context.code_run_state import (
+    ContextInferenceOrigin,
+    inference_public_id,
+)
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
 )
+from perdura.kernel.legacy.runs import run_by_id, run_position
 from perdura.kernel.resource.models import (
     ResourceStoreLocator,
     validate_resource_locator,
 )
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress, RunId
 from pydantic import BaseModel
 
 _PROCESS_LOG_MAX_BYTES = 32 * 1024 * 1024
@@ -98,10 +108,6 @@ _INSTALL_EVIDENCE_MAX_BYTES = 1024 * 1024
 # and bounded; this is only a safety ceiling for a potentially huge archive.
 _GLOBAL_DIAGNOSTIC_RECORD_LIMIT = 100_000
 _GLOBAL_TRACE_LIMIT = 100_000
-# retention_max_records only bounds SQLiteRuntimeDiagnosticStore.publish's
-# prune step; this collector never publishes, so any valid positive value is
-# equivalent for a read-only open.
-_DIAGNOSTIC_READ_RETENTION = 1
 
 
 class _SpanCollection(NamedTuple):
@@ -127,6 +133,7 @@ class _ObservabilityScope(NamedTuple):
 
     run_pairs: tuple[tuple[str, str], ...] | None = None
     context_ids: tuple[str, ...] | None = None
+    native_origins: tuple[tuple[str, ContextInferenceOrigin], ...] = ()
 
 
 def _json_file(
@@ -432,7 +439,10 @@ def _message_lines(source: DiagnosticMessageSource) -> Iterator[bytes]:
         for record in reader.iter_records(
             through=context.through, owner_id=context.context_id
         ):
-            if source.run_id is not None and source.run_id not in run_ids((record,)):
+            if source.run_id is not None and source.run_id not in (
+                *run_ids((record,)),
+                *inference_ids((record,)),
+            ):
                 continue
             yield (
                 json.dumps(
@@ -473,10 +483,10 @@ def _reject_mixed_observability_scope(scope: _ObservabilityScope) -> None:
 
 
 def _read_subtree_diagnostics(
-    store: SQLiteRuntimeDiagnosticStore,
+    store: RuntimeDiagnosticFileReader,
     context_ids: tuple[str, ...],
 ) -> _DiagnosticCollection:
-    """Read one Context at a time, including records that have no run id.
+    """Read one Context at a time, including records that name no Inference.
 
     The safety ceiling bounds the whole subtree. An empty later Context does
     not count as truncation; one record past the ceiling does.
@@ -521,174 +531,174 @@ def _read_subtree_diagnostics(
 
 
 def _read_runtime_diagnostics(
-    db_path: Path,
+    path: Path,
     *,
     scope: _ObservabilityScope,
 ) -> _DiagnosticCollection:
     """Read retained diagnostics for the selected scope.
 
     A subtree calls ``list_records(context_id=...)`` for every canonical
-    selected Context. That read does not require the Context store or a run
-    id. An exact Context or Run still reads each retained pair. An Instance
+    selected Context. That read does not require the Context store or an
+    Inference. An exact Context or Run still reads each retained pair. An Instance
     reads the store without a Context filter.
     """
 
     _reject_mixed_observability_scope(scope)
-    if not db_path.is_file():
-        return _DiagnosticCollection((), DiagnosticTruncationStatus.NOT_TRUNCATED, ())
-    with closing(
-        SQLiteRuntimeDiagnosticStore(
-            db_path, retention_max_records=_DIAGNOSTIC_READ_RETENTION
+    store = RuntimeDiagnosticFileReader(path)
+    if scope.context_ids is not None:
+        return _read_subtree_diagnostics(store, scope.context_ids)
+    if scope.run_pairs is None:
+        return _DiagnosticCollection(
+            store.list_records(limit=_GLOBAL_DIAGNOSTIC_RECORD_LIMIT),
+            DiagnosticTruncationStatus.NOT_TRUNCATED,
+            (),
         )
-    ) as store:
-        if scope.context_ids is not None:
-            return _read_subtree_diagnostics(store, scope.context_ids)
-        if scope.run_pairs is None:
-            return _DiagnosticCollection(
-                store.list_records(limit=_GLOBAL_DIAGNOSTIC_RECORD_LIMIT),
-                DiagnosticTruncationStatus.NOT_TRUNCATED,
-                (),
-            )
-        collected: list[RuntimeDiagnosticRecord] = []
-        for scoped_context_id, scoped_run_id in scope.run_pairs:
+    collected: list[RuntimeDiagnosticRecord] = []
+    native = {
+        (owner, str(inference_public_id(origin))): origin
+        for owner, origin in scope.native_origins
+    }
+    for scoped_context_id, scoped_run_id in scope.run_pairs:
+        origin = native.get((scoped_context_id, scoped_run_id))
+        if origin is not None:
             collected.extend(
                 store.list_records(
                     context_id=ContextId(scoped_context_id),
-                    run_id=RunId(scoped_run_id),
+                    operation_id=origin.operation_id,
                 )
             )
+        if origin is None or origin.run_id is not None:
+            collected.extend(
+                store.list_records(
+                    context_id=ContextId(scoped_context_id),
+                    inference_id=InferenceAddress(scoped_run_id),
+                )
+            )
+    collected = list({record.diagnostic_id: record for record in collected}.values())
     return _DiagnosticCollection(
         tuple(collected), DiagnosticTruncationStatus.NOT_TRUNCATED, ()
     )
 
 
-async def _collect_subtree_spans(
-    store: KernelTraceStore,
-    context_ids: tuple[str, ...],
-) -> _SpanCollection:
-    """Read spans owned by each canonical Context, whatever the trace root.
+def _span_file_observation(
+    reader: SpanFileReader,
+) -> tuple[DiagnosticTruncationStatus, tuple[CollectorDiagnostic, ...]]:
+    """Say when the size-bounded span file already dropped its oldest spans."""
 
-    Ownership is the span projection's effective Context: the span's own
-    Context when that column is set, otherwise the trace root's Context.
-    A span of an unselected Context is omitted even on a shared trace. One
-    safety ceiling bounds the whole selection. Retention stays per Context.
-    """
-
-    selected_ids = {ContextId(context_id) for context_id in context_ids}
-    spans = await store.list_context_spans(
-        context_ids=tuple(ContextId(context_id) for context_id in context_ids),
-        limit=_GLOBAL_TRACE_LIMIT + 1,
+    if not reader.rotated:
+        return DiagnosticTruncationStatus.NOT_TRUNCATED, ()
+    return (
+        DiagnosticTruncationStatus.TRUNCATED,
+        (
+            CollectorDiagnostic(
+                code="spans_retention_pruned",
+                message=(
+                    "The span file is size-bounded and has already replaced "
+                    "its previous generation; the oldest spans are not exported."
+                ),
+            ),
+        ),
     )
-    seen_span_ids: set[str] = set()
+
+
+def _limit_traces(
+    spans: Sequence[SpanRecord],
+    scope_description: str,
+) -> tuple[
+    tuple[SpanRecord, ...], DiagnosticTruncationStatus, CollectorDiagnostic | None
+]:
+    """Keep the newest `_GLOBAL_TRACE_LIMIT` traces of `spans`, spans grouped by trace."""
+
     grouped: dict[str, list[SpanRecord]] = {}
     for span in spans:
-        if span.context_id not in selected_ids or span.span_id in seen_span_ids:
-            continue
-        seen_span_ids.add(span.span_id)
         grouped.setdefault(span.trace_id, []).append(span)
-    admitted_trace_ids = list(grouped)
-    ceiling_hit = len(admitted_trace_ids) > _GLOBAL_TRACE_LIMIT
-    if ceiling_hit:
-        admitted_trace_ids = admitted_trace_ids[:_GLOBAL_TRACE_LIMIT]
-    truncation_status = DiagnosticTruncationStatus.NOT_TRUNCATED
-    diagnostics: list[CollectorDiagnostic] = []
-    if ceiling_hit:
-        truncation_status = DiagnosticTruncationStatus.TRUNCATED
-        diagnostics.append(
-            CollectorDiagnostic(
-                code="spans_export_limit_reached",
-                message=(
-                    "Subtree span export reached its safety limit of "
-                    f"{_GLOBAL_TRACE_LIMIT} traces."
-                ),
-            )
+    if len(grouped) <= _GLOBAL_TRACE_LIMIT:
+        return (
+            tuple(span for members in grouped.values() for span in members),
+            DiagnosticTruncationStatus.NOT_TRUNCATED,
+            None,
         )
-    for context_id in context_ids:
-        retention_state = await store.retention_state(context_id=ContextId(context_id))
-        retention_status, retention_diagnostics = _retention_observation(
-            retention_state,
-            f"span export for context={context_id!r}",
-        )
-        truncation_status = _combine_truncation_status(
-            truncation_status, retention_status
-        )
-        diagnostics.extend(retention_diagnostics)
-    collected = [span for trace_id in admitted_trace_ids for span in grouped[trace_id]]
-    return _SpanCollection(tuple(collected), truncation_status, tuple(diagnostics))
+    newest = sorted(
+        grouped,
+        key=lambda trace_id: max(span.start_ns for span in grouped[trace_id]),
+        reverse=True,
+    )[:_GLOBAL_TRACE_LIMIT]
+    return (
+        tuple(span for trace_id in newest for span in grouped[trace_id]),
+        DiagnosticTruncationStatus.TRUNCATED,
+        CollectorDiagnostic(
+            code="spans_export_limit_reached",
+            message=(
+                f"{scope_description} reached its safety limit of "
+                f"{_GLOBAL_TRACE_LIMIT} traces."
+            ),
+        ),
+    )
 
 
 async def _collect_spans(
-    db_path: Path,
+    span_path: Path,
     scope: _ObservabilityScope,
 ) -> _SpanCollection:
-    """Read retained spans for the exported scope through the trace store.
+    """Read the retained spans for the exported scope from the span file.
 
-    A subtree reads ``list_context_spans`` for every canonical selected
-    Context, including one with no run id and one whose store cannot be
-    read, and reads ``retention_state(context_id=...)``. Selection follows
-    each span's effective Context and does not require the trace root to be
-    selected. An exact Context or Run reads one ``list_run_spans(context_id,
-    run_id)`` call per retained pair. An Instance has no Context filter, so
-    it lists retained traces and expands each one. An empty Context selection
-    reads nothing; it does not fall through to the Instance read.
+    A subtree keeps spans whose effective Context (the span's own, else its
+    trace root's) is one of the canonical selected Contexts, whatever the trace
+    root. An exact Context or Run keeps every span of the traces its pairs
+    opened. An Instance keeps every span. An empty Context selection reads
+    nothing; it does not fall through to the Instance read.
     """
 
     _reject_mixed_observability_scope(scope)
-    store = KernelTraceStore(db_path)
-    try:
-        await store.open()
-        if scope.context_ids is not None:
-            return await _collect_subtree_spans(store, scope.context_ids)
-        collected: list[SpanRecord] = []
-        truncation_status = DiagnosticTruncationStatus.NOT_TRUNCATED
-        diagnostics: list[CollectorDiagnostic] = []
-        if scope.run_pairs is None:
-            traces = await store.list_recent_traces(limit=_GLOBAL_TRACE_LIMIT + 1)
-            if len(traces) > _GLOBAL_TRACE_LIMIT:
-                traces = traces[:_GLOBAL_TRACE_LIMIT]
-                truncation_status = DiagnosticTruncationStatus.TRUNCATED
-                diagnostics.append(
-                    CollectorDiagnostic(
-                        code="spans_export_limit_reached",
-                        message=(
-                            "Global span export reached its safety limit of "
-                            f"{_GLOBAL_TRACE_LIMIT} traces."
-                        ),
+    reader = SpanFileReader(span_path)
+    truncation_status, diagnostics = _span_file_observation(reader)
+    if scope.context_ids is not None:
+        selected = await reader.list_context_spans(
+            context_ids=tuple(
+                ContextId(context_id) for context_id in scope.context_ids
+            ),
+            limit=_GLOBAL_TRACE_LIMIT + 1,
+        )
+        description = "Subtree span export"
+    elif scope.run_pairs is not None:
+        selected = []
+        native = {
+            (owner, str(inference_public_id(origin))): origin
+            for owner, origin in scope.native_origins
+        }
+        for scoped_context_id, scoped_run_id in scope.run_pairs:
+            origin = native.get((scoped_context_id, scoped_run_id))
+            identities = (
+                (InferenceAddress(scoped_run_id),)
+                if origin is None
+                else tuple(
+                    dict.fromkeys(
+                        (
+                            InferenceAddress(str(origin.operation_id)),
+                            InferenceAddress(scoped_run_id),
+                        )
                     )
                 )
-            retention_state = await store.retention_state()
-            retention_status, retention_diagnostics = _retention_observation(
-                retention_state, "global span export"
             )
-            truncation_status = _combine_truncation_status(
-                truncation_status, retention_status
-            )
-            diagnostics.extend(retention_diagnostics)
-            for trace in traces:
-                collected.extend(await store.get_trace_spans(trace.trace_id))
-            return _SpanCollection(
-                tuple(collected), truncation_status, tuple(diagnostics)
-            )
-        for scoped_context_id, scoped_run_id in scope.run_pairs:
-            collected.extend(
-                await store.list_run_spans(
-                    context_id=ContextId(scoped_context_id), run_id=RunId(scoped_run_id)
+            for identity in identities:
+                selected.extend(
+                    await reader.list_inference_spans(
+                        context_id=ContextId(scoped_context_id), inference_id=identity
+                    )
                 )
-            )
-            retention_state = await store.retention_state(
-                context_id=ContextId(scoped_context_id), run_id=RunId(scoped_run_id)
-            )
-            retention_status, retention_diagnostics = _retention_observation(
-                retention_state,
-                f"span export for context={scoped_context_id!r} run={scoped_run_id!r}",
-            )
-            truncation_status = _combine_truncation_status(
-                truncation_status, retention_status
-            )
-            diagnostics.extend(retention_diagnostics)
-        return _SpanCollection(tuple(collected), truncation_status, tuple(diagnostics))
-    finally:
-        await store.close()
+        description = "Run span export"
+    else:
+        selected = list(await anyio.to_thread.run_sync(reader.read_all))
+        description = "Global span export"
+    unique = {span.span_id: span for span in selected}
+    records, limited_status, limit_diagnostic = _limit_traces(
+        tuple(unique.values()), description
+    )
+    return _SpanCollection(
+        records,
+        _combine_truncation_status(truncation_status, limited_status),
+        (*diagnostics, *((limit_diagnostic,) if limit_diagnostic else ())),
+    )
 
 
 def _combine_truncation_status(
@@ -703,48 +713,12 @@ def _combine_truncation_status(
     return left if rank[left] >= rank[right] else right
 
 
-def _retention_observation(
-    state: TraceRetentionState,
-    scope_description: str,
-) -> tuple[DiagnosticTruncationStatus, tuple[CollectorDiagnostic, ...]]:
-    if not state.history_known:
-        return (
-            DiagnosticTruncationStatus.UNKNOWN,
-            (
-                CollectorDiagnostic(
-                    code="spans_retention_history_unknown",
-                    message=(
-                        "Trace retention history is unavailable for "
-                        f"{scope_description}; the span set may have been pruned "
-                        "before retention accounting was introduced."
-                    ),
-                ),
-            ),
-        )
-    if state.pruned_trace_count > 0:
-        return (
-            DiagnosticTruncationStatus.TRUNCATED,
-            (
-                CollectorDiagnostic(
-                    code="spans_retention_pruned",
-                    message=(
-                        f"Trace retention pruned {state.pruned_trace_count} "
-                        f"trace(s) from {scope_description}."
-                    ),
-                ),
-            ),
-        )
-    return DiagnosticTruncationStatus.NOT_TRUNCATED, ()
-
-
 def _read_spans(
-    db_path: Path,
+    span_path: Path,
     *,
     scope: _ObservabilityScope,
 ) -> _SpanCollection:
-    if not db_path.is_file():
-        return _SpanCollection((), DiagnosticTruncationStatus.NOT_TRUNCATED, ())
-    return anyio.run(_collect_spans, db_path, scope)
+    return anyio.run(_collect_spans, span_path, scope)
 
 
 def _observability_scope(
@@ -752,6 +726,7 @@ def _observability_scope(
     *,
     run_pairs: tuple[tuple[str, str], ...],
     selection: DiagnosticSelection | None,
+    native_origins: tuple[tuple[str, ContextInferenceOrigin], ...] = (),
 ) -> _ObservabilityScope:
     """Choose the one retained-evidence selector for this archive."""
 
@@ -763,7 +738,7 @@ def _observability_scope(
         )
     if scope is DiagnosisScope.INSTANCE:
         return _ObservabilityScope()
-    return _ObservabilityScope(run_pairs=run_pairs)
+    return _ObservabilityScope(run_pairs=run_pairs, native_origins=native_origins)
 
 
 def _json_payload(content: bytes) -> object:
@@ -842,7 +817,9 @@ def _context_evidence(
             store_root=store_root,
             context_id=context_id,
             run_id=run_id,
-            attempt=state.run(RunId(run_id)).attempt,
+            attempt=None
+            if run_position(state, RunId(run_id)) is None
+            else run_by_id(state, RunId(run_id)).attempt,
         )
         boot_state: object = {"exists": False}
         for payload in sandbox.files:
@@ -856,14 +833,6 @@ def _context_evidence(
                         "context_id": context_id,
                         "run_id": run_id,
                         "content": payload.content.decode("utf-8", errors="replace"),
-                    }
-                )
-            if payload.relative_path == "core_dump":
-                core_dumps.append(
-                    {
-                        "context_id": context_id,
-                        "run_id": run_id,
-                        "dump": _json_payload(payload.content),
                     }
                 )
         diagnostics.extend(
@@ -880,6 +849,29 @@ def _context_evidence(
                 "sandbox_boot": boot_state,
             }
         )
+    # A dump names the CodeRun whose code was on the stack when its process
+    # died; it belongs to the selected executions through that CodeRun.
+    execution_of: dict[str, str] = {}
+    for record in state.code_runs.records:
+        execution = record.run_id if record.run_id is not None else record.inference_id
+        if execution is not None and str(execution) in selected_run_ids:
+            execution_of[str(record.code_run_id)] = str(execution)
+    dumps, dump_warnings = collect_context_core_dumps(
+        store_root=store_root, context_id=context_id, code_run_ids=execution_of
+    )
+    core_dumps.extend(
+        {
+            "context_id": context_id,
+            "run_id": execution_of[dump.code_run_id],
+            "code_run_id": dump.code_run_id,
+            "dump": dump.model_dump(mode="json"),
+        }
+        for dump in dumps
+    )
+    diagnostics.extend(
+        CollectorDiagnostic(code=warning.code, message=warning.message)
+        for warning in dump_warnings
+    )
     evidence = {
         "context_id": context_id,
         "database": db_health,
@@ -1148,6 +1140,7 @@ def build_diagnostic_bundle(
     diagnostics: list[CollectorDiagnostic] = []
     run_candidates: tuple[str, ...] = ()
     run_scope_pairs: list[tuple[str, str]] = []
+    native_scope_origins: list[tuple[str, ContextInferenceOrigin]] = []
     readable_by_id: dict[str, bool] = {}
     for addressed in selected_contexts:
         try:
@@ -1173,7 +1166,9 @@ def build_diagnostic_bundle(
         if addressed.context_id is not None:
             readable_by_id[addressed.context_id] = True
         selected_context_id = str(state.record.context_id)
-        candidate_run_ids = tuple(str(run.invocation.run_id) for run in state.runs)
+        candidate_run_ids = tuple(
+            str(run.inference_id) for run in inference_read_facts(state)
+        )
         if selected_scope is DiagnosisScope.RUN:
             if run_id is None:
                 raise RuntimeError("Run scope lost run_id")
@@ -1220,6 +1215,11 @@ def build_diagnostic_bundle(
         core_dumps.extend(context_core_dumps)
         diagnostics.extend(context_diagnostics)
         if selected_scope in {DiagnosisScope.CONTEXT, DiagnosisScope.RUN}:
+            native_scope_origins.extend(
+                (selected_context_id, admission.origin)
+                for admission in state.code_runs.admissions
+                if str(inference_public_id(admission.origin)) in selected_run_ids
+            )
             run_scope_pairs.extend(
                 (selected_context_id, scoped_run_id)
                 for scoped_run_id in selected_run_ids
@@ -1247,16 +1247,18 @@ def build_diagnostic_bundle(
                     ),
                 )
             )
-    trace_database_path = resolve_trace_database_path(root)
+    diagnostic_file_path = resolve_runtime_diagnostic_file_path(root)
+    span_file_path = resolve_span_file_path(root)
     observability_scope = _observability_scope(
         selected_scope,
         run_pairs=tuple(run_scope_pairs),
         selection=selection,
+        native_origins=tuple(native_scope_origins),
     )
     diagnostic_collection = _read_runtime_diagnostics(
-        trace_database_path, scope=observability_scope
+        diagnostic_file_path, scope=observability_scope
     )
-    span_collection = _read_spans(trace_database_path, scope=observability_scope)
+    span_collection = _read_spans(span_file_path, scope=observability_scope)
     diagnostics.extend(diagnostic_collection.diagnostics)
     diagnostics.extend(span_collection.diagnostics)
     runtime_diagnostic_records = diagnostic_collection.records
@@ -1581,19 +1583,22 @@ def write_diagnostic_bundle(bundle: DiagnosticBundle, output_path: Path) -> Path
         ) from exc
 
 
-def write_run_diagnostic_bundle(
-    store_root: Path, context_id: ContextId, run_id: RunId, output: Path
+def write_inference_diagnostic_bundle(
+    store_root: Path,
+    context_id: ContextId,
+    inference_id: InferenceAddress,
+    output: Path,
 ) -> None:
     try:
         bundle = build_diagnostic_bundle(
-            store_root=store_root, context_id=str(context_id), run_id=str(run_id)
+            store_root=store_root, context_id=str(context_id), run_id=str(inference_id)
         )
     except DiagnosticBundleError as error:
         if error.code in {
             DiagnosticBundleErrorCode.CONTEXT_ROOT_MISSING,
             DiagnosticBundleErrorCode.RUN_MISSING_IN_CONTEXT,
         }:
-            raise LookupError("Run diagnosis was not found.") from error
+            raise LookupError("Inference diagnosis was not found.") from error
         raise
     write_diagnostic_bundle(bundle, output)
 

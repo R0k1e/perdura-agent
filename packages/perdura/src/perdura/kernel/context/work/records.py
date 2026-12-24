@@ -6,19 +6,20 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
+from typing import Annotated
 
 from perdura.abi.execution.run_owned_operations import (
     WorkCancellationOutcome,
 )
+from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.work_claim import validate_claim
+from perdura.abi.notice.message import ExternalProtocolData
 from perdura.kernel.context.work.origin import WorkItemOrigin
-from perdura.kernel.context.work.wait import WorkWait
 from perdura.primitive.carried_index import remember_carried
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
-    LogPosition,
     MessageId,
     OccurredAt,
     RunId,
@@ -26,12 +27,19 @@ from perdura.primitive.identities import (
     WorkItemId,
 )
 from perdura.primitive.identity_span import IdentitySpan
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    field_validator,
+)
 
 
 class WorkPhase(StrEnum):
-    # Created and not yet started.
-    READY = "ready"
+    # A WorkItem is active from its creation; the upgrade of a released store
+    # turns an item it stored as created into an active one.
     ACTIVE = "active"
     COMPLETED = "completed"
     CANCELLED = "cancelled"
@@ -68,24 +76,79 @@ class WorkRef(BaseModel):
     channel_id: ChannelId | None = None
 
 
-class WorkWaitRegistration(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    run_id: RunId
+class WorkWaitKind(StrEnum):
+    """What a WorkItem declares it waits for; each kind ends in its own way."""
 
-    registration_id: MessageId
-    registration_position: LogPosition | None = None
-    # Which Handles this wait names travels on the wait's own matches, one
-    # identity beside each match that names one, so a reader never has to
-    # recover identity from a matching expression and never has to pair an
-    # identity to a match by index.
-    wait: WorkWait
-    # Whether this registration's owner has already been told that its
-    # `cel_condition` cannot be evaluated (WAIT-VIEW-004). Set once, by
-    # `work.wait.condition_failed`, so many failing candidates produce one
-    # mailbox item rather than one each. Optional and defaulted because a
-    # registration persisted before this field existed has told nobody, which
-    # is exactly the wait the fact exists for; no record is back-filled.
-    condition_failure_reported: bool = False
+    # A message of this Context: it ends when someone else replies to it,
+    # which for an interaction request is the answer.
+    MESSAGE = "message"
+    # An Operation: it ends when its outcome is recorded.
+    OPERATION = "operation"
+    # Another WorkItem of this Context: it ends when that item is terminal.
+    WORK_ITEM = "work_item"
+
+
+class WorkWait(BaseModel):
+    """The one thing a WorkItem's owner declared the item waits for."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: WorkWaitKind
+    target_id: str = Field(min_length=1)
+
+
+class WorkParentRef(BaseModel):
+    """The delegator's own WorkItem a delegation was made for."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    work_item_id: WorkItemId
+
+
+def _object_or_none(value: JsonValue) -> JsonValue:
+    if value is not None and not isinstance(value, dict):
+        raise ValueError("Expected a JSON object")
+    return value
+
+
+# A JSON object a delegator hands over: the result schema or the inputs.
+DelegatedObject = Annotated[
+    JsonValue | None,
+    ExternalProtocolData(protocol="work.delegation.object"),
+    AfterValidator(_object_or_none),
+]
+
+
+class WorkDelegation(BaseModel):
+    """Who asked for one WorkItem, under which request, and what it must return.
+
+    Recorded on the receiver's WorkItem in the transaction that receives the
+    delegation. ``delegator_context_id`` is absent for work an operator
+    delegated through the Public API. ``anchor_message_id`` is the delegator's
+    own message the result is posted under (Personal: the person's original
+    request). ``request_message_id`` is the delegation message in the
+    receiver's store. ``returns`` is a JSON Schema the result is checked
+    against at completion; ``inputs`` are values handed to the owner.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    delegation_id: MessageId
+    delegator_context_id: ContextId | None = None
+    anchor_message_id: MessageId | None = None
+    request_message_id: MessageId
+    parent: WorkParentRef | None = None
+    returns: DelegatedObject = None
+    inputs: DelegatedObject = None
+
+
+class WorkReturn(BaseModel):
+    """The JSON value an owner returned when it completed a WorkItem."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    value: Annotated[JsonValue, ExternalProtocolData(protocol="work.return.value")]
 
 
 class WorkResultHead(BaseModel):
@@ -110,11 +173,10 @@ class WorkItemRecord(BaseModel):
     goal: str = Field(min_length=1)
     # Natural-language clauses, never executable source.
     done_when: tuple[str, ...] | None = None
-    phase: WorkPhase = WorkPhase.READY
+    phase: WorkPhase = WorkPhase.ACTIVE
     refs: tuple[WorkRef, ...] = ()
     results: tuple[WorkResultHead, ...] = ()
     activity_step_ids: tuple[StepId, ...] = ()
-    active_wait: WorkWaitRegistration | None = None
     # Defaulted so records written before this field existed still decode.
     # Their true origin was never recorded and is not recoverable; this is a
     # permanent gap for pre-existing history, not a value to back-fill from
@@ -125,6 +187,32 @@ class WorkItemRecord(BaseModel):
     # record cancelled before this field existed decodes with None: its
     # outcome is not back-filled.
     cancellation_outcome: WorkCancellationOutcome | None = None
+    # What the owner declared this item waits for; cleared when it ends.
+    waiting_for: WorkWait | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # The owner's latest progress line, shown to the delegator.
+    progress: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Present on a WorkItem another Agent or an operator delegated.
+    delegation: WorkDelegation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # The value the latest completion returned, if it returned one.
+    returned: WorkReturn | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # The source versions the latest result rests on, as its completion named.
+    sources: tuple[SourceRead, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
+    # The fact that last ended this item; cleared when it starts again.
+    terminal_message_id: MessageId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # The owner's account of a cancelled item.
+    cancellation_note: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("done_when", mode="before")
     @classmethod
@@ -142,6 +230,9 @@ class WorkItemDefinition(BaseModel):
     goal: str = Field(min_length=1)
     done_when: tuple[str, ...] | None = None
     origin: WorkItemOrigin
+    delegation: WorkDelegation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("done_when")
     @classmethod
@@ -188,11 +279,6 @@ class WorkState(BaseModel):
             if self.items[position].context_id == context_id
         )
 
-    def waiting_items(self) -> tuple[WorkItemRecord, ...]:
-        return tuple(
-            self.items[position] for position in _work_index(self).wait_positions
-        )
-
     def replace(self, item: WorkItemRecord) -> WorkState:
         index = _work_index(self)
         position = index.positions.get(item.work_item_id)
@@ -230,7 +316,6 @@ class _WorkIndex:
     by_id: Mapping[WorkItemId, WorkItemRecord]
     positions: Mapping[WorkItemId, int]
     open_positions: tuple[int, ...]
-    wait_positions: tuple[int, ...]
 
 
 _WORK_ITEMS: DerivedIndex[WorkState, _WorkIndex] = DerivedIndex()
@@ -246,11 +331,6 @@ def _build_work_index(state: WorkState) -> _WorkIndex:
             position
             for position, item in enumerate(state.items)
             if not item.phase.is_terminal
-        ),
-        wait_positions=tuple(
-            position
-            for position, item in enumerate(state.items)
-            if item.active_wait is not None
         ),
     )
 
@@ -269,13 +349,11 @@ def _carry_work_index(
     by_id = dict(index.by_id)
     positions = dict(index.positions)
     open_positions = set(index.open_positions)
-    wait_positions = set(index.wait_positions)
     for position in range(span.start, span.previous_stop):
         identity = previous.items[position].work_item_id
         del by_id[identity]
         del positions[identity]
         open_positions.discard(position)
-        wait_positions.discard(position)
     for position in range(span.start, span.resulting_stop):
         item = state.items[position]
         identity = item.work_item_id
@@ -285,8 +363,6 @@ def _carry_work_index(
         positions[identity] = position
         if not item.phase.is_terminal:
             open_positions.add(position)
-        if item.active_wait is not None:
-            wait_positions.add(position)
     remember_carried(
         _WORK_ITEMS,
         state,
@@ -294,7 +370,6 @@ def _carry_work_index(
             by_id=MappingProxyType(by_id),
             positions=positions,
             open_positions=tuple(sorted(open_positions)),
-            wait_positions=tuple(sorted(wait_positions)),
         ),
         rebuilt=lambda: _build_work_index(state),
         name="WorkItem index",

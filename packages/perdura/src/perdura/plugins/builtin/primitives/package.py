@@ -7,9 +7,9 @@ from typing import ClassVar
 from perdura.abi.execution.current_context import get_sandbox_ctx
 from perdura.abi.execution.operation_identity import OperationId
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.tool.async_result import read_async_result
+from perdura.abi.tool.async_result import AsyncResultMixin
 from perdura.abi.tool.definition import ToolReturnKind
-from perdura.abi.tool.handle import BaseHandle, HandleTool, ResultCapability
+from perdura.abi.tool.handle import BaseHandle, HandleTool
 from perdura.abi.tool.handle_ready import HandleIdentityKind
 from perdura.abi.tool.registration import builtin_handle
 from perdura.abi.tool.specification import (
@@ -28,7 +28,7 @@ from pydantic import Field, TypeAdapter
 
 
 @builtin_handle
-class PackageHandle(ResultCapability, BaseHandle):
+class PackageHandle(AsyncResultMixin, BaseHandle):
     """One package command in this Run's environment."""
 
     operation_id: OperationId = Field(frozen=True)
@@ -37,24 +37,18 @@ class PackageHandle(ResultCapability, BaseHandle):
         native_identity_kind=HandleIdentityKind.RUNTIME_PACKAGE,
         handle_type="PackageHandle",
         tier=HandleDisclosureTier.CHAIN,
-        description="Read a package install, removal or listing once ready.",
+        description=(
+            "Await a package install, removal or listing: it returns stdout, "
+            "stderr and warning, and raises OperationFailed when the installer "
+            "exited non-zero or could not fetch."
+        ),
         visible_prefix="package",
         resource_type="runtime_package",
         identity_fields=("operation_id", "package_id"),
         lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
         protocols=(
             AsyncResultProtocol(
-                method=handle_method_contract(
-                    "get",
-                    description="Read the output of a command that succeeded. A command whose installer exited non-zero or could not fetch raises OperationFailed with its exit status and the end of its stderr. warning is set when an install names a runtime distribution, whose runtime version stays loaded.",
-                    signature='async def get() -> {"stdout": str, "stderr": str, "warning": str | None}',
-                    executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
-                    return_kind=ToolReturnKind.VALUE,
-                    gist=ToolGist.VALUE,
-                    kernel_ops=frozenset({"operation.result.read"}),
-                    effect=ToolEffect.OBSERVE,
-                    result_authority=MessageAuthority.RUNTIME,
-                ),
+                gist=ToolGist.VALUE,
                 result_authority=MessageAuthority.RUNTIME,
             ),
         ),
@@ -65,15 +59,6 @@ class PackageHandle(ResultCapability, BaseHandle):
         if not isinstance(committed, dict):
             raise ValueError("PackageHandle.get: expected package command output")
         return TypeAdapter(dict[str, object]).validate_python(committed)
-
-    class get(HandleTool):
-        async def __call__(self) -> dict[str, object]:
-            handle = self._handle
-            if not isinstance(handle, PackageHandle):
-                raise TypeError("PackageHandle.get called on wrong handle type")
-            return PackageHandle.result_value(
-                await read_async_result(handle, operation_id=str(handle.operation_id))
-            )
 
 
 async def _start_package_command(operation: str, spec: str | None) -> PackageHandle:
@@ -123,20 +108,20 @@ class PackagesHandle(BaseHandle):
         custom_methods=(
             _package_command(
                 "install",
-                description="Install a distribution spec, never an interpreter path, into this Context's Python environment. Read the returned Handle with await handle.get() before importing; get() raises OperationFailed on installation failure. If not ready yet, continue other work or end the Step and read the result when it arrives; use the waiting options in [Harness] when you need to continue later.",
-                signature="async def install(spec: str) -> PackageHandle",
+                description="Install a distribution spec, never an interpreter path, into this Context's Python environment. Await the returned Handle before importing; it raises OperationFailed on installation failure.",
+                signature="def install(spec: str) -> PackageHandle",
                 effect=ToolEffect.MUTATE,
             ),
             _package_command(
                 "list",
                 description="List installed Python distributions in this Context's environment. The ready Handle returns the command output with a JSON list in stdout.",
-                signature="async def list() -> PackageHandle",
+                signature="def list() -> PackageHandle",
                 effect=ToolEffect.MUTATE,
             ),
             _package_command(
                 "remove",
                 description="Remove a Python distribution from this Context's environment. Already imported modules remain in the live interpreter.",
-                signature="async def remove(spec: str) -> PackageHandle",
+                signature="def remove(spec: str) -> PackageHandle",
                 effect=ToolEffect.MUTATE,
             ),
         ),

@@ -13,7 +13,7 @@ from perdura.infra.runtime.context_supervisor import (
 )
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.definitions import (
     context_command_definitions,
     context_message_definitions,
@@ -33,9 +33,6 @@ from perdura.kernel.messaging.definition_publication import (
     CurrentMessageDefinitionArtifacts,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt, OperationId
 
 
@@ -59,7 +56,7 @@ class _Artifacts:
         effective, installer = compose_effective_message_definition_registry(messages)
         commands = CommandDefinitionRegistry()
         for definition in context_command_definitions(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5),
+            ExecutionConfig(runtime_operation_timeout_seconds=5),
             message_definitions=effective,
             skill_is_effective=no_effective_skills,
             delivery_policies=fixture_delivery_policy,
@@ -69,7 +66,6 @@ class _Artifacts:
         self.registries.append(commands)
         return ContextActorArtifacts(
             commands=commands,
-            guides=MessageGuideContributionRegistry(),
             message_definitions=effective,
             publication_loader=_Publications(),
             publication_installer=installer,
@@ -92,7 +88,7 @@ def _intent(
         layer=AgentRole.PERSONAL if parent_context_id is None else AgentRole.WORKSPACE,
         operation_id=OperationId(f"create-{context_id}"),
         title=str(context_id),
-        goal="Use this Context",
+        instructions="Use this Context",
     )
 
 

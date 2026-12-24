@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 from helpers.host_environment import real_host_execution_snapshot
-from helpers.runtime_registries import build_test_provider_registry
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.process_environment import (
     SANDBOX_TEMPORARY_DIRECTORY,
@@ -17,7 +16,6 @@ from perdura.abi.execution.process_environment import (
 )
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
 from perdura.abi.plugin.module_reference import PluginModulePackage
-from perdura.abi.plugin.ownership import INSTANCE_CONFIGURATION_CHAIN
 from perdura.abi.plugin.sandbox_bindings import BuiltinModuleSpec, CallableBindingSpec
 from perdura.infra.runtime.sandbox.patches import SandboxComputeCeilings
 from perdura.infra.runtime.sandbox.process_env import (
@@ -37,11 +35,11 @@ from perdura.primitive.logging import LogLevel
 from perdura.primitive.sdk_environment import (
     LOCAL_MODEL_COST_MAP_ENV,
     LOCAL_MODEL_COST_MAP_VALUE,
+    configure_litellm_environment,
 )
 
-_PROVIDER_ENV_MUTATORS = build_test_provider_registry().sandbox_env_mutators(
-    chain=INSTANCE_CONFIGURATION_CHAIN
-)
+# The builtin LiteLLM Provider is the one that declares a sandbox env mutator.
+_PROVIDER_ENV_MUTATORS = (configure_litellm_environment,)
 
 
 def test_full_access_forwards_outer_proxy_values() -> None:
@@ -82,8 +80,6 @@ def test_sandbox_env_forces_local_litellm_cost_map() -> None:
     sandbox_env = build_sandbox_env(
         host_environment=real_host_execution_snapshot(),
         host_execution=HostExecutionPolicy(),
-        cmd_addr="ipc://cmd",
-        evt_addr="ipc://evt",
         patch_config_path=Path("/tmp/patch-config.json"),
         runtime_identity="run-1",
         blob_namespace="abcdefghijklmnopqrstuv",
@@ -102,8 +98,6 @@ def test_sandbox_env_forwards_the_resolved_log_level(
     sandbox_env = build_sandbox_env(
         host_environment=real_host_execution_snapshot(),
         host_execution=HostExecutionPolicy(),
-        cmd_addr="ipc://cmd",
-        evt_addr="ipc://evt",
         patch_config_path=Path("/tmp/patch-config.json"),
         runtime_identity="run-1",
         blob_namespace="abcdefghijklmnopqrstuv",
@@ -122,8 +116,6 @@ def test_sandbox_env_normalizes_an_invalid_log_level(
     sandbox_env = build_sandbox_env(
         host_environment=real_host_execution_snapshot(),
         host_execution=HostExecutionPolicy(),
-        cmd_addr="ipc://cmd",
-        evt_addr="ipc://evt",
         patch_config_path=Path("/tmp/patch-config.json"),
         runtime_identity="run-1",
         blob_namespace="abcdefghijklmnopqrstuv",
@@ -147,8 +139,6 @@ def test_sandbox_env_uses_the_platform_tmp_surface_without_workdir_side_effect(
     sandbox_env = build_sandbox_env(
         host_environment=real_host_execution_snapshot(),
         host_execution=HostExecutionPolicy(),
-        cmd_addr="ipc://cmd",
-        evt_addr="ipc://evt",
         patch_config_path=Path("/tmp/patch-config.json"),
         runtime_identity="run-1",
         blob_namespace="abcdefghijklmnopqrstuv",
@@ -184,8 +174,6 @@ def test_sandbox_env_overrides_tz_from_patch_config() -> None:
     sandbox_env = build_sandbox_env(
         host_environment=real_host_execution_snapshot(),
         host_execution=HostExecutionPolicy(),
-        cmd_addr="ipc://cmd",
-        evt_addr="ipc://evt",
         patch_config_path=Path("/tmp/patch-config.json"),
         runtime_identity="run-1",
         blob_namespace="abcdefghijklmnopqrstuv",
@@ -201,8 +189,6 @@ def test_sandbox_env_exports_patch_config_path_only() -> None:
     sandbox_env = build_sandbox_env(
         host_environment=real_host_execution_snapshot(),
         host_execution=HostExecutionPolicy(),
-        cmd_addr="ipc://cmd",
-        evt_addr="ipc://evt",
         patch_config_path=Path("/tmp/patch-config.json"),
         runtime_identity="run-1",
         blob_namespace="abcdefghijklmnopqrstuv",
@@ -238,10 +224,6 @@ def test_patch_config_contains_only_retained_process_resource_limits(
         max_var_value_len=211,
         variable_memory_hard_limit_bytes=202,
         variable_memory_top_n=9,
-        variable_memory_estimate_max_depth=4,
-        variable_memory_estimate_max_nodes=303,
-        variable_memory_full_recompute_interval_steps=7,
-        step_timeout=41.0,
         # Deliberately different from compute_ceilings below: patch_config's
         # two ceiling keys come from the resolved compute_ceilings, not from
         # security_config directly.
@@ -257,7 +239,6 @@ def test_patch_config_contains_only_retained_process_resource_limits(
         media_inputs_root=tmp_path / "runtime" / "media-inputs",
         security_config=security_config,
         compute_ceilings=compute_ceilings,
-        high_water_mark=1000,
         builtin_module_specs=(
             BuiltinModuleSpec(
                 module_name="probe",
@@ -290,10 +271,6 @@ def test_patch_config_contains_only_retained_process_resource_limits(
     assert patch_config["max_var_value_len"] == 211
     assert patch_config["variable_memory_hard_limit_bytes"] == 202
     assert patch_config["variable_memory_top_n"] == 9
-    assert patch_config["variable_memory_estimate_max_depth"] == 4
-    assert patch_config["variable_memory_estimate_max_nodes"] == 303
-    assert patch_config["variable_memory_full_recompute_interval_steps"] == 7
-    assert patch_config["step_timeout"] == 41.0
 
     # The subprocess reads this config as JSON written by write_patch_config_file,
     # so every declared limit has to survive that encoding unchanged.
@@ -309,8 +286,6 @@ def test_a_sandbox_exports_no_import_path_to_the_processes_an_agent_starts() -> 
     sandbox_env = build_sandbox_env(
         host_environment=real_host_execution_snapshot(PYTHONPATH="/host/sources"),
         host_execution=HostExecutionPolicy(),
-        cmd_addr="ipc://cmd",
-        evt_addr="ipc://evt",
         patch_config_path=Path("/tmp/patch-config.json"),
         runtime_identity="run-1",
         blob_namespace="abcdefghijklmnopqrstuv",

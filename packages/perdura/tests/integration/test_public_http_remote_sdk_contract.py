@@ -30,7 +30,7 @@ async def test_remote_sdk_calls_only_the_public_api_plane() -> None:
     ) as client:
         await client.contexts.create(
             ContextCreateRequest(
-                goal="Public SDK contract probe",
+                instructions="Public SDK contract probe",
                 spec=ContextCreateSpec(model_id="contract-model", mcp_servers=[]),
             ),
             idempotency_key=IdempotencyKey("contract-run"),
@@ -103,7 +103,7 @@ async def _open_app_observation(root: Path) -> JsonObject:
                 response = await client.post(
                     "/api/v1/contexts",
                     json={
-                        "goal": "refuse caller-stamped permissions",
+                        "instructions": "refuse caller-stamped permissions",
                         "spec": {
                             "model_id": "fixture",
                             "mcp_servers": [],

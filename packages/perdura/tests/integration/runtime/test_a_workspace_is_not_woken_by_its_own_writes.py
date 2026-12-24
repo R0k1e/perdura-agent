@@ -1,9 +1,4 @@
-"""A workspace Agent that writes and suspends waits for real input.
-
-Each Step writes the same note and parks. The receipt of the first write is
-read by the Step a directed message wakes, never as the wake itself, and a
-rewrite that leaves the note as it was leaves no receipt for the next Step.
-"""
+"""A workspace wakes for directed messages, and records only changed files."""
 
 from __future__ import annotations
 
@@ -16,46 +11,33 @@ from helpers.conversation_runs import (
 )
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
-from helpers.http_sdk_lane_app import open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.notice.message_name import MessageName
+from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.queued_inference import code_tool_turn, scripted_inference
+from perdura.contracts.dashboard.code_runs import DashboardCodeRunFilesView
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.step_write_receipt import (
-    STEP_WRITE_RECEIPT,
-    StepWriteReceipt,
-)
-from perdura.kernel.run.projections import StepProjection
-from perdura.primitive.identities import MessageId
 
 pytestmark = pytest.mark.contract_family("runtime.context")
 
-_WRITE_AND_SUSPEND = """from pathlib import Path
-(Path(me.workspace) / "note.txt").write_text("one line\\n", encoding="utf-8")
-await suspend()"""
+_WRITE = """from pathlib import Path
+(Path(me.workspace) / "note.txt").write_text("one line\\n", encoding="utf-8")"""
 
 
-def _parked_after(state: ContextState, steps: int) -> bool:
-    return (
-        len(state.steps) == steps
-        and state.steps[-1].terminal is not None
-        and bool(state.runs)
-        and state.runs[-1].phase is RunPhase.WAITING
+async def _files(
+    host: LaneHost, workspace: str, code_run_id: str
+) -> DashboardCodeRunFilesView:
+    response = await host.http.get(
+        f"/ui-api/v1/contexts/{workspace}/code-runs/{code_run_id}/files"
     )
+    assert response.status_code == 200, response.text
+    return DashboardCodeRunFilesView.model_validate(response.json())
 
 
-def _names(
-    state: ContextState, message_ids: tuple[MessageId, ...]
-) -> list[MessageName]:
-    return [state.inbox.frame(message_id).meta.name for message_id in message_ids]
-
-
-def _receipts(state: ContextState, step: StepProjection) -> list[StepWriteReceipt]:
-    return [
-        StepWriteReceipt.model_validate(state.inbox.frame(message_id).payload)
-        for message_id in step.inbox_message_ids
-        if state.inbox.frame(message_id).meta.name == STEP_WRITE_RECEIPT
-    ]
+def _answered(state: ContextState, message_id: str, notes: int) -> bool:
+    return (
+        len(state.code_runs.notes) == notes
+        and str(state.code_runs.notes[-1].input_message_id) == message_id
+    )
 
 
 @pytest.mark.anyio
@@ -64,45 +46,65 @@ async def test_a_workspace_agent_is_woken_by_messages_not_by_its_own_writes(
 ) -> None:
     root = tmp_path / "own-writes"
     turns = (
-        execute_python_turn("Writing the note and waiting.", _WRITE_AND_SUSPEND),
-        execute_python_turn("Writing the same note and waiting.", _WRITE_AND_SUSPEND),
-        execute_python_turn("Waiting for the next message.", "await suspend()"),
+        code_tool_turn("Writing the note.", _WRITE),
+        "The note is written.",
+        code_tool_turn("Writing the same note.", _WRITE),
+        "The same note is written.",
+        "Waiting for the next message.",
     )
-    async with scripted_inference(root, monkeypatch, turns):
+    async with scripted_inference(root, monkeypatch, turns) as inference:
         async with open_lane_host(root) as host:
             workspace = await permitted_workspace_context(host)
             server = host_server_state(host.app)
 
-            await post_directed_message(host, workspace, "Write the note.")
+            message = await post_directed_message(host, workspace, "Write the note.")
             first = await wait_for_context_state(
                 server,
                 context_id=workspace,
-                predicate=lambda state: _parked_after(state, 1),
-                what="the writing Step parked its Task",
+                predicate=lambda state: _answered(state, message, 1),
+                what="the writing inference to conclude",
             )
-            assert first.steps[0].terminal is not None
-            assert first.steps[0].terminal.error is None
+            (first_run,) = first.code_runs.settled
+            assert first_run.outcome is CodeRunOutcome.SUCCEEDED, first_run.traceback
+            first_files = await _files(
+                host, workspace, str(first_run.claim.code_run_id)
+            )
+            (first_change,) = first_files.changes
+            assert Path(first_change.path).name == "note.txt"
+            assert first_change.diff is not None
+            assert first_change.diff.old_text is None
+            assert first_change.diff.new_text == "one line\n"
+            assert inference.request_count == 2
 
-            await post_directed_message(host, workspace, "Write it again.")
+            message = await post_directed_message(host, workspace, "Write it again.")
             second = await wait_for_context_state(
                 server,
                 context_id=workspace,
-                predicate=lambda state: _parked_after(state, 2),
-                what="the Step the second message woke parked its Task",
+                predicate=lambda state: _answered(state, message, 2),
+                what="the second directed message's inference to conclude",
             )
-            woken = second.steps[1]
-            assert STEP_WRITE_RECEIPT not in _names(second, woken.wake_message_ids)
-            assert woken.wake_message_ids
-            (receipt,) = _receipts(second, woken)
-            assert receipt.step_id == second.steps[0].step_id
-            assert receipt.receipt.counts.changed_total == 1
-            assert [entry.path for entry in receipt.receipt.changed] == ["note.txt"]
+            first_again, second_run = second.code_runs.settled
+            assert first_again == first_run
+            assert second_run.outcome is CodeRunOutcome.SUCCEEDED, second_run.traceback
+            second_files = await _files(
+                host, workspace, str(second_run.claim.code_run_id)
+            )
+            # CodeRun files keep write attempts even when the content does not
+            # change. The second write has the same before and after text.
+            (second_change,) = second_files.changes
+            assert second_change.path == first_change.path
+            assert second_change.diff is not None
+            assert second_change.diff.old_text == first_change.diff.new_text
+            assert second_change.diff.new_text == first_change.diff.new_text
+            assert inference.request_count == 4
 
-            await post_directed_message(host, workspace, "Anything else?")
+            message = await post_directed_message(host, workspace, "Anything else?")
             third = await wait_for_context_state(
                 server,
                 context_id=workspace,
-                predicate=lambda state: _parked_after(state, 3),
-                what="the Step the third message woke parked its Task",
+                predicate=lambda state: _answered(state, message, 3),
+                what="the third directed message's inference to conclude",
             )
-            assert _receipts(third, third.steps[2]) == []
+            assert third.code_runs.settled == second.code_runs.settled
+            assert inference.request_count == 5
+        assert inference.exhausted_requests == 0

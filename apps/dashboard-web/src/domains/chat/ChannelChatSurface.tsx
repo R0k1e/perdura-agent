@@ -1,6 +1,6 @@
 import { Cluster, Grid, Inline, Row, Stack, Text } from "@/primitives/StyleUtilities";
 import type { InteractionContext } from "./InteractionCards";
-import type { DashboardStepRefOutput } from "@/generated/ui/schemas";
+import type { DashboardCodeRunRefOutput } from "@/generated/ui/schemas";
 import { Fragment, useCallback, useEffect, useId, useState, type ReactNode } from "react";
 import { ArrowUp, CaretDown, CaretUp, WarningDiamond } from "@phosphor-icons/react";
 import { ChannelFlow, type FlowNote, type FlowUnread } from "./ChannelFlow";
@@ -59,8 +59,8 @@ export function ChannelChatSurface({
   loading,
   loadingOlder = false,
   hideComposer = false,
-  onJumpToOriginatingStep,
-  onJumpToReceivingStep,
+  onJumpToOriginatingCodeRun,
+  onOpenReceivingInference,
   onJumpToWorkItem,
   onJumpToSenderFile,
   onJumpToSenderContext,
@@ -105,7 +105,7 @@ export function ChannelChatSurface({
   density?: FlowDensity;
   emptyState: ReactNode;
   events: ChannelChatEventViewModel[];
-  // Step, event-firing and spawn rows, already built from their real sources
+  // Event-firing and spawn rows, already built from their real sources
   // by a caller with the corresponding queries. This surface merges, sorts
   // and renders; it does not fetch execution records.
   // Omitted entirely by a caller with no such source yet (e.g. the multi-Task
@@ -130,10 +130,10 @@ export function ChannelChatSurface({
   loading: boolean;
   loadingOlder?: boolean;
   hideComposer?: boolean;
-  onJumpToOriginatingStep?: (step: DashboardStepRefOutput) => void;
-  onJumpToReceivingStep?: (step: DashboardStepRefOutput) => void;
+  onJumpToOriginatingCodeRun?: (codeRun: DashboardCodeRunRefOutput) => void;
+  onOpenReceivingInference?: (contextId: string, inferenceId: string) => void;
   onJumpToWorkItem?: (workItemId: string) => void;
-  onJumpToSenderFile?: (origin: DashboardStepRefOutput, workdirPath: string) => void;
+  onJumpToSenderFile?: (origin: DashboardCodeRunRefOutput, workdirPath: string) => void;
   onJumpToSenderContext?: (contextId: string) => void;
   // Reaches whatever an activated row names — one item's detail, or the Task
   // the row names. Which of the two it is comes from `flowRowDestination`
@@ -188,10 +188,8 @@ export function ChannelChatSurface({
     isPinnedToBottom,
     jumpToNextPending,
     olderSentinelRef,
-    openGroupIds,
     pendingCount,
     scrollToBottom,
-    toggleGroup,
     viewportRef,
   } = useChannelFlowViewport({
     conversationOwner,
@@ -257,7 +255,7 @@ export function ChannelChatSurface({
     failedSend !== null || dispatching || confirmedMessageId !== null;
   // Emptiness is a fact about the flow, so it is asked of the rows the flow
   // would draw rather than of the Messages among them. A Task that recorded
-  // Steps, event firings and spawns and exchanged no Message has a flow to
+  // event firings and spawns and exchanged no Message has a flow to
   // read; asking `events` alone discarded every one of those rows behind the
   // empty state. An in-flight or failed send keeps its status visible even
   // before a canonical Message has arrived.
@@ -332,17 +330,17 @@ export function ChannelChatSurface({
               ) : null}
               {/* The density notifier rides on the same mount the rows do.
                   With no rows there is nothing to draw at either density, so
-                  a Task whose flow is empty reports no density and its Step
+                  a Task whose flow is empty reports no density and its CodeRun
                   list stays unfetched — which is the outcome
-                  `impl/console-step-fetch` wanted anyway. */}
+                  `impl/console-code-run-fetch` wanted anyway. */}
               {flowRows.length > 0 ? (
                 <ChannelFlow
                   rows={flowRows}
                   interactionContext={interactionContext}
                   density={density}
                   hideOwnDensitySwitch
-                  onJumpToOriginatingStep={onJumpToOriginatingStep}
-                  onJumpToReceivingStep={onJumpToReceivingStep}
+                  onJumpToOriginatingCodeRun={onJumpToOriginatingCodeRun}
+                  onOpenReceivingInference={onOpenReceivingInference}
                   onJumpToWorkItem={onJumpToWorkItem}
                   onJumpToSenderFile={onJumpToSenderFile}
                   onJumpToSenderContext={onJumpToSenderContext}
@@ -351,8 +349,6 @@ export function ChannelChatSurface({
                   onReplyMessage={handleReplyMessage}
                   canReply={!hideComposer && composer.target !== null && !composer.disabled}
                   processingState="idle"
-                  onToggleGroup={toggleGroup}
-                  openGroupIds={openGroupIds}
                   unread={unread}
                   window={flowWindow}
                   afterMessages={anchoredNotes}
@@ -371,8 +367,8 @@ export function ChannelChatSurface({
         {thread !== undefined ? (
           <ReplyThreadPanel
             interactionContext={interactionContext}
-            onJumpToOriginatingStep={onJumpToOriginatingStep}
-            onJumpToReceivingStep={onJumpToReceivingStep}
+            onJumpToOriginatingCodeRun={onJumpToOriginatingCodeRun}
+            onOpenReceivingInference={onOpenReceivingInference}
             onJumpToWorkItem={onJumpToWorkItem}
             onJumpToSenderFile={onJumpToSenderFile}
             onJumpToSenderContext={onJumpToSenderContext}

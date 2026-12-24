@@ -36,6 +36,7 @@ from perdura.abi.tool.specification import (
     ToolResultEmission,
     ToolSpec,
 )
+from perdura.abi.tool.submitted_handle import submits_on_call
 from perdura.primitive.identities import ContextId, PluginName
 from perdura.primitive.secret_input import SecretInput
 
@@ -259,8 +260,13 @@ def _require_declared_call_form_matches_implementation(
     method_name: str,
     declared_signature: str,
     implementation: Callable[..., object],
+    submits: bool,
 ) -> None:
     """Refuse a Handle method whose declared ``async def``/``def`` disagrees.
+
+    A method that submits work with an end is called without ``await`` and
+    returns its Handle at once, so it is declared ``def`` over an
+    asynchronous implementation.
 
     This is the comparison ``register_tool`` already makes for a Tool's
     ``await`` prefix (CAP-009), extended to Handle-method registration, which
@@ -274,10 +280,11 @@ def _require_declared_call_form_matches_implementation(
     target = _implementation_call_target(implementation)
     implementation_is_async = inspect.iscoroutinefunction(target)
     signature_is_async = declared_signature.startswith("async def ")
-    if implementation_is_async is not signature_is_async:
-        expected_form = (
-            "async def <name>(...)" if implementation_is_async else "def <name>(...)"
-        )
+    expected_async = implementation_is_async and not submits
+    if signature_is_async is not expected_async or (
+        submits and not implementation_is_async
+    ):
+        expected_form = "async def <name>(...)" if expected_async else "def <name>(...)"
         raise ValueError(
             "PluginRegistry.register_handle_class callable syntax mismatch: "
             f"handle={handle_type!r}, method={method_name!r}, "
@@ -370,7 +377,7 @@ def register_top_level_tools(
 
 def validate_contract_references(self: PluginRegistry) -> None:
     """Validate all cross-handle references after all plugins are loaded."""
-    self._validate_contract_registry()
+    _validate_contract_registry(self)
 
 
 def register_handle_class(
@@ -460,17 +467,6 @@ def register_module_handle_factory(
         self._module_handle_factory_owners[module_name] = owner
 
 
-def list_registered_tool_result_source_names(self: PluginRegistry) -> tuple[str, ...]:
-    owners = {
-        *self._tool_class_owners.values(),
-        *self._handle_class_owners.values(),
-    }
-    tool_names: set[str] = set()
-    for owner in owners:
-        tool_names.update(self._registered_callable_leaf_names_for_owner(owner))
-    return tuple(sorted(tool_names))
-
-
 def resolve_callable_owner(
     self: PluginRegistry, callable_name: str
 ) -> PluginName | None:
@@ -487,7 +483,7 @@ def resolve_callable_owner(
         sorted(
             owner
             for owner in owners
-            if normalized in self._registered_callable_leaf_names_for_owner(owner)
+            if normalized in _registered_callable_leaf_names_for_owner(self, owner)
         )
     )
     if len(matches) > 1:
@@ -543,7 +539,7 @@ def resolve_callable_result_authority(
     for spec in self.iter_tool_specs():
         if spec.qualified_name == normalized:
             return spec.result_authority
-    for handle_spec in self._iter_handle_specs():
+    for handle_spec in _iter_handle_specs(self):
         for method in handle_spec.methods:
             if handle_tool_result_name_for_spec(handle_spec, method.name) == normalized:
                 return method.result_authority
@@ -572,7 +568,7 @@ def resolve_callable_documentation(
     for spec in self.iter_tool_specs():
         if spec.qualified_name == normalized:
             return CallableDocumentation(spec.qualified_name, spec.signature)
-    for handle_spec in self._iter_handle_specs():
+    for handle_spec in _iter_handle_specs(self):
         for method in handle_spec.methods:
             if handle_tool_result_name_for_spec(handle_spec, method.name) == normalized:
                 return CallableDocumentation(
@@ -592,7 +588,7 @@ def resolve_syscall_secret_parameters(
             names.update(
                 item.path for item in spec.secret_inputs if item.plaintext_is_secret
             )
-    for handle in self._iter_handle_specs():
+    for handle in _iter_handle_specs(self):
         for method in handle.methods:
             if syscall_name in method.kernel_ops:
                 names.update(method.secret_parameters)
@@ -616,7 +612,7 @@ def resolve_tool_secret_inputs(
     for spec in self.iter_tool_specs():
         if spec.qualified_name == tool_name:
             return spec.secret_inputs
-    for handle in self._iter_handle_specs():
+    for handle in _iter_handle_specs(self):
         for method in handle.methods:
             if handle_tool_result_name_for_spec(handle, method.name) == tool_name:
                 return method.secret_inputs
@@ -624,7 +620,7 @@ def resolve_tool_secret_inputs(
     for spec in self.iter_tool_specs():
         if spec.execution is not None and tool_name in spec.execution.kernel_ops:
             declared.update(dict.fromkeys(spec.secret_inputs))
-    for handle in self._iter_handle_specs():
+    for handle in _iter_handle_specs(self):
         for method in handle.methods:
             if tool_name in method.kernel_ops:
                 declared.update(dict.fromkeys(method.secret_inputs))
@@ -637,7 +633,7 @@ def iter_tool_specs(self: PluginRegistry) -> tuple[ToolSpec, ...]:
         declaration.contract.model_copy(
             update={
                 "module": module,
-                "owner": self._owner_for_tool_class(declaration),
+                "owner": _owner_for_tool_class(self, declaration),
             }
         )
         for module, declarations in (
@@ -649,13 +645,13 @@ def iter_tool_specs(self: PluginRegistry) -> tuple[ToolSpec, ...]:
 
 
 def _owner_for_tool_class(self: PluginRegistry, declaration: ToolClassSpec) -> str:
-    return self._tool_class_owners.get(self._tool_class_key(declaration), "")
+    return self._tool_class_owners.get(_tool_class_key(declaration), "")
 
 
 def _owner_for_handle_class(
     self: PluginRegistry, declaration: PluginHandleClassSpec
 ) -> str:
-    return self._handle_class_owners.get(self._tool_class_key(declaration), "")
+    return self._handle_class_owners.get(_tool_class_key(declaration), "")
 
 
 def visible_tool_specs(
@@ -690,7 +686,7 @@ def _iter_handle_specs(
 
 
 def list_handle_specs(self: PluginRegistry) -> tuple[HandleSpec, ...]:
-    return self._iter_handle_specs()
+    return _iter_handle_specs(self)
 
 
 def _validate_contract_registry(self: PluginRegistry) -> None:
@@ -832,7 +828,7 @@ def _unregister_tool_classes(self: PluginRegistry, owner: str) -> None:
             remaining = [
                 tool_class
                 for tool_class in tool_classes
-                if self._tool_class_key(tool_class) not in owned_classes
+                if _tool_class_key(tool_class) not in owned_classes
             ]
             if remaining:
                 self._module_tool_classes[module_name] = remaining
@@ -841,7 +837,7 @@ def _unregister_tool_classes(self: PluginRegistry, owner: str) -> None:
         self._top_level_tool_classes = [
             tool_class
             for tool_class in self._top_level_tool_classes
-            if self._tool_class_key(tool_class) not in owned_classes
+            if _tool_class_key(tool_class) not in owned_classes
         ]
         for key in owned_classes:
             self._tool_class_owners.pop(key, None)
@@ -857,7 +853,7 @@ def _unregister_tool_classes(self: PluginRegistry, owner: str) -> None:
             for declaration in self._handle_classes
             if declaration.contract.handle_type == handle_type
         )
-        current_key = self._tool_class_key(current)
+        current_key = _tool_class_key(current)
         if not surviving:
             self._handle_classes.remove(current)
             self._handle_class_owners.pop(current_key, None)
@@ -867,16 +863,14 @@ def _unregister_tool_classes(self: PluginRegistry, owner: str) -> None:
         self._handle_declaring_modules[handle_type] = set().union(
             *(contribution.declaring_modules for _, contribution in surviving)
         )
-        if self._owner_for_handle_class(current) != owner:
+        if _owner_for_handle_class(self, current) != owner:
             continue
         remaining_owner, contribution = surviving[0]
         replacement = contribution.declaration
         self._handle_classes[self._handle_classes.index(current)] = replacement
         self._handle_class_owners.pop(current_key, None)
         if remaining_owner:
-            self._handle_class_owners[self._tool_class_key(replacement)] = (
-                remaining_owner
-            )
+            self._handle_class_owners[_tool_class_key(replacement)] = remaining_owner
         self.handle_classes.unregister(handle_type)
         self.handle_classes.declare(
             replacement.binding,
@@ -953,7 +947,7 @@ def _registered_callable_leaf_names_for_owner(
     return {spec.qualified_name for spec in self.list_plugin_tools_for_owner(owner)} | {
         name
         for spec in self.list_plugin_handles_for_owner(owner)
-        for name in self._handle_visible_names(spec)
+        for name in _handle_visible_names(self, spec)
     }
 
 
@@ -965,10 +959,14 @@ def validated_tool_class_spec(tool_type: type[Tool], *, module: str) -> ToolClas
     spec = contract.model_copy(update={"module": module})
     implementation_is_async = inspect.iscoroutinefunction(tool_type.__call__)
     signature_is_async = spec.signature.startswith("await ")
-    if implementation_is_async is not signature_is_async:
-        expected_form = (
-            "await callable(...)" if implementation_is_async else "callable(...)"
-        )
+    # A Tool that submits work with an end is called without await and
+    # returns its Handle at once.
+    submits = submits_on_call(spec.return_kind.value)
+    expected_await = implementation_is_async and not submits
+    if signature_is_async is not expected_await or (
+        submits and not implementation_is_async
+    ):
+        expected_form = "await callable(...)" if expected_await else "callable(...)"
         raise ValueError(
             "PluginRegistry.register_tool callable syntax mismatch: "
             f"tool={spec.qualified_name!r}, implementation_async="
@@ -1019,6 +1017,7 @@ def handle_class_spec(handle_type: type) -> PluginHandleClassSpec:
             method_name=method.name,
             declared_signature=method.signature,
             implementation=implementation,
+            submits=submits_on_call(method.return_kind.value),
         )
         _require_declared_calls_bind(
             location="PluginRegistry.register_handle_class",
@@ -1046,6 +1045,9 @@ def handle_class_spec(handle_type: type) -> PluginHandleClassSpec:
             module=handle_type.__module__, cls=handle_type.__name__
         ),
         contract=registered_spec.model_copy(update={"custom_methods": methods}),
+        native_method_signatures=dict(
+            require_handle_class(handle_type).native_method_signatures
+        ),
         abi_identity=f"{handle_type.__module__}:{handle_type.__qualname__}"
         if handle_type.__module__.startswith("perdura.abi.")
         else None,
@@ -1072,7 +1074,7 @@ def register_handle_spec(
         declaration.contract,
         abi_identity=declaration.abi_identity,
     )
-    registered = self._register_handle_spec_if_missing(spec, owner=owner)
+    registered = _register_handle_spec_if_missing(self, spec, owner=owner)
     owned = self._handle_declarations_by_owner.setdefault(owner, {}).setdefault(
         spec.handle_type, _OwnedHandleDeclaration(declaration)
     )
@@ -1080,11 +1082,11 @@ def register_handle_spec(
     self._handle_declaring_modules.setdefault(spec.handle_type, set()).add(
         declaring_module
     )
-    self._append_handle_class(self._handle_classes, declaration)
+    _append_handle_class(self._handle_classes, declaration)
     if registered:
         self._handle_spec_count += 1
         if owner:
-            self._handle_class_owners[self._tool_class_key(declaration)] = owner
+            self._handle_class_owners[_tool_class_key(declaration)] = owner
 
 
 def register_tool_spec(
@@ -1092,17 +1094,17 @@ def register_tool_spec(
 ) -> None:
     """Install an admitted Tool contract without resolving its implementation."""
     spec = declaration.contract.model_copy(update={"module": module})
-    registered = self._register_tool_spec_if_missing(spec, owner=owner)
+    registered = _register_tool_spec_if_missing(self, spec, owner=owner)
     if module:
-        self._append_tool_class(
+        _append_tool_class(
             self._module_tool_classes.setdefault(module, []), declaration
         )
     else:
-        self._append_tool_class(self._top_level_tool_classes, declaration)
+        _append_tool_class(self._top_level_tool_classes, declaration)
     if registered:
         self._tool_spec_count += 1
         if owner:
-            self._tool_class_owners[self._tool_class_key(declaration)] = owner
+            self._tool_class_owners[_tool_class_key(declaration)] = owner
 
 
 class _NativeContextTarget(StrEnum):
@@ -1154,6 +1156,28 @@ def resolve_syscall_availability(
     Public names supplied by callers do not participate. Multiple wrappers
     for one native operation must declare the same effective condition.
     """
+    candidates = syscall_availabilities(
+        self, syscall_name, provider_owner=provider_owner
+    )
+    if not candidates:
+        return None
+    condition = candidates[0]
+    if any(candidate != condition for candidate in candidates[1:]):
+        raise ValueError(
+            "Registered callables disagree on native operation availability; "
+            f"operation={syscall_name!r}"
+        )
+    return condition
+
+
+def syscall_availabilities(
+    self: PluginRegistry, syscall_name: str, *, provider_owner: str | None = None
+) -> tuple[RegisteredCallableAvailability, ...]:
+    """The condition of each registered callable that performs one operation.
+
+    A Plugin's Handle may perform another Plugin's operation, as a browser
+    screenshot shows its file: each callable keeps its own condition.
+    """
     candidates: list[RegisteredCallableAvailability] = []
     for spec in self.iter_tool_specs():
         if provider_owner is not None and spec.owner != provider_owner:
@@ -1186,15 +1210,7 @@ def resolve_syscall_availability(
                     _NativeContextTarget.RECEIVER,
                 )
             )
-    if not candidates:
-        return None
-    condition = candidates[0]
-    if any(candidate != condition for candidate in candidates[1:]):
-        raise ValueError(
-            "Registered callables disagree on native operation availability; "
-            f"operation={syscall_name!r}"
-        )
-    return condition
+    return tuple(candidates)
 
 
 def resolve_native_handle_spec(

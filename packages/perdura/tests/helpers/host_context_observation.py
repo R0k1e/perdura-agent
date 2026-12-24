@@ -9,17 +9,45 @@ import anyio
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.api.http.deps import HostServerState
 from perdura.app.application_services import ApplicationServices
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.step_interruption import derive_step_execution_evidence
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import ContextId, RunId
 
+from helpers.queued_inference import NATIVE_REPORT_RETURN_MARKER
 from helpers.runtime_budgets import (
     EXECUTING_STEP_WAIT_MULTIPLIER,
     RUNTIME_OBSERVATION_BUDGET_SECONDS,
 )
+
+# A log advance wakes the waiter at once, but two things can make the
+# predicate true without one reaching it: a predicate that also reads the
+# scripted provider, and a Host publishing from another thread's loop. A
+# predicate found true by a recheck counts only once the Host is quiet, so the
+# waiter never returns ahead of work another Context still has to finish.
+_RECHECK_SECONDS = 0.25
+
+
+def _host_is_quiet(services: ApplicationServices) -> bool:
+    """No Context holds a queued or running inference or CodeRun."""
+
+    for entry in services.runtime.state.contexts.entries:
+        if entry.phase is not ContextProvisioningPhase.READY:
+            continue
+        try:
+            code_runs = services.runtime.resident_state(
+                entry.intent.context_id
+            ).code_runs
+        except ContextRuntimeUnavailableError:
+            continue
+        if code_runs.active_inference() or code_runs.pending or code_runs.running:
+            return False
+    return True
 
 
 def describe_context_progress(snapshot: ContextState) -> str:
@@ -30,8 +58,8 @@ def describe_context_progress(snapshot: ContextState) -> str:
     """
 
     runs = ", ".join(
-        f"{run.invocation.run_id}={run.phase.value}(error={run.error})"
-        for run in snapshot.runs
+        f"{fact.inference_id}={fact.phase.value}(error={fact.error})"
+        for fact in inference_read_facts(snapshot)
     )
     steps = ", ".join(
         f"{step.step_id}@{step.run_id}(terminal={step.terminal is not None})"
@@ -59,8 +87,8 @@ def _executing_step_limits(
         )
         if not evidence.code_began:
             continue
-        timeout = snapshot.run(
-            step.run_id
+        timeout = run_by_id(
+            snapshot, step.run_id
         ).configuration.settings.code_program_timeout_seconds
         if timeout is None or timeout <= 0:
             raise AssertionError(
@@ -128,12 +156,15 @@ async def wait_for_context_state(
 ) -> ContextState:
     context = ContextId(context_id)
     runtime = state.services.runtime
+    # A Host that has just started may not have opened the Context yet.
+    await runtime.current(context)
     subscription = runtime.subscribe(context)
     try:
         deadline = anyio.current_time() + RUNTIME_OBSERVATION_BUDGET_SECONDS
+        advanced = True
         while True:
             snapshot = runtime.resident_state(context)
-            if predicate(snapshot):
+            if predicate(snapshot) and (advanced or _host_is_quiet(state.services)):
                 return snapshot
             overrun = executing_step_wait_exceeded(snapshot, now=time(), run_id=run_id)
             if overrun is not None:
@@ -147,9 +178,11 @@ async def wait_for_context_state(
             wait_seconds = min(
                 (remaining, *(limit - time() for _, _, limit in executing_limits))
             )
-            # product-budget: the remaining share of the shared backstop and the executing Step limits computed above
-            with anyio.move_on_after(max(0.0, wait_seconds)):
+            advanced = False
+            # product-budget: a recheck interval within the shared backstop and the executing Step limits computed above
+            with anyio.move_on_after(max(0.0, min(_RECHECK_SECONDS, wait_seconds))):
                 await subscription.receive()
+                advanced = True
         observed = runtime.resident_state(context)
         if predicate(observed):
             return observed
@@ -164,32 +197,61 @@ async def wait_for_run_phase(
     state: HostServerState, *, context_id: str, run_id: str, phase: RunPhase
 ) -> None:
     run = RunId(run_id)
+
+    def observed_phase(snapshot: ContextState) -> RunPhase | None:
+        return next(
+            (
+                fact.phase
+                for fact in inference_read_facts(snapshot)
+                if fact.inference_id == run
+            ),
+            None,
+        )
+
     snapshot = await wait_for_context_state(
         state,
         context_id=context_id,
-        predicate=lambda snapshot: snapshot.run(run).phase is phase
-        or snapshot.run(run).phase in SETTLED_RUN_PHASES,
-        what=f"Run {run_id} phase {phase.value}",
+        predicate=lambda current: observed_phase(current) is phase
+        or observed_phase(current) in SETTLED_RUN_PHASES,
+        what=f"Inference {run_id} phase {phase.value}",
         run_id=run,
     )
-    if snapshot.run(run).phase is not phase:
+    if observed_phase(snapshot) is not phase:
         raise AssertionError(
-            f"Run settled before reaching {phase.value}; {describe_context_progress(snapshot)}"
+            f"Inference settled before reaching {phase.value}; {describe_context_progress(snapshot)}"
         )
 
 
-# A Context a test keeps using parks instead of returning: Perdura reclaims a
-# returned workspace that nothing still uses.
-PARK_PROGRAM = "await suspend()"
+# A Context a test keeps using parks: its code ends, and the scripted model
+# answers that CodeRun's settlement with a reply that calls no tool, so the
+# inference ends and the Context stays open with nothing running.
+PARK_PROGRAM = f"None  # {NATIVE_REPORT_RETURN_MARKER}"
+
+
+def parked(snapshot: ContextState) -> bool:
+    """Whether an inference ended and nothing runs or waits to run since."""
+
+    return (
+        any(item.lifecycle is not None for item in snapshot.code_runs.admissions)
+        and snapshot.code_runs.active_inference() is None
+        and not snapshot.code_runs.pending
+        and not snapshot.code_runs.running
+    )
+
+
+def latest_inference_phase(snapshot: ContextState) -> RunPhase | None:
+    """The phase of the Context's latest inference, or None before the first."""
+
+    facts = inference_read_facts(snapshot)
+    return facts[-1].phase if facts else None
 
 
 async def wait_for_parked(state: HostServerState, *, context_id: str) -> ContextState:
-    """Wait until the Context's latest execution parked, keeping it open."""
+    """Wait until the Context's latest inference ended, keeping it open."""
 
     return await wait_for_context_state(
         state,
         context_id=context_id,
-        predicate=lambda snapshot: bool(snapshot.runs)
-        and snapshot.runs[-1].phase is RunPhase.WAITING,
+        predicate=parked,
         what="the Context to park",
     )

@@ -20,11 +20,10 @@ def test_kernel_and_plugins_share_one_abi_handle_base() -> None:
 
 def test_channel_and_context_handles_declare_their_separate_protocols() -> None:
     assert {protocol.kind for protocol in ChannelHandle.contract.protocols} == {
-        HandleProtocolKind.MESSAGE_ENDPOINT
+        HandleProtocolKind.MESSAGE_ENDPOINT,
+        HandleProtocolKind.INTERACTION_ENDPOINT,
     }
-    assert {protocol.kind for protocol in AgentHandle.contract.protocols} == {
-        HandleProtocolKind.ASYNC_RESULT
-    }
+    assert not AgentHandle.contract.protocols
 
 
 @pytest.mark.anyio

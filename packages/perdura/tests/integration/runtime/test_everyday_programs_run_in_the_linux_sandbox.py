@@ -34,6 +34,7 @@ from pathlib import Path
 import anyio
 import httpx
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.controlled_packages import (
     ControlledPackageServer,
     build_controlled_apt_repository,
@@ -214,7 +215,7 @@ _REQUIRED_EXECUTABLES = (
 # status; an outcome keeps both, and whether the Shell called it refused.
 _CORPUS_OUTCOME = """async def corpus_outcome(job):
     try:
-        result = await job.get()
+        result = await job
     except Exception as error:
         return {
             "exit_code": getattr(error, "exit_code", None),
@@ -226,22 +227,18 @@ _CORPUS_OUTCOME = """async def corpus_outcome(job):
 """
 # Turns share these names: each Step opens its own session, runs its part of
 # the corpus and records every outcome, refused or not, before the next. A
-# Step's get() waits five seconds; a program that runs longer, as npm does on
-# a slow runner, is read again until its own timeout settles it.
+# Step awaits each program until its own timeout settles it.
 _CORPUS_RUN = (
     _CORPUS_OUTCOME
-    + """inputs = str(me.context.args["corpus-inputs"])
+    + """import json
+inputs = str(json.loads(me.instructions.splitlines()[-1])["corpus-inputs"])
 session = await shell.new_session()
 async def corpus_run(name, timeout=120):
-    job = await session.spawn(["bash", f"{inputs}/{name}.sh", inputs], timeout=timeout)
-    while True:
-        try:
-            await job.get()
-        except HandleNotReady:
-            continue
-        except Exception:
-            pass
-        break
+    job = session.spawn(["bash", f"{inputs}/{name}.sh", inputs], timeout=timeout)
+    try:
+        await job
+    except Exception:
+        pass
     outcome = await corpus_outcome(job)
     corpus_results[name] = {
         "exit_code": outcome["exit_code"],
@@ -266,8 +263,9 @@ def _corpus_turns() -> tuple[ExecutePythonTurn, ...]:
         "Install the corpus packages through one approved external call.",
         _CORPUS_OUTCOME
         + """import base64
-inputs = str(me.context.args["corpus-inputs"])
-external = await shell.external(
+import json
+inputs = str(json.loads(me.instructions.splitlines()[-1])["corpus-inputs"])
+external = shell.external(
     command=["bash", f"{inputs}/installers.sh", inputs],
     justification="Install the corpus system packages with apt and dpkg at their default paths.",
     timeout=300,
@@ -423,13 +421,19 @@ class _Cards:
     other: list[str] = field(default_factory=list)
 
 
+def _instructions_with_inputs(instructions: str, inputs: Path) -> str:
+    """Instructions whose last line names the corpus the program reads."""
+
+    return f"{instructions}\n{json.dumps({'corpus-inputs': str(inputs)})}"
+
+
 def _runtime_id(started: ContextCreated) -> RuntimeContextId:
     return RuntimeContextId(str(started.context_id))
 
 
 def _settled(state: HostServerState, started: ContextCreated) -> bool:
     snapshot = state.services.runtime.resident_state(_runtime_id(started))
-    return snapshot.record.goal_outcome is not None
+    return run_outcome(snapshot).status is not RunOutcomeStatus.PENDING
 
 
 async def _answer(
@@ -615,8 +619,9 @@ async def test_everyday_programs_run_with_default_paths_in_the_linux_sandbox(
                 ) as client:
                     created = await client.contexts.create(
                         ContextCreateRequest(
-                            args={"corpus-inputs": str(inputs)},
-                            goal="run the everyday-program corpus",
+                            instructions=_instructions_with_inputs(
+                                "run the everyday-program corpus", inputs
+                            ),
                             spec=ContextCreateSpec(
                                 model_id="fake-model", mcp_servers=[]
                             ),
@@ -656,10 +661,11 @@ async def test_everyday_programs_run_with_default_paths_in_the_linux_sandbox(
 
 # Each refusal is read back by its structure: the exception type the Agent
 # caught and the kind, route and path its failure carries.
-_REFUSAL_PROGRAM = """inputs = str(me.context.args["corpus-inputs"])
+_REFUSAL_PROGRAM = """import json
+inputs = str(json.loads(me.instructions.splitlines()[-1])["corpus-inputs"])
 async def refusal_of(job):
     try:
-        result = await job.get()
+        result = await job
     except Exception as error:
         kind = getattr(error, "refusal_kind", None)
         route = getattr(error, "route", None)
@@ -673,14 +679,14 @@ async def refusal_of(job):
 session = await shell.new_session()
 ordinary = await refusal_of(await session.spawn(["touch", "/usr/share/perdura-corpus-probe"]))
 await session.close()
-elevated = await shell.sudo(
+elevated = shell.sudo(
     command=["dpkg", "-i", f"{inputs}/perdura-corpus-dpkg.deb"],
     justification="Install a local package from inside the Task's view.",
     timeout=120,
 )
 installed = await refusal_of(elevated)
 try:
-    external = await shell.external(
+    external = shell.external(
         command=["dpkg", "-i", f"{inputs}/perdura-corpus-dpkg.deb"],
         justification="Install a local package as the Host identity.",
         timeout=120,
@@ -728,8 +734,9 @@ async def test_an_install_runs_only_through_an_approved_shell_external(
             ) as client:
                 created = await client.contexts.create(
                     ContextCreateRequest(
-                        args={"corpus-inputs": str(inputs)},
-                        goal="install a system package from the Task view",
+                        instructions=_instructions_with_inputs(
+                            "install a system package from the Task view", inputs
+                        ),
                         spec=ContextCreateSpec(model_id="fake-model", mcp_servers=[]),
                     ),
                     idempotency_key=IdempotencyKey("run:read-only-system-refusal"),

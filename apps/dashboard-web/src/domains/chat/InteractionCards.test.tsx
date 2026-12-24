@@ -88,7 +88,7 @@ function toggleNote(container: ParentNode) {
 function buildEvent(
   overrides: Partial<ChannelChatEventViewModel> = {},
 ): ChannelChatEventViewModel {
-  return { interactionOwner: { context_id: "job-1", run_id: "run-1" },
+  return { interactionOwner: { context_id: "job-1", inference_id: "run-1" },
     attachments: [],
     body: "",
     id: "request-1",
@@ -114,7 +114,7 @@ function buildEvent(
     senderSourceLabel: null,
     sentAt: 1,
     sentAtLabel: "Jun 30, 18:00",
-    originatingStep: null,
+    originatingCodeRun: null,
     runInboxDeliveries: [],
     workItemIds: [],
     tagLabel: "request",
@@ -317,6 +317,94 @@ describe("InteractionCard", () => {
       expect(container.querySelector(".approval-object")?.textContent).toBe("~/.ssh/drops");
       expect(container.querySelector(".approval-facts")?.textContent).toBe(t("chat.interactionCards.sandbox.onceCoversWatch"));
       expect(container.querySelector('[data-decision="approve"]')?.textContent).toBe(t("chat.interactionCards.sandbox.allowOnce"));
+    } finally {
+      await act(async () => root.unmount());
+      setLocale(Locale.EN);
+    }
+  });
+
+  it.each([Locale.EN, Locale.ZH_CN])("states what Allow once covers for a page in %s", async (locale) => {
+    setLocale(locale);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const url = "https://docs.example.com/start";
+    try {
+      await act(async () => {
+        root.render(
+          <InteractionCard
+            context={interactionContext}
+            event={buildEvent({
+              interactionRequest: { goal_epoch: 0,
+                intent: "approval",
+                permissions: [{
+                  requirements: [{ object: { kind: "network_endpoint", instance_id: "instance", namespace: "host", host: "docs.example.com", port: 443 }, level: "read_write" }],
+                  reason: "network while network is turned off",
+                  boundaries: ["network"],
+                  action: { kind: "page", url, host: "docs.example.com" },
+                }],
+                title: "Connect to a website while the network is off",
+                allow_always: true, allow_task: true, scope_options: [], always_allow: [{ kind: "network", target: "docs.example.com:443", extent: "exact" }], blocks: [], waits_for_decision: true,
+                allow_comment: true,
+                comment_placeholder: "",
+                approve_label: "Allow once",
+                always_label: "Always allow",
+                deny_label: "Deny",
+              },
+            })}
+            footer={<small>time</small>}
+          />,
+        );
+      });
+
+      expect(container.querySelector(".approval-object")?.textContent).toBe(url);
+      expect(container.querySelector(".approval-facts")?.textContent).toBe(
+        t("chat.interactionCards.sandbox.networkOff") + t("chat.interactionCards.sandbox.onceCoversPage", { host: "docs.example.com" }),
+      );
+    } finally {
+      await act(async () => root.unmount());
+      setLocale(Locale.EN);
+    }
+  });
+
+  it.each([Locale.EN, Locale.ZH_CN])("states what Allow once covers for a file code opens in %s", async (locale) => {
+    setLocale(locale);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const file = "/Users/someone/notes/log.txt";
+    try {
+      await act(async () => {
+        root.render(
+          <InteractionCard
+            context={interactionContext}
+            event={buildEvent({
+              interactionRequest: { goal_epoch: 0,
+                intent: "approval",
+                permissions: [{
+                  requirements: [{ object: { kind: "filesystem", instance_id: "instance", namespace: "host", owner_context_id: null, path: file, extent: "exact" }, level: "read_write" }],
+                  reason: "writing outside the writable roots",
+                  boundaries: ["write-outside"],
+                  action: { kind: "file", path: file },
+                }],
+                title: "Write a file outside the writable folders",
+                allow_always: true, allow_task: true, scope_options: [], always_allow: [{ kind: "write-outside", target: file, extent: "exact" }], blocks: [], waits_for_decision: true,
+                allow_comment: true,
+                comment_placeholder: "",
+                approve_label: "Allow once",
+                always_label: "Always allow",
+                deny_label: "Deny",
+              },
+            })}
+            footer={<small>time</small>}
+          />,
+        );
+      });
+
+      expect(container.querySelector(".approval-object")?.textContent).toBe("~/notes/log.txt");
+      expect(container.querySelector(".approval-facts")?.textContent).toBe(
+        t("chat.interactionCards.sandbox.access.read_write") + t("chat.interactionCards.sandbox.onceCoversFile"),
+      );
     } finally {
       await act(async () => root.unmount());
       setLocale(Locale.EN);
@@ -573,7 +661,7 @@ describe("InteractionCard", () => {
       root.render(
         <InteractionReplyCard
           duplicateResponseIds={["response-msg-1"]}
-          event={buildEvent({ interactionOwner: { context_id: "job-1", run_id: "run-1" },
+          event={buildEvent({ interactionOwner: { context_id: "job-1", inference_id: "run-1" },
             id: "response-1",
             interactionRequest: null,
             interactionResponse: { intent: "choose_one", selected_value: null, custom_text: typed },
@@ -1279,6 +1367,13 @@ describe("approval card decisions", () => {
     await act(async () => root.unmount());
   });
 
+  it("offers no later rule for a refused request that could only be allowed once", async () => {
+    const { container, root } = await renderCard(fileRequest({ waits_for_decision: false, allow_task: false, allow_always: false }));
+    expect([...container.querySelectorAll("button")].map((button) => button.textContent)).not.toContain(t("chat.interactionCards.reviewRefusal"));
+    expect(container.textContent).not.toContain(t("chat.interactionCards.reviewFutureOnly"));
+    await act(async () => root.unmount());
+  });
+
   it("reviews a recorded denial in place and shows a stale revision", async () => {
     const parent = blockedRequest();
     const event = buildEvent({ messageKind: "response", messageId: "response-1", replyToMessageId: parent.messageId, interactionRequest: null,
@@ -1504,7 +1599,7 @@ describe("an unanswerable request", () => {
     expect(container.querySelector("textarea")).toBeNull();
     // The conversation still shows that the agent asked.
     expect(container.textContent).toContain("Read the reports directory");
-    expect(container.textContent).toContain("The Run that asked is no longer running");
+    expect(container.textContent).toContain("The code that asked is no longer running");
 
     await act(async () => root.unmount());
   });
@@ -1583,7 +1678,7 @@ describe("transient exact-request response drafts", () => {
     expect(container.querySelector<HTMLInputElement>('input[type="radio"]')?.checked).toBe(false);
     await show({ ...event, channel: "another-channel" });
     expect(container.querySelector<HTMLInputElement>('input[type="radio"]')?.checked).toBe(false);
-    await show({ ...event, interactionOwner: { context_id: "another-owner", run_id: "run-1" } }, { ...owner, contextId: "another-owner" });
+    await show({ ...event, interactionOwner: { context_id: "another-owner", inference_id: "run-1" } }, { ...owner, contextId: "another-owner" });
     expect(container.querySelector<HTMLInputElement>('input[type="radio"]')?.checked).toBe(false);
     await show(event, { ...owner, api: { ...owner.api } });
     expect(container.querySelector<HTMLInputElement>('input[type="radio"]')?.checked).toBe(false);

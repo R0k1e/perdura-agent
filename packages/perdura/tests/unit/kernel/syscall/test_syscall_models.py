@@ -1,15 +1,22 @@
 from __future__ import annotations
 
+import pickle
+
 import pytest
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
+from perdura.abi.execution.source_version import SourceVersion, SourceVersionKind
 from perdura.abi.execution.syscall import (
     AGENT_OPERATION_FAILURES,
     OPERATION_FAILURE_BY_OUTCOME,
+    STALE_SOURCE,
+    OperationFailed,
     OperationFailure,
     OperationOutcome,
     OperationOutcomeUnknown,
     OperationPhase,
     OperationRecord,
+    StaleSource,
+    StaleSourceDetails,
     StepOperationOrigin,
     SyscallError,
     SyscallErrorCategory,
@@ -150,9 +157,38 @@ def test_the_agent_visible_failure_types_are_exactly_the_wire_mapping() -> None:
         failure_type for _, failure_type in OPERATION_FAILURE_BY_OUTCOME.values()
     )
 
-    assert frozenset(AGENT_OPERATION_FAILURES) == named | {OperationFailure}
+    assert frozenset(AGENT_OPERATION_FAILURES) == named | {
+        OperationFailure,
+        StaleSource,
+    }
     assert len(named) == len(OPERATION_FAILURE_BY_OUTCOME)
     assert OperationOutcomeUnknown in named
+
+
+def test_a_stale_source_failure_names_the_source_and_both_versions() -> None:
+    read = SourceVersion(kind=SourceVersionKind.ETAG, value='"one"')
+    error = SyscallError(
+        category=SyscallErrorCategory.POLICY,
+        code=STALE_SOURCE,
+        developer=DeveloperDiagnostic(summary="changed"),
+        agent_sentence="changed",
+        expected=True,
+        details=StaleSourceDetails(reference="/work/bill.txt", read=read).model_dump(
+            mode="json"
+        ),
+    )
+
+    failure = pickle.loads(
+        pickle.dumps(operation_failure(OperationOutcome.FAILED, error))
+    )
+
+    assert isinstance(failure, StaleSource)
+    assert isinstance(failure, OperationFailed)
+    assert (failure.reference, failure.read, failure.current) == (
+        "/work/bill.txt",
+        read,
+        None,
+    )
 
 
 def test_a_succeeded_outcome_carries_a_value_rather_than_a_failure() -> None:

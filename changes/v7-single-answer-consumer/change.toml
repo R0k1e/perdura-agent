@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "v7-single-answer-consumer"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. This member closes two gaps between the native path and the plan's sections 6.5 and 9: a widened permission stops running code, and an answer taken by code also wakes the model."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "6381bb03cc0a450d50ee428c335009e956582dad" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Running code continues when a permission is widened, including when a person supplies a secret; a narrowed permission still takes effect at once."
+acceptance = ["The code that asked for a secret receives it and completes.", "Revoking an account, tool or destination refuses the next Operation, and narrowing the process isolation still rebuilds the process."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Each input has one recorded consumer: an answer or message taken by waiting code causes no Inference of its own."
+acceptance = ["A card answered while its code waits leads to no additional model call, also when an Inference is in flight or the Host restarts.", "An input that no code takes still wakes the model once."]
+
+[change.contract.autonomy]
+allowed = ["Correct the declaration comparison and the input claim order on the native path and delete what they replace"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16", "Letting a narrowed permission remain in effect for running code"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Correct the existing owner of each behaviour and drive the outcome through its public boundary in tests."

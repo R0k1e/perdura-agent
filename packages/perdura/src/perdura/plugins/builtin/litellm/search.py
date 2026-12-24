@@ -11,7 +11,14 @@ collection stays in ``perdura.abi.plugin.provider_search``.
 from __future__ import annotations
 
 import os
-from collections.abc import AsyncIterable, Awaitable, Callable, Mapping
+from collections.abc import (
+    AsyncIterable,
+    Awaitable,
+    Callable,
+    Iterator,
+    Mapping,
+)
+from contextlib import contextmanager
 from enum import Enum
 
 import anyio
@@ -38,15 +45,21 @@ from perdura.abi.plugin.provider_search import (
 )
 from perdura.plugins.builtin.litellm.capabilities import (
     LITELLM_WIRE_PROTOCOL_BY_PROVIDER,
+    configured_api_base,
     litellm_model_name,
 )
 from perdura.plugins.builtin.litellm.credentials import litellm_request_credentials
 from perdura.plugins.builtin.litellm.discovery import resolve_litellm_provider_runtime
+from perdura.plugins.builtin.litellm.endpoint import (
+    ConfiguredEndpoint,
+    RequestLeavesConfiguration,
+)
 from perdura.plugins.builtin.litellm.sdk import litellm
 from perdura.plugins.builtin.litellm.stream_owner import (
     end_stream_without_finish_reason,
     own_stream,
 )
+from perdura.plugins.provider_http import require_search_model
 
 type LiteLLMSearchKwargs = dict[str, object]
 type LiteLLMSearchCall = Callable[..., Awaitable[object]]
@@ -70,28 +83,15 @@ def prepare_litellm_search_route(
     """Freeze endpoint configuration without invoking SDK credential discovery.
 
     The private request must retain this base. Passing None would let the SDK
-    choose another endpoint from mutable process configuration after admission.
+    choose another endpoint from the process environment.
     """
     provider = configuration.provider.strip().casefold()
     protocol = LITELLM_WIRE_PROTOCOL_BY_PROVIDER.get(provider)
     if protocol is None:
         raise ValueError("The selected LiteLLM provider declares no search protocol")
     prefix, _ = resolve_litellm_provider_runtime(provider)
-    configured = configuration.api_base
-    base = (
-        configured
-        if configured is not None and configured.strip()
-        else litellm.api_base
-    )
-    if base is not None and not isinstance(base, str):
-        raise ValueError("The Host's LiteLLM endpoint must be a URL string")
+    base = configured_api_base(configuration)
     if protocol is WireProtocol.ANTHROPIC_MESSAGES:
-        base = (
-            base
-            or os.environ.get("ANTHROPIC_API_BASE")
-            or os.environ.get("ANTHROPIC_BASE_URL")
-            or "https://api.anthropic.com/v1/messages"
-        )
         disable_suffix = (
             os.environ.get("LITELLM_ANTHROPIC_DISABLE_URL_SUFFIX", "")
             .strip()
@@ -106,12 +106,7 @@ def prepare_litellm_search_route(
         # Pass the provider's resolved URL as the admitted request base.
         base = endpoint
     else:
-        base = (
-            base
-            or os.environ.get("OPENAI_BASE_URL")
-            or os.environ.get("OPENAI_API_BASE")
-            or "https://api.openai.com/v1"
-        ).rstrip("/")
+        base = base.rstrip("/")
         path = (
             "responses"
             if protocol is WireProtocol.OPENAI_RESPONSES
@@ -125,12 +120,31 @@ def prepare_litellm_search_route(
     )
 
 
+@contextmanager
+def _on_the_configured_endpoint(
+    request: ProviderSearchRequest, provider: str
+) -> Iterator[None]:
+    """Hold a search to the endpoint inference uses, as inference is held."""
+
+    api_base = configured_api_base(
+        ProviderModelMetadata(
+            model_name=request.model, provider=provider, api_base=request.api_base
+        )
+    )
+    try:
+        with ConfiguredEndpoint(api_base, keys=None).held():
+            yield
+    except RequestLeavesConfiguration as error:
+        raise ProviderSearchError(str(error), retryable=False) from error
+
+
 async def litellm_responses_search(
     request: ProviderSearchRequest,
 ) -> tuple[ProviderSearchRow, ...]:
     """Run web search through the configured API-key Responses endpoint."""
 
-    return await _run_responses_search(request)
+    with _on_the_configured_endpoint(request, "responses"):
+        return await _run_responses_search(request)
 
 
 async def _run_responses_search(
@@ -216,20 +230,21 @@ async def litellm_chat_completions_search(
         "web_search_options": {},
     }
     kwargs = _client_kwargs(request, payload, protocol="Chat Completions")
-    result = await _invoke_litellm(
-        "chat",
-        kwargs,
-        query=request.query,
-        num=request.num_results,
-        api_key=request.api_key,
-    )
-    state = SearchStreamState()
-    await _collect_stream_or_object(
-        result,
-        state,
-        on_event=collect_chat_completions_web_search_event,
-        on_object=_collect_chat_object,
-    )
+    with _on_the_configured_endpoint(request, "openai"):
+        result = await _invoke_litellm(
+            "chat",
+            kwargs,
+            query=request.query,
+            num=request.num_results,
+            api_key=request.api_key,
+        )
+        state = SearchStreamState()
+        await _collect_stream_or_object(
+            result,
+            state,
+            on_event=collect_chat_completions_web_search_event,
+            on_object=_collect_chat_object,
+        )
     return rows_or_empty_error(
         query=request.query,
         num=request.num_results,
@@ -258,20 +273,21 @@ async def litellm_anthropic_messages_search(
     }
     kwargs = _client_kwargs(request, payload, protocol="Anthropic Messages")
     kwargs["custom_llm_provider"] = "anthropic"
-    result = await _invoke_litellm(
-        "chat",
-        kwargs,
-        query=request.query,
-        num=request.num_results,
-        api_key=request.api_key,
-    )
-    state = SearchStreamState()
-    await _collect_stream_or_object(
-        result,
-        state,
-        on_event=_collect_anthropic_event,
-        on_object=_collect_anthropic_object,
-    )
+    with _on_the_configured_endpoint(request, "anthropic"):
+        result = await _invoke_litellm(
+            "chat",
+            kwargs,
+            query=request.query,
+            num=request.num_results,
+            api_key=request.api_key,
+        )
+        state = SearchStreamState()
+        await _collect_stream_or_object(
+            result,
+            state,
+            on_event=_collect_anthropic_event,
+            on_object=_collect_anthropic_object,
+        )
     return rows_or_empty_error(
         query=request.query,
         num=request.num_results,
@@ -290,16 +306,6 @@ def _require_api_key(request: ProviderSearchRequest, *, protocol: str) -> str:
     return api_key
 
 
-def _require_model(request: ProviderSearchRequest, *, protocol: str) -> str:
-    model = request.model.strip()
-    if not model:
-        raise ProviderSearchError(
-            f"{protocol} model unavailable for provider web search.",
-            retryable=False,
-        )
-    return model
-
-
 def _client_kwargs(
     request: ProviderSearchRequest,
     payload: JsonObject,
@@ -308,7 +314,7 @@ def _client_kwargs(
 ) -> LiteLLMSearchKwargs:
     kwargs: LiteLLMSearchKwargs = {
         **payload,
-        "model": _require_model(request, protocol=protocol),
+        "model": require_search_model(request, provider=protocol),
         "num_retries": 0,
         "api_key": _require_api_key(request, protocol=protocol),
     }

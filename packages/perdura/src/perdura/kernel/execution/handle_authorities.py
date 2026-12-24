@@ -12,8 +12,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
-from perdura.abi.context import ContextGoalStatus
 from perdura.abi.json import JsonObject, JsonValue
+from perdura.abi.plugin.events import SubscriptionId
 from perdura.abi.plugin.interaction_protocol import InteractionIntent
 from perdura.abi.plugin.ownership import ContributionOwnerChain
 from perdura.abi.plugin.resource_driver import HeldResource
@@ -29,13 +29,15 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import message_by_id
-from perdura.kernel.context.goal_status import context_goal_status
+from perdura.kernel.context.events.registration import subscription_handle_row
+from perdura.kernel.context.history_not_loaded import ContextHistoryNotLoaded
 from perdura.kernel.context.observation import (
     ContextObservationMessages,
     context_read_observation,
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.projection import project_work_item_handle_data
+from perdura.kernel.context.work.result_reads import work_results
 from perdura.kernel.context.work_ref_locations import work_ref_locations
 from perdura.kernel.delivery.models import DeliveryPhase
 from perdura.kernel.instance.context_provisioning import ContextDeletedError
@@ -43,7 +45,6 @@ from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OperationId,
-    RunId,
     WorkItemId,
 )
 from pydantic import BaseModel, ConfigDict
@@ -58,25 +59,6 @@ EMAIL_CONNECT_HANDLE_TYPE = "EmailConnectHandle"
 IM_SETUP_HANDLE_TYPE = "IMSetupHandle"
 IM_ACTIVATION_HANDLE_TYPE = "IMActivationHandle"
 BROWSER_WAIT_HANDLE_TYPE = "BrowserWaitHandle"
-
-# The Handle types no authority answers for at a Step's start, so their states
-# stay what the sandbox reported. A Channel and a Message are Job communication
-# state, an email account and an IM profile or session are Instance bindings,
-# an email message lives on its mail server, and `me.packages` (PackagesHandle)
-# is its Context's environment, whose commands each answer through their own
-# PackageHandle; none has an in-process authority on a Job's Step path. A type
-# leaves this set when a resolver for it is added behind the state source.
-LOCAL_STATE_HANDLE_TYPES = frozenset(
-    {
-        "ChannelHandle",
-        "ChannelReplyHandle",
-        "UserChannelHandle",
-        "UserChannelReplyHandle",
-        "IMConfiguredProfileHandle",
-        "IMSessionHandle",
-        "PackagesHandle",
-    }
-)
 
 
 class DurableControlObservation(BaseModel):
@@ -138,8 +120,8 @@ class HeldObjectAuthority(Protocol):
 
 
 @runtime_checkable
-class RunResourceAuthority(Protocol):
-    """List and close the sessions a host-resident driver holds for one Task.
+class HeldSessionAuthority(Protocol):
+    """List and close the sessions a host-resident driver holds for one Context.
 
     Both are acts on the driver's own table. ``held_by`` is a read of it and
     starts no call into the process, browser or server the driver drives. The
@@ -148,16 +130,14 @@ class RunResourceAuthority(Protocol):
     asking the driver what it holds and comparing.
     """
 
-    def held_by(
-        self, *, context_id: ContextId, run_id: RunId
-    ) -> tuple[HeldResource, ...]:
-        """Return every session this driver holds that *run_id* owns."""
+    def held_by(self, *, context_id: ContextId) -> tuple[HeldResource, ...]:
+        """Return every session this driver holds for *context_id*."""
         ...
 
     async def release_held(
-        self, resource: HeldResource, *, context_id: ContextId, run_id: RunId
+        self, resource: HeldResource, *, context_id: ContextId
     ) -> None:
-        """Close one session ``held_by`` returned for the same Task."""
+        """Close one session ``held_by`` returned for the same Context."""
         ...
 
 
@@ -181,12 +161,12 @@ class ResourceAuthorityIndex(Protocol):
         """Return the nearest bound owner's driver that holds *handle_type*."""
         ...
 
-    def run_resource_authorities(
+    def session_authorities(
         self,
         *,
         chain: ContributionOwnerChain,
-    ) -> tuple[RunResourceAuthority, ...]:
-        """Return every driver on *chain* that lists the sessions a Task holds."""
+    ) -> tuple[HeldSessionAuthority, ...]:
+        """Return every driver on *chain* that lists the sessions a Context holds."""
         ...
 
 
@@ -194,6 +174,7 @@ class ContextStateReader(Protocol):
     """Read-only access to one Job's committed actor state."""
 
     def resident_state(self, context_id: ContextId) -> ContextState: ...
+    async def snapshot(self, context_id: ContextId) -> ContextState: ...
 
 
 @dataclass(frozen=True)
@@ -207,7 +188,6 @@ class WorkItemAuthority:
 
     reader: ContextStateReader
     context_id: ContextId
-    run_id: RunId
     user_timezone: str | None = None
 
     async def observe(
@@ -237,7 +217,7 @@ class WorkItemAuthority:
                     (ref.message_id for ref in item.refs if ref.message_id),
                 ),
                 operations=snapshot.operations,
-                results=snapshot.results,
+                results=work_results(snapshot),
             ),
         )
 
@@ -257,7 +237,6 @@ class ContextAuthority:
             raise ValueError("AgentHandle requires its exact Context identity")
         try:
             state = self.reader.resident_state(ContextId(context_id))
-            record = state.record
         except ContextDeletedError:
             return None
         # The observation reads current partitions only, so observing a
@@ -265,17 +244,10 @@ class ContextAuthority:
         observation = await context_read_observation(state, self.messages)
         return DurableControlObservation(
             refresh_details=True,
-            data={
-                **observation.model_dump(mode="json"),
-                "operation_id": None
-                if record.goal_signature.creator is None
-                else record.goal_signature.creator.operation_id,
-            },
-            states=HandleStates(
-                result=ResultState.PENDING
-                if context_goal_status(state) is ContextGoalStatus.PENDING
-                else ResultState.COMPLETED
-            ),
+            data=observation.model_dump(mode="json"),
+            # An Agent has no result of its own: work it was handed ends on
+            # its WorkItem.
+            states=HandleStates(),
         )
 
 
@@ -322,8 +294,23 @@ class CommunicationMessageAuthority:
         raw_id = identity.get("message_id")
         if not isinstance(raw_id, str):
             return None
+        message_id = MessageId(raw_id)
         state = self.reader.resident_state(self.context_id)
-        message = message_by_id(state.communication, MessageId(raw_id))
+        try:
+            # The replies are counted by the index. A current view holds each
+            # Message a Handle of the namespace names with all its replies.
+            message = state.communication.find_message(message_id)
+            replies = (
+                0 if message is None else state.communication.reply_count(message_id)
+            )
+        except ContextHistoryNotLoaded:
+            # A Handle the namespace does not show yet, such as one code
+            # just made: the complete state answers it.
+            state = await self.reader.snapshot(self.context_id)
+            message = state.communication.find_message(message_id)
+            replies = (
+                0 if message is None else state.communication.reply_count(message_id)
+            )
         if message is None:
             return None
         content = message.content
@@ -342,10 +329,7 @@ class CommunicationMessageAuthority:
             data={
                 "message_id": raw_id,
                 "text": text,
-                "replies": sum(
-                    item.reply_to == message.message_id
-                    for item in state.communication.messages
-                ),
+                "replies": replies,
                 "delivery": ", ".join(dict.fromkeys(deliveries))
                 if deliveries
                 else "committed",
@@ -371,27 +355,14 @@ class EventSubscriptionAuthority:
                 f"subscription_id; context_id={self.context_id!r} "
                 f"identity={dict(identity)!r}"
             )
-        records = self.reader.resident_state(self.context_id).events.subscriptions
-        found = next(
-            (
-                record
-                for record in records
-                if str(record.subscription.subscription_id) == raw_id
-            ),
-            None,
+        found = self.reader.resident_state(self.context_id).events.get(
+            SubscriptionId(raw_id)
         )
         if found is None:
             return None
-        subscription = found.subscription
         return DurableControlObservation(
             refresh_details=True,
-            data={
-                "status": found.status.value,
-                "fire_count": found.fire_count,
-                "subscription_id": raw_id,
-                "source": subscription.source.model_dump(mode="json"),
-                "action": subscription.action.model_dump(mode="json"),
-            },
+            data=subscription_handle_row(found),
         )
 
 
@@ -403,7 +374,7 @@ def _interaction_request_result_state(
     """Report whether one interaction request has an answer to read.
 
     An abandoned delivery is an ending the reference reports faithfully through
-    ``get()``, which raises ``InteractionDeliveryFailed`` - a result rather than
+    ``await``, which raises ``InteractionDeliveryFailed`` - a result rather than
     a breakage, and therefore completed rather than cancelled.
     """
 

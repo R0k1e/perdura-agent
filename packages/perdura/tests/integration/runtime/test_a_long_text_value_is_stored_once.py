@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
+from helpers.context_completion import RunOutcomeStatus
 from helpers.http_app import create_test_http_app
 from helpers.queued_inference import (
     execute_python_turn,
@@ -18,16 +18,13 @@ from helpers.tool_sandbox_lane_support import (
     scripted_agent_host,
 )
 from perdura.infra.persistence.context.layout import (
+    context_resources_root,
     context_store_path,
-    context_store_root,
 )
 from perdura.infra.persistence.instance.store_layout import (
     SQLITE_JOURNAL_SIDECAR_SUFFIXES,
 )
-from perdura.infra.runtime.python_value_repository import context_python_values_root
-from perdura.kernel.execution.python_value import PythonValueSlot
 from perdura.primitive.identities import ContextId
-from perdura.sdk import ContextExecutionStatus
 
 pytestmark = pytest.mark.contract_family("runtime.mailbox")
 
@@ -37,10 +34,10 @@ _INLINE_BODY = ("x" * _LONG_TEXT_CHARACTERS).encode("utf-8")
 _RUN_LONG_STDOUT = execute_python_turn(
     "Run a command whose stdout is longer than the observation bound.",
     """session = await shell.new_session()
-spawned = await session.spawn(
+spawned = session.spawn(
     ["python", "-c", "import sys; sys.stdout.write('x' * 33001)"]
 )
-completed = await spawned.get()
+completed = await spawned
 stdout = completed["stdout"]
 await session.close()
 report = {
@@ -54,20 +51,14 @@ report = {
 
 
 def _long_text_bodies(store_root: Path, context_id: ContextId) -> tuple[str, ...]:
-    root = context_python_values_root(context_store_root(store_root, context_id))
-    if not root.exists():
-        return ()
-    bodies: list[str] = []
-    for child in sorted(root.iterdir()):
-        manifest_path = child / "manifest.json"
-        if not child.is_dir() or not manifest_path.is_file():
-            continue
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if manifest.get("slot") != PythonValueSlot.LONG_TEXT.value:
-            continue
-        payload = child / "value-graph.cloudpickle"
-        bodies.append(payload.read_text(encoding="utf-8"))
-    return tuple(bodies)
+    """The stored bodies that hold the long stdout, one per stored copy."""
+
+    root = context_resources_root(store_root, context_id) / "sha256"
+    return tuple(
+        path.read_text(encoding="utf-8")
+        for path in sorted(root.glob("*/*"))
+        if path.read_bytes() == _INLINE_BODY
+    )
 
 
 def _context_db_holds_inline_body(store_root: Path, context_id: ContextId) -> bool:
@@ -98,8 +89,9 @@ async def test_a_long_text_value_is_stored_once_and_survives_context_open(
             "store a long stdout once",
             permissions=owned_context_permissions(),
         )
-        assert inference.request_count == 1
-        assert run.execution_status is ContextExecutionStatus.IDLE, run.error
+        # The scripted server answers the report's CodeRun itself.
+        assert inference.request_count == 2
+        assert run.status is RunOutcomeStatus.RETURNED, run.error
         context_id = ContextId(run.context_id)
         report = await read_written_json_object(
             store_root,

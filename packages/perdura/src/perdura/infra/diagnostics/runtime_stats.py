@@ -18,18 +18,22 @@ from perdura.abi.execution.process_boundary import (
 )
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.observability import (
+    RuntimeCodeRunCountersView,
     RuntimeContextCountersView,
+    RuntimeInferenceCountersView,
     RuntimeProcessBoundaryView,
     RuntimeProcessView,
-    RuntimeRunCountersView,
     RuntimeStartupView,
     RuntimeStatsView,
-    RuntimeStepCountersView,
     RuntimeStorageView,
 )
 from perdura.abi.temporal import render_iso_timestamp
+from perdura.app.code_run_facts import code_run_facts
 from perdura.infra.diagnostics.inference_usage import ContextHistoryPort
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.code_run_state import (
+    inference_public_id,
+)
+from perdura.kernel.context.inference_reading import inference_read_facts
 
 
 async def build_runtime_stats_view(
@@ -48,11 +52,12 @@ async def build_runtime_stats_view(
     day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     open_contexts = 0
     closed_contexts = 0
-    tasks_running = 0
-    tasks_suspended = 0
-    tasks_total = 0
-    steps_total = 0
-    steps_active_today = 0
+    inferences_running = 0
+    inferences_suspended = 0
+    inferences_total = 0
+    code_runs_total = 0
+    code_runs_running = 0
+    code_runs_settled_today = 0
     context_total = 0
     for context_id in runtime.context_ids():
         state = await runtime.snapshot(context_id)
@@ -61,32 +66,41 @@ async def build_runtime_stats_view(
             open_contexts += 1
         else:
             closed_contexts += 1
-        for run in state.runs:
-            tasks_total += 1
-            if run.phase in {
+        active = state.code_runs.active_inference()
+        for run in inference_read_facts(state):
+            inferences_total += 1
+            if (
+                active is not None
+                and run.inference_id == inference_public_id(active.origin)
+            ) or run.phase in {
                 RunPhase.RUNNING,
                 RunPhase.PAUSING,
                 RunPhase.CANCELLING,
             }:
-                tasks_running += 1
-            if run.phase is RunPhase.WAITING:
-                tasks_suspended += 1
-        steps_total += len(state.steps)
-        steps_active_today += _steps_active_since(state, day_start)
+                inferences_running += 1
+            if run.phase in {RunPhase.WAITING, RunPhase.PAUSED}:
+                inferences_suspended += 1
+        for fact in code_run_facts(state):
+            code_runs_total += 1
+            if fact.settled_at is None:
+                code_runs_running += fact.started_at is not None
+            elif fact.settled_at >= day_start:
+                code_runs_settled_today += 1
     return RuntimeStatsView(
         contexts=RuntimeContextCountersView(
             total=context_total,
             open=open_contexts,
             closed=closed_contexts,
         ),
-        runs=RuntimeRunCountersView(
-            running=tasks_running,
-            suspended=tasks_suspended,
-            total=tasks_total,
+        inferences=RuntimeInferenceCountersView(
+            running=inferences_running,
+            suspended=inferences_suspended,
+            total=inferences_total,
         ),
-        steps=RuntimeStepCountersView(
-            total=steps_total,
-            active_today=steps_active_today,
+        code_runs=RuntimeCodeRunCountersView(
+            total=code_runs_total,
+            running=code_runs_running,
+            settled_today=code_runs_settled_today,
         ),
         process=_read_process_view(),
         process_boundary=_dashboard_process_boundary_view(process_boundary),
@@ -115,23 +129,6 @@ def _dashboard_process_boundary_view(
     )
 
 
-def _steps_active_since(state: ContextState, since: float) -> int:
-    """Count Steps whose syscalls terminated at or after the given instant.
-
-    Step lifecycle clocks are propagated from the Message that enabled the
-    Step, so they date the cause rather than the work. Only syscall clocks are
-    stamped when the work actually happened.
-    """
-    active: set[str] = set()
-    for operation in state.operations.operations:
-        if operation.terminal_at is None:
-            continue
-        if float(operation.terminal_at) < since:
-            continue
-        active.add(str(state.operations.origin_step_id(operation)))
-    return len(active)
-
-
 def _read_process_view() -> RuntimeProcessView:
     """Read this process and its sandbox children as the OS reports them now."""
     process = _process()
@@ -144,6 +141,12 @@ def _read_process_view() -> RuntimeProcessView:
         agents_rss_bytes=_children_rss_bytes(process),
         system_total_bytes=psutil.virtual_memory().total,
     )
+
+
+def read_process_memory() -> tuple[int, int]:
+    """This process's resident bytes and the sum over its children."""
+    process = _process()
+    return process.memory_info().rss, _children_rss_bytes(process)
 
 
 def _children_rss_bytes(process: psutil.Process) -> int:
@@ -161,4 +164,4 @@ def _process() -> psutil.Process:
     return psutil.Process()
 
 
-__all__ = ["build_runtime_stats_view"]
+__all__ = ["build_runtime_stats_view", "read_process_memory"]

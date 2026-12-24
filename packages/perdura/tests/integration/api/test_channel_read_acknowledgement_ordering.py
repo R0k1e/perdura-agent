@@ -36,7 +36,7 @@ async def test_stale_http_channel_read_acknowledgement_does_not_regress_cursor(
     lane_inference.load((_OPEN_RUN,))
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Open the native Context operator channel.",
+            instructions="Open the native Context operator channel.",
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey("channel-read-race-run"),

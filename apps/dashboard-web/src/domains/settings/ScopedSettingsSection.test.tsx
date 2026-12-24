@@ -81,7 +81,7 @@ function documentOf(
   return {
     scope: target.scope,
     context_id: target.scope === "instance" ? null : target.contextId,
-    run_id: target.scope === "context" ? target.runId : null,
+    inference_id: target.scope === "context" ? target.inferenceId : null,
     surfaces: [],
     fields: [...fields],
   };
@@ -89,7 +89,7 @@ function documentOf(
 
 async function renderSection(
   fields: readonly LocalizedSettingsField[],
-  target: ScopedSettingsTarget = { scope: "context", contextId: "context-1", runId: null },
+  target: ScopedSettingsTarget = { scope: "context", contextId: "context-1", inferenceId: null },
   groupTitle?: string,
   strict = false,
   onSave = vi.fn(async () => undefined),
@@ -617,7 +617,7 @@ describe("Scoped settings controls", () => {
           local_value: null,
         }),
       ],
-      { scope: "context", contextId: "context-1", runId: "run-1" },
+      { scope: "context", contextId: "context-1", inferenceId: "run-1" },
     );
 
     const trigger = container.querySelector('[aria-haspopup="listbox"]');
@@ -685,7 +685,7 @@ it("indents a dependent field and disables it until the field it depends on is o
   const instance: ScopedSettingsTarget = { scope: "instance" };
   const diagnostics = [
     field({ key: "diagnostics.trace_enabled", title: "Trace capture", control_kind: "boolean", supported_scopes: ["instance"], effective_value: false, depends_on: null }),
-    field({ key: "diagnostics.retention_max_traces", title: "Retained traces", control_kind: "number", supported_scopes: ["instance"], effective_value: 500, depends_on: "diagnostics.trace_enabled" }),
+    field({ key: "diagnostics.retention_max_diagnostics", title: "Retained diagnostics", control_kind: "number", supported_scopes: ["instance"], effective_value: 500, depends_on: "diagnostics.trace_enabled" }),
     field({ key: "diagnostics.evaluation_preset", title: "Evaluation capture", control_kind: "boolean", supported_scopes: ["instance"], effective_value: false, depends_on: "diagnostics.trace_enabled" }),
   ];
   const { container, root } = await renderSection(diagnostics, instance);

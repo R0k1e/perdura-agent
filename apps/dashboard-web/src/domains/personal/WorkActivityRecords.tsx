@@ -5,7 +5,7 @@ import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
 import { ArrowUp, CaretRight, ClockCounterClockwise } from "@phosphor-icons/react";
 import type { ContextFocus, ContextPage, ContextTarget, WorkHistorySelection } from "@/app/contextTarget";
 import { useConnectionApi } from "@/app/useConnectionApi";
-import type { DashboardRunSummaryViewOutput, DashboardWorkActivityPageOutput } from "@/generated/ui/schemas";
+import type { DashboardInferenceSummaryViewOutput, DashboardWorkActivityPageOutput } from "@/generated/ui/schemas";
 import { RunningDuration } from "@/primitives/RunningDuration";
 import { historyReadingKey, useHistoryReadingPosition } from "./useHistoryReadingPosition";
 import { formatSpan } from "@/primitives/span";
@@ -20,13 +20,14 @@ import { SurfaceEmptyState } from "@/primitives/SurfaceEmptyState";
 import { StatusDot } from "@/primitives/StatusDot";
 import { formatAbsoluteInstant, formatClockInstant } from "@/primitives/timeFormat";
 import { hasRecordedWorkNote, useRecordedWorkNote } from "./RecordedWorkNote";
-import { ActivityParts, ActivityTechnicalDetails, activityIdentity, activityLine } from "./activityLine";
-import { isConversationReply, type GoalReturn } from "./recentActivity";
+import { ActivityTechnicalDetails, activityIdentity, activityLine } from "./activityLine";
+import { isConversationReply, type RunReturn } from "./recentActivity";
 import { useContextActivity, useGlobalActivity } from "./activityQueries";
 import { BriefingCalendar, briefingDate } from "./BriefingCalendar";
 import { useContextDirectoryQuery, useContextRunsQuery, usePersonalContextQuery } from "./contextQueries";
 import { RetryableFailure, SourceUnavailable } from "./ContextQueryView";
 import { ANSWER_INTENTS, isLiveRun, runTone } from "./pageStatus";
+import { codeRunStatusLabel } from "@/domains/workbench/format";
 import { hint } from "@/primitives/tooltip";
 
 type Item = DashboardWorkActivityPageOutput["items"][number];
@@ -34,19 +35,19 @@ type Navigate = (target: ContextTarget, page: ContextPage, focus?: ContextFocus 
 
 import { defaultHistory } from "./activityNavigation";
 
-const TYPE_FILTERS = ["all", "work", "steps", "decisions", "events", "replies"] as const satisfies readonly WorkHistorySelection["filter"][];
-// Global Activity's own tab is the daily reading of the work filter.
-const GLOBAL_TYPE_FILTERS = TYPE_FILTERS.filter(filter => filter !== "work");
+const TYPE_FILTERS = ["all", "work", "code_runs", "decisions", "events", "replies", "inferences"] as const satisfies readonly WorkHistorySelection["filter"][];
+// Global Activity's own tab is the daily reading of the work filter, and only a workspace lists its Inferences.
+const GLOBAL_TYPE_FILTERS = TYPE_FILTERS.filter(filter => filter !== "work" && filter !== "inferences");
 
 export function openActivityDetail(item: Item, connectionId: string, onNavigate: Navigate) {
-  if (item.kind === "goal_returned") {
-    onNavigate({ connectionId, contextId: item.context_id, runId: item.run_id }, "records", { kind: "run" });
+  if (item.kind === "inference_returned") {
+    onNavigate({ connectionId, contextId: item.context_id, inferenceId: item.inference_id }, "records", { kind: "inference" });
     return;
   }
   const detail = item.detail;
-  const owner = { connectionId, contextId: detail.context_id, runId: null };
+  const owner = { connectionId, contextId: detail.context_id, inferenceId: null };
   switch (detail.kind) {
-    case "step": onNavigate({ ...owner, runId: detail.run_id }, "records", { kind: "step", stepId: detail.step_id }); break;
+    case "code_run": onNavigate({ ...owner, inferenceId: detail.inference_id }, "records", { kind: "code_run", codeRunId: detail.code_run_id }); break;
     case "result": onNavigate(owner, "progress", { kind: "submission", submissionId: detail.result_id }); break;
     case "channel_message": onNavigate(owner, "conversation", { kind: "message", channelId: detail.channel_id, messageId: detail.message_id }); break;
     case "event_activity": onNavigate(owner, "records", { kind: "event", eventId: detail.event_id, activityId: detail.activity_id }); break;
@@ -54,56 +55,99 @@ export function openActivityDetail(item: Item, connectionId: string, onNavigate:
   }
 }
 
-function failedTerminal(kind: string | undefined): boolean {
-  return kind === "failed" || kind === "error" || kind === "cancelled";
-}
-
 type Entry =
-  | Readonly<{ kind: "run"; at: number; key: string; run: DashboardRunSummaryViewOutput }>
+  | Readonly<{ kind: "inference"; at: number; key: string; run: DashboardInferenceSummaryViewOutput }>
   | Readonly<{ kind: "item"; at: number; key: string; item: Item }>;
 
-/** Browsing order is a presentation choice over the same recorded facts. */
-export function feedEntries(items: readonly Item[], runs: readonly DashboardRunSummaryViewOutput[] | null, loadedFrom: number | null, order: "oldest" | "newest" = "oldest", recordKey?: string): Entry[] {
-  const stepIds = new Set(items.flatMap((item) => item.kind === "step" ? [item.step_id] : []));
-  const outcomes = new Map(items.flatMap((item) => item.kind === "step_outcome" ? [[item.step_id, item.terminal] as const] : []));
-  const entries: Entry[] = items.filter((item) => item.kind !== "step_outcome" || !stepIds.has(item.step_id) || activityIdentity(item) === recordKey).map((item) => ({ kind: "item", at: item.recorded_at, key: activityIdentity(item), item: item.kind === "step" && outcomes.has(item.step_id) ? { ...item, terminal: outcomes.get(item.step_id)! } : item }));
+/**
+ * Browsing order is a presentation choice over the same recorded facts. An
+ * Inference whose code is listed is read from that CodeRun, so it has its own
+ * row only when it failed, was cancelled or ran no code, or when every
+ * Inference is asked for.
+ */
+export function feedEntries(items: readonly Item[], runs: readonly DashboardInferenceSummaryViewOutput[] | null, loadedFrom: number | null, order: "oldest" | "newest" = "oldest", recordKey?: string, everyInference = false): Entry[] {
+  const codeRunIds = new Set(items.flatMap((item) => item.kind === "code_run" ? [item.code_run_id] : []));
+  const outcomes = new Map(items.flatMap((item) => item.kind === "code_run_outcome" ? [[item.code_run_id, item.terminal] as const] : []));
+  // An Inference listed beside the facts already says how it ended.
+  const listed = new Set((runs ?? []).map((run) => run.inference_id));
+  const withCode = new Set(items.flatMap((item) => item.kind === "code_run" && item.inference_id != null ? [item.inference_id] : []));
+  const entries: Entry[] = items.filter((item) => item.kind !== "inference_returned" || item.result_count > 0 || !listed.has(item.inference_id) && !withCode.has(item.inference_id) || activityIdentity(item) === recordKey).filter((item) => item.kind !== "code_run_outcome" || !codeRunIds.has(item.code_run_id) || activityIdentity(item) === recordKey).map((item) => ({ kind: "item", at: item.recorded_at, key: activityIdentity(item), item: item.kind === "code_run" && outcomes.has(item.code_run_id) ? { ...item, terminal: outcomes.get(item.code_run_id)! } : item }));
   for (const run of runs ?? []) {
     if (loadedFrom !== null && run.admitted_at < loadedFrom) continue;
-    entries.push({ kind: "run", at: run.admitted_at, key: `run:${run.run_id}`, run });
+    if (!everyInference && withCode.has(run.inference_id) && run.phase !== "failed" && run.phase !== "cancelled") continue;
+    entries.push({ kind: "inference", at: run.admitted_at, key: `inference:${run.inference_id}`, run });
   }
   return entries.sort((left, right) => order === "newest" ? right.at - left.at : left.at - right.at);
 }
 
-type StepItem = Extract<Item, { kind: "step" }>;
-type ReplyEntry = Readonly<{ kind: "item"; at: number; key: string; item: GoalReturn }>;
+type CodeRunItem = Extract<Item, { kind: "code_run" }>;
+type ReplyEntry = Readonly<{ kind: "item"; at: number; key: string; item: RunReturn }>;
+
+type EventFiredItem = Extract<Item, { kind: "event_fired" }>;
 
 type ActivityFeedRow =
   | Readonly<{ kind: "entry"; at: number; key: string; entry: Entry }>
-  | Readonly<{ kind: "replies"; at: number; key: string; members: readonly ReplyEntry[] }>;
+  | Readonly<{ kind: "replies"; at: number; key: string; members: readonly ReplyEntry[] }>
+  | Readonly<{ kind: "firings"; at: number; key: string; event: EventFiredItem; count: number; members: readonly Entry[] }>;
 
 function isReplyEntry(entry: Entry): entry is ReplyEntry {
   return entry.kind === "item" && isConversationReply(entry.item);
+}
+
+function firedEvent(entry: Entry): EventFiredItem | null {
+  return entry.kind === "item" && entry.item.kind === "event_fired" ? entry.item : null;
+}
+
+/** What one firing of a subscription ran: its code, or the Inference it woke. */
+function followsAFiring(entry: Entry): boolean {
+  if (entry.kind !== "item") return false;
+  const item = entry.item;
+  return (item.kind === "code_run" || item.kind === "code_run_outcome") && item.origin === "subscription"
+    || item.kind === "inference_returned" && (item.trigger === "schedule" || item.trigger === "file" || item.trigger === "webhook");
 }
 
 function dayOf(at: number): string {
   return new Date(at * 1000).toLocaleDateString(getLocale(), { year: "numeric", month: "long", day: "numeric" });
 }
 
-/** Fold adjacent replies within the recorded local day. */
+type Firings = { eventId: string; members: Entry[] };
+
+/**
+ * Fold adjacent replies within the recorded local day, and adjacent firings of
+ * one subscription with what each firing ran: a subscription that fires every
+ * minute would otherwise fill the feed with one row per firing.
+ */
 function feedRows(entries: readonly Entry[]): ActivityFeedRow[] {
-  const rows: (Entry | ReplyEntry[])[] = [];
+  const rows: (Entry | ReplyEntry[] | Firings)[] = [];
   for (const entry of entries) {
     const open = rows.at(-1);
-    if (!isReplyEntry(entry)) rows.push(entry);
-    else if (Array.isArray(open) && dayOf(open[0]!.at) === dayOf(entry.at)) open.push(entry);
-    else rows.push([entry]);
+    const event = firedEvent(entry);
+    if (isReplyEntry(entry)) {
+      if (Array.isArray(open) && dayOf(open[0]!.at) === dayOf(entry.at)) open.push(entry);
+      else rows.push([entry]);
+    } else if (event !== null) {
+      if (open !== undefined && "eventId" in open && open.eventId === event.event_id && dayOf(open.members[0]!.at) === dayOf(entry.at)) open.members.push(entry);
+      else {
+        // What the newest firing ran is listed before it: it joins its firing.
+        const members: Entry[] = [];
+        for (let last = rows.at(-1); last !== undefined && !Array.isArray(last) && !("eventId" in last) && followsAFiring(last) && dayOf(last.at) === dayOf(entry.at); last = rows.at(-1)) members.unshift(rows.pop() as Entry);
+        rows.push({ eventId: event.event_id, members: [...members, entry] });
+      }
+    } else if (followsAFiring(entry) && open !== undefined && !Array.isArray(open) && "eventId" in open && dayOf(open.members[0]!.at) === dayOf(entry.at)) open.members.push(entry);
+    else rows.push(entry);
   }
-  return rows.map(row => {
-    if (!Array.isArray(row)) return { kind: "entry", at: row.at, key: row.key, entry: row };
+  return rows.flatMap((row): ActivityFeedRow[] => {
+    if ("eventId" in row) {
+      const fired = row.members.flatMap(member => { const event = firedEvent(member); return event === null ? [] : [event]; });
+      if (fired.length < 2) return row.members.map(member => ({ kind: "entry", at: member.at, key: member.key, entry: member }));
+      const earliest = fired.reduce((left, right) => right.recorded_at < left.recorded_at ? right : left);
+      return [{ kind: "firings", at: row.members[0]!.at, key: `firings:${activityIdentity(earliest)}`, event: fired[0]!, count: fired.length, members: row.members }];
+    }
+    if (!Array.isArray(row)) return [{ kind: "entry", at: row.at, key: row.key, entry: row }];
     const first = row[0]!;
-    if (row.length === 1) return { kind: "entry", at: first.at, key: first.key, entry: first };
+    if (row.length === 1) return [{ kind: "entry", at: first.at, key: first.key, entry: first }];
     const earliest = row.reduce((left, right) => right.at < left.at ? right : left);
-    return { kind: "replies", at: first.at, key: `replies:${earliest.key}`, members: row };
+    return [{ kind: "replies", at: first.at, key: `replies:${earliest.key}`, members: row }];
   });
 }
 
@@ -111,21 +155,20 @@ function Clock({ at }: { at: number }) {
   return <time dateTime={new Date(at * 1000).toISOString()} {...hint(formatAbsoluteInstant(at))}>{formatClockInstant(at)}</time>;
 }
 
-function stepFailed(item: StepItem): boolean {
-  return !item.terminal?.interrupted && (item.terminal?.kind === "failed" || item.terminal?.kind === "error");
+function codeRunFailed(item: CodeRunItem): boolean {
+  return item.terminal?.status === "failed";
 }
 
-function stepSeconds(item: StepItem): number | null {
+function codeRunSeconds(item: CodeRunItem): number | null {
   return item.terminal == null ? null : Math.max(0, item.terminal.recorded_at - item.recorded_at);
 }
 
-/** A Step's line end: its ending when it did not complete, otherwise how long it took. */
-function stepEnding(item: StepItem | null) {
+/** A CodeRun's line end: its ending when it did not complete, otherwise how long it took. */
+function codeRunEnding(item: CodeRunItem | null) {
   if (item === null) return null;
-  if (item.terminal?.interrupted) return t("personal.records.stepEnding.interrupted");
-  const kind = item.terminal?.kind;
-  if (kind === "failed" || kind === "error" || kind === "cancelled") return t(`personal.records.stepEnding.${kind}`);
-  const seconds = stepSeconds(item);
+  const status = item.terminal?.status;
+  if (status !== undefined && status !== "succeeded") return codeRunStatusLabel(status);
+  const seconds = codeRunSeconds(item);
   return seconds === null ? null : formatSpan(seconds);
 }
 
@@ -139,10 +182,8 @@ function DetailCaret({ open }: { open?: boolean }) {
 }
 
 function FactRow({ item, ownerLabels, onOpen }: { item: Item; ownerLabels: ReadonlyMap<string, string> | undefined; onOpen: () => void }) {
-  const parts = activityLine(item);
-  const { lead, subject, after, meta, details } = parts;
-  const step = item.kind === "step" ? item : null;
-  const scheduledShell = item.kind === "event_fired" && item.spawn != null;
+  const { lead, subject, after, meta, details } = activityLine(item);
+  const codeRun = item.kind === "code_run" ? item : null;
   const [expanded, setExpanded] = useState(false);
   const detailId = useId();
   const hasRelated = item.detail.kind !== "raw_message" || item.kind === "creation" || item.kind === "work_change" && item.work_item_ids.length > 0;
@@ -152,44 +193,57 @@ function FactRow({ item, ownerLabels, onOpen }: { item: Item; ownerLabels: Reado
   const separateDetails = hasRelated && inlineDetails.length > 0;
   const toggle = () => setExpanded(value => !value);
   return <>
-    <FeedRow data-kind={item.kind} data-scheduled-shell={scheduledShell || undefined} className={separateDetails ? "records-row--with-details" : undefined}
+    <FeedRow data-kind={item.kind} className={separateDetails ? "records-row--with-details" : undefined}
       aria-haspopup={hasRecordedWorkNote(item) ? "dialog" : undefined}
       aria-expanded={inlineOnly ? expanded : undefined} aria-controls={inlineOnly ? detailId : undefined}
       onClick={event => { event.currentTarget.focus({ preventScroll: true }); if (inlineOnly) toggle(); else onOpen(); }}
-      time={<Clock at={item.recorded_at} />} owner={ownerLabel(ownerLabels, item.context_id)} ending={<>{stepEnding(step)}{separateDetails ? null : <DetailCaret open={expanded} />}</>} endingTone={step !== null && stepFailed(step) ? "error" : undefined}>
-      {scheduledShell ? <ActivityParts parts={parts} /> : <>{lead}{subject === undefined ? null : <> <strong>{subject}</strong></>}{after}{(step !== null && !stepFailed(step) && !step.terminal?.interrupted) || meta === undefined ? null : <span className="records-row-note">{meta}</span>}</>}
+      time={<Clock at={item.recorded_at} />} owner={ownerLabel(ownerLabels, item.context_id)} ending={<>{codeRunEnding(codeRun)}{separateDetails ? null : <DetailCaret open={expanded} />}</>} endingTone={codeRun !== null && codeRunFailed(codeRun) ? "error" : undefined}>
+      {lead}{subject === undefined ? null : <> <strong>{subject}</strong></>}{after}{(codeRun !== null && !codeRunFailed(codeRun) && codeRun.terminal?.status !== "interrupted") || meta === undefined ? null : <span className="records-row-note">{meta}</span>}
     </FeedRow>
     {separateDetails ? <Button variant="icon" className="records-detail-button" aria-label={t("personal.activityDetail.technical")} aria-expanded={expanded} aria-controls={detailId} onClick={toggle}><CaretRight className="records-detail-caret" data-expanded={expanded || undefined} size={14} aria-hidden="true" /></Button> : null}
     {inlineDetails.length > 0 ? <div className="activity-technical" id={detailId} hidden={!expanded}><ActivityTechnicalDetails details={inlineDetails} /></div> : null}
   </>;
 }
 
-function ReplyGroup({ members, open, onToggle, ownerLabels, onOpen }: { members: readonly ReplyEntry[]; open: boolean; onToggle: () => void; ownerLabels: ReadonlyMap<string, string> | undefined; onOpen: (item: GoalReturn) => void }) {
+function ReplyGroup({ members, open, onToggle, ownerLabels, onOpen }: { members: readonly ReplyEntry[]; open: boolean; onToggle: () => void; ownerLabels: ReadonlyMap<string, string> | undefined; onOpen: (item: RunReturn) => void }) {
   return <>
     <FeedRow className="records-row--group" aria-expanded={open} onClick={onToggle} time={<Clock at={members[0]!.at} />}>
       <CaretRight className="records-row-caret" aria-hidden="true" size={12} weight="bold" />{t("personal.records.replyCount", { count: members.length })}
     </FeedRow>
     {open ? <ol className="records-group-members">{members.map(({ key, item }) => <li key={key}>
-      <FeedRow className="records-row--member" time={<Clock at={item.recorded_at} />} owner={ownerLabel(ownerLabels, item.context_id)} onClick={() => onOpen(item)} ending={<DetailCaret />}>{item.run_title}</FeedRow>
+      <FeedRow className="records-row--member" time={<Clock at={item.recorded_at} />} owner={ownerLabel(ownerLabels, item.context_id)} onClick={() => onOpen(item)} ending={<DetailCaret />}>{item.inference_title}</FeedRow>
     </li>)}</ol> : null}
   </>;
 }
 
-function RunEntry({ run, observedAt, receivedAt, connectionId, onNavigate, ownerLabels }: { run: DashboardRunSummaryViewOutput; observedAt: number; receivedAt: number; connectionId: string; onNavigate: Navigate; ownerLabels: ReadonlyMap<string, string> | undefined }) {
-  const owner = { connectionId, contextId: run.context_id, runId: run.run_id };
-  return <FeedRow className="records-run" onClick={() => onNavigate(owner, "records", { kind: "run" })}
+function FiringGroup({ event, count, members, open, onToggle, ownerLabels, onOpen }: { event: EventFiredItem; count: number; members: readonly Entry[]; open: boolean; onToggle: () => void; ownerLabels: ReadonlyMap<string, string> | undefined; onOpen: (item: Item) => void }) {
+  const { lead, subject } = activityLine(event);
+  return <>
+    <FeedRow className="records-row--group" aria-expanded={open} onClick={onToggle} time={<Clock at={members[0]!.at} />} owner={ownerLabel(ownerLabels, event.context_id)}>
+      <CaretRight className="records-row-caret" aria-hidden="true" size={12} weight="bold" />{lead}{subject === undefined ? null : <> <strong>{subject}</strong></>} · {t("personal.records.firingCount", { count })}
+    </FeedRow>
+    {open ? <ol className="records-group-members">{members.map(member => member.kind === "item" ? <li key={member.key}>
+      <FactRow item={member.item} ownerLabels={ownerLabels} onOpen={() => onOpen(member.item)} />
+    </li> : null)}</ol> : null}
+  </>;
+}
+
+function RunEntry({ run, observedAt, receivedAt, connectionId, onNavigate, ownerLabels }: { run: DashboardInferenceSummaryViewOutput; observedAt: number; receivedAt: number; connectionId: string; onNavigate: Navigate; ownerLabels: ReadonlyMap<string, string> | undefined }) {
+  const owner = { connectionId, contextId: run.context_id, inferenceId: run.inference_id };
+  return <FeedRow className="records-run" onClick={() => onNavigate(owner, "records", { kind: "inference" })}
     time={<Clock at={run.admitted_at} />} owner={ownerLabel(ownerLabels, run.context_id)}
     endingClassName="records-run-state" endingTone={runTone(run.phase)} ending={<>
       <StatusDot tone={runTone(run.phase)} />{t(`personal.runPhase.${run.phase}`)}{isLiveRun(run) ? <> · <RunningDuration startedAt={run.started_at ?? run.admitted_at} observedAt={observedAt} receivedAt={receivedAt} /></> : run.started_at != null && run.settled_at != null ? <> · {formatSpan(Math.max(0, run.settled_at - run.started_at))}</> : null}<DetailCaret />
     </>}>
-    <strong>{ANSWER_INTENTS.has(run.trigger_excerpt ?? "") ? t("personal.activityRunContinued") : interactionTitle(run.name)}</strong><span className="records-row-note">{t("personal.activityExecutionRecord")}</span>{run.failure == null ? null : <span className="records-row-note">{failureCause(run)}</span>}
+    <strong>{run.maintenance ? t("personal.activityLine.trigger.maintenance") : ANSWER_INTENTS.has(run.trigger_excerpt ?? "") ? t("personal.activityRunContinued") : interactionTitle(run.name)}</strong><span className="records-row-note">{t("personal.activityExecutionRecord")}</span>{run.failure == null ? null : <span className="records-row-note">{failureCause(run)}</span>}
   </FeedRow>;
 }
 
-export function ActivityFeed({ items, runs = null, observedAt = 0, receivedAt = 0, loadedFrom = null, connectionId, onNavigate, ownerLabels, order = "oldest", recordKey }: {
+export function ActivityFeed({ items, runs = null, everyInference = false, observedAt = 0, receivedAt = 0, loadedFrom = null, connectionId, onNavigate, ownerLabels, order = "oldest", recordKey }: {
   order?: "oldest" | "newest";
   items: readonly Item[];
-  runs?: readonly DashboardRunSummaryViewOutput[] | null;
+  runs?: readonly DashboardInferenceSummaryViewOutput[] | null;
+  everyInference?: boolean;
   observedAt?: number;
   receivedAt?: number;
   loadedFrom?: number | null;
@@ -202,12 +256,20 @@ export function ActivityFeed({ items, runs = null, observedAt = 0, receivedAt = 
   const [openReplies, setOpenReplies] = useState<ReadonlySet<string>>(() => new Set());
   const { open, dialog } = useRecordedWorkNote(item => openActivityDetail(item, connectionId, onNavigate));
   let previousDay = "";
-  return <><FeedList showOwners={ownerLabels !== undefined}>{feedRows(feedEntries(items, runs, loadedFrom, order, recordKey)).map((row) => {
+  return <><FeedList showOwners={ownerLabels !== undefined}>{feedRows(feedEntries(items, runs, loadedFrom, order, recordKey, everyInference)).map((row) => {
     const day = dayOf(row.at);
     const header = day === previousDay ? null : <Text as="li" role="metadata" weight="semibold" className="records-day">{day}</Text>;
     previousDay = day;
     let body: ReactNode;
-    if (row.kind === "replies") {
+    if (row.kind === "firings") {
+      const keys = row.members.map(member => member.key);
+      const expanded = keys.some(key => openReplies.has(key));
+      body = <FiringGroup event={row.event} count={row.count} members={row.members} open={expanded} ownerLabels={ownerLabels} onOpen={open} onToggle={() => setOpenReplies(current => {
+        const next = new Set(current);
+        for (const key of keys) if (expanded) next.delete(key); else next.add(key);
+        return next;
+      })} />;
+    } else if (row.kind === "replies") {
       const keys = row.members.map(member => member.key);
       const expanded = keys.some(key => openReplies.has(key));
       body = <ReplyGroup members={row.members} open={expanded} ownerLabels={ownerLabels} onOpen={open} onToggle={() => setOpenReplies(current => {
@@ -215,7 +277,7 @@ export function ActivityFeed({ items, runs = null, observedAt = 0, receivedAt = 
         for (const key of keys) if (expanded) next.delete(key); else next.add(key);
         return next;
       })} />;
-    } else if (row.entry.kind === "run") body = <RunEntry run={row.entry.run} observedAt={observedAt} receivedAt={receivedAt} connectionId={connectionId} onNavigate={onNavigate} ownerLabels={ownerLabels} />;
+    } else if (row.entry.kind === "inference") body = <RunEntry run={row.entry.run} observedAt={observedAt} receivedAt={receivedAt} connectionId={connectionId} onNavigate={onNavigate} ownerLabels={ownerLabels} />;
     else { const item = row.entry.item; body = <FactRow item={item} ownerLabels={ownerLabels} onOpen={() => open(item)} />; }
     return <Fragment key={row.key}>{header}<li className="records-entry" data-record-key={row.key} data-record-highlighted={row.key === recordKey || undefined}>{body}</li></Fragment>;
   })}</FeedList>{dialog}</>;
@@ -255,9 +317,9 @@ function dailyActivityItems(items: readonly Item[]): Item[] {
   const latest = new Map<string, Item>();
   for (const item of items) {
     const category = item.kind === "interaction_request" || item.kind === "interaction_response" ? "decision"
-      : item.kind === "work_change" || item.kind === "goal_returned" ? "progress"
+      : item.kind === "work_change" || item.kind === "inference_returned" ? "progress"
       : item.kind === "result_submission" ? "result"
-      : (item.kind === "step" || item.kind === "step_outcome") && failedTerminal(item.terminal?.kind) && !item.terminal?.interrupted ? "exception" : null;
+      : (item.kind === "code_run" || item.kind === "code_run_outcome") && (item.terminal?.status === "failed" || item.terminal?.status === "cancelled") ? "exception" : null;
     if (category === null) continue;
     const previous = latest.get(category);
     if (previous === undefined || item.recorded_at > previous.recorded_at || item.recorded_at === previous.recorded_at && item.source_seq > previous.source_seq) latest.set(category, item);
@@ -275,7 +337,7 @@ function ActivityEmptyState({ empty }: { empty: ActivityEmpty }) {
     : <SurfaceEmptyState icon={icon} title={t("personal.records.filteredTitle")} body={t("personal.records.filteredBody")} action={<Button variant="secondary" size="sm" onClick={empty.onClearFilters}>{t("personal.records.clearFilters")}</Button>} />;
 }
 
-function ActivityContent({ query, connectionId, readingKey, observedAt, receivedAt, onNavigate, runs, ownerLabels, empty, groupByOwner = false, creationUnavailable = false, recordKey, recordFallback }: { recordKey?: string; recordFallback?: Item; empty: ActivityEmpty; groupByOwner?: boolean; query: ActivityQuery; connectionId: string; readingKey: string; observedAt?: number; receivedAt?: number; onNavigate: Navigate; runs?: readonly DashboardRunSummaryViewOutput[] | null; ownerLabels?: ReadonlyMap<string, string>; creationUnavailable?: boolean }) {
+function ActivityContent({ query, connectionId, readingKey, observedAt, receivedAt, onNavigate, runs, everyInference = false, ownerLabels, empty, groupByOwner = false, creationUnavailable = false, recordKey, recordFallback }: { recordKey?: string; recordFallback?: Item; empty: ActivityEmpty; groupByOwner?: boolean; query: ActivityQuery; connectionId: string; readingKey: string; observedAt?: number; receivedAt?: number; onNavigate: Navigate; runs?: readonly DashboardInferenceSummaryViewOutput[] | null; everyInference?: boolean; ownerLabels?: ReadonlyMap<string, string>; creationUnavailable?: boolean }) {
   const items = useMemo(() => {
     const byId = new Map<string, Item>();
     for (const page of query.data?.pages ?? []) for (const item of page.items) {
@@ -315,10 +377,10 @@ function ActivityContent({ query, connectionId, readingKey, observedAt, received
   const since = query.data?.pages[0]?.since ?? null;
   const loaded = query.hasNextPage && items.length > 0 ? Math.min(...items.map((item) => item.recorded_at)) : null;
   const loadedFrom = loaded === null ? since : since === null ? loaded : Math.max(loaded, since);
-  const hasVisibleRecords = groupByOwner ? dailyGroups.length > 0 : feedEntries(items, runs ?? null, loadedFrom).length > 0;
+  const hasVisibleRecords = groupByOwner ? dailyGroups.length > 0 : feedEntries(items, runs ?? null, loadedFrom, undefined, undefined, everyInference).length > 0;
   return <div ref={reading.ref} className="records-reading">
     {query.isError && !query.isFetchNextPageError ? <RetryableFailure connectionId={connectionId} aggregate={ownerLabels !== undefined} failure={query.error} retained onRetry={() => { void query.refetch(); }} /> : null}
-    {!hasVisibleRecords && !query.hasNextPage && !creationUnavailable ? <ActivityEmptyState empty={empty} /> : groupByOwner ? <Grid columns="single" gap="page">{dailyGroups.map(({ contextId, items: summaryItems }) => <section className="personal-daily-change-group" key={contextId}><header><Button variant="row" onClick={() => onNavigate({ connectionId, contextId, runId: null }, "progress")}><strong>{ownerLabels?.get(contextId) ?? t("personal.unknownWorkSource")}</strong></Button><Button variant="link" size="sm" onClick={() => onNavigate({ connectionId, contextId, runId: null }, "records")}>{t("personal.completeRecords")}</Button></header><ActivityFeed order="newest" items={summaryItems} connectionId={connectionId} onNavigate={onNavigate} /></section>)}</Grid> : <ActivityFeed order="newest" items={items} runs={runs} observedAt={observedAt} receivedAt={receivedAt} loadedFrom={loadedFrom} connectionId={connectionId} onNavigate={onNavigate} ownerLabels={ownerLabels} recordKey={recordKey} />}
+    {!hasVisibleRecords && !query.hasNextPage && !creationUnavailable ? <ActivityEmptyState empty={empty} /> : groupByOwner ? <Grid columns="single" gap="page">{dailyGroups.map(({ contextId, items: summaryItems }) => <section className="personal-daily-change-group" key={contextId}><header><Button variant="row" onClick={() => onNavigate({ connectionId, contextId, inferenceId: null }, "progress")}><strong>{ownerLabels?.get(contextId) ?? t("personal.unknownWorkSource")}</strong></Button><Button variant="link" size="sm" onClick={() => onNavigate({ connectionId, contextId, inferenceId: null }, "records")}>{t("personal.completeRecords")}</Button></header><ActivityFeed order="newest" items={summaryItems} connectionId={connectionId} onNavigate={onNavigate} /></section>)}</Grid> : <ActivityFeed order="newest" items={items} runs={runs} everyInference={everyInference} observedAt={observedAt} receivedAt={receivedAt} loadedFrom={loadedFrom} connectionId={connectionId} onNavigate={onNavigate} ownerLabels={ownerLabels} recordKey={recordKey} />}
     {hasVisibleRecords || query.hasNextPage || query.isFetchingNextPage || query.isFetchNextPageError || creationUnavailable ? <OlderPages aggregate={ownerLabels !== undefined} query={query} creationUnavailable={creationUnavailable} /> : null}
     {!groupByOwner && reading.away ? <Row justify="center" className="records-latest"><Button variant="secondary" className="records-latest-button" aria-label={t("personal.historyLatest", { count: reading.unseen })} onClick={reading.jump}><ArrowUp aria-hidden="true" size={18} />{reading.unseen === 0 ? null : <span className="records-latest-count">{reading.unseen}</span>}</Button></Row> : null}
   </div>;
@@ -327,9 +389,9 @@ function ActivityContent({ query, connectionId, readingKey, observedAt, received
 /** A Work's Records: one feed narrowed by time range and by type, loading older pages as the reader scrolls. */
 export function WorkActivityRecords({ target, onNavigate, selection, onSelection, recordFallback }: { recordFallback?: Item; target: ContextTarget; onNavigate: Navigate; selection: WorkHistorySelection; onSelection: (selection: WorkHistorySelection) => void }) {
   const { api } = useConnectionApi(target.connectionId);
-  const live = { ...target, runId: null };
+  const live = { ...target, inferenceId: null };
   const query = useContextActivity(api, live, selection);
-  const showRuns = selection.workItemId === null && selection.eventId === null && (selection.filter === "all" || selection.filter === "steps");
+  const showRuns = selection.workItemId === null && selection.eventId === null && (selection.filter === "all" || selection.filter === "code_runs" || selection.filter === "inferences");
   const runs = useContextRunsQuery(api, showRuns ? live : null);
   const creationUnavailable = query.data?.pages[0]?.creation_evidence === "unavailable";
   const filtered = selection.filter !== defaultHistory.filter || selection.range !== defaultHistory.range || selection.dates != null;
@@ -337,7 +399,7 @@ export function WorkActivityRecords({ target, onNavigate, selection, onSelection
   if (api === null) return <SourceUnavailable />;
   return <div className="records">
     <HistoryFilters types={TYPE_FILTERS} selection={selection} onChange={(next) => { query.resetSelection(next); onSelection(next); }} />
-    <ActivityContent query={query} readingKey={historyReadingKey(target.connectionId, target.contextId, selection)} observedAt={runs.data?.observed_at} receivedAt={runs.dataUpdatedAt} connectionId={target.connectionId} onNavigate={onNavigate} runs={showRuns ? runs.data?.items : null} recordKey={selection.recordKey} recordFallback={recordFallback} creationUnavailable={creationUnavailable} empty={{ body: t("personal.records.emptyBody"), onClearFilters: filtered ? clear : null }} />
+    <ActivityContent query={query} readingKey={historyReadingKey(target.connectionId, target.contextId, selection)} observedAt={runs.data?.observed_at} receivedAt={runs.dataUpdatedAt} connectionId={target.connectionId} onNavigate={onNavigate} runs={showRuns ? runs.data?.items : null} everyInference={selection.filter === "inferences"} recordKey={selection.recordKey} recordFallback={recordFallback} creationUnavailable={creationUnavailable} empty={{ body: t("personal.records.emptyBody"), onClearFilters: filtered ? clear : null }} />
   </div>;
 }
 

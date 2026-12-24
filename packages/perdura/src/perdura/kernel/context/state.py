@@ -9,83 +9,109 @@ from itertools import pairwise
 from typing import Self
 
 from perdura.abi.context_reference import ReferenceRecord
-from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
     AppPortOperationOrigin,
     CodeOperationOrigin,
-    EventOperationOrigin,
+    CodeRunOperationOrigin,
     OperationPhase,
     OperationRecord,
     StepOperationOrigin,
 )
 from perdura.abi.notice.message_name import parse_message_name
-from perdura.abi.plugin.events import MsgActionSpec
 from perdura.kernel.communication.models import (
     ContextEndpointDescriptor,
+    PostedCommunicationMessage,
 )
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.communication.reducer import CommunicationState
+from perdura.kernel.context.archived_code_run import ArchivedCodeRun
+from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
+    CODE_RUN_STILL_RUNNING,
+    INFERENCE_CONTEXT_FULL,
+    CodeRunSettlement,
+    CodeRunState,
+    CodeRunStillRunning,
+    InferenceContextFull,
+)
+from perdura.kernel.context.context_sections import ContextSections
 from perdura.kernel.context.conversation import (
-    ContextConversationInput,
     RunCommunicationOrigin,
 )
 from perdura.kernel.context.conversation_lineage import ConversationLineage
+from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.events.models import (
     EventFired,
     EventState,
     EventSubscriptionRecord,
 )
-from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
-from perdura.kernel.context.events.spawn import retained_spawn_identity
-from perdura.kernel.context.goal import (
-    ContextGoalFailed,
-    ContextGoalReturned,
+from perdura.kernel.context.events.pending_firings import (
+    PendingEventFiring,
+    retained_firing,
 )
+from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
+from perdura.kernel.context.held_messages import (
+    MessagePinSources,
+    counted_messages,
+    held_communication,
+    message_pins,
+)
+from perdura.kernel.context.history_not_loaded import ContextHistoryNotLoaded
 from perdura.kernel.context.models import ContextDefinitionPin, ContextRecord
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.scheduling.models import ScheduleState
+from perdura.kernel.context.unread_configuration import (
+    StoredRunConfigurationInvalid,
+    UnreadRunConfiguration,
+    configuration_digest,
+)
+from perdura.kernel.context.value_index import ValueIndex
 from perdura.kernel.context.work.publications import ResultStore
 from perdura.kernel.context.work.records import WorkItemRecord, WorkState
+from perdura.kernel.core_plugins import CORE_PLUGINS
+from perdura.kernel.delivery.messages import (
+    DELIVERY_ABANDONED,
+    DELIVERY_SUCCEEDED,
+    DeliveryAbandoned,
+    DeliverySucceeded,
+)
 from perdura.kernel.delivery.models import DeliveryState
+from perdura.kernel.delivery.notice_ownership import admitted_delivery_notice
+from perdura.kernel.execution.grounded_write_gate import GroundedWriteVersion
 from perdura.kernel.execution.models import StepTerminalKind
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
-from perdura.kernel.execution.operation_history_index import (
-    carry_inference_history,
-    inference_history,
-)
 from perdura.kernel.execution.prompt_definition_state import PromptDefinitionState
 from perdura.kernel.execution.run_operation_facts import (
     carry_run_operation_facts,
     run_operation_facts,
 )
 from perdura.kernel.execution.step_prompt_state import StepPromptState
+from perdura.kernel.inbox.models import InboxEntry, InboxState
+from perdura.kernel.legacy.runs import (
+    open_runs,
+    run_by_id,
+    run_for_operation,
+    run_position,
+)
+from perdura.kernel.messaging.actor_state_planning import KeptRecord
 from perdura.kernel.operation.records import NativeOperationState
-from perdura.kernel.operation.result_storage import HistoryBlob
 from perdura.kernel.resource.models import ResourceScope, ResourceState
-from perdura.kernel.run.configuration_storage import configuration_ref
-from perdura.kernel.run.inbox_models import RunInboxState
+from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.kernel.run.models import (
     MUTATING_RUN_PHASES,
     SETTLED_RUN_PHASES,
     RunNameEntry,
-    RunNameRecord,
     RunRecord,
 )
 from perdura.kernel.run.progress_history import StepProgressHistory
 from perdura.kernel.run.projections import StepProjection
-from perdura.kernel.syscall.messages import (
-    SYSCALL_FAILED,
-    SYSCALL_OUTCOME_UNKNOWN,
-    SYSCALL_SUCCEEDED,
-    SYSCALL_TIMED_OUT,
-    SpawnTerminalNotice,
-)
+from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.primitive.carried_index import remember_carried
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import (
-    ContextId,
     LogPosition,
     MessageId,
     OperationId,
@@ -100,7 +126,29 @@ from perdura.primitive.identity_span import (
     identical_prefix_length,
     identity_span,
 )
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class StoredConfigurations(BaseModel):
+    """How the store of a Context holds the configurations its facts name.
+
+    Two states with the same facts are equal however their stores hold them.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # In stored order, so that a later one takes the next place. A Run's former
+    # configuration stays here after its Builtins followed a new release.
+    records: tuple[ResolvedContext, ...] = ()
+    # Those whose long fields, if they are kept apart, are among `parts`.
+    digests: frozenset[str] = frozenset()
+    parts: tuple[KeptRecord, ...] = ()
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, StoredConfigurations)
+
+    def __hash__(self) -> int:
+        return hash(StoredConfigurations)
 
 
 class ContextState(BaseModel):
@@ -109,10 +157,17 @@ class ContextState(BaseModel):
     log_position: LogPosition = LogPosition(0)
     record: ContextRecord
     reclaimed_close_archived: bool = False
+    # Sandbox leavings a person granted this Context for the workspace; they
+    # hold across Host restarts until the authorization epoch advances or the
+    # Context closes.
+    workspace_grants: tuple[AlwaysAllowEntry, ...] = ()
     communication: CommunicationState = CommunicationState()
     delivery: DeliveryState = DeliveryState()
-    conversation_inputs: tuple[ContextConversationInput, ...] = ()
     runs: tuple[RunRecord, ...] = ()
+    # How the store holds them, not a fact of the Context: a dump leaves it out.
+    stored_configurations: StoredConfigurations = Field(
+        default=StoredConfigurations(), exclude=True
+    )
     steps: tuple[StepProjection, ...] = ()
     # The generation this Context's namespace is: the newest one a terminal
     # Step committed, in execution order across its Runs.
@@ -121,30 +176,168 @@ class ContextState(BaseModel):
     # The name people see for a Run, when one was recorded; display metadata
     # kept out of the Run's execution record.
     run_names: tuple[RunNameEntry, ...] = ()
-    inbox: RunInboxState = RunInboxState()
+    # The inputs of this Context: live ones, and those whose consumer ended.
+    inbox: InboxState = InboxState()
     references: tuple[ReferenceRecord, ...] = ()
     definition_pins: tuple[ContextDefinitionPin, ...] = ()
+    code_runs: CodeRunState = CodeRunState()
+    # What the Agent did in each CodeRun a released build ran as a Step.
+    archived_code_runs: tuple[ArchivedCodeRun, ...] = ()
+    maintained_history: MaintainedContextHistory | None = None
+    # The editable model context: standing, history and tail lists.
+    context_sections: ContextSections = ContextSections()
     events: EventState = EventState()
+    pending_event_firings: tuple[PendingEventFiring, ...] = ()
     work: WorkState = WorkState()
+    # What this Agent delegated to others and how each delegation ended.
+    delegations: tuple[DelegationRecord, ...] = ()
     results: ResultStore = ResultStore()
     schedules: ScheduleState = ScheduleState()
     operations: NativeOperationState = NativeOperationState()
-    history_blobs: tuple[HistoryBlob, ...] = ()
+    grounded_write_versions: tuple[GroundedWriteVersion, ...] = ()
+    value_index: ValueIndex = ValueIndex()
     step_prompts: StepPromptState = StepPromptState()
     prompt_definitions: PromptDefinitionState = PromptDefinitionState()
     resources: ResourceState = ResourceState(scope=ResourceScope.CONTEXT)
 
-    def run_position(self, run_id: RunId) -> int | None:
-        return _INDEXES.of(self, lambda: _index(self)).runs.get(run_id)
-
-    def run(self, run_id: RunId) -> RunRecord:
-        position = self.run_position(run_id)
-        if position is None:
-            raise ValueError(f"Run is absent: {run_id}")
-        return self.runs[position]
+    def delegation(self, delegation_id: MessageId) -> DelegationRecord | None:
+        return next(
+            (
+                record
+                for record in self.delegations
+                if record.delegation_id == delegation_id
+            ),
+            None,
+        )
 
     def run_configurations(self) -> tuple[ResolvedContext, ...]:
-        return _INDEXES.of(self, lambda: _index(self)).configurations
+        """Every configuration a recorded fact of this Context names."""
+
+        named = _INDEXES.of(self, lambda: _index(self)).configurations
+        recorded = self.stored_configurations.records
+        held = {configuration_digest(item) for item in recorded}
+        return (
+            *recorded,
+            *(
+                configuration
+                for configuration in named
+                if configuration_digest(configuration) not in held
+            ),
+        )
+
+    def inference_configuration(self, digest: str) -> ResolvedContext:
+        """Resolve an admitted configuration by its content identity."""
+
+        by_digest = _CONFIGURATIONS_BY_DIGEST.of(
+            self,
+            lambda: {
+                configuration_digest(configuration): configuration
+                for configuration in self.run_configurations()
+                if not isinstance(configuration, UnreadRunConfiguration)
+            },
+        )
+        try:
+            return by_digest[digest]
+        except KeyError as error:
+            raise StoredRunConfigurationInvalid(digest) from error
+
+    def with_inference_configuration(
+        self, configuration: ResolvedContext
+    ) -> ContextState:
+        """Keep the content-addressed body an admitted Inference names."""
+        digest = configuration_digest(configuration)
+        records = self.stored_configurations.records
+        if any(
+            configuration_digest(item) == digest
+            and not isinstance(item, UnreadRunConfiguration)
+            for item in records
+        ):
+            return self
+        updated = tuple(
+            configuration if configuration_digest(item) == digest else item
+            for item in records
+        )
+        if not any(configuration_digest(item) == digest for item in records):
+            updated = (*updated, configuration)
+        return self.model_copy(
+            update={
+                "stored_configurations": self.stored_configurations.model_copy(
+                    update={"records": updated}
+                )
+            }
+        )
+
+    def with_read_configuration(self, configuration: ResolvedContext) -> ContextState:
+        """The same state, its Runs that name this configuration holding its body."""
+
+        digest = configuration_digest(configuration)
+        if not any(
+            isinstance(run.configuration, UnreadRunConfiguration)
+            and run.configuration.sha256 == digest
+            for run in self.runs
+        ):
+            return self
+        return self.model_copy(
+            update={
+                "runs": tuple(
+                    run.model_copy(update={"configuration": configuration})
+                    if isinstance(run.configuration, UnreadRunConfiguration)
+                    and run.configuration.sha256 == digest
+                    else run
+                    for run in self.runs
+                ),
+                # Runs name it in another order now than it was recorded in.
+                "stored_configurations": self.stored_configurations.model_copy(
+                    update={"records": self.run_configurations()}
+                ),
+            }
+        )
+
+    def with_lost_configuration(self, digest: str) -> ContextState:
+        """The same state, its Runs that name this configuration knowing it is lost."""
+
+        return self.model_copy(
+            update={
+                "runs": tuple(
+                    run.model_copy(
+                        update={
+                            "configuration": UnreadRunConfiguration.named(
+                                digest, run.configuration.size, lost=True
+                            )
+                        }
+                    )
+                    if isinstance(run.configuration, UnreadRunConfiguration)
+                    and run.configuration.sha256 == digest
+                    else run
+                    for run in self.runs
+                )
+            }
+        )
+
+    def with_run_configurations(
+        self, configurations: Mapping[RunId, ResolvedContext]
+    ) -> ContextState:
+        """Replace some Runs' configurations and keep the ones facts name."""
+
+        recorded = self.run_configurations()
+        runs = tuple(
+            run
+            if (configuration := configurations.get(run.invocation.run_id)) is None
+            else run.model_copy(update={"configuration": configuration})
+            for run in self.runs
+        )
+        return self.model_copy(
+            update={
+                "runs": runs,
+                "stored_configurations": self.stored_configurations.model_copy(
+                    update={"records": recorded}
+                ),
+            }
+        )
+
+    def execution_index(self) -> ExecutionIndex:
+        """The index of Runs, inputs and Steps derived once per state value."""
+        return _INDEXES.of(self, lambda: _index(self))
 
     def prepare_execution_indexes(self) -> None:
         """Build indexes of recovered state before the Context starts accepting commands."""
@@ -153,44 +346,25 @@ class ContextState(BaseModel):
         self.inbox.prepare_index()
         self.operations.prepare_index()
         self.step_prompts.prepare_index()
-        inference_history(self)
         run_operation_facts(self.operations)
 
-    def run_for_operation(self, operation_id: OperationId) -> RunRecord | None:
-        position = _INDEXES.of(self, lambda: _index(self)).run_operations.get(
-            operation_id
+    def unsettled_operations(self) -> tuple[OperationRecord, ...]:
+        """The Operations without a terminal outcome, in the order they began."""
+
+        operations = self.operations
+        return tuple(
+            operations.operations[position]
+            for position in sorted(
+                operations.position(identity)
+                for identity in _INDEXES.of(
+                    self, lambda: _index(self)
+                ).unsettled_operations
+            )
         )
-        return None if position is None else self.runs[position]
 
     def has_conversation_origin(self, origin: RunCommunicationOrigin) -> bool:
-        return origin in _INDEXES.of(self, lambda: _index(self)).run_origins
-
-    def open_runs(self) -> tuple[RunRecord, ...]:
-        index = _INDEXES.of(self, lambda: _index(self))
-        return tuple(
-            self.runs[position] for position in sorted(index.open_runs.values())
-        )
-
-    def conversation_input(
-        self, message_id: MessageId
-    ) -> ContextConversationInput | None:
-        position = _INDEXES.of(self, lambda: _index(self)).conversation_inputs.get(
-            message_id
-        )
-        return None if position is None else self.conversation_inputs[position]
-
-    def pending_assigned_inputs(
-        self,
-    ) -> tuple[tuple[ContextConversationInput, RunId], ...]:
-        """Each conversation input its assigned Run still holds pending, with that Run.
-
-        Read from an index carried through each change, so the answer costs
-        the inputs still waiting, not every input or Run the Context had.
-        """
-        index = _INDEXES.of(self, lambda: _index(self))
-        return tuple(
-            (self.conversation_inputs[index.conversation_inputs[message_id]], run_id)
-            for message_id, run_id in index.pending_assignments.items()
+        return origin in _INDEXES.of(self, lambda: _index(self)).run_origins or any(
+            item.communication_origin == origin for item in self.code_runs.admissions
         )
 
     def with_admitted_run(
@@ -199,25 +373,17 @@ class ContextState(BaseModel):
         """Append a typed Run and its pins to the existing ownership graph."""
         if (
             run.invocation.context_id != self.record.context_id
-            or self.run_position(run.invocation.run_id) is not None
-            or self.run_for_operation(run.invocation.operation_id) is not None
+            or run_position(self, run.invocation.run_id) is not None
+            or run_for_operation(self, run.invocation.operation_id) is not None
             or run.step_ids
             or (
                 run.phase in MUTATING_RUN_PHASES
-                and any(
-                    other.phase in MUTATING_RUN_PHASES for other in self.open_runs()
-                )
+                and any(other.phase in MUTATING_RUN_PHASES for other in open_runs(self))
             )
         ):
             raise ValueError("Run admission requires a new owned Run with no Steps")
         return self.model_copy(
             update={"runs": (*self.runs, run), "definition_pins": definition_pins}
-        )
-
-    def recorded_name(self, run_id: RunId) -> RunNameRecord | None:
-        return next(
-            (entry.record for entry in self.run_names if entry.run_id == run_id),
-            None,
         )
 
     def find_step(self, step_id: StepId) -> StepProjection | None:
@@ -240,6 +406,18 @@ class ContextState(BaseModel):
         """The Operations the current Steps originated, in Step order."""
         return _CURRENT.of(self, lambda: _current_history(self)).operations
 
+    @property
+    def holds_whole_history(self) -> bool:
+        """Whether this state holds every partition and every Message.
+
+        A Context owner decides Commands on its history with only the held
+        Messages; a reader that walks them all asks for the complete state.
+        Such a state stays a held one even while it holds every Message, so
+        the complete state a reader is given is the one the store recovers.
+        """
+
+        return self.communication.held is None
+
     def current_view(self) -> CurrentContextState:
         """This state without its history: what a Context opens with.
 
@@ -248,14 +426,67 @@ class ContextState(BaseModel):
         """
         return _CURRENT_VIEWS.of(self, self._current_view)
 
+    def message_pin_sources(self) -> MessagePinSources:
+        """The current partitions that name the Messages a current view holds."""
+
+        return MessagePinSources(
+            inbox_entries=self.inbox.entries,
+            deliveries=self.delivery.deliveries,
+            current_operations=self.current_operations.operations,
+            permission_rules=self.record.declarations.permissions.rules,
+            work_items=self.work.items,
+            delegations=self.delegations,
+            runs=self.runs,
+            admissions=self.code_runs.admissions,
+            pending_code_runs=self.code_runs.pending,
+            settled_code_runs=self.code_runs.settled,
+            read_cursors=self.communication.channel_read_cursors,
+            namespace_view=self.code_runs.namespace_view,
+            permission_goal_epoch=self.record.permission_goal_epoch,
+        )
+
+    def with_read_message(
+        self, message: PostedCommunicationMessage, order: int
+    ) -> ContextState:
+        """The same state, its current view also holding one Message read by id."""
+
+        communication = self.communication.with_read_message(message, order)
+        if communication is self.communication:
+            return self
+        return self.model_copy(update={"communication": communication})
+
+    def with_absent_message(self, message_id: MessageId) -> ContextState:
+        """The same state, its current view knowing it has no such Message."""
+
+        communication = self.communication.with_absent_message(message_id)
+        if communication is self.communication:
+            return self
+        return self.model_copy(update={"communication": communication})
+
+    def selected_view(self) -> ContextState:
+        """This state without the Messages read by id after it was selected."""
+
+        communication = self.communication.without_read_messages()
+        if communication is self.communication:
+            return self
+        return self.model_copy(update={"communication": communication})
+
     def _current_view(self) -> CurrentContextState:
         values = {name: getattr(self, name) for name in type(self).model_fields}
         values.update(
+            communication=held_communication(
+                self.communication,
+                message_pins(self.message_pin_sources()),
+                counted_messages(self.code_runs.namespace_view),
+                self.record.permission_goal_epoch,
+            ),
+            inbox=self.inbox.without_history(),
             steps=self.current_steps,
             operations=self.current_operations,
             step_prompts=StepPromptState(),
             prompt_definitions=PromptDefinitionState(),
-            history_blobs=(),
+            value_index=ValueIndex(),
+            archived_code_runs=(),
         )
         return CurrentContextState.model_construct(set(values), **values)
 
@@ -267,7 +498,7 @@ class ContextState(BaseModel):
 
     def steps_of(self, run_id: RunId) -> tuple[StepProjection, ...]:
         """Read only the exact Step references retained by this Run."""
-        return tuple(self.step(step_id) for step_id in self.run(run_id).step_ids)
+        return tuple(self.step(step_id) for step_id in run_by_id(self, run_id).step_ids)
 
     def prior_history_steps(
         self,
@@ -299,16 +530,8 @@ class ContextState(BaseModel):
     def step_progress_history(self) -> StepProgressHistory:
         return _INDEXES.of(self, lambda: _index(self)).progress
 
-    def has_normal_steps_since_maintenance(self) -> bool:
-        """Whether a normal Step settled after the last maintenance Step."""
-        return bool(self.step_progress_history().normal_since_maintenance)
-
-    def latest_step(self, run_id: RunId) -> StepProjection | None:
-        run = self.run(run_id)
-        return None if not run.step_ids else self.step(run.step_ids[-1])
-
     def active_step(self, run_id: RunId) -> StepProjection | None:
-        run = self.run(run_id)
+        run = run_by_id(self, run_id)
         if not run.step_ids:
             return None
         step = self.step(run.step_ids[-1])
@@ -392,11 +615,9 @@ class ContextState(BaseModel):
                         return None
             span = identity_span(previous.work.items, admitted.work.items)
             if span is not None:
-                index = _INDEXES.of(previous, lambda: _index(previous))
                 try:
                     admitted._require_owned_work(
                         admitted.work.items[span.start : span.resulting_stop],
-                        index.runs,
                         previous.find_step,
                     )
                 except ValueError:
@@ -435,19 +656,28 @@ class ContextState(BaseModel):
             "conversation",
             "record",
             "namespace_head",
-            "history_blobs",
+            "value_index",
             "work",
-            "conversation_inputs",
             "schedules",
             "events",
+            # Messages are only appended and delivery records only advance,
+            # so what earlier inputs and notices name stays as they were
+            # checked; the sections are checked by nothing outside them.
+            "communication",
+            "delivery",
+            "context_sections",
         }
+        if "communication" in changed and not _communication_appended(
+            previous, admitted
+        ):
+            return None
         if "record" in changed and any(
             getattr(admitted.record, name) is not getattr(previous.record, name)
             for name in ContextRecord.model_fields.keys()
             - {
-                "goal_outcome",
                 "paused",
                 "permission_goal_epoch",
+                "refusals_ended_at",
                 "revision",
                 "declarations",
             }
@@ -496,7 +726,7 @@ class ContextState(BaseModel):
                 )
             )
         ):
-            # Replacing a subscription can invalidate retained spawn inputs and
+            # Replacing a subscription can invalidate retained event inputs and
             # belongs to full validation. Updating its execution facts cannot.
             return None
         if added_runs:
@@ -514,6 +744,7 @@ class ContextState(BaseModel):
                 for run in added_runs
                 for plugin in run.configuration.plugins
                 if plugin.binding is not None
+                and plugin.binding.name not in CORE_PLUGINS
             ):
                 raise ValueError(
                     "Context Plugin bindings require retained admitted definition pins"
@@ -577,27 +808,22 @@ class ContextState(BaseModel):
                     new.origin,
                 ):
                     return None
-        frame_span = identity_span(previous.inbox.frames, admitted.inbox.frames)
-        if frame_span is not None and not frame_span.appends_only:
-            return None
-        delivery_span = identity_span(
-            previous.inbox.deliveries, admitted.inbox.deliveries
+        entry_span = (
+            None
+            if previous.inbox.entries is admitted.inbox.entries
+            else identity_span(previous.inbox.entries, admitted.inbox.entries)
         )
-        if len(admitted.inbox.deliveries) < len(previous.inbox.deliveries):
-            return None
-        if delivery_span is not None:
-            for position in range(
-                delivery_span.start,
-                min(delivery_span.previous_stop, delivery_span.resulting_stop),
-            ):
-                old, new = (
-                    previous.inbox.deliveries[position],
-                    admitted.inbox.deliveries[position],
+        if previous.inbox.settled is not admitted.inbox.settled:
+            settled_span = identity_span(previous.inbox.settled, admitted.inbox.settled)
+            # Entries only join the settled ones, each from the live ones.
+            if settled_span is not None and (
+                not settled_span.appends_only
+                or any(
+                    previous.inbox.live(entry.message_id) is None
+                    for entry in admitted.inbox.settled[len(previous.inbox.settled) :]
                 )
-                # A delivery handed to another Run keeps its Message and its
-                # place; the Run it names is checked below like any arrival.
-                if old.message_id != new.message_id:
-                    return None
+            ):
+                return None
         index = _carry_execution_index(previous, admitted)
         if index is None:
             return None
@@ -610,23 +836,22 @@ class ContextState(BaseModel):
             registrar = record.subscription.registered_by_run_id
             if registrar is not None and registrar not in index.runs:
                 raise ValueError("Event registrar must name an actual Context Run")
-        if admitted.record.goal_outcome is not previous.record.goal_outcome:
-            admitted._require_goal_outcome(admitted.find_step)
         if (
             admitted.namespace_head is not previous.namespace_head
             and admitted.namespace_head is not None
         ):
-            _require_lineage_step(admitted.find_step, admitted.namespace_head)
+            _require_namespace_producer(
+                admitted.find_step, admitted.code_runs, admitted.namespace_head
+            )
         work_span = identity_span(previous.work.items, admitted.work.items)
         if work_span is not None:
             if work_span.previous_stop > work_span.resulting_stop:
                 return None
             admitted._require_owned_work(
                 admitted.work.items[work_span.start : work_span.resulting_stop],
-                index.runs,
                 admitted.find_step,
             )
-        if sum(run.phase in MUTATING_RUN_PHASES for run in admitted.open_runs()) > 1:
+        if sum(run.phase in MUTATING_RUN_PHASES for run in open_runs(admitted)) > 1:
             raise ValueError("Context admits at most one mutating Run")
         if any(run.invocation.context_id != context_id for run in added_runs):
             raise ValueError("Context Run belongs to another Context")
@@ -640,7 +865,7 @@ class ContextState(BaseModel):
                 raise ValueError("Context Steps must be numbered in conversation order")
         added_references: list[StepId] = []
         for run in changed_runs:
-            former = previous.run_position(run.invocation.run_id)
+            former = run_position(previous, run.invocation.run_id)
             start = 0 if former is None else len(previous.runs[former].step_ids)
             appended = tuple(admitted.step(step_id) for step_id in run.step_ids[start:])
             added_references.extend(step.step_id for step in appended)
@@ -671,7 +896,7 @@ class ContextState(BaseModel):
             step.run_id for step in changed_steps
         }
         for run_id in affected:
-            run = admitted.run(run_id)
+            run = run_by_id(admitted, run_id)
             active = tuple(
                 admitted.step(step_id)
                 for step_id in index.active_steps.get(run_id, frozenset())
@@ -695,55 +920,13 @@ class ContextState(BaseModel):
                 operation_span.start : operation_span.resulting_stop
             ]:
                 _require_operation_owner(admitted, operation, index.runs)
-        changed_deliveries = (
-            ()
-            if delivery_span is None
-            else admitted.inbox.deliveries[
-                delivery_span.start : delivery_span.resulting_stop
-            ]
-        )
-        for delivery in changed_deliveries:
-            if delivery.run_id not in index.runs:
-                raise ValueError("Inbox delivery belongs to an absent Context Run")
-            if delivery.reserved_by_step_id is not None:
-                step = admitted.find_step(delivery.reserved_by_step_id)
-                if step is None or step.run_id != delivery.run_id:
-                    raise ValueError(
-                        "Reserved inbox delivery must name its actual Run Step"
-                    )
-        input_span = spans.get("conversation_inputs")
-        if input_span is not None:
-            if len(admitted.conversation_inputs) < len(previous.conversation_inputs):
-                return None
-            for position in range(input_span.start, input_span.resulting_stop):
-                item = admitted.conversation_inputs[position]
-                if (
-                    position < input_span.previous_stop
-                    and item.message_id
-                    != previous.conversation_inputs[position].message_id
-                ):
-                    return None
-                if index.conversation_inputs.get(item.message_id) != position:
-                    raise ValueError("Conversation input identities must be unique")
-                admitted._require_conversation_input(item, index.runs)
-        if frame_span is not None:
-            delivered = {entry.message_id for entry in changed_deliveries}
-            if any(
-                frame.message_id not in delivered
-                and frame.message_id not in index.conversation_inputs
-                for frame in admitted.inbox.frames[
-                    frame_span.start : frame_span.resulting_stop
-                ]
-            ):
-                raise ValueError(
-                    "Inbox frames require a delivery or durable pending input"
-                )
+        if entry_span is not None:
+            admitted.inbox.prepare_index()
+            for entry in admitted.inbox.entries[
+                entry_span.start : entry_span.resulting_stop
+            ]:
+                admitted._require_conversation_input(entry)
         carry_run_operation_facts(previous.operations, admitted.operations)
-        prompt_span = identity_span(
-            previous.step_prompts.records, admitted.step_prompts.records
-        )
-        if prompt_span is None or prompt_span.appends_only:
-            carry_inference_history(previous, admitted)
         return admitted
 
     @model_validator(mode="after")
@@ -761,14 +944,7 @@ class ContextState(BaseModel):
         self._require_definition_pins()
         if self.resources.scope is not ResourceScope.CONTEXT:
             raise ValueError("Context resource partition requires Context scope")
-        responsible_id = self.record.responsible_endpoint_id
-        if responsible_id is not None:
-            endpoint = self.communication.endpoint(responsible_id).endpoint
-            if (
-                not isinstance(endpoint.descriptor, ContextEndpointDescriptor)
-                or endpoint.descriptor.context_id != context_id
-            ):
-                raise ValueError("Responsible endpoint must belong to its Context")
+        self._require_responsible_endpoint()
         if any(ref.owner_context_id != context_id for ref in self.references):
             raise ValueError("Context reference belongs to another Context")
         reference_ids = tuple(ref.reference_id for ref in self.references)
@@ -789,22 +965,36 @@ class ContextState(BaseModel):
             for item in self.events.subscriptions
         ):
             raise ValueError("Event subscriptions must belong to their owning Context")
-        known_runs = frozenset(identities)
+        firing_positions = tuple(item.position for item in self.pending_event_firings)
+        if (
+            firing_positions != tuple(sorted(set(firing_positions)))
+            or any(
+                item.position > self.log_position for item in self.pending_event_firings
+            )
+            or len({item.message_id for item in self.pending_event_firings})
+            != len(self.pending_event_firings)
+            or any(
+                not retained_firing(self, item) for item in self.pending_event_firings
+            )
+        ):
+            raise ValueError(
+                "Pending event firings require ordered, eligible owned occurrences"
+            )
+        # A Run a released build recorded is known by the Inference it became.
+        known_runs = frozenset(
+            (
+                *identities,
+                *(
+                    admission.origin.run_id
+                    for admission in self.code_runs.admissions
+                    if admission.origin.run_id is not None
+                ),
+            )
+        )
         named = tuple(entry.run_id for entry in self.run_names)
         if len(named) != len(set(named)) or not set(named) <= known_runs:
             raise ValueError("A recorded Run name belongs to one known Run")
-        input_ids = tuple(item.message_id for item in self.conversation_inputs)
-        if len(input_ids) != len(set(input_ids)):
-            raise ValueError("Conversation input identities must be unique")
-        frame_ids = {frame.message_id for frame in self.inbox.frames}
-        referenced_frames = {entry.message_id for entry in self.inbox.deliveries} | set(
-            input_ids
-        )
-        if frame_ids != referenced_frames:
-            raise ValueError("Inbox frames require a delivery or durable pending input")
-        for delivery in self.inbox.deliveries:
-            if delivery.run_id not in known_runs:
-                raise ValueError("Inbox delivery belongs to an absent Context Run")
+        self.inbox.prepare_index()
         if any(
             item.subscription.registered_by_run_id is not None
             and item.subscription.registered_by_run_id not in known_runs
@@ -819,7 +1009,6 @@ class ContextState(BaseModel):
         indexed_steps = {step.step_id: step for step in self.steps}
         if len(indexed_steps) != len(self.steps):
             raise ValueError("Context Step identities must be unique")
-        self._require_goal_outcome(indexed_steps.get)
         referenced = tuple(step_id for run in self.runs for step_id in run.step_ids)
         if len(set(referenced)) != len(referenced) or set(referenced) != set(
             indexed_steps
@@ -828,19 +1017,14 @@ class ContextState(BaseModel):
                 "Run Step references must cover each Context Step exactly once"
             )
         if self.namespace_head is not None:
-            _require_lineage_step(indexed_steps.get, self.namespace_head)
-        for item in self.conversation_inputs:
-            self._require_conversation_input(item, known_runs)
-        for delivery in self.inbox.deliveries:
-            if delivery.reserved_by_step_id is not None:
-                reserved = indexed_steps.get(delivery.reserved_by_step_id)
-                if reserved is None or reserved.run_id != delivery.run_id:
-                    raise ValueError(
-                        "Reserved inbox delivery must name its actual Run Step"
-                    )
+            _require_namespace_producer(
+                indexed_steps.get, self.code_runs, self.namespace_head
+            )
+        for entry in self.inbox.entries:
+            self._require_conversation_input(entry)
         for operation in self.operations.operations:
             _require_operation_owner(self, operation, known_runs)
-        self._require_owned_work(self.work.items, known_runs, indexed_steps.get)
+        self._require_owned_work(self.work.items, indexed_steps.get)
         for step in self.steps:
             self._require_step_work(step)
         if any(int(step.seq) != position for position, step in enumerate(self.steps)):
@@ -873,10 +1057,8 @@ class ContextState(BaseModel):
             ):
                 raise ValueError("An active Step requires its exact running attempt")
 
-    def _require_conversation_input(
-        self, item: ContextConversationInput, known_runs: Container[RunId]
-    ) -> None:
-        frame = self.inbox.frame(item.message_id)
+    def _require_conversation_input(self, item: InboxEntry) -> None:
+        frame = item.frame
         posted = message_by_id(self.communication, item.source_message_id)
         if item.source_context_id != self.record.context_id:
             if (
@@ -901,6 +1083,25 @@ class ContextState(BaseModel):
                     raise ValueError(
                         "Source input requires the source fact of its own Context"
                     )
+            elif frame.meta.name == CODE_RUN_SETTLED:
+                settled = CodeRunSettlement.model_validate(frame.payload)
+                # Current state keeps a settlement without its file facts.
+                if (
+                    not settled.wakes
+                    or settled.claim.context_id != self.record.context_id
+                    or settled.current_projection() not in self.code_runs.settled
+                ):
+                    raise ValueError(
+                        "Code outcome input requires its owning settlement"
+                    )
+            elif frame.meta.name == CODE_RUN_STILL_RUNNING:
+                reminder = CodeRunStillRunning.model_validate(frame.payload)
+                if reminder.context_id != self.record.context_id:
+                    raise ValueError("Code reminder input requires its owning Context")
+            elif frame.meta.name == INFERENCE_CONTEXT_FULL:
+                full = InferenceContextFull.model_validate(frame.payload)
+                if full.context_id != self.record.context_id:
+                    raise ValueError("Full inference input requires its owning Context")
             elif frame.meta.name == parse_message_name("event.timer_missed"):
                 if not isinstance(frame.payload, dict) or frame.payload.get(
                     "owner_context_id"
@@ -908,30 +1109,37 @@ class ContextState(BaseModel):
                     raise ValueError(
                         "Missed timer input requires its owning Context's fact"
                     )
-            elif frame.meta.name in {
-                SYSCALL_SUCCEEDED,
-                SYSCALL_FAILED,
-                SYSCALL_TIMED_OUT,
-                SYSCALL_OUTCOME_UNKNOWN,
-            }:
-                payload = frame.payload
-                if not isinstance(payload, dict) or not isinstance(
-                    identity := payload.get("operation_id"), str
-                ):
-                    raise ValueError("Spawn input requires its terminal invocation")
-                notice = SpawnTerminalNotice.model_validate(payload.get("spawn_notice"))
-                operation = self.operations.get(OperationId(identity))
+            elif frame.meta.name == parse_message_name("context.metadata_changed"):
+                # The creator's revision of this Context's own instructions.
                 if (
-                    operation is None
-                    or operation.terminal_message_id != item.message_id
-                    or operation.context_id != self.record.context_id
-                    or notice.context_id != self.record.context_id
-                    or operation.origin != notice.origin
-                    or retained_spawn_identity(self.events, operation) is None
+                    not isinstance(frame.payload, dict)
+                    or frame.payload.get("context_id") != str(self.record.context_id)
+                    or frame.payload.get("previous_instructions") is None
                 ):
                     raise ValueError(
-                        "Spawn input does not match its retained invocation"
+                        "Instructions input requires its own Context's revision"
                     )
+            elif frame.meta.name in CALL_END_MESSAGE_NAMES:
+                # The end of a call whose code no longer awaited it.
+                if not isinstance(frame.payload, dict):
+                    raise ValueError("Call input requires the end of its own call")
+            elif frame.meta.name in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}:
+                payload_type = (
+                    DeliverySucceeded
+                    if frame.meta.name == DELIVERY_SUCCEEDED
+                    else DeliveryAbandoned
+                )
+                if not admitted_delivery_notice(
+                    self, payload_type.model_validate(frame.payload)
+                ):
+                    raise ValueError(
+                        "Delivery input requires its sender's own terminal send"
+                    )
+            elif frame.meta.name in _DELEGATION_INPUT_NAMES:
+                # A delegation's result, recorded by the delegator, and a
+                # request to stop delegated work, recorded by its owner.
+                if not isinstance(frame.payload, dict):
+                    raise ValueError("Delegation input requires its own fact")
             elif frame.meta.name != parse_message_name("event.fired"):
                 raise ValueError(
                     "Non-channel input requires its canonical event firing"
@@ -939,81 +1147,52 @@ class ContextState(BaseModel):
             else:
                 fired = EventFired.model_validate(frame.payload)
                 if (
-                    not isinstance(fired.action, MsgActionSpec)
+                    fired.action is not None
                     or self.events.require(
                         fired.subscription_id
                     ).subscription.owner_context_id
                     != self.record.context_id
                 ):
                     raise ValueError(
-                        "Event input requires its owning Context message action"
+                        "Event input requires its owning Context's subscription "
+                        "without an action"
                     )
         elif posted is None or posted.channel_id != item.channel_id:
             raise ValueError(
                 "Conversation input requires its exact canonical Channel message"
             )
-        if item.assigned_run_id is not None and item.assigned_run_id not in known_runs:
-            raise ValueError("Conversation input names an absent Run")
 
-    def _require_goal_outcome(
-        self, find_step: Callable[[StepId], StepProjection | None]
-    ) -> None:
-        outcome = self.record.goal_outcome
-        if isinstance(outcome, ContextGoalFailed) and outcome.step_id is None:
-            position = self.run_position(outcome.execution_id)
-            failed_run = None if position is None else self.runs[position]
+    def _require_responsible_endpoint(self) -> None:
+        responsible_id = self.record.responsible_endpoint_id
+        if responsible_id is not None:
+            endpoint = self.communication.endpoint(responsible_id).endpoint
             if (
-                failed_run is None
-                or failed_run.phase is not RunPhase.FAILED
-                or failed_run.transition_message_id != outcome.message_id
+                not isinstance(endpoint.descriptor, ContextEndpointDescriptor)
+                or endpoint.descriptor.context_id != self.record.context_id
             ):
-                raise ValueError(
-                    "A failed goal outside a Step requires its failed execution"
-                )
-        elif outcome is not None:
-            step_id = outcome.step_id
-            goal_step = None if step_id is None else find_step(step_id)
-            if (
-                goal_step is None
-                or goal_step.run_id != outcome.execution_id
-                or goal_step.terminal is None
-                or goal_step.terminal_message_id != outcome.message_id
-                or goal_step.terminal_at != outcome.occurred_at
-            ):
-                raise ValueError(
-                    "Context goal outcome requires its exact committed Step"
-                )
-            if isinstance(outcome, ContextGoalReturned):
-                typed = self.record.goal_signature.return_contract is not None
-                if goal_step.terminal.kind is not StepTerminalKind.COMPLETED:
-                    raise ValueError("Context goal return requires a completed Step")
-                if typed and (
-                    outcome.value is None
-                    or goal_step.terminal.output is None
-                    or goal_step.terminal.output.value != outcome.value
-                ):
-                    raise ValueError(
-                        "Context goal return requires its typed Step value"
-                    )
-                if not typed and outcome.value is not None:
-                    raise ValueError("An untyped Context return carries no value")
+                raise ValueError("Responsible endpoint must belong to its Context")
 
     def _require_definition_pins(self) -> None:
         pins = set(self.definition_pins)
         if len(pins) != len(self.definition_pins):
             raise ValueError("Context definition pins must be unique")
-        required_bindings = (
+        # Most Runs share a configuration, and configurations share bindings.
+        configurations = {id(run.configuration): run.configuration for run in self.runs}
+        required_bindings = {
             *self.record.declarations.plugin_bindings,
             *(
                 item.binding
-                for run in self.runs
-                for item in run.configuration.plugins
+                for configuration in configurations.values()
+                # Those of an unread one were checked when its Run was admitted.
+                if not isinstance(configuration, UnreadRunConfiguration)
+                for item in configuration.plugins
                 if item.binding is not None
             ),
-        )
+        }
         if any(
             ContextDefinitionPin.from_binding(binding) not in pins
             for binding in required_bindings
+            if binding.name not in CORE_PLUGINS
         ):
             raise ValueError(
                 "Context Plugin bindings require retained admitted definition pins"
@@ -1028,36 +1207,36 @@ class ContextState(BaseModel):
     def _require_owned_work(
         self,
         items: tuple[WorkItemRecord, ...],
-        known_runs: Container[RunId],
         find_step: Callable[[StepId], StepProjection | None],
     ) -> None:
+        # A Step a released build recorded is now the CodeRun it became.
+        recorded = {
+            str(record.code_run_id): record.run_id for record in self.code_runs.records
+        }
+
+        def run_of(step_id: StepId) -> RunId | None:
+            step = find_step(step_id)
+            return recorded.get(str(step_id)) if step is None else step.run_id
+
         for item in items:
             if item.context_id != self.record.context_id:
                 raise ValueError("WorkItems must belong to their owning Context")
-            if (
-                item.active_wait is not None
-                and item.active_wait.run_id not in known_runs
-            ):
-                raise ValueError("Work wait must belong to an actual Context Run")
             if (item.created_by_run_id is None) != (item.created_from_step_id is None):
                 raise ValueError("Work creation provenance requires both Run and Step")
-            if item.created_from_step_id is not None:
-                created = find_step(item.created_from_step_id)
-                if created is None or created.run_id != item.created_by_run_id:
-                    raise ValueError("Work creation must name its actual Run and Step")
-            if any(find_step(step_id) is None for step_id in item.activity_step_ids):
+            if item.created_from_step_id is not None and (
+                run_of(item.created_from_step_id) != item.created_by_run_id
+            ):
+                raise ValueError("Work creation must name its actual Run and Step")
+            if any(run_of(step_id) is None for step_id in item.activity_step_ids):
                 raise ValueError("Work activity must reference committed Context Steps")
 
 
 @dataclass(frozen=True)
-class _ExecutionIndex:
+class ExecutionIndex:
     runs: Mapping[RunId, int]
     run_operations: Mapping[OperationId, int]
     run_origins: Mapping[RunCommunicationOrigin, int]
     open_runs: Mapping[RunId, int]
-    conversation_inputs: Mapping[MessageId, int]
-    # Each conversation input whose assigned Run still holds it pending.
-    pending_assignments: Mapping[MessageId, RunId]
     configurations: tuple[ResolvedContext, ...]
     steps: Mapping[StepId, int]
     active_steps: Mapping[RunId, frozenset[StepId]]
@@ -1068,11 +1247,31 @@ class _ExecutionIndex:
     work_scope_bounds: Mapping[WorkItemId, tuple[int, int]]
 
 
-def _require_lineage_step(
+def _require_namespace_producer(
     find_step: Callable[[StepId], StepProjection | None],
+    code_runs: CodeRunState,
     entry: NamespaceLineageEntry,
 ) -> None:
-    step = find_step(entry.step_id)
+    if entry.code_run_claim_id is not None:
+        if any(
+            settlement.claim.claim_id == entry.code_run_claim_id
+            and settlement.namespace_commit is not None
+            and settlement.namespace_commit.generation == entry.generation
+            for settlement in reversed(code_runs.settled)
+        ):
+            return
+        raise ValueError(
+            "A namespace lineage entry must name its own generation-bearing CodeRun"
+        )
+    step = find_step(entry.step_id) if entry.step_id is not None else None
+    if step is None and any(
+        # A Step a released build recorded is now the CodeRun it became.
+        str(record.code_run_id) == str(entry.step_id)
+        and record.run_id == entry.run_id
+        and record.settled_message_id == entry.generation.step_terminal_message_id
+        for record in code_runs.records
+    ):
+        return
     if (
         step is None
         or step.run_id != entry.run_id
@@ -1088,11 +1287,27 @@ def _require_lineage_step(
 def _distinct_configurations(
     runs: tuple[RunRecord, ...],
 ) -> tuple[ResolvedContext, ...]:
+    return _distinct(run.configuration for run in runs)
+
+
+def _distinct(
+    configurations: Iterable[ResolvedContext],
+) -> tuple[ResolvedContext, ...]:
+    """The read ones; the store of a Context holds the others already."""
+
     distinct: dict[str, ResolvedContext] = {}
-    for run in runs:
-        config = run.configuration
-        distinct.setdefault(configuration_ref(config).sha256, config)
+    for config in configurations:
+        if not isinstance(config, UnreadRunConfiguration):
+            distinct.setdefault(configuration_digest(config), config)
     return tuple(distinct.values())
+
+
+def held_archived_code_runs(state: ContextState) -> tuple[ArchivedCodeRun, ...]:
+    """The archived CodeRuns this value holds: all of them, or none unread.
+
+    Current state is read without them; its commits keep the stored ones.
+    """
+    return state.__dict__["archived_code_runs"]
 
 
 def _held_steps(state: ContextState) -> tuple[StepProjection, ...]:
@@ -1100,16 +1315,13 @@ def _held_steps(state: ContextState) -> tuple[StepProjection, ...]:
     return state.__dict__["steps"]
 
 
-def _index(state: ContextState) -> _ExecutionIndex:
+def _index(state: ContextState) -> ExecutionIndex:
     held_steps = _held_steps(state)
     active: dict[RunId, frozenset[StepId]] = {}
     for step in held_steps:
         if step.terminal is None:
             active[step.run_id] = active.get(step.run_id, frozenset()) | {step.step_id}
-    inputs = {
-        item.message_id: index for index, item in enumerate(state.conversation_inputs)
-    }
-    return _ExecutionIndex(
+    return ExecutionIndex(
         runs={run.invocation.run_id: index for index, run in enumerate(state.runs)},
         run_operations={
             run.invocation.operation_id: index for index, run in enumerate(state.runs)
@@ -1124,8 +1336,6 @@ def _index(state: ContextState) -> _ExecutionIndex:
             for index, run in enumerate(state.runs)
             if run.phase not in SETTLED_RUN_PHASES
         },
-        conversation_inputs=inputs,
-        pending_assignments=_pending_assignments(state, inputs, {}, positions=inputs),
         configurations=_distinct_configurations(state.runs),
         steps={step.step_id: index for index, step in enumerate(held_steps)},
         active_steps=active,
@@ -1164,52 +1374,15 @@ def _registered_subscriptions(
     return resulting[span.start : span.start + added]
 
 
-def _pending_assignments(
-    state: ContextState,
-    message_ids: Iterable[MessageId],
-    previous: Mapping[MessageId, RunId],
-    *,
-    positions: Mapping[MessageId, int],
-) -> Mapping[MessageId, RunId]:
-    """`previous` with each named input's assignment read again from `state`.
-
-    An input belongs when its assigned Run still holds its delivery pending;
-    only an input whose assignment or delivery changed can have moved in or
-    out, so only those are read.
-    """
-
-    changed: dict[MessageId, RunId | None] = {}
-    inbox = state.inbox
-    for message_id in message_ids:
-        position = positions.get(message_id)
-        item = None if position is None else state.conversation_inputs[position]
-        assigned = None if item is None else item.assigned_run_id
-        at = None if assigned is None else inbox.delivery_position(assigned, message_id)
-        held = (
-            assigned
-            if at is not None
-            and inbox.deliveries[at].phase is RunInboxDeliveryPhase.PENDING
-            else None
-        )
-        if previous.get(message_id) != held:
-            changed[message_id] = held
-    if not changed:
-        return previous
-    carried = dict(previous)
-    for message_id, run_id in changed.items():
-        if run_id is None:
-            del carried[message_id]
-        else:
-            carried[message_id] = run_id
-    return carried
-
-
-_INDEXES: DerivedIndex[ContextState, _ExecutionIndex] = DerivedIndex()
+_INDEXES: DerivedIndex[ContextState, ExecutionIndex] = DerivedIndex()
+_CONFIGURATIONS_BY_DIGEST: DerivedIndex[ContextState, dict[str, ResolvedContext]] = (
+    DerivedIndex()
+)
 
 
 def _carry_execution_index(
     previous: ContextState, resulting: ContextState
-) -> _ExecutionIndex | None:
+) -> ExecutionIndex | None:
     held = _INDEXES.held(previous)
     if held is None:
         return None
@@ -1218,7 +1391,6 @@ def _carry_execution_index(
     runs, steps = held.runs, held.steps
     run_operations, run_origins = held.run_operations, held.run_origins
     open_runs = held.open_runs
-    conversation_inputs = held.conversation_inputs
     active = dict(held.active_steps)
     configurations = held.configurations
     progress = held.progress
@@ -1296,11 +1468,12 @@ def _carry_execution_index(
             configurations = _distinct_configurations(resulting.runs)
         elif len(after) > len(before):
             distinct = {
-                configuration_ref(config).sha256: config for config in configurations
+                configuration_digest(config): config for config in configurations
             }
             for run in after[len(before) :]:
                 config = run.configuration
-                distinct.setdefault(configuration_ref(config).sha256, config)
+                if not isinstance(config, UnreadRunConfiguration):
+                    distinct.setdefault(configuration_digest(config), config)
             if len(distinct) != len(configurations):
                 configurations = tuple(distinct.values())
     if step_span is not None:
@@ -1360,67 +1533,6 @@ def _carry_execution_index(
             start=step_span.start,
             resulting_steps=resulting.steps,
         )
-    input_span = identity_span(
-        previous.conversation_inputs, resulting.conversation_inputs
-    )
-    if input_span is not None:
-        conversation_inputs = carried_positions(
-            conversation_inputs,
-            {
-                item.message_id: position
-                for position, item in enumerate(
-                    previous.conversation_inputs[
-                        input_span.start : input_span.previous_stop
-                    ],
-                    input_span.start,
-                )
-            },
-            {
-                item.message_id: position
-                for position, item in enumerate(
-                    resulting.conversation_inputs[
-                        input_span.start : input_span.resulting_stop
-                    ],
-                    input_span.start,
-                )
-            },
-        )
-    touched_inputs: set[MessageId] = set()
-    if input_span is not None:
-        touched_inputs.update(
-            item.message_id
-            for item in (
-                *previous.conversation_inputs[
-                    input_span.start : input_span.previous_stop
-                ],
-                *resulting.conversation_inputs[
-                    input_span.start : input_span.resulting_stop
-                ],
-            )
-        )
-    delivery_span = (
-        None
-        if previous.inbox.deliveries is resulting.inbox.deliveries
-        else identity_span(previous.inbox.deliveries, resulting.inbox.deliveries)
-    )
-    if delivery_span is not None:
-        touched_inputs.update(
-            delivery.message_id
-            for delivery in (
-                *previous.inbox.deliveries[
-                    delivery_span.start : delivery_span.previous_stop
-                ],
-                *resulting.inbox.deliveries[
-                    delivery_span.start : delivery_span.resulting_stop
-                ],
-            )
-        )
-    pending_assignments = _pending_assignments(
-        resulting,
-        touched_inputs,
-        held.pending_assignments,
-        positions=conversation_inputs,
-    )
     unsettled = held.unsettled_operations
     operation_span = identity_span(
         previous.operations.operations, resulting.operations.operations
@@ -1441,13 +1553,11 @@ def _carry_execution_index(
             ]
             if _is_unsettled(operation)
         }
-    carried = _ExecutionIndex(
+    carried = ExecutionIndex(
         runs=runs,
         run_operations=run_operations,
         run_origins=run_origins,
         open_runs=open_runs,
-        conversation_inputs=conversation_inputs,
-        pending_assignments=pending_assignments,
         configurations=configurations,
         steps=steps,
         active_steps=active,
@@ -1476,17 +1586,27 @@ def _require_operation_owner(
         step = state.find_step(operation.origin.step_id)
         if step is None or step.run_id != operation.run_id:
             raise ValueError("Step operation must name its exact Context Run")
-    if isinstance(operation.origin, EventOperationOrigin):
-        if (
-            state.events.require(
-                operation.origin.subscription_id
-            ).subscription.owner_context_id
-            != context_id
-        ):
-            raise ValueError("Event operation belongs to another Context subscription")
     if isinstance(operation.origin, AppPortOperationOrigin):
         if operation.origin.context_id != context_id:
             raise ValueError("App port operation belongs to another Context")
+    if isinstance(operation.origin, CodeRunOperationOrigin):
+        claim_message_id = operation.origin.claim_message_id
+        claims = (
+            *(settlement.claim for settlement in state.code_runs.settled),
+            *state.code_runs.running,
+        )
+        # A CodeRun a released build ran as a Step keeps only its record.
+        if operation.run_id is not None or not (
+            any(
+                claim.claim_id == claim_message_id and claim.context_id == context_id
+                for claim in claims
+            )
+            or any(
+                record.claim_id == claim_message_id
+                for record in state.code_runs.records
+            )
+        ):
+            raise ValueError("CodeRun operation requires its exact Context claim")
     if isinstance(operation.origin, CodeOperationOrigin):
         parent = state.operations.get(operation.origin.code_operation_id)
         if (
@@ -1589,30 +1709,74 @@ def _current_history(state: ContextState) -> _CurrentHistory:
     for first, latest in index.work_scope_bounds.values():
         chosen.update((all_steps[first].step_id, all_steps[latest].step_id))
     # A message a Step posted is owned by that Step's Work.
+    # The index names each posting Step once, however many Messages it posted.
     context_id = state.record.context_id
-    for message in state.communication.messages:
-        origin = message.origin
-        if (
-            origin is not None
-            and origin.context_id == context_id
-            and origin.step_id in index.steps
-        ):
-            chosen.add(origin.step_id)
+    if index.steps:
+        chosen.update(
+            step_id
+            for owner, step_id in state.communication.posting_steps()
+            if owner == context_id and step_id in index.steps
+        )
+    # Work a released build recorded names Steps that are now CodeRuns.
+    chosen &= index.steps.keys()
     positions = sorted(index.steps[step_id] for step_id in chosen)
+    runs = {run.invocation.run_id: run for run in state.runs}
     operations = state.operations
+    # Operations of a Step whose Run is not executing are settled history; each
+    # unsettled Operation is current whichever Step originated it.
     selected = {
         position
         for step_id in chosen
+        if step_is_executing(all_steps[index.steps[step_id]], runs)
         for position in operations.originated_positions(step_id)
     } | {operations.position(identity) for identity in index.unsettled_operations}
     # Both tuples follow the order the history keeps; values are already valid.
     return _CurrentHistory(
-        steps=tuple(all_steps[position] for position in positions),
+        steps=tuple(_current_form(all_steps[position], runs) for position in positions),
         operations=NativeOperationState.model_construct(
             operations=tuple(
                 operations.operations[position] for position in sorted(selected)
             )
         ),
+    )
+
+
+_HEADS: DerivedIndex[StepProjection, StepProjection] = DerivedIndex()
+
+
+def _current_form(
+    step: StepProjection, runs: Mapping[RunId, RunRecord]
+) -> StepProjection:
+    """A current Step holds its execution and Operations only while its Run is executing.
+
+    Any other current Step keeps its facts and its terminal; the execution
+    record, which carries the code, the output and the whole namespace
+    observation, stays in the Step history and is read from it on demand.
+    """
+
+    terminal = step.terminal
+    if step_is_executing(step, runs) or (
+        step.execution is None
+        and (terminal is None or terminal.execution_result is None)
+    ):
+        return step
+    return _HEADS.of(step, lambda: _head(step))
+
+
+def step_is_executing(step: StepProjection, runs: Mapping[RunId, RunRecord]) -> bool:
+    run = runs.get(step.run_id)
+    return run is None or run.phase in MUTATING_RUN_PHASES
+
+
+def _head(step: StepProjection) -> StepProjection:
+    terminal = step.terminal
+    return step.model_copy(
+        update={
+            "execution": None,
+            "terminal": None
+            if terminal is None
+            else terminal.model_copy(update={"execution_result": None}),
+        }
     )
 
 
@@ -1630,19 +1794,19 @@ def _maintenance_marker(
     return None
 
 
+# The delegation facts that are inputs of their own Context; named here, not
+# imported, because the delegation module reads this state.
+_DELEGATION_INPUT_NAMES = frozenset(
+    (
+        parse_message_name("work.delegation_settled"),
+        parse_message_name("work.delegation_owner_lost"),
+        parse_message_name("work.cancel_requested"),
+        parse_message_name("work.idle_reminded"),
+        # A result a released child owed its creator.
+        parse_message_name("context.result_delivered"),
+    )
+)
 _MAINTENANCE_CADENCE = frozenset((StepMode.NORMAL, StepMode.MAINTENANCE))
-
-
-class ContextHistoryNotLoaded(LookupError):
-    """A read asked current state for history the Context has not loaded."""
-
-    def __init__(self, context_id: ContextId, subject: str) -> None:
-        self.context_id = context_id
-        self.subject = subject
-        super().__init__(
-            f"Context history is not loaded: context_id={context_id!r} "
-            f"subject={subject!r}"
-        )
 
 
 class CurrentContextState(ContextState):
@@ -1661,6 +1825,10 @@ class CurrentContextState(ContextState):
     @property
     def current_operations(self) -> NativeOperationState:
         return self.__dict__["operations"]
+
+    @property
+    def holds_whole_history(self) -> bool:
+        return False
 
     def current_view(self) -> CurrentContextState:
         return self
@@ -1684,11 +1852,6 @@ class CurrentContextState(ContextState):
 
     def step_progress_history(self) -> StepProgressHistory:
         raise ContextHistoryNotLoaded(self.record.context_id, "step_progress_history")
-
-    def has_normal_steps_since_maintenance(self) -> bool:
-        # The newest Step that counts toward the cadence is current state.
-        marker = _maintenance_marker(self.current_steps)
-        return marker is not None and marker.mode is StepMode.NORMAL
 
     def prepare_execution_indexes(self) -> None:
         raise ContextHistoryNotLoaded(self.record.context_id, "execution_indexes")
@@ -1747,10 +1910,39 @@ def _history_guard(subject: str) -> property:
 # field overrides. The values stay in the instance, where `current_steps`,
 # `current_operations` and the planner's projections read them.
 _HISTORY_FIELDS = frozenset(
-    ("steps", "operations", "step_prompts", "prompt_definitions", "history_blobs")
+    (
+        "steps",
+        "operations",
+        "step_prompts",
+        "prompt_definitions",
+        "value_index",
+        "archived_code_runs",
+    )
 )
 for _subject in sorted(_HISTORY_FIELDS):
     setattr(CurrentContextState, _subject, _history_guard(_subject))
+
+
+def _communication_appended(previous: ContextState, admitted: ContextState) -> bool:
+    """Whether a change only appended to the complete communication slice.
+
+    Any other change, or one that moves the responsible Endpoint out of its
+    Context, is left to the full check.
+    """
+
+    before, after = previous.communication, admitted.communication
+    if (before.held is None) != (after.held is None) or (
+        after.message_count < before.message_count
+        or len(after.messages) < len(before.messages)
+    ):
+        return False
+    if after.endpoints is before.endpoints:
+        return True
+    try:
+        admitted._require_responsible_endpoint()
+    except (ValueError, KeyError):
+        return False
+    return True
 
 
 def _work_scope_bounds(

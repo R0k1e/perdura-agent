@@ -50,7 +50,7 @@ _EMAIL_ADDRESS_INPUT_TYPE = f"str | {_EMAIL_ADDRESS_OBJECT_TYPE}"
 # Sending returns at the queue; the server answers later. Both send and reply
 # state that the answer arrives whatever it is, so silence is never success.
 _SEND_OUTCOME = (
-    "How the server answers arrives later as a Mailbox item naming the "
+    "How the server answers arrives later as a new input naming the "
     "receipt's message_id, whatever it is: communication.delivery_succeeded "
     "when it accepted the message, listing in refused_recipients each "
     "recipient it refused with its reply, or communication.delivery_abandoned "
@@ -132,12 +132,12 @@ class EmailMessageHandle(BaseHandle):
         ),
         custom_methods=(
             handle_method_contract(
-                "get",
+                "read",
                 description=(
                     "Read this email's headers and text/HTML body without changing "
                     "its flags; attachments are listed, not transferred."
                 ),
-                signature="async def get() -> EmailMessageDetailDict",
+                signature="async def read() -> EmailMessageDetailDict",
                 executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
                 kernel_ops=frozenset({"email.get_message"}),
                 return_kind=ToolReturnKind.VALUE,
@@ -226,14 +226,14 @@ class EmailMessageHandle(BaseHandle):
             "imap_uid": self.imap_uid,
         }
 
-    class get(HandleTool):
+    class read(HandleTool):
         async def __call__(self) -> dict[str, object]:
             handle = _require_email_message_handle(self._handle)
             raw_result = await get_sandbox_ctx().sys_call(
                 "email.get_message",
                 _json_object(
                     handle._message_args(),
-                    context="EmailMessageHandle.get.__call__",
+                    context="EmailMessageHandle.read.__call__",
                 ),
             )
             detail = EmailMessageDetail.model_validate(raw_result)
@@ -510,7 +510,7 @@ class EmailHandle(BaseHandle):
             handle_python_contract(
                 "open",
                 description="Open one message-handle row from a known folder and IMAP uid locator; "
-                "this does not read the message body -- await message.get() on the returned message Handle "
+                "this does not read the message body -- await message.read() on the returned message Handle "
                 "to read it (flags unchanged); await message.mark_read() marks it read.",
                 signature=(
                     "async def open(folder: str, imap_uid: str, *, subject: str = '', "
@@ -628,7 +628,6 @@ class EmailHandle(BaseHandle):
             return ToolCallOutcome(
                 return_value=listed,
                 gist=result.gist,
-                receipt_payload=result.receipt_payload,
             )
 
         @classmethod

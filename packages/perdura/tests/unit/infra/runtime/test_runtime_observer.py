@@ -44,9 +44,9 @@ def test_namespace_failure_summary_is_bounded_and_keeps_actionable_tail() -> Non
     assert len(sink.published) == 1
     assert (
         sink.published[0].context_id,
-        sink.published[0].run_id,
-        sink.published[0].step_id,
-    ) == (ContextId("context-1"), RunId("run-1"), StepId("step-1"))
+        sink.published[0].inference_id,
+        sink.published[0].code_run_id,
+    ) == (ContextId("context-1"), "run-1", "step-1")
     summary = sink.published[0].summary
     assert len(summary) <= 2048
     assert summary.startswith("OSError: ")

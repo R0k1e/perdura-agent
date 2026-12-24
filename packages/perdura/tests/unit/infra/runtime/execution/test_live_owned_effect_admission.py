@@ -8,11 +8,10 @@ from unittest.mock import MagicMock
 
 import anyio
 import pytest
-from helpers.actor_deadline import actor_test_deadline
 from helpers.builtin_plugins import builtin_registry
+from helpers.live_step_contexts import live_step_contexts
 from helpers.long_context_history import long_context
-from helpers.native_active_run import start_native_run
-from helpers.native_creation_scenario import native_creation_scenario
+from helpers.native_filesystem_views import HeldViewLookup
 from helpers.native_handle_result import bind_handle_runtime, native_handle_result
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from helpers.run_operation_services import isolated_run_services
@@ -38,7 +37,6 @@ from perdura.abi.execution.process_boundary import (
     ProcessBoundaryKind,
     ResolvedProcessBoundary,
 )
-from perdura.abi.execution.python_value import HandleIdentityField, HandleResultRef
 from perdura.abi.execution.run_owned_operations import OperationOperation
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.sandbox import SandboxProfile
@@ -51,13 +49,10 @@ from perdura.abi.execution.syscall import (
     SyscallErrorCategory,
     SyscallErrorCode,
     SyscallRequest,
-    SyscallResult,
 )
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.notice.message import (
     MessageAuthority,
-    MessageSourceKind,
-    RuntimeMessageSource,
 )
 from perdura.abi.plugin.host_ports import PreparedEffectPort, kernel_op
 from perdura.abi.plugin.ownership import OwnerScopeKind
@@ -75,11 +70,9 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
     PermissionRuleProvenance,
     PermissionUnavailableError,
-    RuntimeResourcePermissionObject,
 )
 from perdura.abi.tool.handle_ready import (
     HandleCompletionWithError,
-    HandleCompletionWithResult,
 )
 from perdura.app.context_actor_access import (
     ContextAccessDenied,
@@ -91,7 +84,6 @@ from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.infra.persistence.context.layout import (
     context_runtime_root,
-    context_store_root,
 )
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
 from perdura.infra.persistence.security.secrets.operation_backend import (
@@ -99,24 +91,16 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 )
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
 from perdura.infra.runtime.context_live_permissions import HeldPermissionLineage
-from perdura.infra.runtime.execution.live_step_context import (
-    LiveStepKernelContextFactory,
-    MemoryRuntimeResolver,
-)
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
+from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimeResolver
+from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
-from perdura.infra.runtime.python_value_repository import (
-    FilesystemPythonValueRepository,
-)
-from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemViews
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import (
     ContextFilesystemRoots,
     build_context_filesystem_projection,
 )
-from perdura.kernel.context.goal import ContextGoalReturned
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.context.resolution import (
     ContextLineage,
@@ -124,33 +108,17 @@ from perdura.kernel.context.resolution import (
     resolve_context,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import StepOutput, StepTerminal, StepTerminalKind
-from perdura.kernel.execution.python_value import (
-    PythonValueProducer,
-    PythonValueProducerId,
-    PythonValueProducerKind,
-    PythonValueSlot,
-)
-from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import PositionedMessage
-from perdura.kernel.operation.context_goal_completion import (
-    plan_context_goal_completion,
-)
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
-from perdura.kernel.run.commands import RecordStepExit, RunContinue, RunReturn
-from perdura.kernel.run.definitions import RECORD_STEP_EXIT
-from perdura.kernel.run.messages import StepExitRecorded
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import (
     ChannelId,
-    CommandId,
     ContextId,
     LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
     RunId,
-    RuntimeComponentId,
     StepId,
 )
 
@@ -313,9 +281,7 @@ class _Fixture:
             ),
             user_root=root,
         )
-        backend = SecretOperationBackend(
-            root / "operations.json", LocalSecretBackend(root / "secrets.json")
-        )
+        backend = SecretOperationBackend(LocalSecretBackend(root / "secrets.json"))
         services = replace(
             isolated_run_services(current, root, backend, coordinator=self.coordinator),
             configurations=self.queries,
@@ -328,19 +294,18 @@ class _Fixture:
             commands=MagicMock(),
             coordinator=self.coordinator,
             context_id=record.context_id,
-            run_id=step.run_id,
-            step_id=step.step_id,
+            origin_run_id=step.run_id,
+            origin_step_id=step.step_id,
             operation_id=source.operation_id,
             operation_origin=source.origin,
             instance_root=root,
             clock=lambda: OccurredAt(4),
             deadline_factory=LocalDeadline.idle_only,
             user_timezone="UTC",
-            past_is_retrievable=True,
             secret_backend=backend,
             services=services,
         )
-        self.factory = LiveStepKernelContextFactory(
+        self.factory = live_step_contexts(
             context_id=record.context_id,
             workspace_context_id=None,
             context_lineage=(
@@ -351,7 +316,7 @@ class _Fixture:
             workdir=root,
             private_root=root / "private",
             filesystem_projection=projection,
-            filesystem_views=NativeFilesystemViews(),
+            filesystem_views=HeldViewLookup(),
             file_policy_resolver=self.policy,
             execution_profile_resolver=reject_unused_execution_profile,
             runtime_root=context_runtime_root(root, record.context_id),
@@ -364,8 +329,6 @@ class _Fixture:
                 guarantees=(ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,),
             ),
             settings=run.configuration.settings,
-            input_resource_ids=(),
-            readonly_resource_roots=(),
             pending_signals=frozenset(),
             runtime_config_resolver=MagicMock(),
             memory_runtime_resolver=MagicMock(spec=MemoryRuntimeResolver),
@@ -373,7 +336,7 @@ class _Fixture:
                 self.executor,
                 operation_id=values["operation_id"],
                 operation_origin=values["operation_origin"],
-                step_id=values["step_id"],
+                origin_step_id=values["step_id"],
             ),
             context_operations=MagicMock(spec=ContextOperationPort),
             live_permissions=self.permissions,
@@ -431,8 +394,8 @@ class _Fixture:
         boundary.template = replace(
             boundary.template,
             context_id=state.record.context_id,
-            run_id=owner.invocation.run_id,
-            step_id=step_id,
+            origin_run_id=owner.invocation.run_id,
+            origin_step_id=step_id,
             operation_origin=StepOperationOrigin(step_id=step_id),
         )
         bind_handle_runtime(boundary)
@@ -512,7 +475,6 @@ class _Fixture:
             secrets=MagicMock(),
             plugins=MagicMock(),
             capabilities=MagicMock(),
-            references=MagicMock(),
             run_control=MagicMock(),
             lifecycle=MagicMock(),
             messages=MagicMock(),
@@ -525,285 +487,6 @@ def _result_request(**extra):
         result_authority=MessageAuthority.RUNTIME,
         arguments={"operation_id": "owned-result", "settle_seconds": 0.0, **extra},
     )
-
-
-@asynccontextmanager
-async def _returned_result(root: Path, *, pending: bool = False):
-    """Create a child and commit its return through actual command writers."""
-    async with native_creation_scenario(root) as scenario:
-        requested = scenario.requested()
-        contract = scenario.values.write(
-            "Return the asynchronous ShellInvocationHandle",
-            producer=PythonValueProducer(
-                kind=PythonValueProducerKind.OPERATION,
-                producer_id=PythonValueProducerId("handle-return-contract"),
-            ),
-            slot=PythonValueSlot.CONTEXT_RETURN_CONTRACT,
-            created_at=OccurredAt(7),
-        )
-        caller, receipt, signature = await scenario.invoke(
-            requested.model_copy(
-                update={
-                    "return_contract_ref": contract,
-                    "return_contract_excerpt": "str",
-                }
-            )
-        )
-        await scenario.opened.conversation.dispatch_pending_context_conversation(
-            receipt.context_id
-        )
-        child = await scenario.opened.contexts.snapshot(receipt.context_id)
-        (run,) = child.runs
-        step_id = await start_native_run(
-            scenario.opened, receipt.context_id, run.invocation.run_id
-        )
-        child = await scenario.opened.contexts.snapshot(receipt.context_id)
-        boundary = NativeRunOperationBoundary(root / "native-handle")
-        boundary.state = child
-        boundary.template = replace(
-            boundary.template,
-            context_id=receipt.context_id,
-            run_id=run.invocation.run_id,
-            step_id=step_id,
-            operation_origin=StepOperationOrigin(step_id=step_id),
-        )
-        bind_handle_runtime(boundary)
-        source, _, identity = await native_handle_result(
-            boundary,
-            source_operation_id=OperationId("child-shell-spawn"),
-            operation_id=OperationId("owned-result"),
-            result=None if pending else {"answer": "retained"},
-        )
-        returned = HandleResultRef(
-            handle_type="ShellInvocationHandle",
-            identity=(HandleIdentityField(name="operation_id", value="owned-result"),),
-            owner_context_id=receipt.context_id,
-            owner_run_id=run.invocation.run_id,
-        )
-        terminal = StepTerminal(
-            kind=StepTerminalKind.COMPLETED,
-            output=StepOutput(value=returned),
-            error=None,
-        )
-        await scenario.opened.commands.submit(
-            receipt.context_id,
-            Command(
-                command_id=CommandId("child-return"),
-                name=RECORD_STEP_EXIT,
-                data=RecordStepExit(
-                    context_id=receipt.context_id,
-                    run_id=run.invocation.run_id,
-                    step_id=step_id,
-                    attempt=child.run(run.invocation.run_id).attempt,
-                    terminal=terminal,
-                    transition=RunReturn(value=returned),
-                    message_id=MessageId("child-return"),
-                    occurred_at=OccurredAt(13),
-                    source=RuntimeMessageSource(
-                        kind=MessageSourceKind.RUNTIME,
-                        content_authority=MessageAuthority.RUNTIME,
-                        component_id=RuntimeComponentId("test:child-return"),
-                    ),
-                ),
-            ),
-            deadline=actor_test_deadline(),
-        )
-        child = await scenario.opened.contexts.snapshot(receipt.context_id)
-        outcome = child.record.goal_outcome
-        assert isinstance(outcome, ContextGoalReturned)
-        parent = await scenario.opened.contexts.snapshot(caller.context_id)
-        await scenario.opened.commands.submit(
-            caller.context_id,
-            plan_context_goal_completion(
-                receipt.context_id,
-                signature,
-                outcome,
-                parent.operations.require(caller.operation_id),
-            ),
-            deadline=actor_test_deadline(),
-        )
-        parent = await scenario.opened.contexts.snapshot(caller.context_id)
-        ancestors = []
-        ancestor_id = parent.record.parent_context_id
-        while ancestor_id is not None:
-            ancestor = await scenario.opened.contexts.snapshot(ancestor_id)
-            ancestors.insert(0, ancestor)
-            ancestor_id = ancestor.record.parent_context_id
-        fixture = _Fixture(
-            root,
-            _result_request(
-                settle_seconds=30.0 if pending else 0.0,
-                result_owner_context_id=str(receipt.context_id),
-                result_owner_run_id=str(run.invocation.run_id),
-                result_source_operation_id=str(caller.operation_id),
-            ),
-            initial=parent,
-            ancestors=tuple(ancestors),
-        )
-        child = child.model_copy(update={"operations": boundary.state.operations})
-        positioned = await scenario.opened.contexts.get_message(
-            receipt.context_id, outcome.message_id
-        )
-        assert positioned is not None
-        fixture.snapshots.related = (*fixture.snapshots.related, child)
-        fixture.snapshots.receipts = ((receipt.context_id, positioned),)
-        yield fixture, boundary, source, identity
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("corruption", ["continue", "message-run", "creator-run"])
-async def test_returned_result_refuses_a_substituted_committed_return(
-    tmp_path, corruption
-):
-    async with _returned_result(tmp_path) as (fixture, _, _, _):
-        # First establish that all unrelated producer, owner and role proofs work.
-        prepared = await fixture.executor.prepare_operation(
-            OperationOperation.RESULT_READ,
-            fixture.context.request.arguments,
-            fixture.context,
-        )
-        prepared.close()
-        child = fixture.snapshots.related[-1]
-        if corruption == "creator-run":
-            signature = child.record.goal_signature
-            assert signature.creator is not None
-            fixture.snapshots.related = (
-                *fixture.snapshots.related[:-1],
-                child.model_copy(
-                    update={
-                        "record": child.record.model_copy(
-                            update={
-                                "goal_signature": signature.model_copy(
-                                    update={
-                                        "creator": signature.creator.model_copy(
-                                            update={
-                                                "execution_id": RunId(
-                                                    "another-parent-run"
-                                                ),
-                                            }
-                                        ),
-                                    }
-                                ),
-                            }
-                        ),
-                    }
-                ),
-            )
-        else:
-            ((context_id, (position, version, message)),) = fixture.snapshots.receipts
-            fact = message.data
-            assert isinstance(fact, StepExitRecorded)
-            altered = fact.model_copy(
-                update=(
-                    {"transition": RunContinue()}
-                    if corruption == "continue"
-                    else {"run_id": RunId("another-child-run")}
-                )
-            )
-            fixture.snapshots.receipts = (
-                (
-                    context_id,
-                    (position, version, message.model_copy(update={"data": altered})),
-                ),
-            )
-        before = fixture.snapshots.state
-        with pytest.raises(ContextAccessDenied):
-            await fixture.executor.prepare_operation(
-                OperationOperation.RESULT_READ,
-                fixture.context.request.arguments,
-                fixture.context,
-            )
-        assert fixture.snapshots.state == before
-
-
-class _ResultAdvance:
-    def __init__(self):
-        self.waiting = anyio.Event()
-        self.changed = anyio.Event()
-        self.closed = False
-
-    async def receive(self) -> LogPosition:
-        self.waiting.set()
-        await self.changed.wait()
-        return LogPosition(1)
-
-    async def aclose(self) -> None:
-        self.closed = True
-
-
-@pytest.mark.anyio
-async def test_returned_result_rechecks_none_after_wait_before_copying_value(tmp_path):
-    async with _returned_result(tmp_path, pending=True) as (
-        fixture,
-        boundary,
-        source,
-        identity,
-    ):
-        child = fixture.snapshots.related[-1]
-        child_values = FilesystemPythonValueRepository(
-            context_store_root(tmp_path, child.record.context_id)
-        )
-        value = child_values.write(
-            {"private_answer": "retained only by the child"},
-            producer=PythonValueProducer(
-                kind=PythonValueProducerKind.OPERATION,
-                producer_id=PythonValueProducerId("pending-child-result"),
-            ),
-            slot=PythonValueSlot.CODE_RETURN_VALUE,
-            created_at=OccurredAt(14),
-        )
-        prepared = await fixture.executor.prepare_operation(
-            OperationOperation.RESULT_READ,
-            fixture.context.request.arguments,
-            fixture.context,
-        )
-        advance = _ResultAdvance()
-        fixture.snapshots.subscription = advance
-
-        async def revoke_then_complete():
-            await advance.waiting.wait()
-            fixture.rules(
-                (
-                    RuntimeResourcePermissionObject(
-                        instance_id=LOCAL_INSTANCE_ID,
-                        context_id=child.record.context_id,
-                        resource_kind="operation",
-                        resource_identity="owned-result",
-                    ),
-                    PermissionLevel.NONE,
-                )
-            )
-            await source.complete_handle_operation(
-                HandleCompletionWithResult(
-                    operation_id=OperationId("owned-result"),
-                    identity=identity,
-                    operation="shell.invocation",
-                    status=OperationOutcome.SUCCEEDED,
-                    result=SyscallResult(value=value.model_dump(mode="json")),
-                )
-            )
-            fixture.snapshots.related = (
-                *fixture.snapshots.related[:-1],
-                child.model_copy(update={"operations": boundary.state.operations}),
-            )
-            advance.changed.set()
-
-        try:
-            async with anyio.create_task_group() as group:
-                group.start_soon(revoke_then_complete)
-                copied = await prepared.invoke(fixture.context)
-        finally:
-            prepared.close()
-        assert copied["kind"] == "succeeded"
-        assert advance.closed
-        assert advance.waiting.is_set()
-        assert (
-            fixture.snapshots.related[-1]
-            .operations.require(OperationId("owned-result"))
-            .outcome
-            is OperationOutcome.SUCCEEDED
-        )
-        assert child_values.read(value)
 
 
 @pytest.mark.anyio
@@ -930,9 +613,7 @@ async def test_context_preparation_uses_its_actual_owned_object_and_current_none
             arguments=raw,
         ),
     )
-    prepared = await fixture.host().prepare(
-        operation, request, caller=fixture.caller, ctx=fixture.context
-    )
+    prepared = await fixture.host().prepare(operation, request, ctx=fixture.context)
     try:
         target = ContextPermissionObject(
             instance_id=LOCAL_INSTANCE_ID, context_id=fixture.context.context_id
@@ -975,7 +656,6 @@ async def test_context_history_does_not_cross_an_unrelated_actor(tmp_path):
         await fixture.host().prepare(
             ContextHostOperation.HISTORY,
             request,
-            caller=fixture.caller,
             ctx=fixture.context,
         )
 

@@ -22,15 +22,20 @@ external provider
 
 EndpointId names a sender or receiver address. ChannelId names a Context-owned
 conversation. MessageId names one immutable fact. These identities are never
-interchanged. Explicit `ChannelHandle` remains a channel-bound destination
-capability. A mailbox-origin Message instead binds to an anchored
-`ChannelReplyHandle`, or to `UserChannelReplyHandle` when the canonical sender
-is an IM or Dashboard user; the latter adds the existing interaction methods
-without inheriting destination `send()`.
+interchanged. `ChannelHandle` is the one channel-bound capability. A
+mailbox-origin Message binds to a `ChannelHandle` anchored on that Message
+(`reply_to_message_id`), which admits `reply()`; when the canonical sender is an
+IM or Dashboard user the Handle also carries `person_present`, which admits the
+interaction methods. The mailbox item itself does not expose destination
+`send()`.
 
 All IM providers, including Email, Telegram, Feishu, and Weixin, converge on
 this same canonical Message and reply binding. Provider adapters and transport
-topology remain unchanged.
+topology remain unchanged. Which Context an inbound message enters, and which
+consumer inside it takes the message, is decided by the two routing layers
+([Messaging and delivery](messaging-and-delivery.md#routing)); an adapter
+routes by no rule of its own. Agent replies leave only through code, as calls
+on these Handles.
 
 Every inbound IM event carries the provider's own stable identity for it,
 `IMEvent.provider_key`: the event id, else the deduplication key, else the
@@ -165,15 +170,22 @@ It sends no second verification message. The bound descriptor retains the exact
 account and setup-person association, so a replacement account cannot inherit
 its ownership. Session listing and attachment derive authenticated setup bindings
 from durable Context state as well as live discovery.
+For native code the greeting identity includes its activation call; a replay
+of that call reads the same greeting. The Context's own endpoint becomes the
+member of the attached conversation. First-message ingress can verify the
+canonical greeting against the originating call even before its activation
+Handle is recorded.
 
 Every canonical greeting, including an immediately acknowledged one, is observed
 through its immutable message correlation. Pending delivery cannot settle the
-Handle. The existing observer emits its terminal outcome and `handle.ready`
-together; startup recovery recognizes the same canonical obligation. Provider
+Handle. The existing observer commits its terminal outcome, which code awaiting
+the Handle receives; startup recovery recognizes the same canonical obligation. Provider
 acceptance is not a recipient read receipt. Repeated reads never send again.
 Completion reacquires the existing admission coordinator and rechecks the exact
 operation before committing, so cancellation that already settled it wins
 without a conflicting terminal fact or a failed delivery observer.
+Native Handle completion commits the same terminal Operation without a Step's
+`handle.ready` sibling.
 Only explicit unsupported bot-first capability permits waiting for the exact
 setup person's first message; network errors, ordinary rejection and uncertain
 outcomes preserve their real classification. No fake-provider test establishes
@@ -189,10 +201,13 @@ Credential-only verification cannot renew an earlier account identity proof for
 rewritten credentials; only accepted fresh proof or the verifier's own account
 proof reaches the credential writer. The normal transport owns the receiver.
 Cancellation of a pending setup routes to the registrar already acquired for
-the source Run's frozen contribution chain and joins that provider worker
-before teardown. Authentication already saved remains available. When that
-chain cannot identify the acquired owner, a still-pending session stays
-pending and the cancellation is owner-unavailable. A cancellation the owner
+the source execution's frozen contribution chain and joins that provider worker
+before teardown. A CodeRun's call reads the Context's current configuration,
+so its cancellation finds that registrar among those the Context's
+materialized views already acquired. Authentication already saved remains
+available. When that chain cannot identify the acquired owner, a still-pending
+session stays pending and the cancellation is owner-unavailable. A
+cancellation the owner
 accepts remains cancelled, including cancellation of transport startup. Later
 residency replay uses the same serialized profile owner, never an overlapping
 receiver. An explicit Context close stops a startup that still holds that
@@ -245,8 +260,8 @@ renderers refuse the secret form before any request or delivery Message is
 committed. The collected value is never returned to Agent code.
 
 Actor command mailboxes and log-advance observers use bounded anyio streams.
-They carry commands, ids, and cursors but never durable message copies. ZMQ is
-used only across the host/sandbox process boundary.
+They carry commands, ids, and cursors but never durable message copies. A
+private socketpair is used only across the host/sandbox process boundary.
 
 Provider delivery retry is explicit policy. Each delivery-capable provider
 declares its finite timeout and attempt schedule; scheduled retry facts are
@@ -392,7 +407,7 @@ deduplication operate independently of Seen.
 `plugins/builtin/email/imap_fetch.py` is the one BODYSTRUCTURE reader: it lists
 a message's parts in `Message.walk()` order with their section numbers, transfer
 encodings, encoded sizes, dispositions and decoded filenames. A listing derives
-`has_attachments` from it. `message.get()` fetches FLAGS, BODYSTRUCTURE and the
+`has_attachments` from it. `message.read()` fetches FLAGS, BODYSTRUCTURE and the
 header, then one PEEK of only the first non-attachment text/plain and text/html
 sections; it never fetches the whole message or an attachment, and reports each
 attachment's zero-based index, name, content type and server-encoded size.
@@ -417,7 +432,7 @@ whose BODYSTRUCTURE cannot be read is skipped as a malformed response.
 Message text: the folder and UID `EmailHandle.open` takes, subject, sender,
 recipients, date, size and each attachment's index, name, type and encoded size,
 stating that the body was not fetched. Bodies and attachments are read only by
-`message.get()` and `message.download_attachment(index)`.
+`message.read()` and `message.download_attachment(index)`.
 
 Each folder reconciles before waiting for new mail and retains one fetched unit
 until canonical ingress accepts it or explicitly refuses it. An unbound unit

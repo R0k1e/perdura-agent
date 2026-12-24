@@ -74,14 +74,14 @@ _CanonicalPluginName = Annotated[str, BeforeValidator(_canonical_plugin_name)]
 
 CommandId = NewType("CommandId", _NonEmptyText)
 MessageId = NewType("MessageId", _NonEmptyText)
-JobId = NewType("JobId", str)
-TaskId = NewType("TaskId", str)
 ModelId = NewType("ModelId", str)
 LogPosition = NewType("LogPosition", _NonNegativePosition)
 InstanceId = NewType("InstanceId", _NonEmptyText)
 SecretRevision = NewType("SecretRevision", str)
 ContextId = NewType("ContextId", _OpaqueIdentity)
 RunId = NewType("RunId", _OpaqueIdentity)
+# Read address of an actual native Inference or a retained historical execution.
+InferenceAddress = NewType("InferenceAddress", _OpaqueIdentity)
 StepId = NewType("StepId", _NonEmptyText)
 StepSeq = NewType("StepSeq", _NonNegativeStepSeq)
 WorkItemId = NewType("WorkItemId", _NonEmptyText)
@@ -144,8 +144,8 @@ __all__ = [
     "EndpointId",
     "ExportId",
     "HealthCheckId",
+    "InferenceAddress",
     "InstanceId",
-    "JobId",
     "LogPosition",
     "MessageId",
     "ModelId",
@@ -165,7 +165,6 @@ __all__ = [
     "SecretRevision",
     "StepId",
     "StepSeq",
-    "TaskId",
     "TimelineGroupId",
     "WorkItemId",
     "normalized_model_id",

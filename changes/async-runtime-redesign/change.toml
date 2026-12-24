@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "async-runtime-redesign"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the approved Personal routing, decoupled asynchronous execution, and agent-maintained context design on a separate branch for owner trial."
+
+[change.contract]
+version = 1
+approved_base = "af2dbe0900f9beba9397425f6a2c217db5beda0e" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Personal routes anchored messages and decisions to the owning Workspace and projects results into the original conversation."
+acceptance = ["Interleaved replies for two Workspaces reach their original Context once, including after a restart and a directory change."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Code submission and model inference execute independently using a resident Python process per active Agent, native asyncio, awaitable handles and durable event subscriptions."
+acceptance = ["A code submission returns a receipt before the job completes.", "The same Workspace answers a new message during code execution.", "Operation completion, explicit judgment, cancellation and process interruption each produce the appropriate durable outcome without replaying unknown external effects."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Agents maintain their editable context through a Python list in Maintenance while the runtime preserves authoritative evidence and guards stale effects."
+acceptance = ["Concurrent messages survive a Maintenance commit.", "A changed business revision invalidates the original approval while preserving prior results.", "A trial on the dedicated branch exercises routing, long execution and context maintenance together."]
+
+[change.contract.autonomy]
+allowed = ["Implement and validate the design on the dedicated branch.", "Prepare a runnable owner trial."]
+requires_confirmation = ["Owner trial acceptance before delivery of the redesign to main."]
+
+[change.approval]
+actor = "why"
+recorded_at = 2026-12-16
+statement = "Owner approved implementation of the reviewed design on a new branch and reserved acceptance for a hands-on trial."
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Reconcile the runtime decisions, implement and validate the end-to-end scenario, and prepare an owner trial."

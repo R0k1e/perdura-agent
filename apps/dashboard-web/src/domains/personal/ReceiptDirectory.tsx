@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Receipt } from "@phosphor-icons/react";
 import type { ContextFocus, ContextPage, ContextTarget } from "@/app/contextTarget";
-import type { DashboardContextContinuationViewOutput, DashboardContextResultViewOutput, DashboardContextSummaryViewOutput, DashboardReceiptRowOutput, DashboardRunSummaryViewOutput } from "@/generated/ui/schemas";
+import type { DashboardContextContinuationViewOutput, DashboardContextResultViewOutput, DashboardContextSummaryViewOutput, DashboardReceiptRowOutput, DashboardInferenceSummaryViewOutput } from "@/generated/ui/schemas";
 import { approvalTitle } from "@/infra/i18n/systemLabels";
 import { t } from "@/infra/i18n/t";
 import { useConnectionApi } from "@/app/useConnectionApi";
@@ -41,7 +41,7 @@ export type ConversationEntry = Readonly<{
   title: string;
   workspace?: WorkspaceGroup;
   /** The failed work of this Context that no Work item owns: the person is shown it here. */
-  failedRun?: DashboardRunSummaryViewOutput;
+  failedRun?: DashboardInferenceSummaryViewOutput;
 }>;
 export type ListEntry = WorkListEntry | ConversationEntry;
 
@@ -71,7 +71,7 @@ export function receiptEntries(page: { title: string; items: readonly DashboardR
 }
 
 function measured(summary: DashboardContextSummaryViewOutput): boolean {
-  return summary.step_count > 0 || summary.active_seconds > 0;
+  return summary.code_run_count > 0 || summary.active_seconds > 0;
 }
 
 /**
@@ -79,8 +79,8 @@ function measured(summary: DashboardContextSummaryViewOutput): boolean {
  * `failed` is the Context's failed work the person is shown; a Work item that
  * stopped with it states it, otherwise the conversation row does.
  */
-export function listEntries(page: { context_id: string; title: string; items: readonly DashboardReceiptRowOutput[]; unattributed: DashboardContextSummaryViewOutput; continuation_conditions?: readonly DashboardContextContinuationViewOutput[] }, workspace?: WorkspaceGroup, failed?: DashboardRunSummaryViewOutput | null): ListEntry[] {
-  const failedRun = failed == null || page.items.some(row => row.latest_run?.run_id === failed.run_id) ? undefined : failed;
+export function listEntries(page: { context_id: string; title: string; items: readonly DashboardReceiptRowOutput[]; unattributed: DashboardContextSummaryViewOutput; continuation_conditions?: readonly DashboardContextContinuationViewOutput[] }, workspace?: WorkspaceGroup, failed?: DashboardInferenceSummaryViewOutput | null): ListEntry[] {
+  const failedRun = failed == null || page.items.some(row => row.latest_inference?.inference_id === failed.inference_id) ? undefined : failed;
   const conversation: ConversationEntry[] = measured(page.unattributed) || failedRun !== undefined
     ? [{ kind: "conversation", contextId: page.context_id, summary: page.unattributed, title: t("personal.receiptDirectory.conversation"), workspace, failedRun }]
     : [];
@@ -97,16 +97,15 @@ export function workListState({ row, conditions = [] }: WorkListEntry): { label:
     tone,
   };
   if (row.outcome === "waiting") {
-    const wait = recordedWait({ continuation_conditions: conditions, work_items: [] }, { wait: row.wait ?? null });
+    const wait = recordedWait({ continuation_conditions: conditions });
     if (wait.timerPhrase !== null) return { label: wait.timerPhrase, tone };
-    const detail = wait.subject ?? (wait.kind === null ? undefined : t(`personal.planState.wait.${wait.kind}`));
-    return { label, detail: [detail, wait.deadlineAt === null ? undefined : t("personal.waitingUntil", { at: formatAbsoluteInstant(wait.deadlineAt) })].filter(Boolean).join(" · "), tone };
+    return { label, ...(wait.subject === null ? {} : { detail: wait.subject }), tone };
   }
   if (row.outcome === "delivered") return { label, detail: row.summary.outcome_at == null ? undefined : formatAbsoluteInstant(row.summary.outcome_at), tone };
   if (row.outcome === "not_finished") {
-    if (row.latest_run?.phase === "failed") return { label, detail: row.cancellation_note ?? failureCause(row.latest_run), tone: "danger" };
+    if (row.latest_inference?.phase === "failed") return { label, detail: row.cancellation_note ?? failureCause(row.latest_inference), tone: "danger" };
     if (row.phase === "ready") return { label: t("personal.workState.noJob"), tone };
-    return { label, detail: row.cancellation_note ?? (row.latest_run?.phase === "cancelled" ? t("personal.receipt.why.stopped") : undefined), tone };
+    return { label, detail: row.cancellation_note ?? (row.latest_inference?.phase === "cancelled" ? t("personal.receipt.why.stopped") : undefined), tone };
   }
   return { label, tone };
 }
@@ -174,11 +173,11 @@ export function DenseWorkRow({ title, phrase, tone, elapsed, cost, messages = 0,
 function ReceiptRow({ entry, connectionId, onNavigate }: { entry: WorkListEntry; connectionId: string; onNavigate: Navigate }) {
   const { row, title } = entry;
   const { label, detail, tone } = workListState(entry);
-  const counted = row.summary.step_count > 0 || row.summary.active_seconds > 0 || (row.summary.cost ?? 0) > 0;
+  const counted = row.summary.code_run_count > 0 || row.summary.active_seconds > 0 || (row.summary.cost ?? row.summary.measured_cost?.total_cost ?? 0) > 0;
   return <DenseWorkRow title={title} phrase={detail ? `${label} · ${detail}` : label} tone={tone}
     elapsed={counted ? row.summary.active_seconds : null} cost={counted ? workCost(row.summary) : { value: "—" }} messages={row.unread_message_count} excerpt={row.latest_unread_excerpt}
     results={row.results} connectionId={connectionId}
-    onOpen={() => onNavigate({ connectionId, contextId: row.context_id, runId: null }, "progress", { kind: "receipt", workItemId: row.work_item_id })} />;
+    onOpen={() => onNavigate({ connectionId, contextId: row.context_id, inferenceId: null }, "progress", { kind: "receipt", workItemId: row.work_item_id })} />;
 }
 
 function ConversationRow({ entry, connectionId, onNavigate }: { entry: ConversationEntry; connectionId: string; onNavigate: Navigate }) {
@@ -186,7 +185,7 @@ function ConversationRow({ entry, connectionId, onNavigate }: { entry: Conversat
   return <DenseWorkRow title={entry.title} tone={failed === undefined ? "neutral" : "danger"}
     phrase={failed === undefined ? t("personal.receiptDirectory.conversationDetail") : `${outcomeLabel("not_finished")} · ${failureCause(failed)}`}
     elapsed={entry.summary.active_seconds} cost={workCost(entry.summary)} results={[]} connectionId={connectionId}
-    onOpen={() => onNavigate({ connectionId, contextId: entry.contextId, runId: null }, "conversation")} />;
+    onOpen={() => onNavigate({ connectionId, contextId: entry.contextId, inferenceId: null }, "conversation")} />;
 }
 
 function recency(entry: ListEntry): number {

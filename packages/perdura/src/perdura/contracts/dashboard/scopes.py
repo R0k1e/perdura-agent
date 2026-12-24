@@ -7,7 +7,7 @@ from enum import StrEnum, unique
 from perdura.abi.context import ContextRevision
 from perdura.abi.json import JsonValue
 from perdura.abi.plugin.ownership import OwnerScopeKind
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress
 from pydantic import BaseModel, ConfigDict
 
 
@@ -63,7 +63,7 @@ class DashboardSettingsFieldKey(StrEnum):
 
     PROFILE_USER_TIMEZONE = "profile.user_timezone"
     DIAGNOSTICS_TRACE_ENABLED = "diagnostics.trace_enabled"
-    DIAGNOSTICS_RETENTION_MAX_TRACES = "diagnostics.retention_max_traces"
+    DIAGNOSTICS_RETENTION_MAX_DIAGNOSTICS = "diagnostics.retention_max_diagnostics"
     DIAGNOSTICS_EVALUATION_PRESET = "diagnostics.evaluation_preset"
     NOTIFICATIONS_INTERACTION_POPUP_ENABLED = "notifications.interaction_popup_enabled"
     NOTIFICATIONS_INTERACTION_SOUND_ENABLED = "notifications.interaction_sound_enabled"
@@ -141,7 +141,7 @@ class DashboardScopedSettingsDocumentView(BaseModel):
 
     scope: OwnerScopeKind
     context_id: ContextId | None = None
-    run_id: RunId | None = None
+    inference_id: InferenceAddress | None = None
     lineage: tuple[ContextRevision, ...] = ()
     revision: int | None = None
     read_only: bool = False

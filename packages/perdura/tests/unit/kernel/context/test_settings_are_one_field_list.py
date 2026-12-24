@@ -37,7 +37,7 @@ def _context(*, timezone: str | None = None) -> ContextRecord:
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Settings",
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(
             settings=ExecutionSettings(user_timezone=timezone)
         ),
@@ -94,7 +94,7 @@ def test_a_field_reads_with_the_exact_nearest_context_revision() -> None:
         parent_context_id=root.context_id,
         layer=AgentRole.WORKSPACE,
         title="Child",
-        goal="",
+        instructions="",
         revision=3,
         declarations=ContextDeclarations(
             settings=ExecutionSettings(user_timezone="Asia/Tokyo")
@@ -132,7 +132,7 @@ def test_subagents_enabled_follows_the_nearest_statement() -> None:
         parent_context_id=None,
         layer=AgentRole.WORKSPACE,
         title="Root",
-        goal="",
+        instructions="",
         revision=2,
         declarations=ContextDeclarations(
             settings=ExecutionSettings(subagents_enabled=True)
@@ -143,7 +143,7 @@ def test_subagents_enabled_follows_the_nearest_statement() -> None:
         parent_context_id=root.context_id,
         layer=AgentRole.CHILD,
         title="Child",
-        goal="",
+        instructions="",
         revision=4,
         declarations=ContextDeclarations(
             settings=ExecutionSettings(subagents_enabled=False)

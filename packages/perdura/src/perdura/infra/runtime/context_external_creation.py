@@ -1,4 +1,4 @@
-"""Provision an operator Context before activating its first actionable input."""
+"""Provision an operator workspace before activating its first actionable input."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -8,7 +8,6 @@ from pathlib import Path
 
 from anyio import to_thread
 from loguru import logger
-from perdura.abi.context import ContextTitleSource
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.context_creation import (
     ContextCreationIMProfile,
@@ -16,8 +15,8 @@ from perdura.abi.execution.context_creation import (
     ContextCreationPreparation,
     ContextCreationProfileReference,
 )
+from perdura.abi.execution.context_operations import ContextCreateOptions
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.json import JsonValue
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -33,18 +32,20 @@ from perdura.app.application_boundary import (
     BoundaryTraceContext,
     IdempotencyConflictBoundaryError,
     MutationCallContext,
-    ValidationBoundaryError,
     boundary_result_passthrough,
 )
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_command_admission import ContextCommandAdmission
+from perdura.app.context_creation import (
+    ContextCreationOrigin,
+    context_creation_intent,
+)
 from perdura.app.context_provisioning import (
     ContextProvisioningService,
     context_provisioning_command_id,
 )
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.app.context_use_cases import workspace_responsible
 from perdura.app.secret_operations import (
     SecretBindingKey,
     SecretBindingOwnerKind,
@@ -86,10 +87,7 @@ from perdura.kernel.context.creation import (
     ACTIVATE_CONTEXT_CREATION,
     ActivateContextCreation,
 )
-from perdura.kernel.context.goal import ContextGoalSignature
 from perdura.kernel.context.initial_skill import InitialRunSkill
-from perdura.kernel.context.models import ContextDeclarations
-from perdura.kernel.context.resource_access import parent_context_control_grant
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.python_value import (
     PythonValueProducer,
@@ -104,7 +102,6 @@ from perdura.kernel.instance.context_provisioning import (
 )
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
-    derive_ingress_command_id,
     derive_intent_digest,
     derive_message_id,
 )
@@ -117,14 +114,16 @@ from perdura.primitive.identities import (
     RequestId,
     RuntimeComponentId,
 )
-from pydantic import TypeAdapter
 from returns.result import Failure, Result, Success
 
-# What a public-API Context returns: one JSON value. None is not one; a bare
-# return is refused where a contract is declared, so the contract states it.
-_PUBLIC_RETURN_CONTRACT = TypeAdapter(
-    bool | int | float | str | list[JsonValue] | dict[str, JsonValue]
-)
+
+def creation_profile_binding(intent: ContextProvisioningIntent) -> SecretBindingKey:
+    """Address the profile a Context's creation intent retains by revision."""
+    return SecretBindingKey(
+        owner_kind=SecretBindingOwnerKind.INSTANCE,
+        owner_id=str(LOCAL_INSTANCE_ID),
+        name=f"context-creation-profile:{intent.context_id}",
+    )
 
 
 @dataclass(frozen=True)
@@ -150,19 +149,6 @@ class LocalExternalContextCreation:
         *,
         im_profile: ContextCreationIMProfile | None = None,
     ) -> Result[ContextCreated, BoundaryError]:
-        if request.spec.layer is AgentRole.PERSONAL:
-            if im_profile is not None:
-                return Failure(
-                    ValidationBoundaryError(
-                        problem=BoundaryProblem(
-                            message="A Task sent to Personal takes no IM profile."
-                        )
-                    )
-                )
-            return await boundary_result_passthrough(
-                partial(self._deliver_to_personal, call, request)
-            )
-
         async def operation() -> Result[ContextCreated, BoundaryError]:
             self.reads.authorize_operator_call(call.call)
             principal_id = call.call.principal_id
@@ -173,7 +159,6 @@ class LocalExternalContextCreation:
                 str(call.call.principal_id),
                 str(call.idempotency_key),
             )
-            context_id = ContextId(identity)
             request_digest = derive_intent_digest(
                 "public.context.create.request",
                 dumps(
@@ -189,6 +174,8 @@ class LocalExternalContextCreation:
             )
             async with self.coordinator.hold():
                 directory = await self.reads.directory(call.call)
+                source_identity = (None, None, OperationId(identity))
+                context_id = directory.mint_context_id(identity, source_identity)
                 retained = directory.entry(context_id)
                 if retained is not None:
                     if retained.intent.source_request_digest != request_digest:
@@ -200,7 +187,6 @@ class LocalExternalContextCreation:
                             )
                         )
                     intent = retained.intent
-                    await self._provision_parent_held(directory, intent)
                 else:
                     admitted = self.folders.admit_requested(request.spec.folder)
                     if isinstance(admitted, Failure):
@@ -222,48 +208,25 @@ class LocalExternalContextCreation:
                         raise ValueError(
                             "Personal Context responsibility has another endpoint kind"
                         )
-                    if request.spec.layer is AgentRole.CHILD:
-                        container = self._container_intent(
-                            principal_id=principal_id,
-                            call=call,
-                            personal_id=personal_id,
-                            personal=responsible,
-                            title=request.spec.name,
-                            folder=folder,
-                        )
-                        await self.provisioning.create_held(container)
-                        parent_id = container.context_id
-                        parent_endpoint = container.initial_responsible
-                        folder = None
-                    else:
-                        parent_id = personal_id
-                        parent_endpoint = responsible
-                    intent = self._task_intent(
+                    intent = self._workspace_intent(
                         call,
                         request,
                         context_id=context_id,
                         identity=identity,
                         request_digest=request_digest,
                         principal_id=principal_id,
-                        parent_id=parent_id,
-                        parent_endpoint=parent_endpoint,
                         personal=responsible,
                         folder=folder,
                     )
                 if retained is None and im_profile is not None:
                     command_id = context_provisioning_command_id(intent)
-                    binding = self._profile_binding(intent)
-                    receipt = await to_thread.run_sync(
+                    binding = creation_profile_binding(intent)
+                    revision = await to_thread.run_sync(
                         self.secrets.set,
                         command_id,
                         binding,
                         im_profile.model_dump_json(),
                     )
-                    revision = receipt.revision
-                    if revision is None:
-                        raise ValueError(
-                            "Context profile preparation requires an opaque secret revision"
-                        )
                     preparation = intent.creation_preparation
                     if preparation is None:
                         raise ValueError(
@@ -281,55 +244,11 @@ class LocalExternalContextCreation:
                         }
                     )
                 await self.provisioning.create_held(intent)
-                if (
-                    intent.creation_preparation is not None
-                    and intent.creation_preparation.profile is not None
-                ):
-                    await to_thread.run_sync(
-                        self.secrets.mark_committed,
-                        context_provisioning_command_id(intent),
-                    )
             return await self._finish(call, intent, request)
 
         return await boundary_result_passthrough(operation)
 
-    def _container_intent(
-        self,
-        *,
-        principal_id: PrincipalId,
-        call: MutationCallContext,
-        personal_id: ContextId,
-        personal: ContextEndpointDescriptor,
-        title: str | None,
-        folder: str | None,
-    ) -> ContextProvisioningIntent:
-        """The Task's own empty workspace: no goal, so it never starts a Step."""
-
-        identity = derive_intent_digest(
-            "public.context.create.workspace",
-            str(principal_id),
-            str(call.idempotency_key),
-        )
-        container_id = ContextId(identity)
-        return ContextProvisioningIntent(
-            context_id=container_id,
-            parent_context_id=personal_id,
-            layer=AgentRole.WORKSPACE,
-            operation_id=OperationId(identity),
-            title=title,
-            title_source=ContextTitleSource.UNKNOWN
-            if title is None
-            else ContextTitleSource.MANUAL,
-            goal="",
-            initial_responsible=workspace_responsible(personal, container_id),
-            initial_declarations=ContextDeclarations(
-                resource_grants=(parent_context_control_grant(personal_id),)
-            ),
-            parent_endpoint=personal,
-            workspace_folder=folder,
-        )
-
-    def _task_intent(
+    def _workspace_intent(
         self,
         call: MutationCallContext,
         request: ContextCreateRequest,
@@ -338,8 +257,6 @@ class LocalExternalContextCreation:
         identity: str,
         request_digest: str,
         principal_id: PrincipalId,
-        parent_id: ContextId,
-        parent_endpoint: ContextEndpointDescriptor,
         personal: ContextEndpointDescriptor,
         folder: str | None,
     ) -> ContextProvisioningIntent:
@@ -352,122 +269,40 @@ class LocalExternalContextCreation:
             kind=PythonValueProducerKind.CONTEXT,
             producer_id=PythonValueProducerId(str(context_id)),
         )
-        signature = ContextGoalSignature(
-            arguments=values.write(
-                request.args,
-                producer=producer,
-                slot=PythonValueSlot.CONTEXT_ARGUMENTS,
-                created_at=occurred_at,
+        return context_creation_intent(
+            ContextCreateOptions(
+                instructions=request.instructions,
+                folder=folder,
+                model_id=spec.model_id,
             ),
-            arguments_excerpt=dumps(request.args, sort_keys=True),
-            return_contract=values.write(
-                _PUBLIC_RETURN_CONTRACT,
-                producer=producer,
-                slot=PythonValueSlot.CONTEXT_RETURN_CONTRACT,
-                created_at=occurred_at,
-            ),
-            return_contract_excerpt="any JSON value except None",
-        )
-        intent = ContextProvisioningIntent(
+            role=AgentRole.WORKSPACE,
             context_id=context_id,
-            parent_context_id=parent_id,
-            layer=request.spec.layer,
-            operation_id=OperationId(identity),
-            source_request_digest=request_digest,
-            title=spec.name,
-            title_source=ContextTitleSource.UNKNOWN
-            if spec.name is None
-            else ContextTitleSource.MANUAL,
-            goal=request.goal,
-            goal_signature=signature,
-            creation_preparation=ContextCreationPreparation(
-                input=values.write_text(
-                    ContextCreationInput(declarations=spec).model_dump_json(),
-                    producer=producer,
-                    slot=PythonValueSlot.CONTEXT_CREATION_INPUT,
+            parent=personal,
+            origin=ContextCreationOrigin(
+                operation_id=OperationId(identity),
+                source_request_digest=request_digest,
+                creation_preparation=ContextCreationPreparation(
+                    input=values.write_text(
+                        ContextCreationInput(declarations=spec).model_dump_json(),
+                        producer=producer,
+                        slot=PythonValueSlot.CONTEXT_CREATION_INPUT,
+                        created_at=occurred_at,
+                    ),
+                    principal_id=principal_id,
+                    capabilities=tuple(sorted(call.call.capabilities)),
+                    source_plane=call.call.source_plane.value,
+                    idempotency_key=call.idempotency_key,
                     created_at=occurred_at,
                 ),
-                principal_id=principal_id,
-                capabilities=tuple(sorted(call.call.capabilities)),
-                source_plane=call.call.source_plane.value,
-                idempotency_key=call.idempotency_key,
-                created_at=occurred_at,
             ),
-            initial_responsible=workspace_responsible(
-                personal, context_id, model_id=spec.model_id
+            title=spec.name,
+            settings=ExecutionSettings(
+                default_model_id=spec.model_id,
+                user_timezone=spec.user_timezone,
+                sandbox=spec.sandbox,
+                approval=spec.approval,
+                interaction_mode=spec.interaction_mode,
             ),
-            parent_endpoint=parent_endpoint,
-            initial_declarations=ContextDeclarations(
-                settings=ExecutionSettings(
-                    default_model_id=spec.model_id,
-                    user_timezone=spec.user_timezone,
-                    sandbox=spec.sandbox,
-                    approval=spec.approval,
-                    interaction_mode=spec.interaction_mode,
-                ),
-            ),
-            workspace_folder=folder,
-        )
-        return intent
-
-    async def _provision_parent_held(
-        self, directory: ContextDirectory, intent: ContextProvisioningIntent
-    ) -> None:
-        """Finish a Task's own workspace before the Task beneath it."""
-
-        if intent.layer is AgentRole.PERSONAL or intent.parent_context_id is None:
-            return
-        parent = directory.entry(intent.parent_context_id)
-        if parent is not None and parent.phase is ContextProvisioningPhase.INTENT:
-            await self.provisioning.create_held(parent.intent)
-
-    async def _deliver_to_personal(
-        self, call: MutationCallContext, request: ContextCreateRequest
-    ) -> Result[ContextCreated, BoundaryError]:
-        """Send the Task to Personal the way the Dashboard does: one message."""
-
-        self.reads.authorize_operator_call(call.call)
-        async with self.coordinator.hold():
-            directory = await self.reads.directory(call.call)
-            personal_id = directory.personal_context_id
-            if personal_id is None:
-                raise ContextCommandRefused("Personal Context has not been provisioned")
-            await self.reads.snapshot(call.call, personal_id)
-            await self.configurations.require_context_access_held(personal_id)
-            channel_id = operator_channel_id(personal_id)
-            command_id = derive_ingress_command_id(call.idempotency_key, POST_MESSAGE)
-            message_id = derive_message_id(command_id, 0)
-            await self.commands.submit_held(
-                personal_id,
-                Command(
-                    command_id=command_id,
-                    name=POST_MESSAGE,
-                    data=PostCommunicationMessage(
-                        channel_id=channel_id,
-                        sender_endpoint_id=dashboard_endpoint_id(personal_id),
-                        content=TextMessageContent(
-                            kind=MessageContentKind.TEXT, text=request.goal
-                        ),
-                        attachments=(),
-                        message_id=message_id,
-                        occurred_at=self.clock(),
-                        reply_to=None,
-                        origin=None,
-                    ),
-                ),
-                deadline=self.deadline(),
-            )
-            positioned = await self.contexts.get_message(personal_id, message_id)
-        if positioned is None:
-            raise ValueError("The Task sent to Personal is not in its Channel")
-        return Success(
-            ContextCreated(
-                context_id=personal_id,
-                channel_id=channel_id,
-                message_cursor=encode_message_log_cursor(
-                    positioned[0], context_id=personal_id, channel_id=channel_id
-                ),
-            )
         )
 
     async def _finish(
@@ -617,14 +452,13 @@ class LocalExternalContextCreation:
             )
             try:
                 async with self.coordinator.hold():
-                    await self._provision_parent_held(self.directory(), entry.intent)
                     await self.provisioning.create_held(entry.intent)
-                    # Whether creation completed is current state: start loads
-                    # no Context's history to answer it.
-                    state = await self.reads.current(
-                        recovered.call, entry.intent.context_id
+                    # Whether creation completed is committed metadata: start
+                    # opens no Context to answer it.
+                    metadata = await self.contexts.read_routing_metadata(
+                        entry.intent.context_id
                     )
-                    if state.record.creation_message_id is not None:
+                    if metadata.creation_message_id is not None:
                         continue
             except ContextRuntimeUnavailableError:
                 logger.warning(
@@ -634,7 +468,7 @@ class LocalExternalContextCreation:
                 continue
 
             request = ContextCreateRequest(
-                goal=entry.intent.goal,
+                instructions=entry.intent.instructions,
                 spec=ContextCreateSpec.model_validate(
                     self._input(entry.intent).declarations, from_attributes=True
                 ),
@@ -649,21 +483,13 @@ class LocalExternalContextCreation:
                     failure=result.failure().kind,
                 )
 
-    @staticmethod
-    def _profile_binding(intent: ContextProvisioningIntent) -> SecretBindingKey:
-        return SecretBindingKey(
-            owner_kind=SecretBindingOwnerKind.INSTANCE,
-            owner_id=str(LOCAL_INSTANCE_ID),
-            name=f"context-creation-profile:{intent.context_id}",
-        )
-
     async def _profile(
         self, intent: ContextProvisioningIntent
     ) -> ContextCreationIMProfile | None:
         preparation = intent.creation_preparation
         if preparation is None or preparation.profile is None:
             return None
-        binding = self._profile_binding(intent)
+        binding = creation_profile_binding(intent)
         if binding.name != preparation.profile.secret_name:
             raise ValueError("Context profile reference names another creation")
         plaintext = await to_thread.run_sync(

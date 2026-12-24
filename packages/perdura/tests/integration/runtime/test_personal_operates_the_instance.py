@@ -15,6 +15,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -25,7 +26,11 @@ from helpers.http_sdk_lane_app import (
     open_served_lane_host,
 )
 from helpers.phase_inference import PhaseInferenceServer, start_phase_models
-from helpers.queued_inference import ScriptedTurn, execute_python_turn
+from helpers.queued_inference import (
+    ScriptedTurn,
+    execute_python_turn,
+    return_expression,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.permission import (
@@ -38,6 +43,7 @@ from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.communication.queries import interaction_response_for
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, PluginName
 
@@ -89,7 +95,7 @@ def _record(name: str, call: str) -> str:
         "except Exception as error:\n"
         "    outcome = [type(error).__name__, str(error)]\n"
         f'(me.agentdir / "{name}.json").write_text(json.dumps(outcome))\n'
-        "return"
+        + return_expression()
     )
 
 
@@ -133,7 +139,7 @@ def _current(host: LaneHost, context_id: str) -> ContextState:
 def _cards(state: ContextState) -> list[object]:
     return [
         message
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
     ]
@@ -157,7 +163,9 @@ def _named(request: ApprovalRequest) -> list[tuple[str, str]]:
 
 
 def _settled_after(runs: int):
-    return lambda state: len(state.runs) > runs and state.runs[-1].phase.value in {
+    return lambda state: len(
+        inference_read_facts(state)
+    ) > runs and inference_read_facts(state)[-1].phase.value in {
         "succeeded",
         "failed",
     }
@@ -169,7 +177,7 @@ async def _phase(
     """Run one phase; answer its card with ``decision``, or expect none."""
 
     state = host_server_state(host.app)
-    runs = len(_current(host, personal_id).runs)
+    runs = len(inference_read_facts(_current(host, personal_id)))
     cards = len(_cards(_current(host, personal_id)))
     await post_directed_message(host, personal_id, f"PHASE-{name.upper()}")
     request = None
@@ -198,7 +206,9 @@ async def _phase(
         predicate=_settled_after(runs),
         what=f"Personal finishing {name}",
     )
-    assert ended.runs[-1].error is None, ended.runs[-1]
+    assert inference_read_facts(ended)[-1].error is None, inference_read_facts(ended)[
+        -1
+    ]
     assert len(_cards(ended)) == cards + (decision is not None)
     return request
 
@@ -382,7 +392,7 @@ def _workspace_turn() -> ScriptedTurn:
         + "outcomes['left'] = [item['name'] for item in await workspace.secrets.list()]\n"
         + "import json\n"
         + '(me.agentdir / "attempts.json").write_text(json.dumps(outcomes))\n'
-        + "return"
+        + return_expression()
     )
     return execute_python_turn("Reach the instance.", code)
 
@@ -413,7 +423,7 @@ async def test_a_workspace_agent_keeps_its_own_scope(
             temperature = runtime.state.settings.temperature
             created = await host.http.post(
                 "/ui-api/v1/contexts",
-                json={"goal": f"Keep the notes ({_WORKSPACE})."},
+                json={"instructions": f"Keep the notes ({_WORKSPACE})."},
                 headers=headers("keeper", "keeper"),
             )
             assert created.status_code == 200, created.text
@@ -421,11 +431,14 @@ async def test_a_workspace_agent_keeps_its_own_scope(
             ended = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=workspace_id,
-                predicate=lambda state: state.record.goal_outcome is not None
-                or any(run.error is not None for run in state.runs),
+                predicate=lambda state: run_outcome(state).status
+                is not RunOutcomeStatus.PENDING
+                or any(run.error is not None for run in inference_read_facts(state)),
                 what="the workspace reaching for the instance",
             )
-            assert all(run.error is None for run in ended.runs), ended.runs
+            assert all(run.error is None for run in inference_read_facts(ended)), (
+                inference_read_facts(ended)
+            )
             outcomes = _report(host, workspace_id, "attempts")
             assert isinstance(outcomes, dict)
             refused = {

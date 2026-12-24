@@ -30,7 +30,7 @@ from perdura.abi.tool.search_plane import SearchPlane
 from perdura.app.context_search import ContextHistorySearch
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.current_state import (
     assemble_context_state,
@@ -49,7 +49,7 @@ from perdura.kernel.execution.agent_prompt_segments import (
     StateSegmentForm,
 )
 from perdura.kernel.execution.prompt_definition_state import PromptDefinitionState
-from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL, PARSER_VERSION
+from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
 from perdura.kernel.execution.step_prompt_record import (
     derive_step_prompt_record,
     recorded_definition_segment,
@@ -92,6 +92,9 @@ class _History:
     ) -> ContextState:
         assert caller.context_id == context_id == self.state.record.context_id
         return self.state
+
+    async def get_message(self, context_id: ContextId, message_id: MessageId) -> None:
+        raise AssertionError("Retained Step search does not need native submissions")
 
 
 def _snapshot(body: str) -> AgentPromptSnapshot:
@@ -151,7 +154,7 @@ async def test_found_after_restart_equals_the_search_before_it(tmp_path: Path) -
     definitions, installer = compose_effective_message_definition_registry(bootstrap)
     commands = CommandDefinitionRegistry()
     for definition in context_commands(
-        StepExecutionConfig(runtime_operation_timeout_seconds=5)
+        ExecutionConfig(runtime_operation_timeout_seconds=5)
     ):
         commands.register(definition)
     commands.close()
@@ -199,7 +202,7 @@ async def test_found_after_restart_equals_the_search_before_it(tmp_path: Path) -
                         "model_id": "model",
                         "description": "Work",
                     },
-                    "parser_version": PARSER_VERSION,
+                    "parser_version": "execute-python-tool-v1",
                 },
             ),
             retained_input_sha256=digest_retained_input(
@@ -223,7 +226,7 @@ async def test_found_after_restart_equals_the_search_before_it(tmp_path: Path) -
             caller=caller,
             context_id=caller.context_id,
             query=phrase,
-            plane=SearchPlane.OBSERVATION,
+            plane=SearchPlane.RESULTS,
             limit=10,
         )
     assert faults == []
@@ -241,7 +244,7 @@ async def test_found_after_restart_equals_the_search_before_it(tmp_path: Path) -
         caller=caller,
         context_id=caller.context_id,
         query=phrase,
-        plane=SearchPlane.OBSERVATION,
+        plane=SearchPlane.RESULTS,
         limit=10,
     )
     assert live["n"] == 1

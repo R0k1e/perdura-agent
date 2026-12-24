@@ -19,7 +19,7 @@ from perdura.app.context_plugin_use_cases import (
     ContextPluginUseCases,
 )
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.app.file_use_cases import FileApplicationService
+from perdura.app.file_use_cases import FileUseCases
 from perdura.app.plugin.skills import EffectiveSkillPackage
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_host.runtime_config_binding import (
@@ -42,7 +42,7 @@ from perdura.kernel.messaging.definition_publication_names import CONTEXT_PLUGIN
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
     derive_intent_digest,
-    derive_message_id,
+    stored_message_id,
 )
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import CommandName, ContextId, PluginName
@@ -56,7 +56,7 @@ class ExternalContextBootstrap:
     contexts: ContextExecutionMessages
     plugins: PluginUseCases
     context_plugins: ContextPluginUseCases
-    files: FileApplicationService
+    files: FileUseCases
 
     async def prepare(
         self,
@@ -275,9 +275,10 @@ class ExternalContextBootstrap:
             )
             if receipt is None:
                 return None
-            message_id = derive_message_id(command_id, 0)
-            if message_id not in receipt.receipt.message_ids:
+            stored_id = stored_message_id(command_id, receipt.receipt.message_ids)
+            if stored_id is None:
                 raise ContextRuntimeUnavailableError(context_id)
+            message_id = stored_id
             positioned = await self.contexts.get_message(context_id, message_id)
             if positioned is None:
                 raise ContextRuntimeUnavailableError(context_id)

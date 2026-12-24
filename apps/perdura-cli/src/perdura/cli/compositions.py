@@ -7,6 +7,7 @@ the first time the command runs.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
@@ -19,6 +20,7 @@ from perdura.cli.context import (
     DiagnoseOperation,
     ExitCodeOperation,
     OpenRunningDashboard,
+    PluginDependencyOperation,
     ProductUpdateSummaryOperation,
     RunApplicationHost,
     StartApplicationHost,
@@ -29,12 +31,15 @@ from perdura.cli.context import (
 )
 
 if TYPE_CHECKING:
-    from perdura.app.diagnostics_queries import DiagnosticsApplicationService
+    from perdura.abi.json import JsonObject, JsonValue
+    from perdura.abi.runtime_diagnostics import RuntimeDiagnosticRecord
+    from perdura.app.diagnostics_queries import DiagnosticsQueries
+    from perdura.primitive.identities import ContextId, InferenceAddress
 
 
 class RecordedDiagnosticServices(Protocol):
     @property
-    def diagnostics(self) -> DiagnosticsApplicationService: ...
+    def diagnostics(self) -> DiagnosticsQueries: ...
 
 
 @runtime_checkable
@@ -42,6 +47,40 @@ class OpenRecordedDiagnostics(Protocol):
     def __call__(
         self, store_root: Path
     ) -> AbstractAsyncContextManager[RecordedDiagnosticServices]: ...
+
+
+@runtime_checkable
+class ReadFromRunningHost(Protocol):
+    def __call__(
+        self, store_root: Path, path: str, params: Mapping[str, str | float]
+    ) -> JsonValue | None: ...
+
+
+@runtime_checkable
+class ReadRecordedDiagnosticRecords(Protocol):
+    def __call__(
+        self,
+        store_root: Path,
+        *,
+        context_id: ContextId | None,
+        inference_id: InferenceAddress | None,
+        code_run_id: str | None,
+        since: float | None,
+        limit: int,
+    ) -> tuple[RuntimeDiagnosticRecord, ...]: ...
+
+
+@runtime_checkable
+class ReadRuntimeReport(Protocol):
+    async def __call__(
+        self,
+        store_root: Path,
+        report: str,
+        *,
+        context_id: ContextId | None,
+        since: float | None,
+        limit: int,
+    ) -> JsonObject: ...
 
 
 API_TOKEN_PATH = CliCompositionReference(
@@ -55,6 +94,16 @@ API_TOKEN_ROTATE = CliCompositionReference(
     interface=ApiTokenOperation,
 )
 
+PLUGIN_DEPS_INSTALL = CliCompositionReference(
+    module="perdura.cli.composition.plugin_dependencies",
+    attribute="install_plugin_dependencies",
+    interface=PluginDependencyOperation,
+)
+PLUGIN_DEPS_STATUS = CliCompositionReference(
+    module="perdura.cli.composition.plugin_dependencies",
+    attribute="plugin_dependencies_status",
+    interface=PluginDependencyOperation,
+)
 START_APPLICATION_HOST = CliCompositionReference(
     module="perdura.cli.composition.startup",
     attribute="start_cli_application_host",
@@ -74,6 +123,21 @@ OPEN_RECORDED_DIAGNOSTICS = CliCompositionReference(
     module="perdura.cli.composition.observe",
     attribute="open_recorded_diagnostics",
     interface=OpenRecordedDiagnostics,
+)
+READ_FROM_RUNNING_HOST = CliCompositionReference(
+    module="perdura.cli.composition.observe",
+    attribute="read_from_running_host",
+    interface=ReadFromRunningHost,
+)
+READ_RECORDED_DIAGNOSTIC_RECORDS = CliCompositionReference(
+    module="perdura.cli.composition.observe",
+    attribute="read_recorded_diagnostic_records",
+    interface=ReadRecordedDiagnosticRecords,
+)
+READ_RUNTIME_REPORT = CliCompositionReference(
+    module="perdura.cli.composition.observe_runtime",
+    attribute="read_runtime_report",
+    interface=ReadRuntimeReport,
 )
 ATTACH_TO_RUNNING_HOST = CliCompositionReference(
     module="perdura.cli.composition.startup",
@@ -162,7 +226,12 @@ __all__ = [
     "DIAGNOSE",
     "OPEN_RECORDED_DIAGNOSTICS",
     "OPEN_RUNNING_DASHBOARD",
+    "PLUGIN_DEPS_INSTALL",
+    "PLUGIN_DEPS_STATUS",
+    "READ_FROM_RUNNING_HOST",
     "READ_INSTANCE_SETTINGS",
+    "READ_RECORDED_DIAGNOSTIC_RECORDS",
+    "READ_RUNTIME_REPORT",
     "REMOTE_ACCESS_DAEMON",
     "REMOTE_ACCESS_LOGIN",
     "REMOTE_ACCESS_SETUP",

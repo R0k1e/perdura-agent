@@ -19,11 +19,13 @@ from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.communication.read_cursor_commands import AdvanceChannelReadCursor
+from perdura.kernel.communication.stored_messages import StoredMessageReads
 from perdura.kernel.context.filesystem import ContextFilesystemRoots
 from perdura.kernel.context.lifecycle_commands import ReopenContext, RequestContextClose
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextDirectory
+from perdura.kernel.legacy.steps import StepProjectionFacts
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -35,10 +37,10 @@ from perdura.kernel.messaging.message_log import (
     PositionedMessage,
 )
 from perdura.kernel.operation.deadline import LocalDeadline
-from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    InferenceAddress,
     LogPosition,
     MessageId,
     OccurredAt,
@@ -138,17 +140,17 @@ class LocalContextFileRuntime:
         return await self._contexts.read_command_receipt(context_id, command_id)
 
     async def configuration_for(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         return await self._configurations.configuration_for(state, run_id)
 
     async def read_configuration(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         return await self._configurations.read_configuration(state, run_id)
 
     async def read_configuration_held(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         return await self._configurations.read_configuration_held(state, run_id)
 
@@ -177,13 +179,6 @@ class LocalContextFileRuntime:
     ) -> MessageLogPage:
         return await self._contexts.read_after(context_id, position, limit=limit)
 
-    async def read_run_stream_after(
-        self, context_id: ContextId, position: LogPosition, *, limit: int
-    ) -> MessageLogPage:
-        return await self._contexts.read_run_stream_after(
-            context_id, position, limit=limit
-        )
-
     async def get_message(
         self, context_id: ContextId, message_id: MessageId
     ) -> PositionedMessage | None:
@@ -193,6 +188,11 @@ class LocalContextFileRuntime:
         self, call: BoundaryCallContext, state: ContextState
     ) -> tuple[PostedCommunicationMessage, ...]:
         return await self._reads.pending_requests(call, state)
+
+    async def stored_messages(
+        self, call: BoundaryCallContext, state: ContextState
+    ) -> StoredMessageReads:
+        return await self._reads.stored_messages(call, state)
 
     async def read_by_name(
         self,
@@ -209,7 +209,7 @@ class LocalContextFileRuntime:
         )
 
     async def configuration_for_held(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         return await self._configurations.configuration_for_held(state, run_id)
 
@@ -217,7 +217,7 @@ class LocalContextFileRuntime:
         return await self._configurations.lineage_for_held(state)
 
     def filesystem_roots(
-        self, context_id: ContextId, run_id: RunId | None = None
+        self, context_id: ContextId, run_id: RunId | InferenceAddress | None = None
     ) -> ContextFilesystemRoots:
         return self._contexts.directories.roots(context_id)
 

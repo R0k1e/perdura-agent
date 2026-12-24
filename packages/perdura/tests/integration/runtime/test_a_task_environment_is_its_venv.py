@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
-from helpers.context_completion import wait_for_context_completion
-from helpers.http_sdk_lane_app import LaneHost
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
+from helpers.http_app import open_test_http_client
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
-    QueuedInferenceServer,
     execute_python_turn,
+    scripted_inference,
     written_report_return,
 )
 from helpers.tool_sandbox_lane_support import (
@@ -17,7 +22,6 @@ from helpers.tool_sandbox_lane_support import (
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     ContextId,
     IdempotencyKey,
 )
@@ -29,9 +33,11 @@ _PACKAGE = "taskenvprobe"
 _FIRST = "first"
 _SECOND = "second"
 
-_INSTALL_RELOAD_UNINSTALL = execute_python_turn(
-    "Install a local wheel into this interpreter, reload an edit, then uninstall it.",
-    """import base64
+
+def _install_reload_uninstall():
+    return execute_python_turn(
+        "Install a local wheel into this interpreter, reload an edit, then uninstall it.",
+        """import base64
 import hashlib
 import importlib
 import io
@@ -79,16 +85,16 @@ def wheel_bytes(source: str) -> bytes:
 async def run(args):
     session = await shell.new_session()
     try:
-        spawned = await session.spawn(list(args))
-        completed = await spawned.get()
+        spawned = session.spawn(list(args))
+        completed = await spawned
     finally:
         await session.close()
     return completed
 
 wheel = Path(me.workspace) / f"{PACKAGE}-{VERSION}-py3-none-any.whl"
 wheel.write_bytes(wheel_bytes(FIRST))
-installation = await me.packages.install(str(wheel))
-await installation.get()
+installation = me.packages.install(str(wheel))
+await installation
 imported = None
 reloaded = None
 import_error = None
@@ -107,8 +113,8 @@ try:
     reloaded = taskenvprobe.VALUE
 except Exception as error:
     import_error = f"{type(error).__name__}: {error}"
-removal = await me.packages.remove(PACKAGE)
-await removal.get()
+removal = me.packages.remove(PACKAGE)
+await removal
 fresh = await run([sys.executable, "-c", "import taskenvprobe"])
 report = {
     "imported": imported,
@@ -120,8 +126,8 @@ report = {
     "fresh_stderr": fresh["stderr"],
 }
 """
-    + written_report_return(),
-)
+        + written_report_return(),
+    )
 
 
 def _names_a_missing_module(stderr: str) -> bool:
@@ -131,31 +137,34 @@ def _names_a_missing_module(stderr: str) -> bool:
 @pytest.mark.environment_install
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_package_install_lands_in_this_interpreter_and_uninstall_leaves_the_next_process(
-    host: LaneHost,
-    lane_inference: QueuedInferenceServer,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    lane_inference.load((_INSTALL_RELOAD_UNINSTALL,))
-    started = await host.sdk.contexts.create(
-        ContextCreateRequest(
-            goal="install into this interpreter",
-            spec=ContextCreateSpec(
-                model_id=SCRIPTED_MODEL_ID,
-                mcp_servers=(),
-            ),
-        ),
-        idempotency_key=IdempotencyKey("run:task-environment"),
-    )
-    assert isinstance(started, Success), started
-    receipt = started.unwrap()
-    result = await wait_for_context_completion(host.sdk, ContextId(receipt.context_id))
-    assert isinstance(result, Success), result
-    run = result.unwrap()
-    assert run.execution_status is ContextExecutionStatus.IDLE, run.execution_error
-    report = await host.read(
-        read_written_json_object,
-        ContextId(run.context_id),
-        context="task environment install",
-    )
+    store_root = tmp_path / "instance"
+    async with scripted_inference(
+        store_root, monkeypatch, (_install_reload_uninstall(),)
+    ):
+        async with open_test_http_client(store_root) as client:
+            started = await client.contexts.create(
+                ContextCreateRequest(
+                    instructions="install into this interpreter",
+                    spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=()),
+                ),
+                idempotency_key=IdempotencyKey("run:task-environment"),
+            )
+            assert isinstance(started, Success), started
+            receipt = started.unwrap()
+            result = await wait_for_store_completion(
+                store_root, ContextId(receipt.context_id)
+            )
+            assert isinstance(result, Success), result
+            run = result.unwrap()
+            assert run.status is RunOutcomeStatus.RETURNED, run.error
+            report = await read_written_json_object(
+                store_root,
+                ContextId(run.context_id),
+                context="task environment install",
+            )
     assert report["imported"] == _FIRST
     assert report["import_error"] is None
     assert report["copy_exit"] == 0, report["copy_stderr"]

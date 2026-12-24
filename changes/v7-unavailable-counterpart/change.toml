@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "v7-unavailable-counterpart"
+
+[change.source]
+kind = "human_direction"
+summary = "A member of the async Runtime test batch, dated 2026-12-23: a delegation whose other side is deleted, quarantined or closed must not stop its delegator's dispatch or leave an await waiting forever."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-23
+statement = "Authorized fixing delegation handling of unavailable and closed counterparts as a member of the async Runtime test batch."
+
+[change.contract]
+version = 1
+approved_base = "4805c37e2ee863e9ec38afbc2ffd4d8d2c2f106f" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A deleted, quarantined or refused counterpart of one delegation does not stop the other delegations, routing or admission of a Context."
+acceptance = ["With two delegated Workspaces and one lost, a new message to Personal is admitted and the other result reaches Personal."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A lost owner of an open delegated WorkItem gives the delegator one input with the item id and last progress, and an await on the item raises with the reason; the item keeps its phase."
+acceptance = ["Closing, deleting and quarantining an owner each end a wait with a stated reason and leave one input in the delegator's inbox."]
+
+[change.contract.autonomy]
+allowed = ["Change delegation reconciliation, close completion, the await path, docs and tests"]
+requires_confirmation = ["Ending a WorkItem on behalf of its owner"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Reproduce both defects through a real Host, fix reconciliation and the await, and describe the behavior in the execution model."

@@ -1,29 +1,16 @@
-"""The one evaluation of a delivery's wake, and the rule a run resolves it under."""
+"""The one evaluation of a delivery's wake."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import assert_never
 
 from perdura.abi.notice.message import Message
-from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_visibility import (
     MessageVisibilityContext,
     WakeAlways,
     WakeNever,
-    WakePolicy,
     WakeWhen,
 )
-
-type DeliveryWakeRule = Callable[[MessageName, WakePolicy], WakePolicy]
-"""The wake a run holds for one Message name, given the wake it declared."""
-
-
-def keep_declared_wake(name: MessageName, declared: WakePolicy) -> WakePolicy:
-    """The complete runtime's rule: every registration's own wake."""
-
-    del name
-    return declared
 
 
 def wake_admits(
@@ -44,4 +31,4 @@ def wake_admits(
             assert_never(wake)
 
 
-__all__ = ["DeliveryWakeRule", "keep_declared_wake", "wake_admits"]
+__all__ = ["wake_admits"]

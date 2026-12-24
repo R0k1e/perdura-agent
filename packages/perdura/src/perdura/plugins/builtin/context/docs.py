@@ -7,7 +7,6 @@ from perdura.abi.context_observation import (
     ContextSubscriptionObservation,
     ContextWorkObservation,
 )
-from perdura.abi.context_reference import ContextReferenceView
 from perdura.abi.context_secrets import ContextSecretBindingView
 from perdura.abi.execution.context_operations import ContextDeliveryView
 from perdura.abi.execution.settings_fields import SettingReading
@@ -26,13 +25,10 @@ CHILD_SEARCH_CLAUSE = (
     "; await child.search('words', plane='code') retrieves earlier code"
 )
 AGENT_CREATE_PASSAGE = (
-    "Delegate substantial, separable work that benefits from an independent conversation or parallel execution; "
-    "batch short mechanical work directly. Give a child bounded scope, relevant inputs and a clear result. "
-    "Filter shared searches or indexes once and pass the useful findings. "
-    "Complete your assigned scope directly; delegate further only for a substantial independent part. "
-    "Do not duplicate work its owner still performs unless explicitly replacing that owner. "
-    "Files from a failed child may be reused after verification, but do not establish that child's success. "
-    "Use agents.create for a new child and child.send for follow-up messages. "
+    "agents.create makes a child Agent; child.delegate gives it a task and "
+    "child.send a message. Perdura closes an idle child that owns no open "
+    "WorkItem; sending or delegating to it reopens it with its variables. A "
+    "child you closed needs await child.reopen() first. "
 )
 CONTEXT_SEARCH_TAUGHT_PASSAGES = (
     # Tagged with the creation surface so withdrawing that surface drops this
@@ -47,18 +43,18 @@ CONTEXT_SEARCH_TAUGHT_PASSAGES = (
 
 
 def get_agent_module_docs() -> ModuleDocs:
-    summary = "Coordinate Agents; a paused Agent's input waits until resume."
+    summary = "Coordinate Agents."
     return ModuleDocs(
         prompt_summary=summary,
         info_doc=AGENT_CREATE_PASSAGE
-        + "close, cancel, pause and resume act on Agents below you. Read the child's goal outcome with child.result(); Attach files to messages with files=. List the results a child you opened delivered, with await child.deliveries(), and copy one into your files with await child.fetch(item) to read or forward it; the child's own folders stay unreadable. Read recorded Steps with child.history()"
+        + "Read a child's records with child.history()"
         + CHILD_SEARCH_CLAUSE
-        + ". Controls act on current work when the target Context processes the command, without a preceding state read. close() acknowledges the request; lifecycle closed confirms final closure. A goal result is not a closure barrier.",
+        + ". close() returns at once; state()['lifecycle'] reads closed when done.",
     )
 
 
 PERSONAL_WORKSPACE_PASSAGE = "Personal opens a workspace for each thing to keep doing beyond the current exchange. "
-PERSONAL_OPERATES_PASSAGE = "Personal operates any of its workspaces as the person does, through its AgentHandle: rename, revise, cancel_subscription, reopen and, once closed, delete, which the person approves on a card. "
+PERSONAL_OPERATES_PASSAGE = "Personal operates any of its workspaces as the person does, through its AgentHandle: pause, resume, close, rename, revise, reopen and, once closed, delete, which the person approves on a card. "
 WORKSPACE_TAUGHT_PASSAGES = (
     TaughtPassage(
         module="workspace",
@@ -81,7 +77,7 @@ def get_workspace_module_docs() -> ModuleDocs:
     return ModuleDocs(
         prompt_summary=summary,
         info_doc=PERSONAL_OPERATES_PASSAGE
-        + "Each workspace owns its continuing goal, records and results; after its goal returns, it is archived once no work, subscriptions, requests to the person or apps keep it active. A message reopens it. Child Agents read settings and list/use stored secret references; Personal and workspace Agents may also manage their local declarations. References never grant permission by themselves. Workspace Handles are AgentHandles: see await man('AgentHandle').",
+        + "Each workspace owns its instructions, records and results; a message or a delegated task reopens one Perdura archived. Child Agents read settings and list/use stored secret references; Personal and workspace Agents may also manage their local declarations. References never grant permission by themselves. Workspace Handles are AgentHandles: see await man('AgentHandle').",
     )
 
 
@@ -135,31 +131,6 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
             },
         ),
         shape_doc_from_model(
-            ContextReferenceView,
-            name="ContextReferenceDict",
-            summary="Authorized resource reference and creation provenance.",
-            descriptions={
-                "reference_id": "Reference id.",
-                "owner_context_id": "Owner context id.",
-                "source_context_id": "Source context id.",
-                "export_id": "Export id.",
-                "mode": "Mode.",
-                "version": "Version.",
-                "label": "Label.",
-                "origin_context_id": "Origin context id.",
-            },
-            type_text={
-                "reference_id": "str",
-                "owner_context_id": "str",
-                "source_context_id": "str",
-                "export_id": "str",
-                "mode": "Literal['pinned', 'live']",
-                "version": "str | None",
-                "label": "str",
-                "origin_context_id": "str | None",
-            },
-        ),
-        shape_doc_from_model(
             SettingReading,
             name="SettingReadingDict",
             summary="An effective setting value with declaration provenance.",
@@ -177,7 +148,8 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
             descriptions={
                 "subscription_id": "Canonical subscription identity.",
                 "source": "Configured event source.",
-                "action": "Committed event action.",
+                "action": "The action function's {name, code}, or None when a firing wakes the Agent.",
+                "notify": "When a firing's run wakes the Agent: always, on_failure or never.",
                 "origin": "Agent subscription or runtime instruction watch.",
                 "fire_count": "Number of committed firings.",
                 "next_fire_at": "Next pending timer instant in Unix seconds, or None.",
@@ -186,7 +158,8 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
             type_text={
                 "subscription_id": "str",
                 "source": "RuntimeEventSourceSpec",
-                "action": "EventActionSpec",
+                "action": "{name: str, code: str} | None",
+                "notify": "Literal['always', 'on_failure', 'never']",
                 "origin": "Literal['agent', 'runtime']",
                 "fire_count": "int",
                 "next_fire_at": "float | None",

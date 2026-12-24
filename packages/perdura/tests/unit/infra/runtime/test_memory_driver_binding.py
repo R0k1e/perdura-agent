@@ -11,13 +11,21 @@ import anyio
 import pytest
 from helpers.builtin_plugins import builtin_plugin_package_snapshot
 from helpers.config_service import build_test_secret_backend
-from helpers.context_definitions import context_commands
+from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.context_execution import (
     bind_responsible,
     read_responsible,
     responsible_descriptor,
 )
+from helpers.historical_step_commands import (
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
+)
 from helpers.instance_state import build_empty_instance_state
+from helpers.live_step_contexts import live_step_contexts
+from helpers.native_filesystem_views import HeldViewLookup
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from helpers.unused_execution import reject_unused_execution_profile
 from perdura.abi.context_resources import (
@@ -79,21 +87,17 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.plugin.manager import PluginManager
 from perdura.infra.runtime.context_memory_access import LocalContextMemoryAccess
 from perdura.infra.runtime.execution.data_plane_resolution import MemoryIndexProvider
-from perdura.infra.runtime.execution.live_step_context import (
-    LiveStepKernelContextFactory,
-)
 from perdura.infra.runtime.execution.memory_filesystem import HostMemoryResource
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
+from perdura.infra.runtime.execution.operation_executor import (
+    RunOwnedOperationExecutor,
+)
 from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     BoundVfsSyscallExecutor,
 )
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
-    RunOwnedOperationExecutor,
-)
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemViews
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
@@ -110,15 +114,13 @@ from perdura.kernel.context.resolution import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.namespace_state import StepRuntimeMailboxHandleBinding
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
     ContextProvisioningIntent,
     ContextProvisioningPhase,
 )
-from perdura.kernel.run.commands import StartRun, StartStep
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.builtin.llm_wiki.memory_driver import MemoryDriver
@@ -189,7 +191,7 @@ class _Snapshots:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Preferences",
-            goal="",
+            instructions="",
             opened_message_id=MessageId("shared-open"),
             declarations=ContextDeclarations(
                 plugin_bindings=bindings,
@@ -209,7 +211,7 @@ class _Snapshots:
             parent_context_id=SHARED,
             layer=AgentRole.WORKSPACE,
             title="Research",
-            goal="",
+            instructions="",
             opened_message_id=MessageId("owner-open"),
         )
         state = bind_responsible(
@@ -246,7 +248,7 @@ class _Snapshots:
         definition = next(
             item
             for item in context_commands(
-                StepExecutionConfig(runtime_operation_timeout_seconds=30)
+                ExecutionConfig(runtime_operation_timeout_seconds=30)
             )
             if str(item.name) == "run.start"
         )
@@ -264,7 +266,7 @@ class _Snapshots:
             run_id=RUN,
             step_id=STEP,
             seq=StepSeq(0),
-            attempt=state.run(RUN).attempt,
+            attempt=run_by_id(state, RUN).attempt,
             inbox_message_ids=(),
             message_id=MessageId("memory-step-started"),
             occurred_at=OccurredAt(2),
@@ -273,7 +275,7 @@ class _Snapshots:
         step_definition = next(
             item
             for item in context_commands(
-                StepExecutionConfig(runtime_operation_timeout_seconds=30)
+                ExecutionConfig(runtime_operation_timeout_seconds=30)
             )
             if str(item.name) == "run.start_step"
         )
@@ -303,7 +305,7 @@ class _Snapshots:
                     layer=record.layer,
                     operation_id=OperationId(f"create-{record.context_id}"),
                     title=record.title,
-                    goal=record.goal,
+                    instructions=record.instructions,
                     initial_responsible=responsible_descriptor(record.context_id),
                     initial_declarations=record.declarations,
                     parent_endpoint=None
@@ -323,6 +325,12 @@ class _Snapshots:
                 )
             }
         )
+
+    async def read_resource_grants(
+        self, context_id: ContextId
+    ) -> tuple[ContextResourceGrant, ...]:
+        state = await self.current(context_id)
+        return state.record.declarations.resource_grants
 
     async def current(self, context_id: ContextId) -> ContextState:
         return (await self.snapshot(context_id)).current_view()
@@ -379,13 +387,13 @@ async def _binding(root: Path, *, enabled: bool):
         coordinator,
         directories=directories,
     )
-    run = snapshots.states[OWNER].run(RUN)
+    run = run_by_id(snapshots.states[OWNER], RUN)
     boundary.state = snapshots.states[OWNER]
     boundary.template = replace(
         boundary.template,
         context_id=OWNER,
-        run_id=RUN,
-        step_id=STEP,
+        origin_run_id=RUN,
+        origin_step_id=STEP,
         contexts=boundary,
         access=boundary,
         commands=boundary,
@@ -436,22 +444,30 @@ async def _binding(root: Path, *, enabled: bool):
             operation_origin: OperationOrigin,
             step_id: StepId,
             deadline: LocalDeadline,
-            mailbox_handle_bindings: tuple[StepRuntimeMailboxHandleBinding, ...],
+            mailbox_handle_bindings: tuple[StepRuntimeMailboxHandleBinding, ...] = (),
         ) -> RunOwnedOperationExecutor:
             return replace(
                 boundary.template,
                 operation_id=operation_id,
                 operation_origin=operation_origin,
-                step_id=step_id,
+                origin_step_id=step_id,
                 deadline_factory=lambda: deadline,
                 mailbox_handle_bindings=mailbox_handle_bindings,
             )
 
-        factory = LiveStepKernelContextFactory(
+        unused_ports = (
+            MagicMock(spec=ContextOperationPort),
+            MagicMock(spec=GatewaySessionLifecyclePort),
+            MagicMock(spec=EmailConnectionLifecyclePort),
+            MagicMock(spec=EmailOperationPort),
+            MagicMock(spec=IMOperationPort),
+        )
+
+        factory = live_step_contexts(
             runtime_root=context_runtime_root(root, OWNER),
             execution_profile_resolver=reject_unused_execution_profile,
             file_policy_resolver=current_file_policy,
-            filesystem_views=NativeFilesystemViews(),
+            filesystem_views=HeldViewLookup(),
             context_id=OWNER,
             workspace_context_id=run.configuration.workspace_id,
             context_lineage=tuple(
@@ -471,17 +487,15 @@ async def _binding(root: Path, *, enabled: bool):
             ),
             settings=run.configuration.settings,
             live_permissions=ContextLivePermissions(OWNER, queries),
-            input_resource_ids=(),
-            readonly_resource_roots=(),
             pending_signals=frozenset(),
             runtime_config_resolver=_unexpected_config,
             memory_runtime_resolver=memory.resolver(run),
             run_owned_operation_builder=build_operations,
-            context_operations=MagicMock(spec=ContextOperationPort),
-            gateway_sessions=MagicMock(spec=GatewaySessionLifecyclePort),
-            email_connections=MagicMock(spec=EmailConnectionLifecyclePort),
-            email_operations=MagicMock(spec=EmailOperationPort),
-            im_operations=MagicMock(spec=IMOperationPort),
+            context_operations=unused_ports[0],
+            gateway_sessions=unused_ports[1],
+            email_connections=unused_ports[2],
+            email_operations=unused_ports[3],
+            im_operations=unused_ports[4],
         )
         dispatcher = VFSDispatcher()
         for operation in MemoryDriver().ops():
@@ -496,13 +510,7 @@ async def _binding(root: Path, *, enabled: bool):
                 BoundVfsSyscallExecutor(dispatcher, factory), boundary, snapshots
             ),
         )
-        for unused in (
-            factory.context_operations,
-            factory.gateway_sessions,
-            factory.email_connections,
-            factory.email_operations,
-            factory.im_operations,
-        ):
+        for unused in unused_ports:
             assert isinstance(unused, MagicMock)
             assert unused.mock_calls == []
 

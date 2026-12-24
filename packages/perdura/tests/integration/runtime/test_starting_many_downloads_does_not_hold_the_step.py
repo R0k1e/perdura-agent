@@ -1,8 +1,8 @@
-"""Starting background downloads does not wait; reading them shares one settle.
+"""Starting background downloads does not wait; a zero-bounded read stops at once.
 
 The origin holds the slow responses until the Agent has started every
 transfer, read the quick result, and observed the pending slow Handles.
-The performance variant also measures start latency and the shared settle window.
+The performance variant also measures start latency and the bounded reads.
 """
 
 from __future__ import annotations
@@ -13,16 +13,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from helpers.grounded_work_prelude import (
-    CLOSE_GROUNDED_WORK_PROGRAM,
-    grounded_programs,
-)
-from helpers.http_sdk_lane_app import LaneHost
-from helpers.queued_inference import QueuedInferenceServer, execute_python_turn
+from helpers.queued_inference import code_tool_turn, written_report_return
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
-    json_object,
+    read_written_json_object,
+    scripted_agent_host,
 )
+from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -88,57 +85,59 @@ class _Origin:
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Emit one web download from the repr-quoted loopback origin with a fixed data filename, then wait for it and suspend; no dependency installer is involved.",
+    reason="Emit one web download from the repr-quoted loopback origin with a fixed data filename; no dependency installer is involved.",
 )
 def _quick_program(origin: _Origin):
-    # The quick result is read in the next Step, once the Work wait has seen
-    # it settle: an Agent Step's get() waits five seconds and then refuses,
-    # and a loaded machine can take longer than that to finish a transfer.
-    return execute_python_turn(
+    # The quick result is awaited in the next CodeRun.
+    return code_tool_turn(
         "Download the quick file and wait for it.",
-        f"""quick = await web.download({origin.url("quick")!r}, filename="quick.bin")
-await scenario_work.wait(quick)
-await suspend()""",
+        f"""quick = await web.download({origin.url("quick")!r}, filename="quick.bin").handle()""",
     )
 
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Emit web downloads from the repr-quoted loopback origin with fixed data filenames, time the starts and the reads, then wait and suspend; no dependency installer is involved.",
+    reason="Emit web downloads from the repr-quoted loopback origin with fixed data filenames, time the starts and bounded reads, then release the server; no dependency installer is involved.",
 )
 def _start_program(origin: _Origin, measure: bool):
     slow_urls = [origin.url(f"slow-{index}") for index in range(_SLOW_DOWNLOADS)]
-    return execute_python_turn(
+    return code_tool_turn(
         "Start every slow download, then try to read each once.",
-        f"""import os
+        f"""import asyncio
+import os
 import time
 
 measure = {measure!r}
-quick_size = os.path.getsize(await quick.get())
+quick_size = os.path.getsize(await quick)
 started_at = time.monotonic() if measure else None
 slow = []
 for index, url in enumerate({slow_urls!r}):
-    slow.append(await web.download(url, filename=f"slow-{{index}}.bin"))
+    slow.append(await web.download(url, filename=f"slow-{{index}}.bin").handle())
 start_seconds = time.monotonic() - started_at if measure else None
 
 read_at = time.monotonic() if measure else None
 refusals = []
 for download in slow:
     try:
-        await download.get()
+        async with asyncio.timeout(0):
+            await download
         refusals.append(None)
     except Exception as exc:
         refusals.append(type(exc).__name__)
 read_seconds = time.monotonic() - read_at if measure else None
-await scenario_work.wait(slow)
-await web.download({origin.url("release")!r}, filename="release.bin")
-await suspend()""",
+release = await web.download({origin.url("release")!r}, filename="release.bin").handle()
+await release""",
     )
 
 
-_READ_PROGRAM = execute_python_turn(
-    "Read all the slow downloads after their shared wait resolves.",
-    """import os
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Writes the fixed download result report as JSON using the native report helper.",
+)
+def _read_program():
+    return code_tool_turn(
+        "Read all the slow downloads after their shared wait resolves.",
+        """import os
 
 report = {
     "start_seconds": start_seconds,
@@ -146,17 +145,14 @@ report = {
     "handles": len({str(download.operation_id) for download in slow}),
     "quick_size": quick_size,
     "refusals": refusals,
-    "sizes": [os.path.getsize(await download.get()) for download in slow],
-}""",
-)
-
-_REPORT_PROGRAM = execute_python_turn(
-    "Executing the requested step.",
-    """return report""",
-)
+    "sizes": [os.path.getsize(await download) for download in slow],
+}
+"""
+        + written_report_return(),
+    )
 
 
-@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "measure",
     [
@@ -165,26 +161,29 @@ _REPORT_PROGRAM = execute_python_turn(
     ],
 )
 async def test_starting_downloads_returns_handles_without_waiting(
-    host: LaneHost,
-    lane_inference: QueuedInferenceServer,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     measure: bool,
 ) -> None:
     with _Origin() as origin:
-        lane_inference.load(
-            grounded_programs(
+        async with scripted_agent_host(
+            store_root=tmp_path,
+            monkeypatch=monkeypatch,
+            responses=(
                 _quick_program(origin),
                 _start_program(origin, measure),
-                _READ_PROGRAM,
-                CLOSE_GROUNDED_WORK_PROGRAM,
-                _REPORT_PROGRAM,
+                _read_program(),
+            ),
+        ) as (client, _inference):
+            run = await execute_agent_program(client, "start many slow downloads")
+            assert run.output is True
+            report = await read_written_json_object(
+                tmp_path, ContextId(run.context_id), context="many downloads run output"
             )
-        )
-        run = await execute_agent_program(host.sdk, "start many slow downloads")
-        report = json_object(run.output, context="many downloads run output")
 
     assert report["handles"] == _SLOW_DOWNLOADS
     assert report["quick_size"] == len(_BODY)
-    assert report["refusals"] == ["HandleNotReady"] * _SLOW_DOWNLOADS
+    assert report["refusals"] == ["TimeoutError"] * _SLOW_DOWNLOADS
     assert report["sizes"] == [len(_BODY)] * _SLOW_DOWNLOADS
     if measure:
         with (

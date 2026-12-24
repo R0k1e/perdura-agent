@@ -47,7 +47,7 @@ it.each(["success", "failure"])("keeps a pending A recheck and its %s outcome sc
   vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(async (input, init) => {
     const url = new URL(input.toString());
     if (url.pathname.endsWith("/backend/section")) return Response.json({ access: { local_url: "http://127.0.0.1", remote_url: null } });
-    if (url.pathname.endsWith("/settings/instance")) return Response.json({ scope: "instance", context_id: null, run_id: null, revision: 1, lineage: [], read_only: false, surfaces: [], fields: [] });
+    if (url.pathname.endsWith("/settings/instance")) return Response.json({ scope: "instance", context_id: null, inference_id: null, revision: 1, lineage: [], read_only: false, surfaces: [], fields: [] });
     if (init?.method === "POST") {
       if (url.origin === "https://b.test.ts.net") return Response.json(originalB);
       if (++aChecks === 1) return Response.json(originalA);

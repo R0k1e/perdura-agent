@@ -6,6 +6,8 @@ to the provider call. This module owns the sentence the Agent reads.
 
 from __future__ import annotations
 
+import math
+
 from perdura.abi.execution.agent_failure import (
     CallOutcome,
     call_label,
@@ -81,7 +83,12 @@ class KernelOperationTimeoutError(TimeoutError):
                 f"{self.budget.stated_ceiling_seconds} s and may or may not have "
                 "taken effect"
             )
-        return f"{self.tool} was not started: this Step has too little time left"
+        if self.budget.refused:
+            return f"{self.tool} was not started: this code has too little time left"
+        return (
+            f"{self.tool} was not started within its limit of "
+            f"{self.budget.stated_ceiling_seconds} s"
+        )
 
     @property
     def agent_sentence(self) -> str:
@@ -95,24 +102,38 @@ class KernelOperationTimeoutError(TimeoutError):
                 call,
                 CallOutcome.OUTCOME_UNKNOWN,
                 f"it was stopped after {self.budget.stated_ceiling_seconds} s. "
-                "Longer work can run in the background and be waited on through "
-                "a WorkItem Handle you hold (WorkItemHandle.wait)",
+                "Longer work can run in the background: keep its Handle and "
+                "await it in a later execution",
+            )
+        if self.budget.refused:
+            return call_outcome_sentence(
+                call,
+                CallOutcome.NOT_STARTED,
+                "this code has too little time left to run it and report back",
             )
         return call_outcome_sentence(
             call,
             CallOutcome.NOT_STARTED,
-            "this Step has too little time left to run it and report back",
+            f"it did not start within its limit of "
+            f"{self.budget.stated_ceiling_seconds} s",
         )
 
     @property
     def details(self) -> dict[str, object]:
+        # A call with no Step deadline has nothing left to count: an infinite
+        # figure is stated as none, so the details stay a JSON document.
         return {
             "operation": self.operation,
             "ceiling": self.budget.ceiling.value,
-            "allowed_seconds": self.budget.allowed_seconds,
-            "available_seconds": self.budget.available_seconds,
-            "remaining_seconds": self.budget.remaining_seconds,
+            "limit_seconds": self.budget.limit_seconds,
+            "allowed_seconds": _finite(self.budget.allowed_seconds),
+            "available_seconds": _finite(self.budget.available_seconds),
+            "remaining_seconds": _finite(self.budget.remaining_seconds),
         }
+
+
+def _finite(seconds: float) -> float | None:
+    return seconds if math.isfinite(seconds) else None
 
 
 __all__ = [

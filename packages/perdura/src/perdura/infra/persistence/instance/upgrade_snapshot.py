@@ -35,7 +35,6 @@ from perdura.infra.runtime.instance_lock import (
     InstanceLockHolder,
     instance_lock_path,
 )
-from perdura.infra.telemetry.trace_store import TRACE_DATABASE_NAME
 from perdura.primitive.durable_io import (
     PublicationMode,
     ensure_directory,
@@ -116,6 +115,12 @@ def read_upgrade_snapshot(instance_root: Path) -> UpgradeSnapshotManifest | None
     return UpgradeSnapshotManifest.model_validate_json(payload)
 
 
+def upgrade_snapshot_store(instance_root: Path, store: Path) -> Path:
+    """Where the snapshot keeps its copy of one Instance-relative store."""
+
+    return instance_upgrade_snapshot_root(instance_root) / _STORES_DIRECTORY / store
+
+
 def _copy_database(source: Path, target: Path) -> None:
     ensure_directory(target.parent)
     with (
@@ -146,7 +151,6 @@ async def take_upgrade_snapshot(
         if instance_root.exists():
             reclaim_store_reservations(instance_root)
             inspection = await inspect_instance_store_generation(instance_root)
-            observation_database = instance_root / TRACE_DATABASE_NAME
             candidates = (
                 *(
                     (inspection.instance_log_path,)
@@ -154,7 +158,6 @@ async def take_upgrade_snapshot(
                     else ()
                 ),
                 *(root / DOMAIN_DB_NAME for root in inspection.context_roots),
-                *((observation_database,) if observation_database.is_file() else ()),
             )
             stores.extend(path.relative_to(instance_root) for path in candidates)
         shutil.rmtree(staging_root, ignore_errors=True)
@@ -194,7 +197,6 @@ def restore_upgrade_snapshot(instance_root: Path) -> UpgradeSnapshotManifest:
             "restore_upgrade_snapshot: no retained snapshot; "
             f"instance_root={str(instance_root)!r}"
         )
-    snapshot_stores = instance_upgrade_snapshot_root(instance_root) / _STORES_DIRECTORY
     with InstanceLock(path=instance_lock_path(instance_root), holder=_switch_holder()):
         for store in manifest.stores:
             target = instance_root / store
@@ -202,7 +204,7 @@ def restore_upgrade_snapshot(instance_root: Path) -> UpgradeSnapshotManifest:
             for suffix in SQLITE_JOURNAL_SIDECAR_SUFFIXES:
                 target.with_name(target.name + suffix).unlink(missing_ok=True)
             with (
-                (snapshot_stores / store).open("rb") as source,
+                upgrade_snapshot_store(instance_root, store).open("rb") as source,
                 staged_file(
                     target,
                     permissions=_FILE_PERMISSIONS,
@@ -229,4 +231,5 @@ __all__ = [
     "read_upgrade_snapshot",
     "restore_upgrade_snapshot",
     "take_upgrade_snapshot",
+    "upgrade_snapshot_store",
 ]

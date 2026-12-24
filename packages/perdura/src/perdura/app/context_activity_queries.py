@@ -1,6 +1,6 @@
 """Bounded activity reads over authorized immutable Context facts."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from math import isfinite
@@ -8,23 +8,25 @@ from typing import Protocol
 
 from anyio import to_thread
 from anyio.lowlevel import checkpoint
-from perdura.abi.execution.syscall import (
-    EventOperationOrigin,
-    OperationOutcome,
-    OperationPhase,
-)
+from perdura.abi.execution.run_owned_operations import WorkOperation
+from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.syscall import OperationRecord
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.channel import InteractionRequestLifecycleState
 from perdura.abi.plugin.events import (
     EventSourceKind,
     FileEventSource,
-    SpawnActionSpec,
-    SpawnHoldReason,
     SubscriptionId,
     TimerEventSource,
 )
 from perdura.app.application_boundary import BoundaryCallContext
+from perdura.app.code_run_fact import CodeRunFact
+from perdura.app.code_run_facts import (
+    code_run_facts,
+    code_run_operations,
+    find_code_run,
+)
 from perdura.app.context_activity_cursor import (
     ActivityCursor,
     ActivityCursorPhase,
@@ -37,24 +39,21 @@ from perdura.app.context_activity_projection import (
     project_activity_fact,
 )
 from perdura.app.interaction_use_cases import interaction_request_lifecycle
-from perdura.app.step_projection import operation_work_item_transitions
 from perdura.contracts.dashboard.activity import (
     DashboardActivityPosition,
     DashboardActivitySource,
     DashboardGlobalActivityCursor,
     DashboardGlobalActivityPage,
-    DashboardSpawnActivity,
-    DashboardSpawnActivityStatus,
     DashboardWorkActivityCategory,
+    DashboardWorkActivityCodeRunOutcome,
     DashboardWorkActivityCreationEvidence,
     DashboardWorkActivityEventFired,
     DashboardWorkActivityEventSourceRejected,
     DashboardWorkActivityFilter,
-    DashboardWorkActivityGoalReturned,
+    DashboardWorkActivityInferenceReturned,
     DashboardWorkActivityItem,
     DashboardWorkActivityKind,
     DashboardWorkActivityPage,
-    DashboardWorkActivityStepOutcome,
     DashboardWorkActivityTrigger,
     DashboardWorkActivityWorkChange,
     validate_activity_time_bounds,
@@ -63,12 +62,25 @@ from perdura.kernel.communication.interaction_commands import approval_still_app
 from perdura.kernel.communication.messages import MessagePosted
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.communication.queries import message_by_id
+from perdura.kernel.context.code_run_definitions import (
+    CODE_RUN_SUBMITTED,
+    INFERENCE_ENDED,
+)
+from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
+    CodeRunId,
+    CodeRunSettlement,
+    CodeRunStillRunning,
+    InferenceAdmission,
+    InferenceContextFull,
+    code_run_public_execution_id,
+    inference_public_id,
+)
 from perdura.kernel.context.events.messages import (
     EVENT_FIRED,
     EVENT_SOURCE_CONDITION_FAILED,
 )
-from perdura.kernel.context.events.models import EventFired, SpawnFireReference
-from perdura.kernel.context.events.spawn import spawn_operation_id
+from perdura.kernel.context.events.models import EventFired
 from perdura.kernel.context.messages import (
     CONTEXT_OPENED,
     ContextOpened,
@@ -78,42 +90,43 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.messages import (
     WORK_CANCELLED,
     WORK_COMPLETED,
+    WORK_CREATED,
+    WORK_STARTED,
+    WORK_UPDATED,
 )
 from perdura.kernel.context.work.models import WorkCompleted
+from perdura.kernel.context.work.operations import (
+    operation_work_item_id,
+    work_change,
+)
 from perdura.kernel.context.work.publications import (
     RESULT_VERSION_PUBLISHED,
     PublishedResult,
 )
 from perdura.kernel.context.work.records import WorkItemRecord
+from perdura.kernel.context.work.result_reads import work_results
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
 )
-from perdura.kernel.messaging.idempotency import (
-    derive_downstream_command_id,
-    derive_message_id,
-)
+from perdura.kernel.legacy import steps as legacy_steps
+from perdura.kernel.legacy.runs import run_by_id
+from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.message_log import PositionedMessage
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.kernel.run.admission_wait_facts import admission_wait_messages
-from perdura.kernel.run.display_name import run_displays
+from perdura.kernel.run.display_name import inference_displays, run_displays
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED, STEP_STARTED
 from perdura.kernel.run.models import RunInvocation
-from perdura.kernel.syscall.commands import RECORD_SYSCALL_EXECUTION_STARTED
-from perdura.kernel.syscall.messages import (
-    SYSCALL_SUCCEEDED,
-    SyscallSettledInError,
-    SyscallSucceeded,
-)
+from perdura.kernel.syscall.identity import derive_syscall_command_id
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
     ResourceId,
     RunId,
-    StepId,
     WorkItemId,
 )
 
@@ -139,7 +152,6 @@ class ContextActivityReadPort(Protocol):
         before: tuple[OccurredAt, LogPosition] | None,
         not_before: OccurredAt | None,
         limit: int,
-        only_admission_wait_anchors: bool = False,
     ) -> tuple[PositionedMessage, ...]: ...
 
 
@@ -148,17 +160,6 @@ class _MergedPage:
     items: tuple[DashboardWorkActivityItem, ...]
     before: DashboardActivityPosition | None
     more: bool
-
-
-@dataclass
-class _SpawnFold:
-    latest: PositionedMessage
-    count: int = 0
-    attempted: int = 0
-    coalesced: int = 0
-    executing: float = 0
-    status: DashboardSpawnActivityStatus = DashboardSpawnActivityStatus.PENDING
-    hold: SpawnHoldReason | None = None
 
 
 class ContextActivityQueries:
@@ -174,7 +175,7 @@ class ContextActivityQueries:
         self, call: BoundaryCallContext, state: ContextState
     ) -> tuple[PositionedMessage, ...]:
         """Read Work and goal history by their registered names."""
-        names = (*activity_work_message_names(), CONTEXT_METADATA_CHANGED, STEP_STARTED)
+        names = (*activity_work_message_names(), CONTEXT_METADATA_CHANGED)
         facts: list[PositionedMessage] = []
         for name in names:
             before = None
@@ -187,16 +188,8 @@ class ContextActivityQueries:
                     before=before,
                     not_before=None,
                     limit=self._candidate_budget,
-                    only_admission_wait_anchors=name == STEP_STARTED,
                 )
-                if name == STEP_STARTED:
-                    facts.extend(
-                        (position, schema, resolution)
-                        for position, schema, anchor in page
-                        for resolution in admission_wait_messages(anchor)
-                    )
-                else:
-                    facts.extend(page)
+                facts.extend(page)
                 if len(page) < self._candidate_budget:
                     break
                 position, _, message = page[-1]
@@ -214,13 +207,17 @@ class ContextActivityQueries:
         call: BoundaryCallContext,
         state: ContextState,
         identities: tuple[MessageId, ...],
-        spawn_subscriptions: frozenset[SubscriptionId],
         *,
         kept: tuple[PositionedMessage, ...] = (),
+        read_operation: Callable[
+            [BoundaryCallContext, ContextId, OperationId],
+            Awaitable[NativeOperationRecord | None],
+        ]
+        | None = None,
     ) -> tuple[DashboardWorkActivityItem, ...]:
         """Project the receipt's exact evidence, with identity-indexed reads."""
         context_id = state.record.context_id
-        facts = _ScopedFacts(self._port, call, context_id, state)
+        facts = _ScopedFacts(self._port, call, context_id, state, read_operation)
         items: list[DashboardWorkActivityItem] = []
         by_id = {positioned[2].meta.id: positioned for positioned in kept}
         for identity in dict.fromkeys((*by_id, *identities)):
@@ -237,32 +234,6 @@ class ContextActivityQueries:
             )
             if item is not None:
                 items.append(item)
-        if spawn_subscriptions:
-            source = DashboardActivitySource(
-                context_id=context_id, high_water=state.log_position
-            )
-            fires, summaries = await self._fold_event_stream(
-                call,
-                state,
-                source,
-                before=None,
-                since=None,
-                until=None,
-                subscriptions=spawn_subscriptions,
-            )
-            for fire in fires:
-                item = await project_activity_fact(
-                    fire,
-                    context_id=context_id,
-                    high_water=state.log_position,
-                    facts=facts,
-                )
-                if isinstance(item, DashboardWorkActivityEventFired):
-                    items.append(
-                        item.model_copy(
-                            update={"spawn": summaries[context_id, item.message_id]}
-                        )
-                    )
         return tuple(
             sorted(items, key=lambda item: (item.recorded_at, item.source_seq))
         )
@@ -504,17 +475,7 @@ class ContextActivityQueries:
         until: float | None,
     ) -> _MergedPage:
         candidates: list[tuple[DashboardActivityPosition, PositionedMessage]] = []
-        spawn_rows: dict[tuple[ContextId, MessageId], DashboardSpawnActivity] = {}
         for source in sources:
-            state = states[source.context_id]
-            fold_spawns = (
-                event_id is None
-                and EVENT_FIRED in _candidate_names(filter)
-                and any(
-                    isinstance(record.subscription.action, SpawnActionSpec)
-                    for record in state.events.subscriptions
-                )
-            )
             streams = await self._candidate_streams(
                 call,
                 source,
@@ -523,14 +484,7 @@ class ContextActivityQueries:
                 include_creation=source.context_id in creation_owners,
                 since=since,
                 until=until,
-                omit_fires=fold_spawns,
             )
-            if fold_spawns:
-                fire_stream, summaries = await self._fold_event_stream(
-                    call, state, source, before=before, since=since, until=until
-                )
-                streams = (*streams, fire_stream)
-                spawn_rows.update(summaries)
             for stream in streams:
                 for position, schema, message in stream:
                     key = DashboardActivityPosition(
@@ -538,15 +492,6 @@ class ContextActivityQueries:
                         context_id=source.context_id,
                         source_seq=int(position),
                     )
-                    if message.meta.name == STEP_STARTED and filter in _WAIT_FILTERS:
-                        resolutions = admission_wait_messages(message)
-                        for index, resolution in enumerate(resolutions):
-                            slot = key.model_copy(
-                                update={"source_subposition": index - len(resolutions)}
-                            )
-                            candidates.append((slot, (position, schema, resolution)))
-                        if filter != DashboardWorkActivityFilter.ALL:
-                            continue
                     candidates.append((key, (position, schema, message)))
         await to_thread.run_sync(
             partial(candidates.sort, key=lambda entry: entry[0].key(), reverse=True)
@@ -589,10 +534,6 @@ class ContextActivityQueries:
             if projected is not None and _matches(
                 projected, filter, work_item_id, event_id
             ):
-                if isinstance(projected, DashboardWorkActivityEventFired):
-                    aggregate = spawn_rows.get((owner, projected.message_id))
-                    if aggregate is not None:
-                        projected = projected.model_copy(update={"spawn": aggregate})
                 items.append(
                     projected
                     if key.source_subposition is None
@@ -601,167 +542,6 @@ class ContextActivityQueries:
                     )
                 )
         return _MergedPage(tuple(items), last, consumed < len(remaining))
-
-    async def _fold_event_stream(
-        self,
-        call: BoundaryCallContext,
-        state: ContextState,
-        source: DashboardActivitySource,
-        *,
-        before: DashboardActivityPosition | None,
-        since: float | None,
-        until: float | None,
-        subscriptions: frozenset[SubscriptionId] | None = None,
-    ) -> tuple[
-        tuple[PositionedMessage, ...],
-        dict[tuple[ContextId, MessageId], DashboardSpawnActivity],
-    ]:
-        """Fold the frozen time window before merging any candidate page."""
-        cursor = None if until is None else (OccurredAt(until), LogPosition(1))
-        high_water = LogPosition(source.high_water)
-        groups: dict[SubscriptionId, _SpawnFold] = {}
-        ordinary: list[PositionedMessage] = []
-        page_size = self._candidate_budget + 1
-        while True:
-            page = await self._port.named_time_page(
-                call,
-                source.context_id,
-                name=EVENT_FIRED,
-                high_water=high_water,
-                before=cursor,
-                not_before=None if since is None else OccurredAt(since),
-                limit=page_size,
-            )
-            if not page:
-                break
-            for entry in page:
-                position, _, message = entry
-                fire = message.data
-                if not isinstance(fire, EventFired):
-                    raise ValueError("Event Activity requires its committed occurrence")
-                if subscriptions is not None and (
-                    fire.subscription_id not in subscriptions
-                    or not isinstance(fire.action, SpawnFireReference)
-                ):
-                    continue
-                if not isinstance(fire.action, SpawnFireReference):
-                    if len(ordinary) < page_size and (
-                        before is None
-                        or DashboardActivityPosition(
-                            recorded_at=float(message.meta.at),
-                            context_id=source.context_id,
-                            source_seq=int(position),
-                        ).key()
-                        < before.key()
-                    ):
-                        ordinary.append(entry)
-                    continue
-                group = groups.get(fire.subscription_id)
-                if group is None:
-                    group = groups[fire.subscription_id] = _SpawnFold(entry)
-                group.count += 1
-                if not fire.action.selected:
-                    group.coalesced += 1
-                    if group.latest is entry:
-                        group.status = DashboardSpawnActivityStatus.COALESCED
-                    continue
-                origin = EventOperationOrigin(
-                    subscription_id=fire.subscription_id,
-                    fired_message_id=message.meta.id,
-                )
-                operation = state.operations.get(
-                    spawn_operation_id(source.context_id, origin)
-                )
-                if operation is None:
-                    continue
-                if state.log_position != high_water:
-                    requested = await self._port.message(
-                        call, source.context_id, operation.request_message_id
-                    )
-                    if requested is None or requested[0] > high_water:
-                        continue
-                group.attempted += 1
-                terminal = operation.outcome is not None
-                if (
-                    terminal
-                    and state.log_position != high_water
-                    and operation.terminal_message_id is not None
-                ):
-                    committed = await self._port.message(
-                        call, source.context_id, operation.terminal_message_id
-                    )
-                    terminal = committed is not None and committed[0] <= high_water
-                    if terminal and committed is not None:
-                        value = committed[2].data
-                        if (
-                            isinstance(value, (SyscallSucceeded, SyscallSettledInError))
-                            and value.spawn_notice is not None
-                            and value.spawn_notice.paused is not None
-                        ):
-                            group.hold = value.spawn_notice.paused
-                if (
-                    terminal
-                    and isinstance(operation, NativeOperationRecord)
-                    and operation.shell_execution is not None
-                ):
-                    group.executing += operation.shell_execution.seconds
-                if group.latest is entry:
-                    if terminal and operation.outcome is OperationOutcome.SUCCEEDED:
-                        value = (
-                            operation.result.value
-                            if operation.result is not None
-                            else None
-                        )
-                        group.status = (
-                            DashboardSpawnActivityStatus.COMPLETED
-                            if isinstance(value, dict) and value.get("exit_code") == 0
-                            else DashboardSpawnActivityStatus.FAILED
-                        )
-                    elif terminal and operation.outcome is not None:
-                        group.status = DashboardSpawnActivityStatus(
-                            operation.outcome.value
-                        )
-                    elif (
-                        state.log_position == high_water
-                        and operation.phase is OperationPhase.EXECUTING
-                    ):
-                        group.status = DashboardSpawnActivityStatus.RUNNING
-                    elif state.log_position != high_water:
-                        start_command = derive_downstream_command_id(
-                            operation.request_message_id,
-                            RECORD_SYSCALL_EXECUTION_STARTED,
-                        )
-                        started = await self._port.message(
-                            call, source.context_id, derive_message_id(start_command, 0)
-                        )
-                        if started is not None and started[0] <= high_water:
-                            group.status = DashboardSpawnActivityStatus.RUNNING
-            position, _, last = page[-1]
-            cursor = last.meta.at, position
-            if len(page) < page_size:
-                break
-        summaries = {
-            (
-                source.context_id,
-                group.latest[2].meta.id,
-            ): DashboardSpawnActivity(
-                occurrence_count=group.count,
-                subscription_name=state.events.require(
-                    subscription_id
-                ).subscription.name,
-                attempted_count=group.attempted,
-                coalesced_count=group.coalesced,
-                latest_status=group.status,
-                pause_reason=(
-                    state.events.require(subscription_id).spawn_hold
-                    if state.log_position == high_water
-                    else group.hold
-                ),
-                executing_seconds=group.executing,
-            )
-            for subscription_id, group in groups.items()
-        }
-        return (*ordinary, *(group.latest for group in groups.values())), summaries
 
     async def _candidate_streams(
         self,
@@ -773,7 +553,6 @@ class ContextActivityQueries:
         include_creation: bool,
         since: float | None,
         until: float | None,
-        omit_fires: bool = False,
     ) -> tuple[tuple[PositionedMessage, ...], ...]:
         page_limit = self._candidate_budget + 1
         before_position = None
@@ -801,23 +580,7 @@ class ContextActivityQueries:
         ):
             names = (*names, CONTEXT_OPENED)
         for name in names:
-            if omit_fires and name == EVENT_FIRED:
-                continue
             stream_before = before_position
-            if (
-                name == STEP_STARTED
-                and filter in _WAIT_FILTERS
-                and before is not None
-                and before.context_id == source.context_id
-            ):
-                # Revisit this physical row when its earlier wait slots may
-                # still be in the next page's window.
-                inclusive = (
-                    OccurredAt(before.recorded_at),
-                    LogPosition(before.source_seq + 1),
-                )
-                if until is None or inclusive[0] < until:
-                    stream_before = inclusive
             stream = await self._port.named_time_page(
                 call,
                 source.context_id,
@@ -826,9 +589,6 @@ class ContextActivityQueries:
                 before=stream_before,
                 not_before=None if since is None else OccurredAt(since),
                 limit=page_limit,
-                only_admission_wait_anchors=(
-                    name == STEP_STARTED and filter in _WAIT_ONLY_FILTERS
-                ),
             )
             if len(stream) > page_limit:
                 raise RuntimeError("Activity candidate page exceeded its finite limit")
@@ -901,31 +661,100 @@ class ContextActivityQueries:
             raise RuntimeError("Stored Context opening fact is invalid") from error
 
 
+type _WorkChanges = dict[WorkItemId, list[tuple[CodeRunFact, OperationRecord]]]
+
+_WORK_CHANGE_NAMES = {
+    WorkOperation.CREATE.value: WORK_CREATED,
+    WorkOperation.START.value: WORK_STARTED,
+    WorkOperation.UPDATE.value: WORK_UPDATED,
+    WorkOperation.COMPLETE.value: WORK_COMPLETED,
+    WorkOperation.CANCEL.value: WORK_CANCELLED,
+}
+_EVENT_TRIGGERS = {
+    EventSourceKind.TIMER: DashboardWorkActivityTrigger.SCHEDULE,
+    EventSourceKind.FILE: DashboardWorkActivityTrigger.FILE,
+    EventSourceKind.WEBHOOK: DashboardWorkActivityTrigger.WEBHOOK,
+    EventSourceKind.WORK_ITEM: DashboardWorkActivityTrigger.WORK_ITEM,
+    EventSourceKind.MESSAGE: DashboardWorkActivityTrigger.MESSAGE,
+}
+
+
 @dataclass(frozen=True)
 class _ReturnedFacts:
-    names: dict[RunId, str]
-    work: Mapping[RunId, Sequence[WorkItemRecord]]
-    versions: Mapping[RunId, Sequence[PublishedResult]]
+    names: dict[InferenceAddress, str]
+    work: Mapping[InferenceAddress, Sequence[WorkItemRecord]]
+    versions: Mapping[InferenceAddress, Sequence[PublishedResult]]
+    # A native completion names no Run; it is its Inference's through the
+    # CodeRun that ran the completing Work operation.
+    completions: Mapping[InferenceAddress, Sequence[MessageId]]
+    published: Mapping[MessageId, PublishedResult]
+
+
+def _index_work_changes(state: ContextState) -> _WorkChanges:
+    changes: _WorkChanges = {}
+    for fact in code_run_facts(state):
+        if fact.claim_id is None:
+            continue
+        for operation in state.operations.of_code_run(fact.claim_id):
+            if (identity := operation_work_item_id(operation)) is not None:
+                changes.setdefault(identity, []).append((fact, operation))
+    return changes
 
 
 def _index_returned_facts(state: ContextState) -> _ReturnedFacts:
-    work: dict[RunId, list[WorkItemRecord]] = {}
+    work: dict[InferenceAddress, list[WorkItemRecord]] = {}
+    items = state.work.items_by_id()
+    related: dict[InferenceAddress, dict[WorkItemId, None]] = {}
     for item in state.work.items:
-        related = {
-            step.run_id
-            for step_id in item.activity_step_ids
-            if (step := state.find_step(step_id)) is not None
-        }
-        for run_id in related:
-            work.setdefault(run_id, []).append(item)
-    versions: dict[RunId, list[PublishedResult]] = {}
-    for version in state.results.versions:
+        for step_id in item.activity_step_ids:
+            if (step := legacy_steps.find_step(state, step_id)) is not None:
+                related.setdefault(InferenceAddress(str(step.run_id)), {})[
+                    item.work_item_id
+                ] = None
+    completions: dict[InferenceAddress, list[MessageId]] = {}
+    for record in state.code_runs.records:
+        if (
+            run_id := code_run_public_execution_id(record)
+        ) is not None and record.claim_id is not None:
+            for operation in state.operations.of_code_run(record.claim_id):
+                if (identity := operation_work_item_id(operation)) is not None:
+                    related.setdefault(run_id, {})[identity] = None
+                if record.run_id is None and (
+                    work_change(operation) is WorkOperation.COMPLETE
+                ):
+                    # The operation commits its completion under this id.
+                    completions.setdefault(run_id, []).append(
+                        derive_message_id(
+                            derive_syscall_command_id(
+                                operation.operation_id, WorkOperation.COMPLETE.value
+                            ),
+                            0,
+                        )
+                    )
+    for run_id, identities in related.items():
+        work[run_id] = [items[identity] for identity in identities if identity in items]
+    versions: dict[InferenceAddress, list[PublishedResult]] = {}
+    published = work_results(state).versions()
+    for version in published:
         if version.run_id is not None:
-            versions.setdefault(version.run_id, []).append(version)
+            versions.setdefault(InferenceAddress(str(version.run_id)), []).append(
+                version
+            )
     return _ReturnedFacts(
-        {run.invocation.run_id: display.name for run, display in run_displays(state)},
+        {
+            **{
+                InferenceAddress(str(run.invocation.run_id)): display.name
+                for run, display in run_displays(state)
+            },
+            **{
+                inference_public_id(admission.origin): display.name
+                for admission, display in inference_displays(state)
+            },
+        },
         work,
         versions,
+        completions,
+        {version.ref.version_id: version for version in published},
     )
 
 
@@ -935,11 +764,19 @@ class _ScopedFacts:
     call: BoundaryCallContext
     context_id: ContextId
     state: ContextState
+    read_operation: (
+        Callable[
+            [BoundaryCallContext, ContextId, OperationId],
+            Awaitable[NativeOperationRecord | None],
+        ]
+        | None
+    ) = None
 
     returned: _ReturnedFacts | None = field(default=None, init=False)
-    work_results: dict[WorkItemId, dict[RunId, list[tuple[LogPosition, MessageId]]]] = (
-        field(default_factory=dict, init=False)
-    )
+    work_changes: _WorkChanges | None = field(default=None, init=False)
+    work_results: dict[
+        WorkItemId, dict[InferenceAddress, list[tuple[LogPosition, MessageId]]]
+    ] = field(default_factory=dict, init=False)
     original: dict[RunId, RunInvocation] = field(default_factory=dict, init=False)
 
     async def message(
@@ -953,16 +790,45 @@ class _ScopedFacts:
         record = self.state.work.items_by_id().get(work_item_id)
         return None if record is None else record.goal
 
-    def run_wake_message_id(self, run_id: RunId) -> MessageId | None:
+    def inference_wake_message_id(self, run_id: InferenceAddress) -> MessageId | None:
         # The frozen state can predate the Run a later Step belongs to; such a
         # Step has no wake to fold with yet.
+        admission = self.state.code_runs.inference_for_public_id(run_id)
+        if admission is not None:
+            return admission.origin.input_message_id
         try:
-            return self.state.run(run_id).invocation.wake_message_id
+            return run_by_id(self.state, RunId(str(run_id))).invocation.wake_message_id
         except ValueError:
             return None
 
-    def step_seq(self, step_id: StepId) -> int:
-        return int(self.state.step(step_id).seq)
+    def code_run(self, code_run_id: str) -> CodeRunFact | None:
+        return find_code_run(self.state, code_run_id)
+
+    def work_change_source(
+        self, work_item_id: WorkItemId, name: MessageName, recorded_at: OccurredAt
+    ) -> CodeRunFact | None:
+        """The CodeRun whose Operation was changing a WorkItem at one instant."""
+
+        if self.work_changes is None:
+            self.work_changes = _index_work_changes(self.state)
+        return next(
+            (
+                fact
+                for fact, operation in self.work_changes.get(work_item_id, ())
+                if _WORK_CHANGE_NAMES.get(operation.request.name) == name
+                and operation.terminal_at is not None
+                and operation.requested_at <= recorded_at <= operation.terminal_at
+            ),
+            None,
+        )
+
+    def waits_for_code(
+        self, inference_id: OperationId, recorded_at: OccurredAt
+    ) -> bool:
+        return any(
+            record.settled_at is None or record.settled_at > recorded_at
+            for record in self.state.code_runs.records_for_inference(inference_id)
+        )
 
     def event_source(
         self, event_id: SubscriptionId
@@ -982,10 +848,21 @@ class _ScopedFacts:
         return str(record.media_type)
 
     def request_handling(
-        self, message_id: MessageId, run_id: RunId | None
+        self, message_id: MessageId, run_id: InferenceAddress | None
     ) -> InteractionRequestLifecycleState:
         try:
-            phase = None if run_id is None else self.state.run(run_id).phase
+            admission = (
+                None
+                if run_id is None
+                else self.state.code_runs.inference_for_public_id(run_id)
+            )
+            phase = (
+                RunPhase(admission.lifecycle.phase.value)
+                if admission is not None and admission.lifecycle is not None
+                else None
+                if run_id is None
+                else run_by_id(self.state, RunId(str(run_id))).phase
+            )
         except (LookupError, ValueError):
             phase = None
         return interaction_request_lifecycle(
@@ -993,7 +870,7 @@ class _ScopedFacts:
             delivery=self.state.delivery,
             request_message_id=message_id,
             owning_run_phase=phase,
-            owned_by_subscription=run_id is None,
+            owned_without_run=run_id is None,
             applies=self._request_applies(message_id),
         ).state
 
@@ -1003,39 +880,35 @@ class _ScopedFacts:
             posted is None
             or not isinstance(posted.content, InteractionRequestContent)
             or posted.content.context_id != self.state.record.context_id
-            or approval_still_applies(self.state, posted.content)
+            or approval_still_applies(self.state, posted.content, message_id)
         )
 
-    def operation_tool_name(self, operation_id: OperationId) -> str | None:
-        record = self.state.operations.get(operation_id)
-        return None if record is None else record.request.tool_name
-
-    async def returned_run(
-        self, run_id: RunId, position: LogPosition
+    async def returned_inference(
+        self, run_id: InferenceAddress, position: LogPosition
     ) -> tuple[str, DashboardWorkActivityTrigger, bool, int]:
         if self.returned is None:
             self.returned = await to_thread.run_sync(_index_returned_facts, self.state)
         returned = self.returned
-        origin = self._original_invocation(run_id)
-        trigger = DashboardWorkActivityTrigger.WORK_ITEM
-        if origin.communication_origin is not None:
-            trigger = DashboardWorkActivityTrigger.MESSAGE
-        elif origin.wake_message_id is not None:
-            wake = await self.message(self.context_id, origin.wake_message_id)
-            if wake is not None and isinstance(wake[2].data, MessagePosted):
-                trigger = DashboardWorkActivityTrigger.MESSAGE
-            elif wake is not None and isinstance(wake[2].data, EventFired):
-                trigger = {
-                    EventSourceKind.TIMER: DashboardWorkActivityTrigger.SCHEDULE,
-                    EventSourceKind.FILE: DashboardWorkActivityTrigger.FILE,
-                    EventSourceKind.WEBHOOK: DashboardWorkActivityTrigger.WEBHOOK,
-                }[wake[2].data.source.kind]
-
+        trigger = await self._trigger(self._original_invocation(run_id))
         result_ids: set[MessageId] = set()
         for result in returned.versions.get(run_id, ()):
             published = await self.message(self.context_id, result.ref.version_id)
             if published is not None and published[0] <= position:
                 result_ids.add(result.ref.version_id)
+        for completion_id in returned.completions.get(run_id, ()):
+            completed = await self.message(self.context_id, completion_id)
+            if completed is None or completed[0] > position:
+                continue
+            payload = completed[2].data
+            if not isinstance(payload, WorkCompleted) or payload.publication is None:
+                continue
+            # A file the completion left unchanged names an earlier version.
+            result_ids.update(
+                ref.version_id
+                for ref in payload.publication.refs
+                if (version := returned.published.get(ref.version_id)) is not None
+                and version.occurred_at == completed[2].meta.at
+            )
         changed_items = returned.work.get(run_id, ())
         for item in changed_items:
             completions = await self._work_results(item)
@@ -1051,12 +924,89 @@ class _ScopedFacts:
             len(result_ids),
         )
 
-    def _original_invocation(self, run_id: RunId) -> RunInvocation:
+    async def _trigger(
+        self, origin: RunInvocation | InferenceAdmission
+    ) -> DashboardWorkActivityTrigger:
+        """What first asked for an Inference, through the CodeRuns that woke it."""
+
+        if isinstance(origin, InferenceAdmission) and origin.maintenance:
+            return DashboardWorkActivityTrigger.MAINTENANCE
+        seen: set[tuple[bool, str]] = set()
+        while True:
+            identity = (
+                (True, str(origin.origin.operation_id))
+                if isinstance(origin, InferenceAdmission)
+                else (False, str(origin.run_id))
+            )
+            if identity in seen:
+                break
+            seen.add(identity)
+            if origin.communication_origin is not None:
+                return DashboardWorkActivityTrigger.MESSAGE
+            wake_id = (
+                origin.origin.input_message_id
+                if isinstance(origin, InferenceAdmission)
+                else origin.wake_message_id
+            )
+            if wake_id is None:
+                break
+            wake = await self.message(self.context_id, wake_id)
+            payload = None if wake is None else wake[2].data
+            if isinstance(payload, MessagePosted):
+                return DashboardWorkActivityTrigger.MESSAGE
+            if isinstance(payload, EventFired):
+                return _EVENT_TRIGGERS[payload.source.kind]
+            if isinstance(payload, InferenceContextFull):
+                direct = self.state.code_runs.inference_admission(
+                    payload.inference_origin.operation_id
+                )
+                if direct is not None:
+                    origin = direct
+                elif payload.inference_origin.run_id is not None:
+                    origin = self._original_invocation(payload.inference_origin.run_id)
+                else:
+                    break
+                continue
+            if not isinstance(payload, CodeRunSettlement | CodeRunStillRunning):
+                break
+            fact = self.code_run(
+                str(
+                    payload.claim.code_run_id
+                    if isinstance(payload, CodeRunSettlement)
+                    else payload.code_run_id
+                )
+            )
+            if fact is None:
+                break
+            if fact.subscription_id is not None:
+                source = self.event_source(fact.subscription_id)
+                return (
+                    DashboardWorkActivityTrigger.WORK_ITEM
+                    if source is None
+                    else _EVENT_TRIGGERS[source[0]]
+                )
+            direct = self.state.code_runs.admitted_inference_for_code_run(
+                CodeRunId(str(fact.code_run_id))
+            )
+            if direct is not None:
+                origin = direct
+            elif fact.inference_id is not None:
+                origin = self._original_invocation(fact.inference_id)
+            else:
+                break
+        return DashboardWorkActivityTrigger.WORK_ITEM
+
+    def _original_invocation(
+        self, run_id: InferenceAddress | RunId
+    ) -> RunInvocation | InferenceAdmission:
+        admission = self.state.code_runs.inference_for_public_id(run_id)
+        if admission is not None and admission.lifecycle is not None:
+            return admission
         path = []
-        origin = self.state.run(run_id).invocation
+        origin = run_by_id(self.state, RunId(str(run_id))).invocation
         while origin.recovery_of is not None and origin.run_id not in self.original:
             path.append(origin.run_id)
-            origin = self.state.run(origin.recovery_of).invocation
+            origin = run_by_id(self.state, origin.recovery_of).invocation
         original = self.original.get(origin.run_id, origin)
         for identity in path:
             self.original[identity] = original
@@ -1064,11 +1014,11 @@ class _ScopedFacts:
 
     async def _work_results(
         self, item: WorkItemRecord
-    ) -> dict[RunId, list[tuple[LogPosition, MessageId]]]:
+    ) -> dict[InferenceAddress, list[tuple[LogPosition, MessageId]]]:
         held = self.work_results.get(item.work_item_id)
         if held is not None:
             return held
-        completions: dict[RunId, list[tuple[LogPosition, MessageId]]] = {}
+        completions: dict[InferenceAddress, list[tuple[LogPosition, MessageId]]] = {}
         for head in item.results:
             await checkpoint()
             positioned = await self.message(self.context_id, head.message_id)
@@ -1077,53 +1027,31 @@ class _ScopedFacts:
             position, _, message = positioned
             payload = message.data
             if isinstance(payload, WorkCompleted) and payload.run_id is not None:
-                completions.setdefault(payload.run_id, []).append(
-                    (position, head.message_id)
-                )
+                completions.setdefault(
+                    InferenceAddress(str(payload.run_id)), []
+                ).append((position, head.message_id))
         self.work_results[item.work_item_id] = completions
         return completions
 
     async def work_item_ids(
-        self,
-        context_id: ContextId,
-        run_id: RunId,
-        step_id: StepId,
-        high_water: LogPosition,
+        self, fact: CodeRunFact, high_water: LogPosition
     ) -> tuple[WorkItemId, ...]:
-        if context_id != self.context_id:
-            raise RuntimeError("Work association requested another Context")
-        step = self.state.step(step_id)
-        if (step.context_id, step.run_id) != (context_id, run_id):
-            raise RuntimeError("Work association requested another execution tuple")
-        identities = []
-        for operation in self.state.operations.originated_by_step(step_id):
-            if operation.run_id != run_id:
-                continue
-            transitions = operation_work_item_transitions(self.state, operation)
-            if not transitions:
+        """The WorkItems a CodeRun served, and those it changed by high water."""
+
+        identities = [] if fact.step is not None else list(fact.work_item_ids)
+        for operation in code_run_operations(self.state, fact):
+            identity = operation_work_item_id(operation)
+            if identity is None or identity in identities:
                 continue
             terminal_id = operation.terminal_message_id
             if terminal_id is None:
                 raise RuntimeError("Successful Work operation has no terminal fact")
-            positioned = await self.message(context_id, terminal_id)
+            positioned = await self.message(self.context_id, terminal_id)
             if positioned is None:
                 raise RuntimeError("Successful Work operation terminal fact is missing")
-            position, schema, message = positioned
-            if position > high_water:
-                continue
-            payload = message.data
-            if (
-                position < 1
-                or schema != 1
-                or message.meta.id != terminal_id
-                or message.meta.name != SYSCALL_SUCCEEDED
-                or not isinstance(payload, SyscallSucceeded)
-                or payload.operation_id != operation.operation_id
-                or payload.result != operation.succeeded_result
-            ):
-                raise RuntimeError("Work association violates its exact success fact")
-            identities.extend(transition.work_item_id for transition in transitions)
-        return tuple(dict.fromkeys(identities))
+            if positioned[0] <= high_water:
+                identities.append(identity)
+        return tuple(identities)
 
 
 def _within(recorded_at: float, since: float | None, until: float | None) -> bool:
@@ -1151,33 +1079,30 @@ def _validate_query(
         raise ValueError("Activity selects one WorkItem or event scope")
 
 
-_WAIT_ONLY_FILTERS = (
-    DashboardWorkActivityFilter.WORK,
-    DashboardWorkActivityFilter.PLAN,
-)
-_WAIT_FILTERS = (*_WAIT_ONLY_FILTERS, DashboardWorkActivityFilter.ALL)
-
-
 def _candidate_names(filter: DashboardWorkActivityFilter) -> tuple[MessageName, ...]:
     events = (EVENT_FIRED, EVENT_SOURCE_CONDITION_FAILED)
     work = activity_work_message_names()
+    settled = (STEP_EXIT_RECORDED, CODE_RUN_SETTLED, INFERENCE_ENDED)
+    started = (STEP_STARTED, CODE_RUN_SUBMITTED)
     match filter:
         case DashboardWorkActivityFilter.BRIEFING:
             return (
                 WORK_COMPLETED,
                 RESULT_VERSION_PUBLISHED,
                 WORK_CANCELLED,
-                STEP_EXIT_RECORDED,
+                *settled,
                 MESSAGE_POSTED,
             )
-        case DashboardWorkActivityFilter.REPLIES:
-            return (STEP_EXIT_RECORDED,)
-        case DashboardWorkActivityFilter.STEPS:
-            return (STEP_STARTED,)
+        case (
+            DashboardWorkActivityFilter.REPLIES | DashboardWorkActivityFilter.INFERENCES
+        ):
+            return (STEP_EXIT_RECORDED, INFERENCE_ENDED)
+        case DashboardWorkActivityFilter.CODE_RUNS:
+            return started
         case DashboardWorkActivityFilter.EVENTS:
             return events
         case DashboardWorkActivityFilter.PLAN:
-            return (*work, STEP_STARTED)
+            return work
         case DashboardWorkActivityFilter.RESULTS:
             return (WORK_COMPLETED, RESULT_VERSION_PUBLISHED)
         case DashboardWorkActivityFilter.DECISIONS:
@@ -1188,8 +1113,7 @@ def _candidate_names(filter: DashboardWorkActivityFilter) -> tuple[MessageName, 
                 RESULT_VERSION_PUBLISHED,
                 *events,
                 MESSAGE_POSTED,
-                STEP_STARTED,
-                STEP_EXIT_RECORDED,
+                *settled,
             )
         case DashboardWorkActivityFilter.ALL:
             return (
@@ -1197,15 +1121,15 @@ def _candidate_names(filter: DashboardWorkActivityFilter) -> tuple[MessageName, 
                 RESULT_VERSION_PUBLISHED,
                 *events,
                 MESSAGE_POSTED,
-                STEP_STARTED,
-                STEP_EXIT_RECORDED,
+                *started,
+                *settled,
             )
     raise ValueError("Unsupported activity filter")
 
 
 def _is_message_reply(item: DashboardWorkActivityItem) -> bool:
     return (
-        isinstance(item, DashboardWorkActivityGoalReturned)
+        isinstance(item, DashboardWorkActivityInferenceReturned)
         and item.trigger is DashboardWorkActivityTrigger.MESSAGE
         and not item.produced
     )
@@ -1219,6 +1143,11 @@ def _matches(
 ) -> bool:
     if filter is DashboardWorkActivityFilter.REPLIES and not _is_message_reply(item):
         return False
+    if (
+        filter is DashboardWorkActivityFilter.INFERENCES
+        and item.kind is not DashboardWorkActivityKind.INFERENCE_RETURNED
+    ):
+        return False
     if filter is DashboardWorkActivityFilter.BRIEFING and not (
         item.kind
         in {
@@ -1227,22 +1156,19 @@ def _matches(
             DashboardWorkActivityKind.INTERACTION_RESPONSE,
         }
         or (
-            isinstance(item, DashboardWorkActivityGoalReturned)
+            isinstance(item, DashboardWorkActivityInferenceReturned)
             and not _is_message_reply(item)
         )
         or (
             isinstance(item, DashboardWorkActivityWorkChange)
             and item.message_name in {WORK_COMPLETED, WORK_CANCELLED}
         )
-        or (
-            isinstance(item, DashboardWorkActivityStepOutcome)
-            and item.terminal.kind.value in {"failed", "error", "cancelled"}
-        )
+        or isinstance(item, DashboardWorkActivityCodeRunOutcome)
     ):
         return False
     if (
         filter is DashboardWorkActivityFilter.WORK
-        and item.kind is DashboardWorkActivityKind.STEP
+        and item.kind is DashboardWorkActivityKind.CODE_RUN
     ):
         return False
     if filter is DashboardWorkActivityFilter.PLAN and item.kind not in {
@@ -1261,8 +1187,8 @@ def _matches(
     ):
         return False
     if (
-        filter is DashboardWorkActivityFilter.STEPS
-        and item.kind is not DashboardWorkActivityKind.STEP
+        filter is DashboardWorkActivityFilter.CODE_RUNS
+        and item.kind is not DashboardWorkActivityKind.CODE_RUN
     ):
         return False
     if filter is DashboardWorkActivityFilter.EVENTS and item.kind not in (

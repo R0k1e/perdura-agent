@@ -10,19 +10,6 @@ export const zhCNChat = {
       "conversationOnly": "只看对话",
       "fullActivity": "完整记录"
     },
-    "step": {
-      "openDetailAffordance": "打开这一步",
-      "foldedSteps": "{count} 个 Step · 什么都没变",
-      "executionCluster": "执行 · {count} 个 Step",
-      "groupMeta": "{duration} · {time}",
-      "changeClass": {
-        "variables": "变量",
-        "functions": "函数",
-        "handles": "Handle",
-        "operations": "操作",
-        "unrecorded": "未记录"
-      }
-    },
     "spawn": {
       "label": "创建了 {contextLabel}",
       "openContextAffordance": "前往这个 Context"
@@ -44,9 +31,9 @@ export const zhCNChat = {
   },
   "channelThread": {
     "you": "你",
-    "jumpToOriginatingStep": "跳至发送 Step",
-    "jumpToReceivingStep": "跳至接收 Step",
-    "deliveryPending": "等待 Step 接收此消息",
+    jumpToOriginatingCodeRun: "跳至发送它的代码运行",
+    openReceivingInference: "打开读到它的推理",
+    deliveryPending: "等待 Perdura 读取此消息",
     "jumpToWorkItem": "跳转到工作项",
     "jumpToSenderContext": "打开 Context · {sender}",
     "copyMessage": "复制消息",
@@ -98,9 +85,11 @@ export const zhCNChat = {
       "runsAnyCode": "这个程序可以执行任意代码。请看清脚本内容再批准。",
       "taskCoversScript": "本任务内允许只覆盖这个目录里完全相同的命令和脚本。",
       "networkOff": "网络已关闭",
-      "onceCoversWatch": "允许一次即覆盖这次监视，直到它被取消或本次任务结束",
+      "onceCoversWatch": "允许一次只覆盖这次监视的触发，直到它被取消，不覆盖其他读取",
+      "onceCoversPage": "允许一次即覆盖这个页面，直到它离开 {host}",
+      "onceCoversFile": "允许一次即覆盖这个文件，直到它被关闭",
       "scheduledCommand": "定时命令“{name}”运行 {command}",
-      "onceCoversScheduledCommand": "允许一次即覆盖这个定时命令，直到它被取消或本次任务结束",
+      "onceCoversScheduledCommand": "允许一次只覆盖定时命令的这一次触发，不覆盖之后的触发",
       "access": { "read": "读取", "read_write": "写入" },
       "allowOnce": "允许一次",
       "allowTicked": { one: "允许勾选的 {count} 项", other: "允许勾选的 {count} 项" },
@@ -202,7 +191,7 @@ export const zhCNChat = {
     "openComposerMenu": "打开操作菜单",
     "addFromFile": "从文件添加",
     "delegateWorkMenuItem": "委派工作",
-    "delegateWorkGoalLabel": "目标",
+    "delegateWorkGoalLabel": "指令",
     "delegateWorkGoalPlaceholder": "新 Context 要做什么？",
     "delegateWorkArgsLabel": "参数（可选）",
     "delegateWorkArgsPlaceholder": "例：range=7d",

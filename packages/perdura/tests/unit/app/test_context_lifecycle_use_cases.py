@@ -105,7 +105,7 @@ class Runtime:
                     parent_context_id=PERSONAL,
                     layer=AgentRole.WORKSPACE,
                     title="Research",
-                    goal="",
+                    instructions="",
                     opened_message_id=MessageId("opened"),
                 ),
             )
@@ -136,7 +136,7 @@ class Runtime:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Personal",
-            goal="",
+            instructions="",
             opened_message_id=MessageId("personal-opened"),
         )
         nodes = [state.record]
@@ -169,7 +169,7 @@ class Runtime:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Personal",
-            goal="",
+            instructions="",
             opened_message_id=MessageId("personal-opened"),
         )
         entries = [
@@ -180,7 +180,7 @@ class Runtime:
                     layer=AgentRole.PERSONAL,
                     operation_id=OperationId("personal-provision"),
                     title=personal.title,
-                    goal=personal.goal,
+                    instructions=personal.instructions,
                     initial_declarations=personal.declarations,
                     initial_responsible=responsible_descriptor(PERSONAL),
                     parent_endpoint=None,
@@ -200,7 +200,7 @@ class Runtime:
                         layer=state.record.layer,
                         operation_id=OperationId(f"unit-provision-{context_id}"),
                         title=state.record.title,
-                        goal=state.record.goal,
+                        instructions=state.record.instructions,
                         initial_declarations=state.record.declarations,
                         initial_responsible=read_responsible(state),
                         parent_endpoint=(
@@ -517,7 +517,7 @@ async def test_archive_refuses_a_nested_agent() -> None:
                 parent_context_id=OWNER,
                 layer=AgentRole.CHILD,
                 title="Agent",
-                goal="",
+                instructions="",
                 opened_message_id=MessageId("child-opened"),
             ),
         )
@@ -545,7 +545,7 @@ async def test_restore_reopens_cascade_closed_child_and_keeps_independent_close(
                     parent_context_id=OWNER,
                     layer=AgentRole.WORKSPACE,
                     title=title,
-                    goal="",
+                    instructions="",
                     opened_message_id=MessageId(f"{child}-opened"),
                 ),
             )

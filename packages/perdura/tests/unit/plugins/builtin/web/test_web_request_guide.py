@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from helpers.result_gist import result_gist
 from perdura.abi.execution.syscall import SyscallResult
 from perdura.abi.notice.message import (
     Message,
@@ -81,7 +82,7 @@ _LARGE_TEXT = "line of text\n" * 80
 def _get_row(response: dict[str, object]) -> PluginToolResultPayload:
     """The row of ``WebRequestHandle.get`` for one response, as its tool authors it."""
 
-    return _result("web.request.get", WebRequestHandle.result_gist(response))
+    return _result("web.request.get", result_gist(WebRequestHandle, response))
 
 
 @pytest.mark.parametrize(

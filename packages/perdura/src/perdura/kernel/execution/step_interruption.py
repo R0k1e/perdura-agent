@@ -20,35 +20,8 @@ class InterruptedInboxDisposition(StrEnum):
     RETAINED_IN_PRIOR_TURN = "retained_in_prior_turn"
 
 
-#: Withdrawn from the run's tool-doc snapshot when ``effect_settlement`` is off.
-#: No taught passage uses this name. Projections read it; settlement does not.
-EFFECT_SETTLEMENT_SURFACE = "runtime.effect_settlement"
-
 #: The clause a started Step's interruption sentence adds after the recorded count.
 EFFECT_UNCERTAINTY_CLAUSE = "whether its later code ran or took effect is unknown"
-
-
-def projects_effect_uncertainty(
-    withdrawn_modules: tuple[str, ...] | frozenset[str] | None,
-) -> bool:
-    """Whether Agent projections state outcome uncertainty.
-
-    A missing snapshot is the ordinary run, which projects it. The off switch
-    withdraws ``EFFECT_SETTLEMENT_SURFACE`` and leaves every other fact.
-    """
-
-    if withdrawn_modules is None:
-        return True
-    return EFFECT_SETTLEMENT_SURFACE not in withdrawn_modules
-
-
-def without_effect_uncertainty_clause(sentence: str) -> str:
-    """Drop only the uncertainty clause from one interruption sentence."""
-
-    marker = f"; {EFFECT_UNCERTAINTY_CLAUSE}"
-    if marker not in sentence:
-        return sentence
-    return sentence.replace(marker, "", 1)
 
 
 class StepExecutionEvidence(BaseModel):
@@ -129,25 +102,11 @@ class StepInterruptionEvidence(BaseModel):
     inbox_disposition: InterruptedInboxDisposition
 
 
-class StepInterruptedByHostStop(RuntimeError):
-    """This Host's stop ended the Step's model request before it had an outcome.
-
-    The request was retrying or in flight, so its failure is the stop, not the
-    provider's answer. Nothing is recorded for it: the decision stays started
-    and the Step stays open, and the next start recovers it as an interrupted
-    Step, exactly like a Step lost with its process.
-    """
-
-
 __all__ = [
-    "EFFECT_SETTLEMENT_SURFACE",
     "EFFECT_UNCERTAINTY_CLAUSE",
     "InterruptedInboxDisposition",
     "StepExecutionEvidence",
     "StepFailureOrigin",
-    "StepInterruptedByHostStop",
     "StepInterruptionEvidence",
     "derive_step_execution_evidence",
-    "projects_effect_uncertainty",
-    "without_effect_uncertainty_clause",
 ]

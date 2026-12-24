@@ -43,11 +43,12 @@ from perdura.kernel.communication.interaction_commands import (
 )
 from perdura.kernel.communication.models import InteractionResponseContent
 from perdura.kernel.communication.queries import interaction_response_for
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.primitive.identities import ContextId, InstanceId, MessageId, OccurredAt
 
 _FILE = PermissionRequirement(
@@ -89,7 +90,7 @@ def _child_of(parent: ContextRecord) -> ContextRecord:
         context_id=ContextId("approval-child"),
         parent_context_id=parent.context_id,
         layer=AgentRole.WORKSPACE,
-        goal="Continue supplier work",
+        instructions="Continue supplier work",
     )
 
 
@@ -111,7 +112,7 @@ def test_task_approval_does_not_grant_file_network_or_plugin_authority():
     assert decision.missing == (_PLUGIN,)
     assert decision.asks[0].kind is EscalationKind.PLUGIN_CHANGE
     assert decision.denied == ()
-    assert result.after.run(RUN_ID) == result.before.run(RUN_ID)
+    assert run_by_id(result.after, RUN_ID) == run_by_id(result.before, RUN_ID)
     later = _decide(ContextLineage(nodes=(owner,)))
     assert later.allowed == (_FILE, _NETWORK)
     child = _child_of(owner)
@@ -133,7 +134,7 @@ def test_continuing_approval_does_not_change_a_descendant_or_another_context():
         context_id=ContextId("another-root"),
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
-        goal="Other work",
+        instructions="Other work",
     )
     other = _decide(ContextLineage(nodes=(unrelated,)))
     assert descendant.allowed == other.allowed == (_FILE, _NETWORK)
@@ -222,7 +223,7 @@ def test_positive_answers_cannot_authorize_a_later_goal(decision):
     definition = next(
         definition
         for definition in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
+            ExecutionConfig(runtime_operation_timeout_seconds=5)
         )
         if definition.name == RESOLVE_INTERACTION
     )
@@ -507,7 +508,7 @@ def test_an_always_account_approval_is_a_continuing_rule():
         context_id=ContextId("another-root"),
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
-        goal="Other work",
+        instructions="Other work",
     )
     other = _decide(ContextLineage(nodes=(unrelated,)), (account,))
     assert other.missing == (account,)

@@ -5,7 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    wait_for_store_completion,
+)
 from helpers.conversation_runs import (
     converse,
     permitted_workspace_context,
@@ -13,7 +15,11 @@ from helpers.conversation_runs import (
 )
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.mcp_fixture import running_unauthorized_http_server
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
@@ -30,7 +36,7 @@ _SHARED = "shared"
 _OWN_URL = "http://127.0.0.1:10/mcp"
 _OPEN_CONTEXT = execute_python_turn(
     "Open a Context with a complete server set.",
-    'return {"opened": True}',
+    return_expression('{"opened": True}'),
 )
 
 
@@ -53,14 +59,16 @@ async def _open_workspace(host: LaneHost, key: str) -> ContextId:
 async def _open_exact_context(host: LaneHost, key: str) -> ContextId:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Open a Context with a complete server set.",
+            instructions="Open a Context with a complete server set.",
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey(key),
     )
     assert isinstance(created, Success), created
     context_id = str(created.unwrap().context_id)
-    completed = await wait_for_context_completion(host.sdk, SDKContextId(context_id))
+    completed = await wait_for_store_completion(
+        host.store_root, SDKContextId(context_id)
+    )
     assert isinstance(completed, Success), completed
     return ContextId(context_id)
 
@@ -206,7 +214,7 @@ else:
     raise AssertionError("connected")
 """,
         ),
-        execute_python_turn("Finish.", "return"),
+        execute_python_turn("Finish.", return_expression()),
     )
     received: list[str | None] = []
     async with running_unauthorized_http_server(received) as url:
@@ -229,6 +237,6 @@ else:
                 steps = await run_steps(host, workspace, run_id)
 
     # The Agent's own code held the assertions; a failed one fails that Step.
-    assert steps[0]["error"] is None, steps[0]
+    assert steps[0].error is None, steps[0]
     assert value_reads == []
     assert received == []

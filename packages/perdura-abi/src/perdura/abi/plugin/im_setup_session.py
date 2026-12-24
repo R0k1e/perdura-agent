@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.abi.plugin.gateway import IMSetupSessionState
-from perdura.primitive.identities import TaskId
+from perdura.primitive.identities import RunId
 from pydantic import BaseModel, ConfigDict
 
 IM_SETUP_SESSION_SETTLED: MessageName = parse_message_name(
@@ -25,7 +25,7 @@ class IMSetupSessionSettled(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    owner_task_id: TaskId
+    owner_task_id: RunId
     session_id: str
     platform: str
     name: str

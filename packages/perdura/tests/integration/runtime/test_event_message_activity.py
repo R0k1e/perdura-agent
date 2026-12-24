@@ -1,4 +1,4 @@
-"""A recorded message-action fire does not claim an effect or goal outcome."""
+"""A recorded message-action fire does not claim an effect or a Run outcome."""
 
 from pathlib import Path
 
@@ -7,11 +7,21 @@ from helpers.conversation_runs import converse, permitted_workspace_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.events import SubscriptionId
 from perdura.infra.persistence.context.layout import context_workspace_root
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import ContextId
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
 
 pytestmark = [
     pytest.mark.contract_family("runtime.events"),
@@ -19,6 +29,10 @@ pytestmark = [
 ]
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed script registers a workspace file-watch subscription and returns without process or package operations.",
+)
 @pytest.mark.anyio
 async def test_a_message_fire_reports_its_owner_without_an_operation_outcome(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -28,8 +42,7 @@ async def test_a_message_fire_reports_its_owner_without_an_operation_outcome(
         "Subscribe to the Context workspace for a later input.",
         "subscription = await events.subscribe(\n"
         '    source=events.source.file.watch(["signal.txt"], changes=["created"]),\n'
-        '    action=events.action.msg(text="Read the signal"),\n'
-        ")\nreturn",
+        ")\n" + return_expression(),
     )
     async with scripted_inference(root, monkeypatch, (turn,)):
         async with open_lane_host(root) as host:
@@ -38,11 +51,11 @@ async def test_a_message_fire_reports_its_owner_without_an_operation_outcome(
             finished = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=owner,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].settled_at is not None,
+                predicate=lambda state: bool(inference_read_facts(state))
+                and inference_read_facts(state)[-1].settled_at is not None,
                 what="the subscribing execution to settle",
             )
-            assert finished.runs[-1].phase is RunPhase.SUCCEEDED
+            assert inference_read_facts(finished)[-1].phase is RunPhase.SUCCEEDED
             listed = await host.http.get(f"/api/v1/contexts/{owner}/events")
             assert listed.status_code == 200, listed.text
             (subscription,) = [
@@ -77,7 +90,7 @@ async def test_a_message_fire_reports_its_owner_without_an_operation_outcome(
             assert activity["event_id"] == subscription["event_id"]
             assert activity["occurrence"]["path"] == "signal.txt"
             assert activity["execution"] == {
-                "kind": "msg",
+                "kind": "wake",
                 "owner_context_id": owner,
             }
             assert activity["outcome"] is None

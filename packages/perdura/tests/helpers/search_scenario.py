@@ -1,6 +1,6 @@
 """One workspace, its child, Personal and their files, as Dashboard search reads them."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
@@ -14,6 +14,7 @@ from perdura.abi.resource_attachment import (
 from perdura.abi.result_reference import PublicationFile, ResultVersionRef
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.application_boundary import BoundaryCallContext
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.dashboard_search import DashboardSearchUseCases
 from perdura.app.dashboard_search_sources import DashboardSearchSources
 from perdura.app.file_use_cases import FileRuntime, FileUseCases
@@ -60,6 +61,7 @@ from helpers.communication_state import (
     context_endpoint,
     merge_communication_states,
     operator_channel_state,
+    with_messages,
 )
 from helpers.context_execution import responsible_descriptor
 from helpers.dated_receipt_history import dated_workspace
@@ -112,6 +114,10 @@ class SearchScenario:
     roots: dict[ContextId, ContextFilesystemRoots]
     instance_dir: Path
     snapshot_reads: int = 0
+    # Contexts whose owner cannot serve, each with the refusal a read meets.
+    unavailable: dict[ContextId, ContextRuntimeUnavailableError] = field(
+        default_factory=dict
+    )
 
     async def directory(self, call: BoundaryCallContext) -> ContextDirectory:
         return ContextDirectory(
@@ -123,7 +129,7 @@ class SearchScenario:
                         parent_context_id=state.record.parent_context_id,
                         layer=state.record.layer,
                         operation_id=OperationId(owner),
-                        goal=state.record.goal,
+                        instructions=state.record.instructions,
                         initial_responsible=responsible_descriptor(owner),
                         initial_declarations=ContextDeclarations(),
                         parent_endpoint=None
@@ -141,7 +147,15 @@ class SearchScenario:
     async def current(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> ContextState:
+        refusal = self.unavailable.get(context_id)
+        if refusal is not None:
+            raise refusal
         return self.states[context_id].current_view()
+
+    async def stored_title(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> str | None:
+        return self.states[context_id].record.title
 
     async def snapshot(
         self, call: BoundaryCallContext, context_id: ContextId
@@ -202,13 +216,13 @@ def search_scenario(root: Path) -> SearchScenario:
         context_id=PERSONAL,
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
-        goal="Personal",
+        instructions="Personal",
     )
     workspace_record = base.record.model_copy(
         update={
             "parent_context_id": PERSONAL,
             "title": "Hacker News front page",
-            "goal": "Keep the **Hacker News** front page and refresh it daily.",
+            "instructions": "Keep the **Hacker News** front page and refresh it daily.",
         }
     )
     delegation = parent_context_channel_id(WORKSPACE, PERSONAL)
@@ -244,20 +258,23 @@ def search_scenario(root: Path) -> SearchScenario:
             from_person=True,
         ),
     )
-    communication = merge_communication_states(
-        base.communication,
-        channel_with_members(
-            delegation,
-            "Parent conversation",
-            (context_endpoint(WORKSPACE), context_endpoint(PERSONAL)),
+    communication = with_messages(
+        merge_communication_states(
+            base.communication,
+            channel_with_members(
+                delegation,
+                "Parent conversation",
+                (context_endpoint(WORKSPACE), context_endpoint(PERSONAL)),
+            ),
         ),
-    ).model_copy(update={"messages": workspace_messages})
+        workspace_messages,
+    )
     items = (
         _item(WORKSPACE, "build", "Build the Hacker News app", WorkPhase.COMPLETED),
         _item(
             WORKSPACE, "refresh", "Refresh Hacker News each morning", WorkPhase.ACTIVE
         ),
-        _item(WORKSPACE, "other", "Tidy the notes", WorkPhase.READY),
+        _item(WORKSPACE, "other", "Tidy the notes", WorkPhase.ACTIVE),
     )
     archive = workspace_dir / "Hacker News app.zip"
     delivered = PublishedResult(
@@ -297,30 +314,29 @@ def search_scenario(root: Path) -> SearchScenario:
             context_id=CHILD,
             parent_context_id=WORKSPACE,
             layer=AgentRole.CHILD,
-            goal="Test the page",
+            instructions="Test the page",
         ),
         work=WorkState(
             items=(
                 _item(
-                    CHILD, "child-test", "Test the Hacker News page", WorkPhase.READY
+                    CHILD, "child-test", "Test the Hacker News page", WorkPhase.ACTIVE
                 ),
             )
         ),
     )
     personal_state = ContextState(
         record=personal,
-        communication=operator_channel_state(PERSONAL).model_copy(
-            update={
-                "messages": (
-                    _message(
-                        PERSONAL,
-                        "personal-asks",
-                        "Summarise the *Hacker News* threads about agents.",
-                        500,
-                        from_person=True,
-                    ),
-                )
-            }
+        communication=with_messages(
+            operator_channel_state(PERSONAL),
+            (
+                _message(
+                    PERSONAL,
+                    "personal-asks",
+                    "Summarise the *Hacker News* threads about agents.",
+                    500,
+                    from_person=True,
+                ),
+            ),
         ),
     )
 

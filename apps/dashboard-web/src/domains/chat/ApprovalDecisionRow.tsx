@@ -86,7 +86,8 @@ export function RefusalReview({ request, review, termination }: { request: Appro
   const [liveBlocks, setLiveBlocks] = useState<Readonly<Record<string, AuthorizationBlockOutput>>>({});
   const [reviewChanged, setReviewChanged] = useState<ReadonlySet<string>>(() => new Set());
   const acknowledgementId = useId();
-  const grants = uncoveredRequirements(request);
+  // A request that can only be allowed once keeps no rule, so a refusal of it leaves nothing to change.
+  const grants = request.allow_task || request.allow_always ? uncoveredRequirements(request) : [];
   const reviewable = request.blocks.length > 0 || grants.length > 0;
 
   async function refreshFacts(): Promise<number | null> {

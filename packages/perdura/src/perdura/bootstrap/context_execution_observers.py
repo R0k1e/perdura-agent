@@ -1,4 +1,9 @@
-"""Start execution after its canonical source observers and release it first."""
+"""Start execution after its canonical source observers and release it first.
+
+Stopping execution settles what still runs, one CodeRun at a time. No
+inference is admitted meanwhile: the inference admitted after the next start
+claims every input those settlements left pending, instead of one each.
+"""
 
 from dataclasses import dataclass
 from typing import Protocol
@@ -14,12 +19,19 @@ class ContextServices(Protocol):
     async def stop(self, context_id: ContextId) -> None: ...
 
 
+class AdmissionGate(Protocol):
+    def hold_admission(self, context_id: ContextId) -> None: ...
+    def release_admission(self, context_id: ContextId) -> None: ...
+
+
 @dataclass(frozen=True)
 class ContextExecutionObservers:
     observers: ContextServices
     execution: ContextServices
     cleanup_timeout_seconds: float
     stop_clock: SharedStopClock | None = None
+    # Holds admission for the Context while its execution stops.
+    admission: AdmissionGate | None = None
 
     def __post_init__(self) -> None:
         if self.cleanup_timeout_seconds <= 0:
@@ -40,7 +52,16 @@ class ContextExecutionObservers:
             raise
 
     async def stop(self, context_id: ContextId) -> None:
+        gate = self.admission
+        if gate is not None:
+            # A CodeRun the stop ends settles as interrupted; the next start
+            # admits for all of them at once.
+            gate.hold_admission(context_id)
         try:
             await self.execution.stop(context_id)
         finally:
-            await self.observers.stop(context_id)
+            try:
+                await self.observers.stop(context_id)
+            finally:
+                if gate is not None:
+                    gate.release_admission(context_id)

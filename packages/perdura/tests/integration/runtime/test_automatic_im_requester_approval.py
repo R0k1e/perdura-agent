@@ -5,18 +5,27 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
+from helpers.conversation_runs import post_directed_message
+from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
+from helpers.native_communication_inference import (
+    NativeCommunicationInference,
+    wait_for_communication_code,
+)
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
+    ExecutePythonTurn,
+    QueuedInferenceServer,
+    configure_local_provider,
     execute_python_turn,
-    scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_feishu_transport import ScriptedFeishuTransport, card_values
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.syscall import OperationOutcome
+from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationOutcome
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
@@ -27,8 +36,12 @@ from perdura.abi.plugin.permission import (
     PermissionLevel,
 )
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.communication.models import (
+    InteractionRequestContent,
+    TextMessageContent,
+)
 from perdura.kernel.communication.queries import interaction_response_for
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
@@ -85,10 +98,9 @@ def _bind_conversation(chat_id: str) -> str:
     return (
         "profiles = await comms.list_configured()\n"
         'profile = next(p for p in profiles if p.platform == "feishu" and p.name == "main")\n'
-        f'activation = await profile.activate_for_context(chat_id={chat_id!r}, greeting="Connection ready.")\n'
-        'binding_work = await work.create("Bind IM", refs=[me.context], done_when="The confirmation has a terminal provider outcome.")\n'
-        "await binding_work.start()\n"
-        "await binding_work.wait(activation)\nawait suspend()"
+        f'activation = profile.activate_for_context(chat_id={chat_id!r}, greeting="Connection ready.")\n'
+        'binding_work = await work.create("Bind IM", refs=[], done_when="The confirmation has a terminal provider outcome.")\n'
+        "await suspend()"
     )
 
 
@@ -108,8 +120,18 @@ except (PermissionError, OperationFailed) as error:
 return True"""
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Joins this module's fixed conversation binding scripts into one native turn; no process or installer is generated.",
+)
+def _native_turn(summary: str, *codes: str) -> ExecutePythonTurn:
+    return execute_python_turn(summary, "".join(codes))
+
+
+# Allow once covers one Operation; the code writes twice, so the person
+# allows the write for the task, always, or declines it.
 @pytest.mark.parametrize(
-    "decision", ("approve", "always", "deny"), ids=("task", "continuing", "decline")
+    "decision", ("for_task", "always", "deny"), ids=("task", "continuing", "decline")
 )
 async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_rules(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: str
@@ -128,17 +150,36 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
             ),
             execute_python_turn(
                 "Read the acknowledged binding and finish its Work.",
-                "await activation.get()\nawait binding_work.complete()\nreturn {}",
+                "await activation\nawait binding_work.complete()\nreturn {}",
             ),
             execute_python_turn(
                 "Attempt the outside write and continue the same call after its answer.",
                 _file_attempt(source, allowed=decision != "deny"),
             ),
         )
-        async with scripted_inference(store, monkeypatch, turns) as inference:
+        binding_request = "Bind the synthetic requester conversation"
+        file_request = "Write the external File twice in the current task"
+        selected: QueuedInferenceServer
+        if native_execution():
+            native = NativeCommunicationInference()
+            native.answer_when(
+                binding_request,
+                _native_turn(
+                    turns[0].summary,
+                    turns[0].code.removesuffix("await suspend()"),
+                    turns[1].code.replace("return {}", "{}"),
+                ),
+            )
+            native.answer_when(file_request, turns[2].replace("return True", "True"))
+            selected = native
+        else:
+            selected = QueuedInferenceServer(turns)
+        with selected as inference:
+            await configure_local_provider(store, inference.port, monkeypatch)
             async with open_lane_host(store) as host:
                 try:
-                    inference.hold_first_response()
+                    if not isinstance(inference, NativeCommunicationInference):
+                        inference.hold_first_response()
                     catalog = await host.http.get("/ui-api/v1/plugins/catalog")
                     assert catalog.status_code == 200, catalog.text
                     version = next(
@@ -181,7 +222,11 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                         )
                     created = await host.sdk.contexts.create(
                         ContextCreateRequest(
-                            goal="Bind the synthetic requester conversation",
+                            instructions=(
+                                "IM requester test."
+                                if isinstance(inference, NativeCommunicationInference)
+                                else binding_request
+                            ),
                             spec=ContextCreateSpec(
                                 model_id=SCRIPTED_MODEL_ID,
                                 mcp_servers=(),
@@ -193,21 +238,43 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                     assert isinstance(created, Success), created
                     owner = str(created.unwrap().context_id)
                     await _grant_requester(host, owner, transport)
-                    inference.release_first_response()
                     state = host_server_state(host.app)
-                    initialized = await wait_for_context_state(
-                        state,
-                        context_id=owner,
-                        predicate=lambda current: current.record.goal_outcome
-                        is not None
-                        or any(run.phase is RunPhase.FAILED for run in current.runs)
-                        or any(
-                            step.terminal is not None
-                            and step.terminal.error is not None
-                            for step in current.steps
-                        ),
-                        what="initial conversation binding completes before an IM task",
-                    )
+                    if isinstance(inference, NativeCommunicationInference):
+                        await post_directed_message(host, owner, binding_request)
+                        await wait_for_communication_code(state, owner, 1)
+                        # The bound conversation's discovered message reaches
+                        # the Context once; its inference ends before the
+                        # requester asks, so the request starts its own.
+                        initialized = await wait_for_context_state(
+                            state,
+                            context_id=owner,
+                            predicate=lambda current: any(
+                                isinstance(item.content, TextMessageContent)
+                                and item.content.text == "Discover this conversation"
+                                for item in current.communication.all_messages()
+                            )
+                            and current.code_runs.active_inference() is None
+                            and all(
+                                item.claimed_by is not None
+                                for item in current.inbox.all_entries()
+                            ),
+                            what="the discovered message's inference to end",
+                        )
+                    else:
+                        inference.release_first_response()
+                        initialized = await wait_for_context_state(
+                            state,
+                            context_id=owner,
+                            predicate=lambda current: run_outcome(current).status
+                            is not RunOutcomeStatus.PENDING
+                            or any(run.phase is RunPhase.FAILED for run in current.runs)
+                            or any(
+                                step.terminal is not None
+                                and step.terminal.error is not None
+                                for step in current.steps
+                            ),
+                            what="initial conversation binding completes before an IM task",
+                        )
                     assert all(
                         run.phase is not RunPhase.FAILED for run in initialized.runs
                     ), [(run.phase, run.error) for run in initialized.runs]
@@ -218,7 +285,7 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                         await transport.message(
                             "file-request",
-                            "Write the external File twice in the current task",
+                            file_request,
                         )
                         admitted = await wait_for_context_state(
                             state,
@@ -226,7 +293,7 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                             predicate=lambda current: any(
                                 isinstance(item.content, InteractionRequestContent)
                                 and isinstance(item.content.request, ApprovalRequest)
-                                for item in current.communication.messages
+                                for item in current.communication.all_messages()
                             )
                             or any(
                                 item.request.name == "file.python_io"
@@ -238,7 +305,7 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                         assert any(
                             isinstance(item.content, InteractionRequestContent)
                             and isinstance(item.content.request, ApprovalRequest)
-                            for item in admitted.communication.messages
+                            for item in admitted.communication.all_messages()
                         ), [
                             item.error.developer.summary
                             for item in admitted.operations.operations
@@ -265,7 +332,7 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                         context_id=owner,
                         predicate=lambda current: any(
                             isinstance(item.content, InteractionRequestContent)
-                            for item in current.communication.messages
+                            for item in current.communication.all_messages()
                         ),
                         what="the exact automatic File request is committed",
                     )
@@ -285,12 +352,22 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                     assert requirement.object.path == str(source)
                     assert requirement.level is PermissionLevel.READ_WRITE
                     assert approval.goal_epoch == before.record.permission_goal_epoch
-                    assert (
-                        request.channel_id
-                        == before.run(
-                            request.content.run_id
-                        ).invocation.communication_origin.channel_id
-                    )
+                    if isinstance(inference, NativeCommunicationInference):
+                        [incoming] = [
+                            message
+                            for message in before.communication.all_messages()
+                            if isinstance(message.content, TextMessageContent)
+                            and message.content.text == file_request
+                        ]
+                        assert request.content.from_code
+                        assert request.channel_id == incoming.channel_id
+                    else:
+                        assert (
+                            request.channel_id
+                            == run_by_id(
+                                before, request.content.run_id
+                            ).invocation.communication_origin.channel_id
+                        )
                     pending = tuple(
                         item
                         for item in before.operations.operations
@@ -300,6 +377,21 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                     )
                     assert len(pending) == 1, before.operations
                     original = pending[0]
+                    if isinstance(inference, NativeCommunicationInference):
+                        assert isinstance(original.origin, CodeRunOperationOrigin)
+                        [record] = [
+                            record
+                            for record in before.code_runs.records
+                            if record.claim_id == original.origin.claim_message_id
+                        ]
+                        submission = before.code_runs.submission(record.code_run_id)
+                        assert submission is not None
+                        assert submission.inference_origin is not None
+                        assert (
+                            submission.inference_origin.input_message_id
+                            == incoming.message_id
+                        )
+                        assert submission.conversation_reply_to is None
                     assert source.read_text() == "unapproved external bytes"
                     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                         await transport.click(value)
@@ -320,7 +412,10 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                         ).outcome
                         is not None
                         and (
-                            current.record.goal_outcome is not None
+                            len(current.code_runs.settled) >= 2
+                            if isinstance(inference, NativeCommunicationInference)
+                            else run_outcome(current).status
+                            is not RunOutcomeStatus.PENDING
                             or any(
                                 step.terminal is not None
                                 and step.terminal.error is not None
@@ -333,6 +428,8 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                         step.terminal is None or step.terminal.error is None
                         for step in after.steps
                     ), [(step.step_id, step.terminal) for step in after.steps]
+                    if isinstance(inference, NativeCommunicationInference):
+                        await wait_for_communication_code(state, owner, 2)
                     settled = after.operations.require(original.operation_id)
                     allowed = decision != "deny"
                     assert (settled.outcome is OperationOutcome.SUCCEEDED) is allowed

@@ -4,6 +4,7 @@ import { useAppServices } from "@/app/providers";
 import {
   getPluginAssetUiApiV1PluginsNameVersionAssetGet,
   getPluginConfigUiApiV1PluginsNameVersionConfigGet,
+  getPluginDependenciesUiApiV1PluginsNameVersionDependenciesGet,
   getPluginDetailUiApiV1PluginsNameVersionDetailGet,
   getPluginPortsUiApiV1PluginsNamePortsGet,
   pluginCatalogUiApiV1PluginsCatalogGet,
@@ -45,6 +46,38 @@ export function usePluginDetailQuery(
         { signal },
         routeApi.fetch,
       ),
+  });
+}
+
+export const pluginDependencyQueryKey = (
+  connectionId: string,
+  name: string,
+  version: string,
+) => ["plugins", "dependencies", connectionId, name, version] as const;
+
+/**
+ * Polled while an installation runs. The Host restarts at its end, so reads
+ * that fail meanwhile keep the last state and the poll goes on.
+ */
+export function usePluginDependencyQuery(
+  connectionId: string,
+  name: string,
+  version: string,
+  routeApi: ApiClient,
+) {
+  return useQuery({
+    queryKey: pluginDependencyQueryKey(connectionId, name, version),
+    queryFn: ({ signal }) =>
+      getPluginDependenciesUiApiV1PluginsNameVersionDependenciesGet(
+        name,
+        version,
+        { signal },
+        routeApi.fetch,
+      ),
+    refetchInterval: (query) => {
+      const state = query.state.data?.state;
+      return state === "installing" || state === "restarting" ? 1000 : false;
+    },
   });
 }
 

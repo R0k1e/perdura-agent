@@ -46,7 +46,7 @@ from perdura.infra.runtime.execution.memory_runtimes import (
     MemoryRuntimes,
 )
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.models import (
@@ -60,15 +60,13 @@ from perdura.kernel.context.resolution import (
     resolve_context,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
     ContextProvisioningIntent,
     ContextProvisioningPhase,
 )
-from perdura.kernel.run.commands import StartRun, StartStep
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import (
@@ -86,11 +84,17 @@ from perdura.primitive.identities import (
 
 from helpers.builtin_plugins import builtin_plugin_package_snapshot
 from helpers.config_service import build_test_secret_backend
-from helpers.context_definitions import context_commands
+from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.context_execution import (
     bind_responsible,
     read_responsible,
     responsible_descriptor,
+)
+from helpers.historical_step_commands import (
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
 )
 from helpers.instance_state import build_empty_instance_state
 
@@ -126,7 +130,7 @@ def running_memory_state(record: ContextRecord, source: ContextRecord) -> Contex
         component_id=RuntimeComponentId("test:memory-store-reads"),
     )
     definitions = context_commands(
-        StepExecutionConfig(runtime_operation_timeout_seconds=30)
+        ExecutionConfig(runtime_operation_timeout_seconds=30)
     )
     for name in ("run.start", "run.start_step"):
         command = (
@@ -147,7 +151,7 @@ def running_memory_state(record: ContextRecord, source: ContextRecord) -> Contex
                 run_id=MEMORY_RUN,
                 step_id=MEMORY_STEP,
                 seq=StepSeq(0),
-                attempt=state.run(MEMORY_RUN).attempt,
+                attempt=run_by_id(state, MEMORY_RUN).attempt,
                 inbox_message_ids=(),
                 message_id=MessageId("step-started"),
                 occurred_at=OccurredAt(2),
@@ -183,7 +187,7 @@ class MemorySnapshots:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Preferences",
-            goal="",
+            instructions="",
             opened_message_id=MessageId("source-opened"),
             declarations=ContextDeclarations(
                 plugin_bindings=bindings,
@@ -205,7 +209,7 @@ class MemorySnapshots:
                 parent_context_id=MEMORY_SHARED,
                 layer=AgentRole.WORKSPACE,
                 title=str(owner),
-                goal="",
+                instructions="",
                 opened_message_id=MessageId(f"opened-{owner}"),
             )
             for owner in (MEMORY_OWNER, MEMORY_OTHER)
@@ -230,7 +234,7 @@ class MemorySnapshots:
                     layer=record.layer,
                     operation_id=OperationId(f"create-{record.context_id}"),
                     title=record.title,
-                    goal=record.goal,
+                    instructions=record.instructions,
                     initial_responsible=responsible_descriptor(record.context_id),
                     initial_declarations=record.declarations,
                     parent_endpoint=None
@@ -250,6 +254,12 @@ class MemorySnapshots:
                 )
             }
         )
+
+    async def read_resource_grants(
+        self, context_id: ContextId
+    ) -> tuple[ContextResourceGrant, ...]:
+        state = await self.current(context_id)
+        return state.record.declarations.resource_grants
 
     async def current(self, context_id: ContextId) -> ContextState:
         return (await self.snapshot(context_id)).current_view()
@@ -357,7 +367,9 @@ async def bound_memory(
         instance_root=root, directory=lambda: snapshots.instance.contexts
     )
     async with manager:
-        bound = await manager.binding(snapshots.states[MEMORY_OWNER].run(MEMORY_RUN))
+        bound = await manager.binding(
+            run_by_id(snapshots.states[MEMORY_OWNER], MEMORY_RUN)
+        )
         if bound is None:
             raise RuntimeError("Memory provider did not bind")
         yield bound.runtimes[store], snapshots, directories, host_security

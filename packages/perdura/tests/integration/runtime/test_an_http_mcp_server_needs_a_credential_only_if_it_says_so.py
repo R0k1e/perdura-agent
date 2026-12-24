@@ -12,12 +12,16 @@ from pathlib import Path
 
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.mcp_fixture import running_mcp_fixture, running_unauthorized_http_server
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from helpers.tool_sandbox_lane_support import (
@@ -39,7 +43,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     IdempotencyKey,
     OwnerScopeKind,
     PermissionLevel,
@@ -60,15 +63,17 @@ try:
 except OperationFailed as error:
     report["refused"] = {{
         "code": error.error.code,
-        "category": error.error.category,
+        "category": error.error.category.value,
         "details": error.error.details,
     }}
 else:
-    handle = await server.call("add_one", value=41)
-    report["blocks"] = await handle.get()
+    handle = server.call("add_one", value=41)
+    report["blocks"] = await handle
 """
 
-_RETURN_REPORT = execute_python_turn("Returning what happened.", "return report")
+_RETURN_REPORT = execute_python_turn(
+    "Returning what happened.", return_expression("report")
+)
 
 
 def _no_auth_server() -> FastMCP:
@@ -112,7 +117,7 @@ async def _observe(
                     created = (
                         await client.contexts.create(
                             ContextCreateRequest(
-                                goal="use a local HTTP MCP server",
+                                instructions="use a local HTTP MCP server",
                                 spec=ContextCreateSpec(
                                     model_id=SCRIPTED_MODEL_ID,
                                     mcp_servers=[
@@ -157,12 +162,12 @@ async def _observe(
                             )
                 finally:
                     inference.release_first_response()
-                completion = await wait_for_context_completion(
-                    client, SDKContextIdentity(created.context_id)
+                completion = await wait_for_store_completion(
+                    store_root, SDKContextIdentity(created.context_id)
                 )
                 assert isinstance(completion, Success), completion
                 run = completion.unwrap()
-                assert run.status is ContextGoalStatus.RETURNED, run
+                assert run.status is RunOutcomeStatus.RETURNED, run
                 return json_object(run.output, context="HTTP MCP run output")
 
 

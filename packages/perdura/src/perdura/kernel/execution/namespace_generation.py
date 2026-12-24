@@ -425,14 +425,54 @@ class NamespaceGenerationRef(BaseModel):
     manifest_sha256: NamespaceManifestChecksum
 
 
-class NamespaceLineageEntry(BaseModel):
-    """One generation of a Context's namespace lineage and the Step that owns it."""
+class NamespaceCodeRunOwner(BaseModel):
+    """The committed claim whose CodeRun produced a namespace generation."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    run_id: RunId
-    step_id: StepId
+    claim_id: MessageId
+
+
+type NamespaceGenerationOwner = RunId | NamespaceCodeRunOwner
+
+
+class NamespaceLineageEntry(BaseModel):
+    """One generation and the committed execution that produced it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    run_id: RunId | None = Field(default=None, exclude_if=lambda value: value is None)
+    step_id: StepId | None = Field(default=None, exclude_if=lambda value: value is None)
+    code_run_claim_id: MessageId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     generation: NamespaceGenerationRef
+
+    @model_validator(mode="after")
+    def _require_producer(self) -> Self:
+        if self.code_run_claim_id is None:
+            if self.run_id is None or self.step_id is None:
+                raise ValueError("A Step generation requires both its Run and Step")
+        elif self.run_id is not None or self.step_id is not None:
+            raise ValueError("A CodeRun generation requires only its own claim")
+        return self
+
+    @property
+    def owner(self) -> NamespaceGenerationOwner:
+        if self.code_run_claim_id is not None:
+            return NamespaceCodeRunOwner(claim_id=self.code_run_claim_id)
+        if self.run_id is None:
+            raise ValueError("Namespace lineage has no generation owner")
+        return self.run_id
+
+
+class NamespaceGenerationCommit(BaseModel):
+    """A generation and the Context head it replaced at terminal commit."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    generation: NamespaceGenerationRef
+    predecessor: NamespaceLineageEntry | None
 
 
 class NamespaceLaneDescriptor(BaseModel):
@@ -467,7 +507,10 @@ class NamespaceGenerationDiskManifest(BaseModel):
     format_id: str
     format_revision: int
     context_id: ContextId
-    run_id: RunId
+    run_id: RunId | None = Field(default=None, exclude_if=lambda value: value is None)
+    code_run_claim_id: MessageId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     step_terminal_message_id: MessageId
     committed_command_id: CommandId
     handles_filename: _NonEmptyText
@@ -475,6 +518,20 @@ class NamespaceGenerationDiskManifest(BaseModel):
     value_graph: NamespaceLaneDescriptor | None = None
     value_graph_buffers: tuple[NamespaceBufferDescriptor, ...] = ()
     value_graph_unavailable: UnavailableNamespaceValueGraph | None = None
+
+    @property
+    def owner(self) -> NamespaceGenerationOwner:
+        if self.run_id is not None:
+            return self.run_id
+        if self.code_run_claim_id is not None:
+            return NamespaceCodeRunOwner(claim_id=self.code_run_claim_id)
+        raise ValueError("Namespace generation has no owner")
+
+    @model_validator(mode="after")
+    def _require_one_owner(self) -> Self:
+        if (self.run_id is None) == (self.code_run_claim_id is None):
+            raise ValueError("Namespace generation requires exactly one owner")
+        return self
 
     @model_validator(mode="after")
     def _require_one_value_graph_representation(self) -> Self:
@@ -573,10 +630,6 @@ class NamespaceGenerationError(RuntimeError):
     """Base error for the namespace generation boundary."""
 
 
-class NamespaceGenerationPathViolation(NamespaceGenerationError):
-    """A Task identity would escape its canonical generation directory."""
-
-
 class NamespaceGenerationCorrupt(NamespaceGenerationError):
     """Stored bytes are not one valid current namespace generation envelope."""
 
@@ -598,7 +651,7 @@ class NamespaceGenerationStore(Protocol):
     def write_generation(
         self,
         context_id: ContextId,
-        run_id: RunId,
+        owner: NamespaceGenerationOwner,
         manifest: NamespaceGenerationManifest,
         *,
         base: NamespaceGenerationRef | None = None,
@@ -609,7 +662,7 @@ class NamespaceGenerationStore(Protocol):
     def read(
         self,
         context_id: ContextId,
-        run_id: RunId,
+        owner: NamespaceGenerationOwner,
         candidates: tuple[NamespaceGenerationRef, ...],
     ) -> NamespaceGenerationRead | None:
         """Return the newest usable referenced generation without directory scans."""
@@ -629,12 +682,6 @@ class NamespaceGenerationFailure(BaseModel):
     reason: str
 
 
-class NamespaceGenerationFailureObserver(Protocol):
-    """Observation-only sink; failure cannot change committed Task control flow."""
-
-    def publish(self, failure: NamespaceGenerationFailure) -> None: ...
-
-
 __all__ = [
     "NAMESPACE_GENERATION_FORMAT_ID",
     "NAMESPACE_GENERATION_FORMAT_REVISION",
@@ -651,9 +698,7 @@ __all__ = [
     "NamespaceGenerationDiskManifest",
     "NamespaceGenerationError",
     "NamespaceGenerationFailure",
-    "NamespaceGenerationFailureObserver",
     "NamespaceGenerationManifest",
-    "NamespaceGenerationPathViolation",
     "NamespaceGenerationPayload",
     "NamespaceGenerationRead",
     "NamespaceGenerationRef",

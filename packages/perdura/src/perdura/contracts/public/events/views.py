@@ -3,25 +3,29 @@
 import math
 from typing import Annotated, Literal, Self
 
+from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.done_when import CelCondition
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.abi.plugin.events import (
-    CodeActionSpec,
-    EventActionKind,
     EventActivityKind,
+    EventExecutionKind,
+    EventFunctionAction,
     EventSourceKind,
     EventSourceRuntimeStatus,
     EventSubscriptionOrigin,
     EventSubscriptionStatus,
     FileEventSource,
     FileEventValue,
-    MsgActionSpec,
-    SpawnHoldReason,
+    MessageEventSource,
+    MessageEventValue,
+    SubscriptionHoldReason,
     SubscriptionId,
     SubscriptionName,
     TimerEventSource,
     TimerEventValue,
     WebhookEventValue,
+    WorkItemEventSource,
+    WorkItemEventValue,
 )
 from perdura.primitive.identities import ContextId, MessageId
 from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
@@ -47,75 +51,42 @@ EventSourceSpecView = (
     Annotated[TimerEventSource, Field(discriminator="schedule")]
     | WebhookEventSourceView
     | FileEventSource
+    | WorkItemEventSource
+    | MessageEventSource
 )
 EventSourceValueView = Annotated[
-    TimerEventValue | FileEventValue | WebhookEventValue,
+    TimerEventValue
+    | FileEventValue
+    | WebhookEventValue
+    | WorkItemEventValue
+    | MessageEventValue,
     Field(discriminator="kind"),
 ]
 
 
-class EventMsgExecutionView(BaseModel, frozen=True):
-    """The Context a message action addresses through canonical input admission."""
+class EventWakeExecutionView(BaseModel, frozen=True):
+    """A firing with no action: it wakes its owner's model with the event."""
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal[EventActionKind.MSG] = EventActionKind.MSG
+    kind: Literal[EventExecutionKind.WAKE] = EventExecutionKind.WAKE
     owner_context_id: ContextId
 
 
 class EventCodeExecutionView(BaseModel, frozen=True):
-    """The durable Operation this fire started."""
+    """A firing that ran its action as a background CodeRun."""
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal[EventActionKind.CODE] = EventActionKind.CODE
-    operation_id: str | None = None
+    kind: Literal[EventExecutionKind.CODE] = EventExecutionKind.CODE
     phase: OperationPhase | None = None
     error: str | None = None
-
-
-class SpawnActionView(BaseModel, frozen=True):
-    model_config = ConfigDict(extra="forbid")
-
-    kind: Literal[EventActionKind.SPAWN] = EventActionKind.SPAWN
-
-
-class EventSpawnExecutionView(BaseModel, frozen=True):
-    """The command a spawn fire ran.
-
-    ``exit_code`` is the command's exit status once it ran to an end, and
-    ``stderr_line`` the first non-empty line it wrote to standard error.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    kind: Literal[EventActionKind.SPAWN] = EventActionKind.SPAWN
-    selected: bool
-    operation_id: str | None = None
-    phase: OperationPhase | None = None
-    error: str | None = None
-    exit_code: int | None = None
-    stderr_line: str | None = None
 
 
 EventActionExecutionView = Annotated[
-    EventMsgExecutionView | EventCodeExecutionView | EventSpawnExecutionView,
+    EventWakeExecutionView | EventCodeExecutionView,
     Field(discriminator="kind"),
 ]
-
-
-class EventLastRunView(BaseModel, frozen=True):
-    """The latest run a spawn subscription started.
-
-    ``outcome`` is absent while the run has not ended; ``exit_code`` is the
-    command's exit status when it ran to an end.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    fired_at: float
-    outcome: OperationOutcome | None = None
-    exit_code: int | None = None
 
 
 class ContextEvent(BaseModel, frozen=True):
@@ -127,9 +98,8 @@ class ContextEvent(BaseModel, frozen=True):
     owner_context_id: ContextId
     origin: EventSubscriptionOrigin
     source: EventSourceSpecView
-    action: MsgActionSpec | CodeActionSpec | SpawnActionView = Field(
-        discriminator="kind"
-    )
+    action: EventFunctionAction | None = None
+    notify: CodeRunNotify = CodeRunNotify.ON_FAILURE
     status: EventSubscriptionStatus
     source_runtime: EventSourceRuntimeStatus
     fire_count: int = Field(ge=0)
@@ -137,8 +107,7 @@ class ContextEvent(BaseModel, frozen=True):
     next_fire_at: float | None = None
     last_fired_at: float | None = None
     name: SubscriptionName = None
-    last_run: EventLastRunView | None = None
-    pause_reason: SpawnHoldReason | None = None
+    pause_reason: SubscriptionHoldReason | None = None
 
 
 class EventScheduleOccurrenceView(BaseModel, frozen=True):
@@ -172,10 +141,10 @@ class EventSourceRejectedView(BaseModel, frozen=True):
 
 
 class EventFiredView(BaseModel, frozen=True):
-    """One fire and its effect outcome when a canonical Operation owns one.
+    """One fire and, for an action, the outcome of the CodeRun it ran.
 
-    A message action has no Operation outcome. Its fire, input delivery and
-    consumption remain separate facts from the Context's goal result.
+    A firing with no action has no outcome: it is input to its owner's model,
+    a fact separate from any WorkItem result.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -216,12 +185,11 @@ __all__ = (
     "EventActivityView",
     "EventCodeExecutionView",
     "EventFiredView",
-    "EventLastRunView",
-    "EventMsgExecutionView",
     "EventScheduleListResponse",
     "EventScheduleOccurrenceView",
     "EventSourceRejectedView",
     "EventSourceRuntimeStatus",
     "EventSourceSpecView",
+    "EventWakeExecutionView",
     "WebhookEventSourceView",
 )

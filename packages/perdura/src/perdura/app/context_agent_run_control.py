@@ -11,6 +11,7 @@ from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_execution_port import ContextExecutionAccess
 from perdura.kernel.context.control import CONTROL_CONTEXT, ControlContext
+from perdura.kernel.context.operation_source import caller_endpoint
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.primitive.identities import (
@@ -41,11 +42,11 @@ class ContextAgentRunControl:
     ) -> JsonObject:
         operation = ContextHostOperation(f"agents.{action.value}")
         if context_id == caller.context_id:
-            # An Agent ends its own goal with return or RunFailed; controls act
-            # on Agents below it.
+            # An Agent ends its own execution with return or RunFailed;
+            # controls act on Agents below it.
             raise ContextAccessDenied(
-                f"An Agent does not {action.value} its own Context: end the goal "
-                "with return, or raise RunFailed"
+                f"An Agent does not {action.value} its own Context: end the "
+                "execution with return, or raise RunFailed"
             )
         async with self._coordinator.hold():
             source = await self._access.validate_call(
@@ -72,9 +73,7 @@ class ContextAgentRunControl:
                         occurred_at=self._clock(),
                         source=EndpointMessageSource(
                             kind=MessageSourceKind.ENDPOINT,
-                            endpoint_id=source.run(
-                                caller.run_id
-                            ).responsible_endpoint_id,
+                            endpoint_id=caller_endpoint(source, caller),
                         ),
                     ),
                 ),

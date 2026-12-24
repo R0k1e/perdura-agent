@@ -1,5 +1,6 @@
+import { Fragment } from "react";
 import { Cluster, Grid, Inline, Row, Text } from "@/primitives/StyleUtilities";
-import { ChartLine, Coins, Database, Gauge } from "@phosphor-icons/react";
+import { ChartLine, Coins, Database, Gauge, Warning } from "@phosphor-icons/react";
 import { ListDisclosure } from "@/primitives/ListDisclosure";
 import { DisclosurePanel } from "@/primitives/DisclosurePanel";
 import { providerDisplayName } from "@/domains/modelRegistry/subscriptionImport";
@@ -13,9 +14,9 @@ import {
   fmtPercent,
   fmtTokens,
 } from "./SystemViewPrimitives";
-import { PrefixStabilityPanel } from "./PrefixStabilityPanel";
 import { useUsageQuery } from "./observabilityQueries";
 import type {
+  FailedModelCallsViewOutput,
   UsageHistoryBucketViewOutput,
   UsageViewOutput,
 } from "@/generated/ui/schemas";
@@ -30,8 +31,24 @@ function costLabel(basis: string, cost: number): string {
   return `$${cost.toFixed(cost < 1 ? 4 : 2)}`;
 }
 
-function subscriptionLabel(usage: Pick<UsageViewOutput["summary"], "includes_subscription">): string | undefined {
-  return usage.includes_subscription ? t("personal.receipt.total.subscription") : undefined;
+type Spend = Pick<UsageViewOutput["summary"], "cost_basis" | "total_cost" | "includes_subscription" | "measured_cost" | "unmeasured_call_count">;
+
+// One call without reported usage leaves the full cost unknown. The measured
+// calls still have theirs, so it is shown with the number it leaves out.
+function shownCost(spend: Spend): { cost: string; subscription: string | undefined; excluded: string | undefined } {
+  const measured = spend.measured_cost;
+  if (spend.cost_basis !== "none" || measured?.total_cost == null) {
+    return {
+      cost: costLabel(spend.cost_basis, spend.total_cost ?? 0),
+      subscription: spend.includes_subscription ? t("personal.receipt.total.subscription") : undefined,
+      excluded: undefined,
+    };
+  }
+  return {
+    cost: costLabel(measured.cost_basis ?? "none", measured.total_cost),
+    subscription: measured.includes_subscription ? t("personal.receipt.total.subscription") : undefined,
+    excluded: t("observability.usage.costWithoutUnmeasured", { count: spend.unmeasured_call_count ?? 0 }),
+  };
 }
 
 function shortBucket(value: string): string {
@@ -85,72 +102,86 @@ function TokenHistory({
 
 function ModelUsageRows({ rows }: { rows: UsageViewOutput["by_model"] }) {
   return <Grid columns="single" gap="normal">
-    {rows.map((row) => (
+    {rows.map((row) => ({ row, spent: shownCost(row) })).map(({ row, spent }) => (
       <Row align="center" gap="normal" className="quiet-row" key={`${row.provider}:${row.model_name}`}>
         <span>
           {t("observability.usage.byModelRowLabel", {
             provider: row.provider ? providerDisplayName(row.provider) : t("observability.usage.unknownModel"),
             model: row.model_name || t("observability.usage.unknownModel"),
           })}
+          {spent.excluded === undefined ? null : <><br /><Text as="small" role="metadata">{spent.excluded}</Text></>}
         </span>
         <code>
           {t("observability.usage.byModelRowValue", {
             tokens: fmtTokens(row.total_input_tokens),
-            cost: costLabel(row.cost_basis, row.total_cost),
+            cost: spent.cost,
           })}
-          {subscriptionLabel(row) === undefined ? null : <><br />{subscriptionLabel(row)}</>}
+          {spent.subscription === undefined ? null : <><br />{spent.subscription}</>}
         </code>
       </Row>
     ))}
   </Grid>;
 }
 
-function CacheByStepMode({ rows }: { rows: UsageViewOutput["by_step_mode"] }) {
-  if (!rows?.length) return null;
-  const rate = (value: number | null) =>
-    value === null ? "—" : fmtPercent(value);
+// The calls that gave their request no answer. The totals above include them,
+// so this says which part of the spending bought nothing.
+function FailedCalls({ failed }: { failed: FailedModelCallsViewOutput }) {
   return (
-    <Grid columns="single" gap="tight" className="observability-subpanel">
+    <Grid as="section" columns="single" gap="tight" className="observability-subpanel" aria-label={t("observability.usage.failedTitle")}>
       <Cluster gap="normal" className="panel-title">
-        <Gauge size={16} />
-        <h3>{t("observability.usage.byStepModeTitle")}</h3>
+        <Warning size={16} />
+        <h3>{t("observability.usage.failedTitle")}</h3>
+        <Text as="small" role="metadata" className="observability-usage-window">
+          {t("observability.usage.failedIncluded")}
+        </Text>
       </Cluster>
-      <table className="usage-mode-table">
-        <thead>
-          <tr>
-            <th scope="col">{t("observability.usage.stepModeColumn")}</th>
-            <th scope="col">{t("observability.usage.inferenceCountColumn")}</th>
-            <th scope="col">{t("observability.usage.cacheReadColumn")}</th>
-            <th scope="col">{t("observability.usage.cacheWriteColumn")}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.mode}>
-              <th scope="row">{t(`observability.usage.stepMode.${row.mode}`)}</th>
-              <td>{fmtNum(row.inference_count)}</td>
-              <td>{rate(row.cache_hit_rate)}</td>
-              <td>{rate(row.cache_write_rate)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <Row align="center" gap="normal" className="quiet-row">
+        <span>{t("observability.usage.failedCalls")}</span>
+        <code>{fmtNum(failed.call_count)}</code>
+      </Row>
+      {failed.call_count > failed.unmeasured_call_count ? (
+        <Row align="center" gap="normal" className="quiet-row">
+          <span>{t("observability.usage.failedSpendLabel")}</span>
+          <code>
+            {t("observability.usage.failedSpend", {
+              input: fmtTokens(failed.input_tokens),
+              output: fmtTokens(failed.output_tokens),
+              cost: costLabel(failed.cost_basis, failed.total_cost ?? 0),
+            })}
+          </code>
+        </Row>
+      ) : null}
+      {failed.unmeasured_call_count > 0 ? (
+        <Row align="center" gap="normal" className="quiet-row">
+          <span>{t("observability.usage.failedUnmeasured")}</span>
+          <code>{fmtNum(failed.unmeasured_call_count)}</code>
+        </Row>
+      ) : null}
+      {failed.by_reason.map((row) => (
+        <Row align="center" gap="normal" className="quiet-row" key={row.reason ?? "unknown"}>
+          <span>{t(`observability.usage.failedReason.${row.reason ?? "unknown"}`)}</span>
+          <code>{fmtNum(row.call_count)}</code>
+        </Row>
+      ))}
     </Grid>
   );
 }
 
 function UsageContent({ view }: { view: UsageViewOutput }) {
   const summary = view.summary;
+  const failed = summary.failed_calls;
+  const spent = shownCost(summary);
   return (
     <>
       <Grid columns="implicit" gap="0" className="metric-grid">
         <Metric
           label={t("observability.usage.costLabel")}
-          value={costLabel(summary.cost_basis, summary.total_cost)}
-          secondLine={subscriptionLabel(summary)}
-          detail={t("observability.usage.costDetail", {
-            steps: fmtNum(summary.step_count),
-          })}
+          value={spent.cost}
+          secondLine={spent.subscription}
+          detail={[
+            t("observability.usage.costDetail", { calls: fmtNum(summary.model_call_count) }),
+            spent.excluded,
+          ].filter((part) => part !== undefined).join(" · ")}
         />
         <Metric
           label={t("observability.usage.inputLabel")}
@@ -173,6 +204,7 @@ function UsageContent({ view }: { view: UsageViewOutput }) {
           })}
         />
       </Grid>
+      {failed !== undefined && failed.call_count > 0 ? <FailedCalls failed={failed} /> : null}
       <Grid columns="single" gap="tight" className="observability-subpanel">
         <Cluster gap="normal" className="panel-title">
           <ChartLine size={16} />
@@ -215,16 +247,15 @@ function UsageContent({ view }: { view: UsageViewOutput }) {
           />
         )}
       </Grid>
-      <CacheByStepMode rows={view.by_step_mode} />
-      <PrefixStabilityPanel rows={view.unstable_prefixes} />
     </>
   );
 }
 
 // Cost is real and is not a health signal, so it opens on demand rather than
 // occupying the answer to "is anything wrong".
-export function UsagePanel({ scope }: { scope: { contextId: string | null; runId: string | null } }) {
+export function UsagePanel({ scope }: { scope: { contextId: string | null; inferenceId: string | null } }) {
   const query = useUsageQuery(scope);
+  const spent = query.data === undefined ? undefined : shownCost(query.data.summary);
   return (
     <DisclosurePanel
       className="observability-panel-surface"
@@ -233,13 +264,13 @@ export function UsagePanel({ scope }: { scope: { contextId: string | null; runId
           <Coins size={16} />
           <strong>{t("observability.usage.title")}</strong>
           <small>
-            {query.data === undefined
+            {query.data === undefined || spent === undefined
               ? ""
               : t("observability.usage.summaryNote", {
-                  cost: costLabel(query.data.summary.cost_basis, query.data.summary.total_cost),
+                  cost: spent.cost,
                   hit: fmtPercent(query.data.summary.cache_hit_rate),
                 })}
-            {query.data === undefined || subscriptionLabel(query.data.summary) === undefined ? null : <><br />{subscriptionLabel(query.data.summary)}</>}
+            {[spent?.subscription, spent?.excluded].map((line) => line === undefined ? null : <Fragment key={line}><br />{line}</Fragment>)}
           </small>
         </Inline>
       }

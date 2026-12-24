@@ -19,9 +19,9 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.plugin.ui import PluginUiUnavailable
 from perdura.abi.runtime_diagnostics import RuntimeDiagnosticRecord
-from perdura.app.ablation_surfaces import event_wake_mode
 from perdura.app.app_command_ports import AppCommandDispatcher
-from perdura.app.channel_use_cases import ChannelApplicationService, ChannelUseCases
+from perdura.app.channel_use_cases import ChannelUseCases
+from perdura.app.code_run_queries import CodeRunQueries
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
 from perdura.app.config.service import ConfigService
 from perdura.app.context_activity_queries import ContextActivityQueries
@@ -34,7 +34,7 @@ from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_export_reads import ContextExportReads
 from perdura.app.context_exports import ContextExports
 from perdura.app.context_lifecycle_use_cases import (
-    ContextLifecycleApplicationService,
+    ContextLifecycleUseCases,
     ReclaimedWorkspaceMessages,
 )
 from perdura.app.context_live_permissions import ContextLivePermissions
@@ -43,18 +43,19 @@ from perdura.app.context_provisioning import ContextProvisioningService
 from perdura.app.context_result_queries import ContextResultQueries
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.context_settings_use_cases import ContextSettingsUseCases
-from perdura.app.context_step_queries import ContextStepQueries
 from perdura.app.context_transport_preparation import ContextTransportPreparation
-from perdura.app.context_use_cases import ContextApplicationService, ContextUseCases
+from perdura.app.context_use_cases import ContextUseCases
 from perdura.app.dashboard_search import DashboardSearchUseCases
 from perdura.app.dashboard_search_sources import DashboardSearchSources
 from perdura.app.event_use_cases import EventUseCases
-from perdura.app.file_use_cases import FileApplicationService, FileUseCases
+from perdura.app.file_use_cases import FileUseCases
+from perdura.app.inbound_workspace_delivery import InboundWorkspaces
 from perdura.app.interaction_use_cases import (
     InteractionApplicationService,
     SecretInteractionApplicationService,
 )
 from perdura.app.memory_queries import MemoryApplicationService, MemoryQueries
+from perdura.app.open_model_requests import OpenModelRequests
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_host.context_secrets import (
     ConfiguredContextSecretResolvers,
@@ -64,7 +65,7 @@ from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.setup_config_binding import SetupPluginConfigs
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.app.workspace_folder import WorkspaceFolderPolicy
-from perdura.bootstrap.context_execution_services import (
+from perdura.infra.coderun.execution_authorities import (
     ContextExecutionAuthorities,
     compose_context_execution_authorities,
 )
@@ -92,6 +93,7 @@ from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.config.model_price import read_configured_model_prices
 from perdura.infra.runtime.context_activity_reads import LocalContextActivityReads
 from perdura.infra.runtime.context_artifacts import NativeContextArtifactsFactory
+from perdura.infra.runtime.context_delivery_targets import ContextDeliveryTargets
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
 from perdura.infra.runtime.context_files import LocalContextFileRuntime
 from perdura.infra.runtime.context_host import ContextHostRuntime
@@ -100,7 +102,6 @@ from perdura.infra.runtime.context_observer_supervisor import ObserverQuarantine
 from perdura.infra.runtime.context_provisioning import LocalContextProvisioning
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
 from perdura.infra.runtime.context_resources import ContextResourceServices
-from perdura.infra.runtime.context_step_reads import LocalContextStepReads
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.execution.data_plane_resolution import (
     register_host_data_plane_declarations,
@@ -113,38 +114,38 @@ from perdura.infra.runtime.local_file_opener import SystemLocalFileOpener
 from perdura.infra.runtime.plugin_ui import DashboardPluginUi
 from perdura.infra.runtime.registration import (
     RuntimeDriverRegistry,
-    build_vfs_dispatcher,
 )
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.messages import ProviderTarget
-from perdura.kernel.context.event_wake import delivery_wake_rule
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.kernel.instance.settings import instance_execution_settings_with_origin
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.resource.definitions import ResourceCommandDependencies
 from perdura.kernel.resource.models import ResourceRecord, ResourceScope, ResourceState
+from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import (
     ContextId,
     OccurredAt,
+    OperationId,
     PluginName,
     RunId,
-    StepId,
 )
 from pydantic import BaseModel
 
 
 @dataclass(frozen=True)
 class ContextServices:
-    service: ContextApplicationService
+    service: ContextUseCases
     configurations: ContextRuntimeQueries
     actors: ContextSupervisor
     admission: ContextAdmissionCoordinator
-    files: FileApplicationService
+    files: FileUseCases
     runtime: ContextHostRuntime
-    channels: ChannelApplicationService
+    channels: ChannelUseCases
     interactions: InteractionApplicationService
     secret_interactions: SecretInteractionApplicationService
     events: EventUseCases
@@ -152,12 +153,13 @@ class ContextServices:
     plugins: ContextPluginUseCases
     search: DashboardSearchUseCases
     memory: MemoryApplicationService
-    steps: ContextStepQueries
+    code_runs: CodeRunQueries
     memory_runtimes: MemoryRuntimes
-    lifecycle: ContextLifecycleApplicationService
+    lifecycle: ContextLifecycleUseCases
     exports: ContextExports
     execution_authorities: ContextExecutionAuthorities
     observer_quarantine: ObserverQuarantine
+    open_requests: OpenModelRequests
 
 
 async def open_context_packages(
@@ -186,7 +188,7 @@ async def open_context_packages(
         ContextPluginRuntime(
             registry=registry,
             context_factory=plugin_context_factory,
-            dispatcher_factory=partial(build_vfs_dispatcher, bootstrap),
+            dispatcher_factory=VFSDispatcher,
             cleanup_timeout_seconds=shutdown_deadline,
             stop_clock=shutdown_clock,
             resolve_package=partial(plugins.exact_pinned_package, runtime),
@@ -222,6 +224,7 @@ async def compose_context_owners(
     registry: PluginRegistry,
     driver_registry: RuntimeDriverRegistry,
     diagnostics: RuntimeDiagnosticSink,
+    open_requests: OpenModelRequests,
 ) -> tuple[
     ContextSupervisor,
     ContextAdmissionCoordinator,
@@ -251,14 +254,12 @@ async def compose_context_owners(
             state_selector=_context_resource_state,
             integrity_validator=partial(_verify_context_resource, config.instance_dir),
         ),
-        execution_config=bootstrap.runtime.step_execution,
+        execution_config=bootstrap.runtime.execution,
         delivery_policies=delivery_policies,
-        wake_rule=delivery_wake_rule(event_wake_mode(bootstrap.runtime.ablation)),
-        skill_is_effective=lambda run, plugin, name: any(
+        open_request=open_requests,
+        skill_is_effective=lambda configuration, plugin, name: any(
             item.plugin_name == plugin and item.declaration.name == name
-            for item in plugins.effective_skills(
-                runtime, configuration=run.configuration
-            )
+            for item in plugins.effective_skills(runtime, configuration=configuration)
         ),
     )
     contexts = ContextSupervisor(
@@ -269,7 +270,7 @@ async def compose_context_owners(
         artifacts=context_artifacts,
         clock=lambda: OccurredAt(time()),
         mailbox_capacity=bootstrap.runtime.mailbox_queue_maxsize,
-        command_timeout_seconds=bootstrap.runtime.step_execution.runtime_operation_timeout_seconds,
+        command_timeout_seconds=bootstrap.runtime.execution.runtime_operation_timeout_seconds,
         shutdown_timeout_seconds=shutdown_deadline,
         stop_clock=shutdown_clock,
     )
@@ -279,15 +280,22 @@ async def compose_context_owners(
         coordinator=context_admission,
         defaults=lambda: instance_execution_settings_with_origin(
             runtime.state.settings,
-            code_program_timeout_seconds=bootstrap.runtime.step_execution.runtime_operation_timeout_seconds,
+            code_program_timeout_seconds=bootstrap.runtime.execution.runtime_operation_timeout_seconds,
             sandbox=runtime.configured_sandbox,
             approval=runtime.configured_approval,
             network=runtime.configured_network,
             plugin_configurations=runtime.state.plugins.configurations,
+            core_bindings=tuple(
+                binding
+                for binding in runtime.state.plugins.bindings
+                if binding.name in CORE_PLUGINS
+            ),
         ),
         materializer=context_packages,
         security=runtime.host_security,
         security_stamp=lambda: runtime.state.settings,
+        read_run=contexts.read_run,
+        read_inference_configuration=contexts.read_inference_configuration,
         settled_run=lambda run: settled_run_configuration(
             run, registry=registry, catalog=runtime.state.plugins
         ),
@@ -325,7 +333,7 @@ async def compose_context_owners(
     context_transports = ContextTransportPreparation(
         instance_state=lambda: runtime.state,
         instance_policies=registry.resolve_delivery_policy,
-        contexts=contexts,
+        targets=ContextDeliveryTargets(contexts),
         configurations=context_configurations,
         coordinator=context_admission,
     )
@@ -352,7 +360,7 @@ def compose_context_reads(
     context_configurations: ContextRuntimeQueries,
     config: ConfigService,
 ) -> tuple[
-    LocalOperatorContextReads, MemoryQueries, ContextStepQueries, ContextResultQueries
+    LocalOperatorContextReads, MemoryQueries, CodeRunQueries, ContextResultQueries
 ]:
     register_host_data_plane_declarations(registry, memory=memory_runtimes)
     context_reads = LocalOperatorContextReads(
@@ -369,18 +377,11 @@ def compose_context_reads(
             directories=contexts.directories,
         )
     )
-    context_steps = ContextStepQueries(
-        LocalContextStepReads(
-            context_reads,
-            memory_root=memory_runtimes.memory_root,
-            contexts=contexts,
-            configurations=context_configurations,
-        )
-    )
+    code_runs = CodeRunQueries(context_reads, clock=lambda: OccurredAt(time()))
     context_results = ContextResultQueries(
         context_reads, clock=lambda: OccurredAt(time())
     )
-    return (context_reads, context_memory, context_steps, context_results)
+    return (context_reads, context_memory, code_runs, context_results)
 
 
 def compose_context_file_services(
@@ -439,12 +440,21 @@ def compose_context_file_services(
             resources=ContextResourceServices(
                 config.instance_dir, contexts, context_deadline
             ),
-            execution_config=bootstrap.runtime.step_execution,
+            execution_config=bootstrap.runtime.execution,
             contexts=contexts,
             commands=context_commands,
             configurations=context_configurations,
             coordinator=context_admission,
             deadline=context_deadline,
+            reopening=InboundWorkspaces(
+                coordinator=context_admission,
+                contexts=contexts,
+                commands=context_commands,
+                lineage_for_held=context_configurations.lineage_for_held,
+                directory=lambda: runtime.state.contexts,
+                clock=runtime.command_time,
+                deadline=context_deadline,
+            ),
         ),
     )
     export_reads = ContextExportReads(port=library, coordinator=context_admission)
@@ -479,6 +489,7 @@ def workspace_folder_policy(instance_dir: Path) -> WorkspaceFolderPolicy:
 
 def compose_context_execution_services(
     *,
+    conversations: ContextConversationDispatcher,
     context_configurations: ContextRuntimeQueries,
     observer_quarantine: ObserverQuarantine,
     runtime: InstanceLifecycle,
@@ -500,10 +511,11 @@ def compose_context_execution_services(
     sandbox_profile: RunSandboxProfileResolver,
     bootstrap: FinalBootstrapConfig,
     dashboard_url: str,
-    goal_grants: GoalApprovalGrants,
+    approval_grants: HostApprovalGrants,
     backend_changed: Callable[[], None],
-    step_diagnostic: Callable[
-        [ContextId, RunId, StepId], RuntimeDiagnosticRecord | None
+    inference_diagnostic: Callable[[ContextId, RunId], RuntimeDiagnosticRecord | None],
+    native_inference_diagnostic: Callable[
+        [ContextId, OperationId], RuntimeDiagnosticRecord | None
     ],
 ) -> tuple[
     ContextProvisioningService,
@@ -530,6 +542,7 @@ def compose_context_execution_services(
             context_reads,
             clock=lambda: OccurredAt(time()),
             result_queries=context_results,
+            work_handoffs=conversations.personal_request_delegations,
             activity_queries=ContextActivityQueries(
                 LocalContextActivityReads(
                     contexts=contexts,
@@ -537,6 +550,8 @@ def compose_context_execution_services(
                     reads=context_reads,
                 )
             ),
+            read_operation=context_reads.read_operation,
+            read_step=context_reads.read_replay_step,
             receipt_work=context_reads.read_receipt_work,
             receipt_buckets=context_reads.read_receipt_buckets,
             receipt_positions=context_reads.receipt_message_positions,
@@ -546,10 +561,14 @@ def compose_context_execution_services(
             read_model_prices=lambda: read_configured_model_prices(
                 runtime.state.settings, registry.resolve_provider_capability
             ),
-            step_diagnostic=step_diagnostic,
+            inference_diagnostic=inference_diagnostic,
+            native_inference_diagnostic=native_inference_diagnostic,
+            read_run=contexts.read_run,
+            read_inference_configuration=contexts.read_inference_configuration,
         ),
         runtime=context_access,
         provisioning=provisioner,
+        conversations=conversations,
         folders=workspace_folder_policy(config.instance_dir),
         reopen_reclaimed=ReclaimedWorkspaceMessages(context_access),
     )
@@ -602,11 +621,10 @@ def compose_context_execution_services(
         memory=memory_runtimes,
         profile=sandbox_profile,
         residency=bootstrap.runtime.residency,
-        past_is_retrievable=bootstrap.runtime.ablation.past_is_retrievable,
         folders=workspace_folder_policy(config.instance_dir),
         clock=lambda: OccurredAt(time()),
         deadline=context_deadline,
-        goal_grants=goal_grants,
+        approval_grants=approval_grants,
     )
     return (provisioner, context_service, context_plugins, execution_authorities)
 

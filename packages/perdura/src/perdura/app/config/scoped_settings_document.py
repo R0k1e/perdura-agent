@@ -40,7 +40,7 @@ from perdura.kernel.instance.settings_models import (
     InstanceSettingField,
     InstanceSettingsState,
 )
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress
 
 
 class ScopedSettingsPatchRejected(ValueError):
@@ -72,7 +72,7 @@ _INSTANCE_FIELD_BY_DOCUMENT_KEY: dict[
     DashboardSettingsFieldKey, InstanceSettingField
 ] = {
     DashboardSettingsFieldKey.DIAGNOSTICS_TRACE_ENABLED: InstanceSettingField.TRACE_ENABLED,
-    DashboardSettingsFieldKey.DIAGNOSTICS_RETENTION_MAX_TRACES: InstanceSettingField.RETENTION_MAX_TRACES,
+    DashboardSettingsFieldKey.DIAGNOSTICS_RETENTION_MAX_DIAGNOSTICS: InstanceSettingField.RETENTION_MAX_DIAGNOSTICS,
     DashboardSettingsFieldKey.DIAGNOSTICS_EVALUATION_PRESET: InstanceSettingField.EVALUATION_PRESET,
     DashboardSettingsFieldKey.PROFILE_USER_TIMEZONE: InstanceSettingField.USER_TIMEZONE,
     DashboardSettingsFieldKey.NOTIFICATIONS_INTERACTION_POPUP_ENABLED: (
@@ -139,7 +139,7 @@ _FIELD_PRESENTATION: tuple[_FieldDef, ...] = (
         secret=False,
     ),
     _FieldDef(
-        key=DashboardSettingsFieldKey.DIAGNOSTICS_RETENTION_MAX_TRACES,
+        key=DashboardSettingsFieldKey.DIAGNOSTICS_RETENTION_MAX_DIAGNOSTICS,
         section="diagnostics",
         control_kind="number",
         editable=True,
@@ -809,7 +809,7 @@ def build_context_settings_document(
     *,
     configuration: ResolvedContext,
     context_id: ContextId,
-    run_id: RunId | None,
+    inference_id: InferenceAddress | None,
     read_only: bool,
     provider_options_catalog: ProviderOptionsCatalogView,
     instance_model_ids: tuple[str, ...],
@@ -881,7 +881,7 @@ def build_context_settings_document(
     return DashboardScopedSettingsDocumentView(
         scope=OwnerScopeKind.CONTEXT,
         context_id=context_id,
-        run_id=run_id,
+        inference_id=inference_id,
         revision=leaf.revision,
         lineage=configuration.lineage,
         read_only=read_only,

@@ -18,19 +18,17 @@ from perdura.kernel.execution.models import (
     StepTerminal,
     StepTerminalKind,
 )
-from perdura.kernel.execution.opening_brief import (
-    run_opening_brief_messages,
-)
 from perdura.kernel.execution.step_interruption import (
     derive_step_execution_evidence,
 )
+from perdura.kernel.legacy import steps as legacy_steps
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.commands import (
     CancelRun,
     FailRun,
     PauseRun,
     RunContinue,
     RunFail,
-    StartRun,
 )
 from perdura.kernel.run.decision_support import (
     PreparedRunDecision,
@@ -41,10 +39,8 @@ from perdura.kernel.run.messages import (
     RUN_CANCEL_REQUESTED,
     RUN_FAILED,
     RUN_PAUSE_REQUESTED,
-    RUN_STARTED,
     STEP_EXIT_RECORDED,
     RunChanged,
-    RunStarted,
     StepExitRecorded,
 )
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
@@ -55,12 +51,14 @@ def decide_pause_run(
     data: PauseRun, context: ContextState, services: RunDecisionServices
 ) -> PreparedRunDecision:
     del services
-    run = context.run(data.run_id)
+    run = run_by_id(context, data.run_id)
     if context.record.lifecycle is not ContextLifecycle.OPEN:
         raise ValueError("Only an execution in an open Context can be paused")
-    if run.phase not in {RunPhase.QUEUED, RunPhase.RUNNING}:
+    active = legacy_steps.active_step(context, data.run_id)
+    if run.phase not in {RunPhase.QUEUED, RunPhase.RUNNING} and not (
+        run.phase is RunPhase.PAUSING and active is None
+    ):
         raise ValueError("Only current unfinished execution can be paused")
-    active = context.active_step(data.run_id)
     updated = run.model_copy(
         update={
             "phase": RunPhase.PAUSING if active is not None else RunPhase.PAUSED,
@@ -74,29 +72,16 @@ def decide_pause_run(
     return prepare_run_message(data, context, name, payload)
 
 
-def decide_start_run(
-    data: StartRun, context: ContextState, services: RunDecisionServices
-) -> PreparedRunDecision:
-    del services
-    return prepare_run_message(
-        data,
-        context,
-        RUN_STARTED,
-        RunStarted(run_id=data.run_id),
-        trailing_messages=run_opening_brief_messages(data, context),
-    )
-
-
 def decide_cancel_run(
     command: CancelRun, context: ContextState, services: RunDecisionServices
 ) -> tuple[Message, ...]:
     del services
-    run = context.run(command.run_id)
+    run = run_by_id(context, command.run_id)
     if run.phase in SETTLED_RUN_PHASES:
         raise ValueError(
             "Run is already settled; retry the committed cancellation Command"
         )
-    active = context.active_step(command.run_id)
+    active = legacy_steps.active_step(context, command.run_id)
     messages: tuple[Message, ...] = ()
     if active is not None and command.mode is CancellationMode.HARD:
         submitted = context.operations.submitted_by_step(active.step_id)
@@ -141,7 +126,7 @@ def decide_cancel_run(
         reduced = reduce_run_message(context, ended)
         if not isinstance(reduced, ContextState):
             raise TypeError("Cancellation must preserve Context ownership")
-        context, run, messages = reduced, reduced.run(command.run_id), (ended,)
+        context, run, messages = reduced, run_by_id(reduced, command.run_id), (ended,)
     phase = (
         RunPhase.CANCELLED
         if active is None or command.mode is CancellationMode.HARD
@@ -176,10 +161,10 @@ def decide_fail_run(
     command: FailRun, context: ContextState, services: RunDecisionServices
 ) -> tuple[Message, ...]:
     del services
-    run = context.run(command.run_id)
+    run = run_by_id(context, command.run_id)
     if run.phase in SETTLED_RUN_PHASES:
         raise ValueError("Run is already settled")
-    active = context.active_step(command.run_id)
+    active = legacy_steps.active_step(context, command.run_id)
     if command.open_step_id is not None and (
         active is None or active.step_id != command.open_step_id
     ):
@@ -237,7 +222,7 @@ def decide_fail_run(
         if not isinstance(reduced, ContextState):
             raise TypeError("Run reducer must preserve Context ownership")
         context = reduced
-        run = context.run(command.run_id)
+        run = run_by_id(context, command.run_id)
         messages = (ended,)
     phase = (
         RunPhase.CANCELLED

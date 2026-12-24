@@ -58,7 +58,7 @@ class Reads:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Work",
-                goal="Goal",
+                instructions="Goal",
             ),
             log_position=LogPosition(0),
         )
@@ -79,7 +79,6 @@ class Reads:
         before: tuple[OccurredAt, LogPosition] | None,
         not_before: OccurredAt | None,
         limit: int,
-        only_admission_wait_anchors: bool = False,
     ) -> tuple[PositionedMessage, ...]:
         await self.snapshot(call, context_id)
         return ()
@@ -176,7 +175,7 @@ def test_actual_adapter_reports_missing_index_capability_as_unavailable(
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Work",
-                goal="Goal",
+                instructions="Goal",
             ),
             log_position=LogPosition(0),
         )
@@ -211,7 +210,7 @@ def test_actual_adapter_never_labels_a_damaged_stored_message_as_client_input(
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Work",
-                goal="Goal",
+                instructions="Goal",
                 opened_message_id=MessageId("opening") if opening_known else None,
             ),
             log_position=LogPosition(1),

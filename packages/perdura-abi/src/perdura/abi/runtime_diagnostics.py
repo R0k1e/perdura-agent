@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum, unique
 
-from perdura.primitive.identities import ContextId, OperationId, RunId, StepId
+from perdura.primitive.identities import ContextId, InferenceAddress, OperationId
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 RUNTIME_DIAGNOSTIC_SUMMARY_MAX_CHARS = 2048
@@ -36,9 +36,9 @@ class RuntimeDiagnosticCode(StrEnum):
 class RuntimeDiagnosticDraft(BaseModel):
     """One validated diagnostic before storage assigns its identity.
 
-    Scoped diagnostics carry their exact Context and any recorded Run. System
-    diagnostics carry neither; an opaque identity is never parsed to recover
-    another owner.
+    Scoped diagnostics carry their exact Context and any recorded Inference or
+    CodeRun. System diagnostics carry none; an opaque identity is never parsed
+    to recover another owner.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -51,8 +51,8 @@ class RuntimeDiagnosticDraft(BaseModel):
         max_length=RUNTIME_DIAGNOSTIC_SUMMARY_MAX_CHARS,
     )
     context_id: ContextId | None = None
-    run_id: RunId | None = None
-    step_id: StepId | None = None
+    inference_id: InferenceAddress | None = None
+    code_run_id: str | None = Field(default=None, min_length=1)
     operation_id: OperationId | None = None
     trace_id: str | None = None
     # Retry-diagnostic detail (INFERENCE_RETRY / INFERENCE_RETRY_EXHAUSTED):
@@ -74,10 +74,12 @@ class RuntimeDiagnosticDraft(BaseModel):
 
     @model_validator(mode="after")
     def _require_exact_owner(self):
-        if self.run_id is not None and self.context_id is None:
-            raise ValueError("A Run diagnostic requires its Context identity")
-        if self.step_id is not None and self.run_id is None:
-            raise ValueError("A Step diagnostic requires its Run identity")
+        if self.context_id is None and (
+            self.inference_id is not None or self.code_run_id is not None
+        ):
+            raise ValueError(
+                "An Inference or CodeRun diagnostic requires its Context identity"
+            )
         return self
 
 
@@ -108,5 +110,5 @@ __all__ = [
 @dataclass(frozen=True, slots=True)
 class TracingCaptureRuntimeConfig:
     trace_enabled: bool
-    retention_max_traces: int
+    retention_max_diagnostics: int
     evaluation_preset: bool

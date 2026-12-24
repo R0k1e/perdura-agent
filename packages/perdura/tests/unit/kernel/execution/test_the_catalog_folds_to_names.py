@@ -1,6 +1,6 @@
 """The static catalog names calls by module and Handle type; man() signs them.
 
-Rendered from the real loaded prompt definition and the real builtin registry
+Rendered as the native prompt lists capabilities, from the real builtin registry
 for each role: Personal (depth 1), a workspace (depth 2) and a worker (depth 3).
 Assertions read structure -- entry kinds, names, nesting -- never prose.
 """
@@ -11,35 +11,24 @@ import re
 
 import pytest
 from helpers.builtin_plugins import builtin_registry
-from perdura.abi.notice.agent_context import (
-    AgentDataPlane,
-    AgentDataPlaneContext,
-    AgentDefinition,
-    TimezonePolicy,
-)
 from perdura.abi.tool.availability import AgentRole
+from perdura.abi.tool.catalog import (
+    project_callable_capabilities,
+    render_capability_catalog,
+)
 from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
-from perdura.kernel.ablation import AblationLevel, AblationPolicy
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.execution.agent_capability_block import render_static_prompt
-from perdura.kernel.execution.agent_projection import (
-    load_agent_definition,
-    project_agent_definition,
-)
 from perdura.plugins.tool.docs import render_info
 from perdura.primitive.identities import ContextId
 
 _ROLE_DEPTHS = (1, 2, 3)
-_CHANNEL_TYPES = (
-    "ChannelHandle",
-    "ChannelReplyHandle",
-    "UserChannelHandle",
-    "UserChannelReplyHandle",
-)
+_CHANNEL_TYPES = ("ChannelHandle",)
+# The order the Host lists modules in.
+_MODULE_ORDER = ("workspace", "agents", "comms")
 
 
-def _snapshot(depth: int, level: AblationLevel | None = None) -> ToolDocsSnapshot:
+def _snapshot(depth: int) -> ToolDocsSnapshot:
     nodes: list[ContextRecord] = []
     for index in range(depth):
         nodes.append(
@@ -49,40 +38,19 @@ def _snapshot(depth: int, level: AblationLevel | None = None) -> ToolDocsSnapsho
                 layer=(AgentRole.PERSONAL, AgentRole.WORKSPACE, AgentRole.CHILD)[
                     min(len(nodes), 2)
                 ],
-                goal="Work",
+                instructions="Work",
             )
         )
     configuration = resolve_context(ContextLineage(nodes=tuple(nodes)))
-    policy = None if level is None else AblationPolicy(level=level)
-    return builtin_registry(policy).build_context_tool_docs_snapshot(configuration)
-
-
-def _definition(snapshot: ToolDocsSnapshot) -> AgentDefinition:
-    loaded = load_agent_definition(step_compute_seconds=60)
-    return project_agent_definition(
-        base_instructions=(),
-        capability_instruction=loaded.capability_instruction,
-        tool_docs_snapshot=snapshot,
-        module_order=loaded.module_order,
-    )
-
-
-def _capabilities(snapshot: ToolDocsSnapshot) -> str:
-    prompt = render_static_prompt(
-        _definition(snapshot),
-        data_plane=AgentDataPlane(
-            context=AgentDataPlaneContext(context_id="agent-0", goal="Work"),
-            skills=(),
-            timezone_policy=TimezonePolicy(),
-        ),
-    )
-    _, _, capabilities = prompt.partition("[Capabilities]\n")
-    return capabilities
+    return builtin_registry().build_context_tool_docs_snapshot(configuration)
 
 
 def _catalog_lines(snapshot: ToolDocsSnapshot) -> list[str]:
-    _, _, entries = _capabilities(snapshot).partition("\n\n")
-    return entries.splitlines()
+    return list(
+        render_capability_catalog(
+            project_callable_capabilities(snapshot, module_order=_MODULE_ORDER)
+        )
+    )
 
 
 def _introduced_types(lines: list[str]) -> list[str]:
@@ -130,8 +98,8 @@ def test_handle_summaries_never_exclude_their_own_methods(depth: int) -> None:
 def test_man_of_a_listed_name_returns_its_signature(depth: int) -> None:
     snapshot = _snapshot(depth)
     listed = {
-        "PackagesHandle.install": "async def install(",
-        "UserChannelReplyHandle.reply": "async def reply(",
+        "PackagesHandle.install": "def install(",
+        "ChannelHandle.reply": "async def reply(",
         "workspace.plugins.dev.pack": "await workspace.plugins.dev.pack(",
         "workspace.plugins.list": "await workspace.plugins.list(",
     }
@@ -142,21 +110,21 @@ def test_man_of_a_listed_name_returns_its_signature(depth: int) -> None:
 def test_the_rendering_defects_are_fixed() -> None:
     snapshot = _snapshot(2)
     approval = render_info(
-        "UserChannelHandle.request_approval", tool_docs_snapshot=snapshot
+        "ChannelHandle.request_approval", tool_docs_snapshot=snapshot
     )
     confirmation = render_info(
-        "UserChannelHandle.request_confirmation", tool_docs_snapshot=snapshot
+        "ChannelHandle.request_confirmation", tool_docs_snapshot=snapshot
     )
-    activation = render_info("IMActivationHandle.get", tool_docs_snapshot=snapshot)
+    activation = render_info("IMActivationHandle", tool_docs_snapshot=snapshot)
 
     approval_signature = approval.text.splitlines()[0]
     assert "requirements" in approval_signature and "level" in approval_signature
     assert "requested_source" not in approval_signature
     confirmation_signature = confirmation.text.splitlines()[0]
-    assert confirmation_signature.startswith("async def request_confirmation(")
-    assert "title: str" in confirmation_signature
+    assert confirmation_signature.startswith("def request_confirmation(")
+    assert "question: str" in confirmation_signature
     assert "body: str" in confirmation_signature
-    assert '"setup_person_conversation"?: bool' in activation.text.splitlines()[0]
+    assert "attached_by_first_message" in activation.text
 
     catalog = [line.strip() for line in _catalog_lines(snapshot)]
     for method in (
@@ -166,7 +134,7 @@ def test_the_rendering_defects_are_fixed() -> None:
         "request_choice",
         "request_choices",
     ):
-        page = render_info(f"UserChannelHandle.{method}", tool_docs_snapshot=snapshot)
+        page = render_info(f"ChannelHandle.{method}", tool_docs_snapshot=snapshot)
         assert catalog.count(page.text.splitlines()[0]) == 1
 
 
@@ -178,26 +146,6 @@ def test_the_unqualified_index_is_the_same_folded_catalog(depth: int) -> None:
 
     assert len(introduced) == len(set(introduced))
     assert set(introduced) == set(_introduced_types(_catalog_lines(snapshot)))
-
-
-def _head(snapshot: ToolDocsSnapshot) -> str:
-    head, _, _ = _capabilities(snapshot).partition("\n\n")
-    return head
-
-
-def test_every_catalog_opens_with_the_same_read_man_rule() -> None:
-    """Every role and every configuration's system message sends unknown names to man()."""
-
-    heads = {
-        _head(_snapshot(depth, level))
-        for depth in _ROLE_DEPTHS
-        for level in (None, *AblationLevel)
-    }
-
-    assert len(heads) == 1
-    (head,) = heads
-    assert re.search(r"await man\('[^']+'\)", head)
-    assert "signature" in head
 
 
 @pytest.mark.parametrize("depth", (2, 3))

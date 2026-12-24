@@ -1,0 +1,192 @@
+"""On-demand installation of the Python dependencies a Plugin declares.
+
+Perdura ships without the heavy SDKs only some Plugins need (the browser's
+Playwright, Feishu's `lark-oapi`). A Plugin declares them in `plugin.json`
+(`python_dependencies`); admission only checks that they import. This module is
+the one place that installs them, into an Instance-owned directory
+(`instance_plugin_python_root`) so a sealed or read-only runtime stays
+untouched. The Host and every CLI invocation append that directory to their
+import path through `activate_plugin_python_site`.
+"""
+
+from __future__ import annotations
+
+import importlib
+import os
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from perdura.abi.plugin.manifest import PluginManifest, PluginPythonDependency
+from perdura.infra.persistence.instance.store_layout import (
+    instance_plugin_python_root,
+)
+
+#: The command that provisions what a package needs beyond its Python files,
+#: keyed by distribution name. Playwright downloads its Chromium separately.
+_PROVISIONING_COMMANDS: Mapping[str, tuple[str, ...]] = {
+    "playwright": ("-m", "playwright", "install", "chromium"),
+}
+
+_INSTALL_TIMEOUT_SECONDS = 1800.0
+_STDERR_TAIL_CHARS = 2000
+
+CommandRunner = Callable[..., "subprocess.CompletedProcess[str]"]
+
+
+class PluginDependencyInstallError(RuntimeError):
+    """A Plugin's Python dependencies could not be installed."""
+
+
+@dataclass(frozen=True)
+class PluginDependencyInstallResult:
+    """What one installation put where."""
+
+    root: Path
+    requirements: tuple[str, ...]
+    provisioned: tuple[str, ...]
+
+
+def install_command_for(plugin_name: str) -> str:
+    """The CLI command that installs one Plugin's declared dependencies."""
+
+    return f"perdura plugin-deps install {plugin_name}"
+
+
+def requirement_spec(dependency: PluginPythonDependency) -> str:
+    """The installer requirement for one declared dependency."""
+
+    return f"{dependency.package}{dependency.version}"
+
+
+def activate_plugin_python_site(instance_dir: Path) -> Path:
+    """Make the Instance's installed Plugin dependencies importable.
+
+    The directory is appended, so a package the runtime ships always wins over
+    an installed copy of the same name. It is also published through
+    ``PYTHONPATH`` so the Host's own child interpreters (admission, probes)
+    resolve the same dependencies. Nothing happens until something was
+    installed there.
+    """
+
+    root = instance_plugin_python_root(instance_dir)
+    if not root.is_dir():
+        return root
+    text = str(root)
+    if text not in sys.path:
+        sys.path.append(text)
+    existing = os.environ.get("PYTHONPATH", "")
+    entries = existing.split(os.pathsep) if existing else []
+    if text not in entries:
+        os.environ["PYTHONPATH"] = os.pathsep.join([*entries, text])
+    importlib.invalidate_caches()
+    return root
+
+
+def install_plugin_python_dependencies(
+    *,
+    instance_dir: Path,
+    plugin: PluginManifest,
+    run: CommandRunner = subprocess.run,
+    on_provisioning: Callable[[], object] | None = None,
+) -> PluginDependencyInstallResult:
+    """Install every Python dependency `plugin` declares into the Instance.
+
+    Uses the uv the Host already requires, targeting the running interpreter so
+    the wheels match it. `on_provisioning` hears that the packages are in place
+    and what they need beyond them is being fetched. Raises
+    `PluginDependencyInstallError` naming what failed; the Instance directory
+    holds only what uv completed.
+    """
+
+    dependencies = plugin.python_dependencies
+    if not dependencies:
+        raise PluginDependencyInstallError(
+            f"Plugin {plugin.name!r} declares no Python dependencies to install"
+        )
+    uv = shutil.which("uv")
+    if uv is None:
+        raise PluginDependencyInstallError(
+            "uv is not on PATH; install uv, then run "
+            f"`{install_command_for(plugin.name)}` again"
+        )
+    root = instance_plugin_python_root(instance_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    requirements = tuple(requirement_spec(dependency) for dependency in dependencies)
+    _run_checked(
+        run,
+        (
+            uv,
+            "--no-config",
+            "pip",
+            "install",
+            "--python",
+            sys.executable,
+            "--target",
+            str(root),
+            "--",
+            *requirements,
+        ),
+        what=f"installing {', '.join(requirements)}",
+        env=None,
+    )
+    activate_plugin_python_site(instance_dir)
+    provisioned: list[str] = []
+    for dependency in dependencies:
+        provisioning = _PROVISIONING_COMMANDS.get(dependency.package)
+        if provisioning is None:
+            continue
+        if on_provisioning is not None:
+            on_provisioning()
+        _run_checked(
+            run,
+            (sys.executable, *provisioning),
+            what=f"provisioning {dependency.package} ({' '.join(provisioning[2:])})",
+            env=dict(os.environ),
+        )
+        provisioned.append(dependency.package)
+    return PluginDependencyInstallResult(
+        root=root,
+        requirements=requirements,
+        provisioned=tuple(provisioned),
+    )
+
+
+def _run_checked(
+    run: CommandRunner,
+    argv: Sequence[str],
+    *,
+    what: str,
+    env: Mapping[str, str] | None,
+) -> None:
+    try:
+        completed = run(
+            list(argv),
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=_INSTALL_TIMEOUT_SECONDS,
+            env=None if env is None else dict(env),
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise PluginDependencyInstallError(f"{what} failed: {error}") from error
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "").strip()
+        raise PluginDependencyInstallError(
+            f"{what} failed with exit code {completed.returncode}: "
+            f"{detail[-_STDERR_TAIL_CHARS:]}"
+        )
+
+
+__all__ = [
+    "PluginDependencyInstallError",
+    "PluginDependencyInstallResult",
+    "activate_plugin_python_site",
+    "install_command_for",
+    "install_plugin_python_dependencies",
+    "requirement_spec",
+]

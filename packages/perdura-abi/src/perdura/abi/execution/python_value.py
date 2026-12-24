@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, NewType, TypeGuard, get_origin
+from typing import Annotated, NewType
 
 from perdura.abi.notice.message import ExternalProtocolData
 from perdura.primitive.identities import ContextId, RunId
@@ -12,7 +12,6 @@ from pydantic import (
     Field,
     JsonValue,
     StringConstraints,
-    TypeAdapter,
     field_validator,
     model_validator,
 )
@@ -22,11 +21,20 @@ PythonValueId = NewType("PythonValueId", _Sha256Hex)
 
 
 class PythonValueRef(BaseModel):
-    """Opaque durable identity stored by canonical state and Messages."""
+    """Opaque durable identity stored by canonical state and Messages.
+
+    `python_value_id` names the producer's slot, so a replayed write keeps its
+    identity. `digest` names the bytes in the Context's content-addressed
+    store; every new reference carries it. A reference recorded before the
+    store held values has none and is read through the Context value index.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     python_value_id: PythonValueId
+    digest: _Sha256Hex | None = Field(
+        default=None, exclude_if=lambda digest: digest is None
+    )
 
 
 class PythonValueTransfer(BaseModel):
@@ -83,48 +91,13 @@ class HandleResultRef(BaseModel):
 
 
 type PythonResultRef = PythonValueRef | HandleResultRef
-type PythonReturnContract = type[object] | TypeAdapter[object]
-
-
-def _is_return_adapter(value: object) -> TypeGuard[TypeAdapter[object]]:
-    # Admission only reads the adapter's validator: every validated output is
-    # a Python object, independent of the adapter's narrower output parameter.
-    return isinstance(value, TypeAdapter)
-
-
-def require_python_return_contract(value: object) -> PythonReturnContract:
-    if isinstance(value, type):
-        return value
-    if _is_return_adapter(value):
-        return value
-    if get_origin(value) is not None:
-        return TypeAdapter(value)
-    raise TypeError(
-        "require_python_return_contract: expected a Python type or Pydantic "
-        f"TypeAdapter; actual_type={type(value).__qualname__!r}"
-    )
-
-
-def validate_python_return(
-    value: object,
-    contract: PythonReturnContract | None,
-) -> object:
-    if contract is None:
-        return value
-    admitted = require_python_return_contract(contract)
-    if isinstance(admitted, TypeAdapter):
-        return admitted.validate_python(value)
-    return TypeAdapter(admitted).validate_python(value)
 
 
 __all__ = [
     "HandleIdentityField",
     "HandleResultRef",
     "PythonResultRef",
-    "PythonReturnContract",
     "PythonValueId",
     "PythonValueRef",
     "PythonValueTransfer",
-    "require_python_return_contract",
-    "validate_python_return",
 ]

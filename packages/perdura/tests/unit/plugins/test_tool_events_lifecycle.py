@@ -20,12 +20,12 @@ from perdura.abi.plugin.endpoint import (
     dashboard_endpoint_id,
 )
 from perdura.abi.plugin.events import (
+    EventFunctionAction,
     EventSubscription,
     EventSubscriptionOrigin,
     EventSubscriptionStatus,
     FireEventTimer,
     FireOrdinal,
-    MsgActionSpec,
     RecordExternalEventFire,
     RegisterEventSubscription,
     RuntimeEventSourceSpec,
@@ -102,7 +102,6 @@ from perdura.kernel.resource.models import (
 from perdura.plugins.builtin.events.events import (
     EventSubscriptionHandle,
     FileWatchSourceTool,
-    MsgActionBuilderTool,
     SubscribeTool,
     TimerAfterSourceTool,
     TimerAtSourceTool,
@@ -170,7 +169,7 @@ class _EventQueryAccess:
 
 
 def _subscription(
-    source: RuntimeEventSourceSpec, action: MsgActionSpec
+    source: RuntimeEventSourceSpec, action: EventFunctionAction | None = None
 ) -> EventSubscription:
     return EventSubscription(
         filesystem_source=None,
@@ -182,10 +181,8 @@ def _subscription(
     )
 
 
-def _one_shot_subscription(*, text: str = "wake") -> EventSubscription:
-    return _subscription(
-        TimerEverySource(seconds=60.0, max_fires=1), MsgActionSpec(text=text)
-    )
+def _one_shot_subscription() -> EventSubscription:
+    return _subscription(TimerEverySource(seconds=60.0, max_fires=1))
 
 
 def _context_state(
@@ -201,7 +198,7 @@ def _context_state(
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Event owner",
-            goal="Own the Event subscription",
+            instructions="Own the Event subscription",
         ),
         events=events,
         schedules=ScheduleState() if schedules is None else schedules,
@@ -504,9 +501,65 @@ def test_invalid_file_watch_path_fails_before_subscription() -> None:
         FileWatchSourceTool()([])
 
 
-def test_invalid_message_action_fails_before_subscription() -> None:
-    with pytest.raises(ValidationError, match="text must be non-empty"):
-        MsgActionBuilderTool()(text="")
+async def on_tick(event: dict[str, object]) -> None:
+    del event
+
+
+def on_tick_now(event: dict[str, object]) -> None:
+    del event
+
+
+@pytest.mark.parametrize(
+    ("action", "refusal"),
+    [
+        (lambda event: event, "async def"),
+        (on_tick_now, "async def"),
+    ],
+)
+async def test_an_action_that_is_not_an_async_def_is_refused_before_subscription(
+    action: object, refusal: str
+) -> None:
+    ctx = _RecordingSandboxCtx(str(_SUBSCRIPTION))
+    tool = SubscribeTool()
+    tool.setup(ctx)
+
+    with pytest.raises(TypeError, match=refusal):
+        await tool(TimerEverySourceTool()(60.0, max_fires=3), action)
+
+    assert ctx.calls == []
+
+
+async def test_a_nested_action_is_refused_before_subscription() -> None:
+    async def nested(event: dict[str, object]) -> None:
+        del event
+
+    ctx = _RecordingSandboxCtx(str(_SUBSCRIPTION))
+    tool = SubscribeTool()
+    tool.setup(ctx)
+
+    with pytest.raises(TypeError, match="top level"):
+        await tool(TimerEverySourceTool()(60.0, max_fires=3), nested)
+
+    assert ctx.calls == []
+
+
+async def test_an_action_is_registered_by_its_name_and_definition() -> None:
+    ctx = _RecordingSandboxCtx(str(_SUBSCRIPTION))
+    tool = SubscribeTool()
+    tool.setup(ctx)
+
+    handle = await tool(
+        TimerEverySourceTool()(60.0, max_fires=3), on_tick, notify="always"
+    )
+
+    ((name, arguments),) = ctx.calls
+    assert name == "event.register_subscription"
+    assert arguments["action"] == {
+        "name": "on_tick",
+        "code": "async def on_tick(event: dict[str, object]) -> None:\n    del event\n",
+    }
+    assert arguments["notify"] == "always"
+    assert handle.action == EventFunctionAction.model_validate(arguments["action"])
 
 
 async def test_valid_source_commits_a_context_owned_subscription() -> None:
@@ -516,13 +569,10 @@ async def test_valid_source_commits_a_context_owned_subscription() -> None:
 
     handle = await tool(
         source=TimerEverySourceTool()(60.0, max_fires=3),
-        action=MsgActionBuilderTool()(text="tick"),
     )
 
     (registered,) = _register_messages(
-        _subscription(
-            TimerEverySource(seconds=60.0, max_fires=3), MsgActionSpec(text="tick")
-        )
+        _subscription(TimerEverySource(seconds=60.0, max_fires=3))
     )
     state = reduce_event_message(EventState(), registered)
     record = state.require(_SUBSCRIPTION)
@@ -540,12 +590,9 @@ async def test_webhook_fire_retains_its_payload_without_a_follow_up_action() -> 
     tool.setup(ctx)
     await tool(
         source=WebhookSourceTool()("deploy-hook"),
-        action=MsgActionBuilderTool()(text="deployment observed"),
     )
     runtime_source = WebhookEventSource.model_validate(ctx.calls[0][1]["source"])
-    subscription = _subscription(
-        runtime_source, MsgActionSpec(text="deployment observed")
-    )
+    subscription = _subscription(runtime_source)
     registered = decide_register_event_subscription(
         RegisterEventSubscription(
             subscription=subscription,
@@ -581,8 +628,8 @@ async def test_webhook_fire_retains_its_payload_without_a_follow_up_action() -> 
     assert EventFired.model_validate(fired.data).source.payload == payload
 
 
-async def test_message_action_does_not_start_a_second_action() -> None:
-    (registered,) = _register_messages(_one_shot_subscription(text="timer body"))
+async def test_a_firing_without_an_action_carries_none() -> None:
+    (registered,) = _register_messages(_one_shot_subscription())
     events = reduce_event_message(EventState(), registered)
     schedules = reduce_event_timer(ScheduleState(), EventState(), registered)
     schedule_id = derive_event_schedule_id(_SUBSCRIPTION, FireOrdinal(1))
@@ -591,7 +638,7 @@ async def test_message_action_does_not_start_a_second_action() -> None:
     )
     assert reduce_event_message(events, fired).require(_SUBSCRIPTION).fire_count == 1
 
-    assert EventFired.model_validate(fired.data).action.text == "timer body"
+    assert EventFired.model_validate(fired.data).action is None
 
 
 async def test_one_shot_source_projects_as_exhausted_after_its_fire() -> None:
@@ -640,9 +687,7 @@ def test_exhausted_one_shot_source_releases_its_pending_schedule() -> None:
 
 async def test_repeating_source_uses_its_documented_interval_schedule() -> None:
     (registered,) = _register_messages(
-        _subscription(
-            TimerEverySourceTool()(90.0, max_fires=3), MsgActionSpec(text="tick")
-        )
+        _subscription(TimerEverySourceTool()(90.0, max_fires=3))
     )
     events = reduce_event_message(EventState(), registered)
     schedules = reduce_event_timer(ScheduleState(), EventState(), registered)
@@ -669,10 +714,7 @@ async def test_repeating_source_uses_its_documented_interval_schedule() -> None:
 async def test_cron_source_uses_its_documented_schedule() -> None:
     (registered,) = decide_register_event_subscription(
         RegisterEventSubscription(
-            subscription=_subscription(
-                TimerCronSourceTool()("0 9 * * *", max_fires=3),
-                MsgActionSpec(text="daily"),
-            ),
+            subscription=_subscription(TimerCronSourceTool()("0 9 * * *", max_fires=3)),
             event_message_id=MessageId("event-registered"),
             schedule_message_id=MessageId("schedule-registered"),
             occurred_at=_REGISTERED_AT,
@@ -693,9 +735,7 @@ async def test_at_source_uses_its_documented_absolute_schedule() -> None:
     fire_at = datetime(2026, 3, 4, 12, 30, tzinfo=UTC).timestamp()
     (registered,) = decide_register_event_subscription(
         RegisterEventSubscription(
-            subscription=_subscription(
-                TimerAtSourceTool()(fire_at), MsgActionSpec(text="deadline")
-            ),
+            subscription=_subscription(TimerAtSourceTool()(fire_at)),
             event_message_id=MessageId("event-registered"),
             schedule_message_id=MessageId("schedule-registered"),
             occurred_at=_REGISTERED_AT,

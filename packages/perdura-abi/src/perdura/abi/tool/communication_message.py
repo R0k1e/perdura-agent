@@ -2,32 +2,42 @@
 
 from __future__ import annotations
 
+from collections.abc import Generator
 from typing import ClassVar
 
 from perdura.abi.execution.current_context import get_sandbox_ctx
 from perdura.abi.json import JsonObject, JsonValue, project_boundary_model
+from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.channel import (
     AgentChannelMessagePage,
     AgentChannelReplyThreadPage,
     ChannelOperation,
 )
 from perdura.abi.plugin.security import OpaqueSecretRef
-from perdura.abi.tool.handle import BaseHandle
+from perdura.abi.tool.based_on import based_on_scope, source_references
+from perdura.abi.tool.handle import BaseHandle, HandleTool
 from perdura.abi.tool.registration import builtin_handle
 from perdura.abi.tool.reply_anchor import reply_anchor_message_id
 from perdura.abi.tool.specification import (
     HandleDisclosureTier,
     HandleLifecycleKind,
+    HandleMethodExecutorKind,
     HandleProjectionSelect,
     HandleProjectionSpec,
     HandleScalarProjection,
     HandleSpec,
     HandleStateSpec,
     ReplyAnchorProtocol,
+    ToolEffect,
+    ToolGist,
+    ToolReturnKind,
+    handle_method_contract,
 )
 from pydantic import Field, TypeAdapter
 
 COMMUNICATION_MESSAGE_HANDLE_TYPE = "CommunicationMessageHandle"
+AWAIT_MESSAGE_REPLY = "communication.await_reply"
+_JSON_OBJECT = TypeAdapter(JsonObject)
 _CHANNEL_MESSAGE_PAGE_ADAPTER = TypeAdapter(AgentChannelMessagePage)
 _CHANNEL_REPLY_THREAD_PAGE_ADAPTER = TypeAdapter(AgentChannelReplyThreadPage)
 
@@ -39,7 +49,11 @@ class CommunicationMessageHandle(BaseHandle):
     contract: ClassVar[HandleSpec] = HandleSpec(
         handle_type=COMMUNICATION_MESSAGE_HANDLE_TYPE,
         tier=HandleDisclosureTier.RESIDENT,
-        description="One message you sent. Pass this ReplyAnchor to item.wait(message) on an active WorkItem to be woken by its reply.",
+        description=(
+            "One message you sent; awaiting it returns at once, since it ended "
+            "when it was sent. await message.response() waits for the first "
+            "reply to it."
+        ),
         visible_prefix="message",
         resource_type="communication_message",
         identity_fields=("message_id",),
@@ -62,12 +76,45 @@ class CommunicationMessageHandle(BaseHandle):
         ),
         protocols=(ReplyAnchorProtocol(),),
         lifecycle_kind=HandleLifecycleKind.LOGICAL_VIEW,
+        custom_methods=(
+            handle_method_contract(
+                "response",
+                description=(
+                    "Wait for the first reply to this message and return it. "
+                    "Cancelling the wait leaves the message and its thread as "
+                    "they are."
+                ),
+                signature="async def response() -> dict[str, object]",
+                executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
+                return_kind=ToolReturnKind.VALUE,
+                gist=ToolGist.VALUE,
+                effect=ToolEffect.OBSERVE,
+                result_authority=MessageAuthority.EXTERNAL,
+            ),
+        ),
     )
 
     message_id: str = Field(frozen=True)
     text: str = ""
     replies: int = 0
     delivery: str = "committed"
+
+    def __await__(self) -> Generator[object, None, CommunicationMessageHandle]:
+        return self._sent().__await__()
+
+    async def _sent(self) -> CommunicationMessageHandle:
+        return self
+
+    class response(HandleTool):
+        async def __call__(self) -> JsonObject:
+            handle = self._handle
+            if not isinstance(handle, CommunicationMessageHandle):
+                raise TypeError("message.response called on another Handle type")
+            return _JSON_OBJECT.validate_python(
+                await get_sandbox_ctx().sys_call(
+                    AWAIT_MESSAGE_REPLY, {"message_id": handle.message_id}
+                )
+            )
 
 
 def communication_message_handle(result: object) -> CommunicationMessageHandle:
@@ -101,9 +148,12 @@ async def send_to_channel(
     implicit_reply_to_message_id: str = "",
     files: list[str] | None = None,
     alert: bool = False,
+    based_on: object | None = None,
 ) -> CommunicationMessageHandle:
     """Commit one communication Message and return its canonical identity Handle.
 
+    ``based_on`` names the sources the text rests on; the Message is not sent
+    when one of them changed since it was read.
     ``alert`` marks the Message as news its Dashboard reader is notified of.
     """
 
@@ -118,7 +168,8 @@ async def send_to_channel(
         "files": list(files or ()),
         "alert": alert,
     }
-    result = await get_sandbox_ctx().sys_call(ChannelOperation.SEND.value, payload)
+    with based_on_scope(source_references(based_on)):
+        result = await get_sandbox_ctx().sys_call(ChannelOperation.SEND.value, payload)
     return communication_message_handle(result)
 
 

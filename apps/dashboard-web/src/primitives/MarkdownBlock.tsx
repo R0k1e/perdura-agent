@@ -5,6 +5,7 @@ import remarkParse from "remark-parse";
 import remarkFrontmatter from "remark-frontmatter";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
+import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
 import remarkRehype from "remark-rehype";
 import { toJsxRuntime } from "hast-util-to-jsx-runtime";
 import { Button } from "@/primitives/Button";
@@ -34,10 +35,16 @@ import { replaceHostPaths } from "@/primitives/hostPaths";
 // and `task-list-item` on each `li`; `.markdown-block ul.contains-task-list`
 // and `.markdown-block li.task-list-item` in primitives.css style exactly
 // those two fixed class names.
+//
+// CommonMark does not close `**` that follows punctuation and precedes a
+// letter, which is how Chinese and Japanese text usually places it
+// (`**结论：**全部一致`). `remark-cjk-friendly` relaxes that rule for CJK
+// punctuation only, so Western text parses exactly as before.
 const markdownProcessor = unified()
   .use(remarkParse)
   .use(remarkFrontmatter, ["yaml"])
   .use(remarkGfm)
+  .use(remarkCjkFriendly)
   .use(remarkRehype);
 
 // A written document folds a single newline into a space, because its author
@@ -57,6 +64,7 @@ const messageProcessor = unified()
   .use(remarkFrontmatter, ["yaml"])
   .use(remarkBreaks)
   .use(remarkGfm)
+  .use(remarkCjkFriendly)
   .use(remarkRehype, {
     handlers: {
       html: (_state, node) => ({ type: "text", value: node.value }),
@@ -163,7 +171,6 @@ export function MarkdownBlock({
   routeLink,
   authoring = "document",
   sourceToggle = false,
-  sourceOnly = false,
 }: {
   className?: string;
   text: string;
@@ -182,17 +189,9 @@ export function MarkdownBlock({
   // bubble — which never opts in — carries none. Source mode shows `text`
   // exactly as given, through CodeBlock, with no Markdown processing at all.
   sourceToggle?: boolean;
-  // Renders permanently in source mode with no toggle at all — not a toggle
-  // defaulted to source, an absent control, because reading this text
-  // "rendered" was never a real choice for it: it is a recorded verbatim
-  // section, and switching it through a Markdown parser is a second, lossy
-  // presentation of that same record. Wins over `sourceToggle` when both
-  // are given.
-  sourceOnly?: boolean;
 }) {
   const [showSource, setShowSource] = useState(false);
-  const isSourceView = sourceOnly || (sourceToggle && showSource);
-  const showToggle = sourceToggle && !sourceOnly;
+  const isSourceView = sourceToggle && showSource;
   const processor = authoring === "message" ? messageProcessor : markdownProcessor;
   const renderedContent = isSourceView
     ? null
@@ -210,7 +209,7 @@ export function MarkdownBlock({
 
   return (
     <div className={`markdown-block${className ? ` ${className}` : ""}`}>
-      {showToggle ? (
+      {sourceToggle ? (
         <DialogHeaderTool>
           <Button
             aria-pressed={showSource}

@@ -12,8 +12,8 @@ from perdura.abi.context_observation import (
 from perdura.abi.plugin.events import EventSubscriptionOrigin, EventSubscriptionStatus
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.kernel.context.events.projections import next_fire_at_for_subscription
-from perdura.kernel.context.goal_status import context_goal_status
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.work.result_reads import work_results
 from perdura.kernel.context.work.results import result_from_completion
 from perdura.kernel.messaging.message_log import PositionedMessage
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
@@ -30,9 +30,10 @@ async def context_read_observation(
 ) -> ContextReadObservation:
     latest_result = None
     heads = tuple((item, item.results[-1]) for item in state.work.items if item.results)
-    if current := state.results.current():
+    results = work_results(state)
+    if current := results.current():
         version = current[0]
-        completion = state.results.latest_completion(version.ref.result_id)
+        completion = results.latest_publication(version.ref.result_id)
         latest_result = ContextResultObservation(
             ref=version.ref,
             at=version.occurred_at,
@@ -67,11 +68,10 @@ async def context_read_observation(
     return ContextReadObservation(
         context_id=state.record.context_id,
         parent_context_id=state.record.parent_context_id,
-        goal=state.record.goal,
+        instructions=state.record.instructions,
         lifecycle=state.record.lifecycle,
         revision=state.record.revision,
         position=state.log_position,
-        goal_status=context_goal_status(state),
         control_revision=state.record.control_revision,
         paused=state.record.paused,
         plan=tuple(
@@ -98,6 +98,7 @@ def active_agent_subscriptions(
             subscription_id=record.subscription.subscription_id,
             source=record.subscription.source,
             action=record.subscription.action,
+            notify=record.subscription.notify,
             origin=record.subscription.origin,
             fire_count=record.fire_count,
             name=record.subscription.name,

@@ -99,9 +99,7 @@ class _MailAcquisition:
     """Retain exact configured credentials while the real adapter owns its sockets."""
 
     def __init__(self, root: Path, *, smtp_port: int, imap_port: int):
-        self.backend = SecretOperationBackend(
-            root / "operations.json", LocalSecretBackend(root / "secrets.json")
-        )
+        self.backend = SecretOperationBackend(LocalSecretBackend(root / "secrets.json"))
         self.bindings = {}
         self.revisions = {}
         for name, value in (
@@ -114,10 +112,7 @@ class _MailAcquisition:
                 owner_id="instance",
                 name=name,
             )
-            self.backend.set(command, key, value)
-            receipt = self.backend.mark_committed(command)
-            assert receipt.revision is not None
-            self.revisions[name] = (key, receipt.revision)
+            self.revisions[name] = (key, self.backend.set(command, key, value))
             self.bindings[name] = SecretBindingMetadata(
                 name=name,
                 owner=IMProfileOwner.instance(),

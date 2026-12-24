@@ -23,9 +23,6 @@ from perdura.kernel.instance.context_provisioning import (
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.operation.context_goal_completion import (
-    plan_context_closed_completion,
-)
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -41,7 +38,7 @@ class ContextCloseCommandPort(Protocol):
 
 
 class ClosedContextSnapshots(Protocol):
-    async def snapshot(self, context_id: ContextId) -> ContextState: ...
+    async def current(self, context_id: ContextId) -> ContextState: ...
 
 
 class ContextCloseCompletion:
@@ -55,6 +52,7 @@ class ContextCloseCompletion:
         deadline: Callable[[], LocalDeadline],
         clock: Callable[[], OccurredAt],
         begin_settlement: Callable[[ContextId], Awaitable[None]],
+        closed: Callable[[ContextId], Awaitable[None]],
     ) -> None:
         self._contexts = contexts
         self._directory = directory
@@ -63,6 +61,7 @@ class ContextCloseCompletion:
         self._deadline = deadline
         self._clock = clock
         self._begin_settlement = begin_settlement
+        self._closed = closed
 
     async def begin_settlement(self, context_id: ContextId) -> None:
         await self._begin_settlement(context_id)
@@ -77,7 +76,7 @@ class ContextCloseCompletion:
             entry = directory.entry(descendant_id)
             if entry is None or entry.phase is not ContextProvisioningPhase.READY:
                 continue
-            descendant = await self._contexts.snapshot(descendant_id)
+            descendant = await self._contexts.current(descendant_id)
             if descendant.record.lifecycle is not ContextLifecycle.CLOSED:
                 return False
         return True
@@ -115,43 +114,5 @@ class ContextCloseCompletion:
                 ),
                 deadline=self._deadline(),
             )
-            await self._release_creator_held(context_id)
-
-    async def release_creator(self, context_id: ContextId) -> None:
-        """Release a closed delegated Context's creator result read, once."""
-
-        async with self._coordinator.hold():
-            await self._release_creator_held(context_id)
-
-    async def _release_creator_held(self, context_id: ContextId) -> None:
-        state = await self._contexts.snapshot(context_id)
-        record = state.record
-        creator = record.goal_signature.creator
-        if (
-            record.lifecycle is not ContextLifecycle.CLOSED
-            or record.goal_outcome is not None
-            or creator is None
-        ):
-            return
-        entry = self._directory().entry(creator.context_id)
-        if entry is None or entry.phase is not ContextProvisioningPhase.READY:
-            return
-        source = await self._contexts.snapshot(creator.context_id)
-        # A creator that is itself closing has its executions cancelled; its
-        # result read has nobody left to wake.
-        if source.record.lifecycle is not ContextLifecycle.OPEN:
-            return
-        operation = source.operations.get(creator.operation_id)
-        if operation is None or operation.outcome is not None:
-            return
-        await self._commands.submit_held(
-            creator.context_id,
-            plan_context_closed_completion(
-                context_id,
-                record.goal_signature,
-                operation,
-                closed_revision=record.revision,
-                occurred_at=self._clock(),
-            ),
-            deadline=self._deadline(),
-        )
+        # Its observers are stopped, so nothing else wakes what waits for it.
+        await self._closed(context_id)

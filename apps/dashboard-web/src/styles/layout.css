@@ -42,10 +42,7 @@
   align-items: center;
   gap: var(--spacing-normal);
 }
-.agent-next-pending-button,
-.step-work-item-context,
-.data-plane-entry-provenance-item,
-.observability-axis-legend span {
+.agent-next-pending-button {
   display: inline-flex;
   align-items: center;
   gap: var(--spacing-tight);
@@ -55,10 +52,8 @@
   align-items: center;
   gap: var(--spacing-normal);
 }
-.step-group-head,
 .approval-decision,
-.environment-status-row > .environment-status-name,
-.data-plane-section-fold-head {
+.environment-status-row > .environment-status-name {
   display: flex;
   align-items: center;
   gap: var(--spacing-tight);
@@ -68,11 +63,6 @@
   display: flex;
   align-items: center;
   gap: var(--spacing-loose);
-}
-.workbench-ledger-row-content {
-  display: grid;
-  align-items: baseline;
-  gap: var(--spacing-normal);
 }
 .observability-verdict-content {
   display: flex;
@@ -86,10 +76,7 @@
 .setting-row--field > .setting-control,
 .settings-model-detail-notice,
 .settings-mini-field,
-.settings-scope-option,
-.detail-section-block,
-.data-plane-entry,
-.data-plane-variable-row-content {
+.settings-scope-option {
   display: grid;
   gap: var(--spacing-tight);
 }
@@ -98,7 +85,6 @@
   gap: var(--spacing-normal);
 }
 .agent-form-option,
-.fs,
 .error-state,
 .personal-space-settings,
 .triggers,
@@ -106,20 +92,13 @@
 .plugin-external-search-view,
 .plugin-external-detail,
 .settings-disclosure,
-.settings-update-summary,
-.step-primary-summary,
-.step-identity,
-.step-tool-call-list {
+.settings-update-summary {
   display: grid;
   gap: var(--spacing-normal);
 }
-.step-run-meta-facts {
+.code-run-meta-facts {
   display: flex;
   gap: var(--spacing-tight) var(--spacing-normal);
-}
-.step-summary-metadata > span {
-  display: inline-flex;
-  gap: var(--spacing-tight);
 }
 .attention-row-content,
 .observability-panel-surface,

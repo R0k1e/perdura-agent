@@ -247,11 +247,8 @@ class _ContextPort(Protocol):
         im_profile: LocalIMProfileInput | None = None,
         idempotency_key: IdempotencyKey,
     ) -> Result[_ContextStartedView, SessionFailure]: ...
-    async def result(
-        self,
-        context_id: ContextId,
-        *,
-        wait_for_result: bool = False,
+    async def state(
+        self, context_id: ContextId
     ) -> Result[_JsonView, SessionFailure]: ...
     async def attach(
         self,
@@ -314,16 +311,9 @@ class _ApplicationContexts:
             im_profile=profile,
         )
 
-    async def result(
-        self,
-        context_id: ContextId,
-        *,
-        wait_for_result: bool = False,
-    ) -> Result[_JsonView, SessionFailure]:
-        return await self._services.context_completion.observe(
-            _application_call_context(),
-            context_id,
-            wait_for_result=wait_for_result,
+    async def state(self, context_id: ContextId) -> Result[_JsonView, SessionFailure]:
+        return await self._services.contexts.scheduling(
+            _application_call_context(), context_id
         )
 
     async def attach(
@@ -453,15 +443,8 @@ class _RemoteContexts:
             idempotency_key=RemoteIdempotencyKey(str(idempotency_key)),
         )
 
-    async def result(
-        self,
-        context_id: ContextId,
-        *,
-        wait_for_result: bool = False,
-    ) -> Result[_JsonView, SessionFailure]:
-        return await self._client.contexts.completion(
-            RemoteContextId(str(context_id)), wait_for_result=wait_for_result
-        )
+    async def state(self, context_id: ContextId) -> Result[_JsonView, SessionFailure]:
+        return await self._client.contexts.state(RemoteContextId(str(context_id)))
 
     async def attach(
         self, context_id: ContextId
@@ -821,9 +804,7 @@ class _SessionAdapter:
         if binding is None:
             return
         binding.transition(_BindingTrigger.BEGIN_FINISH)
-        result = await self._client.contexts.result(
-            binding.context_id, wait_for_result=True
-        )
+        result = await self._client.contexts.state(binding.context_id)
         if isinstance(result, Failure):
             binding.transition(_BindingTrigger.REJECT_FINISH)
             await self._emit_failure(
@@ -868,9 +849,7 @@ class _SessionAdapter:
                 error=cancel_result.failure(),
             )
             return
-        result = await self._client.contexts.result(
-            binding.context_id, wait_for_result=True
-        )
+        result = await self._client.contexts.state(binding.context_id)
         if isinstance(result, Failure):
             binding.transition(_BindingTrigger.FAIL)
             self.exit_code = max(self.exit_code, 1)

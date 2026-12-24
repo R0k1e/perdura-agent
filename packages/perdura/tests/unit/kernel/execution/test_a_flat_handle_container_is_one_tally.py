@@ -13,8 +13,6 @@ from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneHandleObservation,
     AgentDataPlaneHandleOperation,
-    AgentDataPlaneNamespaceObservation,
-    AgentDataPlaneSectionKind,
 )
 from perdura.abi.tool.handle_status import ReferenceState, ResultState
 from perdura.abi.tool.specification import HandleLifecycleKind, HandleStateResult
@@ -23,12 +21,6 @@ from perdura.kernel.execution.agent_prompt_namespace_rendering import (
     handle_container_tallies,
     render_handles_section,
 )
-from perdura.kernel.execution.agent_prompt_segments import (
-    RetainedStateSegment,
-    StateSegmentForm,
-)
-from perdura.kernel.execution.agent_prompt_state_form import build_current_state
-from perdura.primitive.identities import StepSeq
 
 _FLAT = frozenset({"searches"})
 
@@ -54,46 +46,10 @@ def _element(
     )
 
 
-def _namespace(
-    *handles: AgentDataPlaneHandleObservation,
-    flat: frozenset[str] = _FLAT,
-) -> AgentDataPlaneNamespaceObservation:
-    return AgentDataPlaneNamespaceObservation(
-        functions=(),
-        handles=handles,
-        variables=(),
-        variable_memory_total_bytes=0,
-        flat_handle_container_public_paths=flat,
-    )
-
-
 def _row_names(body: str) -> list[str]:
     """The name each rendered row leads with, which is all a row is read for."""
 
     return [row.split("  # ")[0].split(":")[0] for row in body.splitlines()]
-
-
-def _changes_handle_rows(
-    previous: AgentDataPlaneNamespaceObservation,
-    current: AgentDataPlaneNamespaceObservation,
-) -> list[str]:
-    state = build_current_state(
-        step_index=StepSeq(2),
-        sections=(),
-        namespace=current,
-        anchor_found=True,
-        previous=RetainedStateSegment(
-            form=StateSegmentForm.FULL, namespace_observation=previous
-        ),
-        full_required=None,
-    )
-    assert state.form is StateSegmentForm.CHANGES
-    return [
-        name
-        for section in state.sections
-        if section.kind == AgentDataPlaneSectionKind.HANDLES
-        for name in _row_names(section.body)
-    ]
 
 
 def test_a_tally_counts_the_elements_of_a_flat_container_per_status() -> None:
@@ -140,20 +96,3 @@ def test_a_container_with_an_element_that_is_no_handle_is_not_tallied() -> None:
     assert handle_container_tallies(handles, mixed) == ()
     body = render_handles_section(handles, flat_handle_container_public_paths=mixed)
     assert _row_names(body) == ["searches[0]"]
-
-
-def test_a_moved_elapsed_time_does_not_restate_a_flat_container() -> None:
-    previous = _namespace(_element(0, None, elapsed=3), _element(1, None, elapsed=3))
-    current = _namespace(_element(0, None, elapsed=9), _element(1, None, elapsed=9))
-
-    assert _changes_handle_rows(previous, current) == []
-
-
-def test_a_settled_element_restates_its_container_once() -> None:
-    previous = _namespace(_element(0, None, elapsed=3), _element(1, None, elapsed=3))
-    current = _namespace(
-        _element(0, OperationOutcome.SUCCEEDED, elapsed=5),
-        _element(1, None, elapsed=9),
-    )
-
-    assert _changes_handle_rows(previous, current) == ["searches"]

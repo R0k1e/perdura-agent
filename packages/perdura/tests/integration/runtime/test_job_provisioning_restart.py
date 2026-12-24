@@ -43,7 +43,7 @@ def _intent(context_id: ContextId, parent_id: ContextId) -> ContextProvisioningI
         source_context_id=parent_id,
         operation_id=OperationId(f"create:{context_id}"),
         title="Recoverable Context",
-        goal="Keep committed owner facts through a host restart",
+        instructions="Keep committed owner facts through a host restart",
         initial_declarations=ContextDeclarations(),
         initial_responsible=responsible_descriptor(context_id),
         parent_endpoint=responsible_descriptor(parent_id),
@@ -147,8 +147,7 @@ async def test_context_creation_without_a_model_is_refused_before_owner_creation
             "/api/v1/contexts",
             headers={"Idempotency-Key": "context-without-model"},
             json={
-                "goal": "A Context needs an effective model",
-                "args": {},
+                "instructions": "A Context needs an effective model",
                 "spec": {
                     "mcp_servers": [],
                     "sandbox": "workspace-write",

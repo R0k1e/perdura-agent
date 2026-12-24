@@ -18,8 +18,7 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.visible_handles import (
-    UserChannelHandle,
-    UserChannelReplyHandle,
+    ChannelHandle,
 )
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
@@ -34,8 +33,9 @@ from perdura.primitive.identities import ContextId
 _KEPT_ON_EVERY_TYPE = frozenset({"request_confirmation", "request_approval", "state"})
 _CONTEXT_ID = ContextId("context-1")
 _HANDLE_VALUES = (
-    UserChannelHandle(channel_id="ch-1", owner_context_id=_CONTEXT_ID),
-    UserChannelReplyHandle(
+    ChannelHandle(person_present=True, channel_id="ch-1", owner_context_id=_CONTEXT_ID),
+    ChannelHandle(
+        person_present=True,
         channel_id="ch-1",
         owner_context_id=_CONTEXT_ID,
         reply_to_message_id="m-1",
@@ -63,7 +63,7 @@ def _run_configuration(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Context",
-        goal="Run",
+        instructions="Run",
         declarations=ContextDeclarations(
             settings=ExecutionSettings(interaction_mode=interaction_mode)
         ),
@@ -111,8 +111,8 @@ def test_non_interactive_catalog_omits_person_present_requests() -> None:
     )
     assert _registry().withdrawn_tool_modules <= set(interactive.withdrawn_modules)
     # This fixture is Personal: role-withdrawn modules join run withdrawals.
-    assert {"browser", "events"} <= set(interactive.withdrawn_modules)
-    assert not {"browser", "events"} & interactive.module_nodes.keys()
+    assert "browser" in interactive.withdrawn_modules
+    assert "browser" not in interactive.module_nodes
 
 
 def test_non_interactive_keeps_confirmation_send_and_reply() -> None:
@@ -120,9 +120,9 @@ def test_non_interactive_keeps_confirmation_send_and_reply() -> None:
 
     for handle_type in PERSON_PRESENT_HANDLE_TYPES:
         assert _KEPT_ON_EVERY_TYPE <= _method_names(hidden, handle_type)
-    assert "send" in _method_names(hidden, "UserChannelHandle")
+    assert "send" in _method_names(hidden, "ChannelHandle")
     assert "send" in _method_names(hidden, "IMSessionHandle")
-    assert "reply" in _method_names(hidden, "UserChannelReplyHandle")
+    assert "reply" in _method_names(hidden, "ChannelHandle")
 
 
 @pytest.mark.parametrize("handle", _HANDLE_VALUES, ids=lambda item: type(item).__name__)
@@ -161,7 +161,9 @@ def test_a_sandbox_without_a_snapshot_keeps_the_live_type() -> None:
         run_id = "run-1"
 
     set_sandbox_ctx(_Bare())
-    handle = UserChannelHandle(channel_id="ch-1", owner_context_id=_CONTEXT_ID)
+    handle = ChannelHandle(
+        person_present=True, channel_id="ch-1", owner_context_id=_CONTEXT_ID
+    )
 
     assert hasattr(handle, "request_input") is True
     assert hasattr(handle, "send") is True

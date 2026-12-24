@@ -39,6 +39,7 @@ from perdura.abi.plugin.permission import (
     PermissionRuleProvenance,
 )
 from perdura.infra.persistence.context.layout import ContextDirectories
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.plugins.builtin.llm_wiki.format import serialize_document
 from perdura.primitive.identities import ContextId, PrincipalId
 
@@ -230,7 +231,7 @@ async def test_read_capability_refuses_provider_mutation_without_creating_tempor
         )
     )
     sentinel.write_text(original, encoding="utf-8")
-    run = snapshots.states[MEMORY_OWNER].run(MEMORY_RUN)
+    run = run_by_id(snapshots.states[MEMORY_OWNER], MEMORY_RUN)
     async with manager:
         binding = await manager.binding(run)
         if binding is None:

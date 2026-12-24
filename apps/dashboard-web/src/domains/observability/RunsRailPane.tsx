@@ -3,7 +3,7 @@ import { interactionTitle } from "@/infra/i18n/systemLabels";
 import { Database } from "@phosphor-icons/react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { t } from "@/infra/i18n/t";
-import type { DashboardRunSummaryViewOutput } from "@/generated/ui/schemas";
+import type { DashboardInferenceSummaryViewOutput } from "@/generated/ui/schemas";
 import { LeafCard } from "@/primitives/LeafCard";
 import { SurfaceEmptyState } from "@/primitives/SurfaceEmptyState";
 import { PanelBody, fmtNum } from "./SystemViewPrimitives";
@@ -15,22 +15,22 @@ function attentionCountsByRun(
 ): ReadonlyMap<string, number> {
   const counts = new Map<string, number>();
   for (const group of attention) {
-    if (!needsHandling(group) || group.run_id === null || group.run_id === undefined) {
+    if (!needsHandling(group) || group.inference_id === null || group.inference_id === undefined) {
       continue;
     }
-    counts.set(group.run_id, (counts.get(group.run_id) ?? 0) + 1);
+    counts.set(group.inference_id, (counts.get(group.inference_id) ?? 0) + 1);
   }
   return counts;
 }
 
 function rankRunSummaries(
-  runs: readonly DashboardRunSummaryViewOutput[],
+  runs: readonly DashboardInferenceSummaryViewOutput[],
   attention: DashboardAttentionListResponseOutput,
-): readonly DashboardRunSummaryViewOutput[] {
+): readonly DashboardInferenceSummaryViewOutput[] {
   const counts = attentionCountsByRun(attention);
   return [...runs].sort(
     (left, right) =>
-      (counts.get(right.run_id) ?? 0) - (counts.get(left.run_id) ?? 0),
+      (counts.get(right.inference_id) ?? 0) - (counts.get(left.inference_id) ?? 0),
   );
 }
 
@@ -41,11 +41,11 @@ export function RunsRailPane({
   selectedRunId,
   onSelectRun,
 }: {
-  query: UseQueryResult<readonly DashboardRunSummaryViewOutput[]>;
+  query: UseQueryResult<readonly DashboardInferenceSummaryViewOutput[]>;
   attention: DashboardAttentionListResponseOutput;
   contextLabel: string;
   selectedRunId: string | null;
-  onSelectRun: (runId: string) => void;
+  onSelectRun: (inferenceId: string) => void;
 }) {
   const counts = attentionCountsByRun(attention);
   return (
@@ -58,16 +58,16 @@ export function RunsRailPane({
           runs.length ? (
             <Stack gap="0">
               {rankRunSummaries(runs, attention).map((run) => {
-                const open = counts.get(run.run_id) ?? 0;
+                const open = counts.get(run.inference_id) ?? 0;
                 return (
                   <LeafCard
                     as="button"
-                    aria-selected={selectedRunId === run.run_id}
+                    aria-selected={selectedRunId === run.inference_id}
                     className="observability-rail-row"
                     contentClassName="observability-rail-row-content"
-                    key={run.run_id}
-                    onClick={() => onSelectRun(run.run_id)}
-                    selected={selectedRunId === run.run_id}
+                    key={run.inference_id}
+                    onClick={() => onSelectRun(run.inference_id)}
+                    selected={selectedRunId === run.inference_id}
                     tone={open > 0 ? "danger" : "neutral"}
                   >
                     <span className="observability-rail-row-name">{interactionTitle(run.name)}</span>

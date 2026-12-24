@@ -13,10 +13,12 @@ explains how a value is resolved.
 | name | type | description | stated at | an Agent writes it |
 | --- | --- | --- | --- | --- |
 | `trace_enabled` | `bool` | Whether the Host captures local traces. | instance | no |
-| `retention_max_traces` | `int` | Maximum whole traces retained by the Host. | instance | no |
+| `retention_max_diagnostics` | `int` | Retention budget for the Host's recorded runtime diagnostics, twenty records per unit. | instance | no |
 | `evaluation_preset` | `bool` | Opt in to redacted completion text in inference traces. | instance | no |
 | `default_model_id` | `str` | The model this execution's inference uses. | instance, context | context: context_principal |
 | `user_timezone` | `str` | The user's IANA time zone for rendered times. | instance, context | context: context_principal |
+| `operation_timeout` | `float` | Seconds one external operation may run when its call states no timeout=. | context | context: context_principal |
+| `progress_reminder` | `float` | Seconds before the first reminder that a CodeRun still runs, when its code call states none; 0 turns it off. | context | context: context_principal |
 | `sandbox` | `SandboxMode` | The filesystem boundary of a run: read-only, workspace-write, or full-access. | instance | no |
 | `approval` | `ApprovalPolicy` | Whether leaving the sandbox asks the person or is refused. | instance | no |
 | `network` | `bool` | Whether network is inside the sandbox. Off makes network a leaving. | instance | no |

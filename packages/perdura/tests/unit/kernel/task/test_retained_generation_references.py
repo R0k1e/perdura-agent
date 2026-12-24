@@ -22,6 +22,7 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceManifestChecksum,
 )
 from perdura.kernel.execution.step_prompt_state import StepPromptState
+from perdura.kernel.inbox.models import InboxState
 from perdura.kernel.operation.records import (
     NativeOperationState as OperationState,
 )
@@ -29,7 +30,6 @@ from perdura.kernel.run.generation_recovery import (
     namespace_lineage,
     retained_generation_references,
 )
-from perdura.kernel.run.inbox_models import RunInboxState
 from perdura.kernel.run.models import RunRecord
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
@@ -132,7 +132,7 @@ def _lineage_state(
             "operations": OperationState(),
             "step_prompts": StepPromptState(),
             "work": WorkState(),
-            "inbox": RunInboxState(),
+            "inbox": InboxState(),
         },
     )
 

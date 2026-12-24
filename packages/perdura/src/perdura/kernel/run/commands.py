@@ -8,15 +8,9 @@ from typing import Annotated, Literal
 from perdura.abi.execution.file_read_capture import CapturedFileRead
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.python_value import HandleResultRef, PythonValueRef
-from perdura.abi.execution.reference_input import (
-    StepReferenceInput,
-)
 from perdura.abi.execution.run_wait_reason import RunWaitReason
-from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.workdir_snapshot import WorkdirSnapshotDelta
 from perdura.abi.notice.message import MessageSource
-from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
-from perdura.kernel.execution.code_history_compaction import CodeHistoryCompactionPlan
 from perdura.kernel.execution.models import (
     AttemptOrdinal,
     CancellationMode,
@@ -27,7 +21,6 @@ from perdura.kernel.execution.models import (
     StepExecutionRecord,
     StepTerminal,
 )
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.execution.step_interruption import (
     StepExecutionEvidence,
     StepInterruptionEvidence,
@@ -43,7 +36,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     RunId,
     StepId,
-    StepSeq,
 )
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -100,23 +92,6 @@ class RunCommand(BaseModel):
     source: MessageSource
 
 
-class StartRun(RunCommand):
-    opening_facts: RunOpeningFacts | None = None
-    opening_brief_message_ids: tuple[MessageId, ...] | None = None
-
-
-class StartStep(RunCommand):
-    step_id: StepId
-    seq: StepSeq
-    attempt: AttemptOrdinal
-    inbox_message_ids: tuple[MessageId, ...]
-    wake_message_ids: tuple[MessageId, ...] = ()
-    mode: StepMode = StepMode.NORMAL
-    retained_turn_window: RetainedTurnWindow | None = None
-    code_history_compaction: CodeHistoryCompactionPlan | None = None
-    reference_inputs: tuple[StepReferenceInput, ...] = ()
-
-
 class RecordStepExit(RunCommand):
     step_id: StepId
     attempt: AttemptOrdinal
@@ -168,3 +143,5 @@ class RecoverInterruptedStep(RunCommand):
     attempt: AttemptOrdinal
     error: StepError
     interruption: StepInterruptionEvidence
+    # The Host runs no Steps: no later Step of this Run can go on with the work.
+    steps_ended: bool = False

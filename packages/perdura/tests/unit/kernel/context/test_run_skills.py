@@ -24,6 +24,7 @@ from perdura.kernel.context.skill.commands import (
     skill_message_definitions,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
     ContextId,
@@ -53,7 +54,7 @@ def _state() -> ContextState:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Research",
-                goal="Investigate",
+                instructions="Investigate",
                 opened_message_id=MessageId("opened"),
                 declarations=ContextDeclarations(plugin_bindings=(binding,)),
             ),
@@ -117,8 +118,8 @@ def test_activation_is_run_local_and_uses_frozen_binding_after_live_release():
         }
     )
     active = _apply(released, _activate())
-    assert active.run(RunId("first")).execution_skills[0].name == "review"
-    assert active.run(RunId("second")).execution_skills == ()
+    assert run_by_id(active, RunId("first")).execution_skills[0].name == "review"
+    assert run_by_id(active, RunId("second")).execution_skills == ()
     with pytest.raises(RunSkillRefused):
         _apply(active, _activate())
     inactive = _apply(
@@ -132,7 +133,7 @@ def test_activation_is_run_local_and_uses_frozen_binding_after_live_release():
             source=_activate().source,
         ),
     )
-    assert inactive.run(RunId("first")).execution_skills == ()
+    assert run_by_id(inactive, RunId("first")).execution_skills == ()
 
 
 def test_an_unavailable_skill_cannot_be_activated():

@@ -74,7 +74,7 @@ from perdura.primitive.identities import (
     StepSeq,
 )
 
-from helpers.communication_state import operator_channel_state
+from helpers.communication_state import operator_channel_state, with_messages
 from helpers.context_definitions import context_message_registry
 from helpers.context_execution import responsible_descriptor
 from helpers.long_context_history import MODEL_ID, LongContext, long_context
@@ -140,7 +140,7 @@ def dated_workspace(
         context_id=PERSONAL,
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
-        goal="Personal",
+        instructions="Personal",
     )
     configuration = resolve_context(ContextLineage(nodes=(parent, record)))
     channel = operator_channel_state(owner, at=FIRST)
@@ -275,7 +275,7 @@ def dated_workspace(
         (6, 1, 3650),
         (3, 2, 3650),
     ):
-        message = template.communication.messages[message_index]
+        message = template.communication.all_messages()[message_index]
         origin = message.origin
         content = message.content
         if isinstance(content, InteractionRequestContent):
@@ -342,7 +342,7 @@ def dated_workspace(
         runs=tuple(runs),
         steps=tuple(ordered_steps),
         conversation=conversation,
-        communication=channel.model_copy(update={"messages": tuple(messages)}),
+        communication=with_messages(channel, tuple(messages)),
         operations=template.operations.model_copy(
             update={"operations": tuple(operations)}
         ),
@@ -358,7 +358,7 @@ class InstanceReads(LongContextStepReads):
                     context_id=PERSONAL,
                     parent_context_id=None,
                     layer=AgentRole.PERSONAL,
-                    goal="Personal",
+                    instructions="Personal",
                 )
             )
         }
@@ -374,7 +374,7 @@ class InstanceReads(LongContextStepReads):
                         parent_context_id=state.record.parent_context_id,
                         layer=state.record.layer,
                         operation_id=OperationId(owner),
-                        goal=state.record.goal,
+                        instructions=state.record.instructions,
                         initial_responsible=responsible_descriptor(owner),
                         initial_declarations=ContextDeclarations(),
                         parent_endpoint=None
@@ -501,7 +501,6 @@ class ActivityReads:
         before: tuple[OccurredAt, LogPosition] | None,
         not_before: OccurredAt | None,
         limit: int,
-        only_admission_wait_anchors: bool = False,
     ) -> tuple[PositionedMessage, ...]:
         return await self.reads.logs[context_id].read_named_before_time(
             name,
@@ -511,7 +510,6 @@ class ActivityReads:
             else MessageTimeKey(occurred_at=before[0], sequence=before[1]),
             not_before=not_before,
             limit=limit,
-            only_admission_wait_anchors=only_admission_wait_anchors,
         )
 
 

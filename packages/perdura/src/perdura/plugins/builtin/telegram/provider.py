@@ -123,7 +123,7 @@ def build_provider_declaration() -> IMProviderSpec:
         connect_description=(
             "Use a configured telegram profile. Inspect profile.sessions(), choose the conversation intended by the user, and call profile.activate_for_context(chat_id=chosen_session.session_id, greeting=short_localized_confirmation). Omit chat_id to try the verified setup person first. If neither a verified setup person nor a conversation is available, request an incoming message. Await actual provider acknowledgement; ordinary rejection or timeout does not establish a user-first requirement. Setup, account activation and counterpart sends retain their separate authorization boundaries."
         ),
-        connect_signature="async def activate_for_context(*, greeting: str, chat_id: str | None = None) -> IMActivationHandle",
+        connect_signature="def activate_for_context(*, greeting: str, chat_id: str | None = None) -> IMActivationHandle",
         capabilities=frozenset(
             {
                 IMCapability.INBOUND_EVENTS,
@@ -150,7 +150,7 @@ def build_provider_declaration() -> IMProviderSpec:
         agent_actions=(
             "Start the documented telegram setup flow with an explicit profile name and owner scope; attach any challenge image to the message with files=, state the link or user action when required, and keep credentials in the opaque secret mechanism.",
             "After setup, inspect profile.sessions() and identify the intended discovered conversation. Activate it with profile.activate_for_context(chat_id=chosen_session.session_id, greeting=short_localized_confirmation). When setup records a verified person, omit chat_id to try that person first. Keep the greeting short and in the current request language. Never infer a destination from ordering.",
-            "Use activation.get() to inspect attachment and verification delivery. Report the existing runtime failure and guide rather than restarting a completed setup.",
+            "Await activation to inspect attachment and verification delivery. Report the existing runtime failure and guide rather than restarting a completed setup.",
         ),
         setup_fields=(
             IMSetupField(

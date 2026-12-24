@@ -25,6 +25,7 @@ from perdura.abi.execution.operation_identity import OperationId
 from perdura.abi.execution.permission_failure import permission_failure
 from perdura.abi.execution.run_owned_operations import (
     RunOwnedOperationPort,
+    WebTransferHandlePort,
     require_run_owned_operations,
 )
 from perdura.abi.execution.sandbox import ISandboxCtx
@@ -34,7 +35,13 @@ from perdura.abi.execution.search_admission import (
     ModelSearchAdmission,
     SearchAdmission,
 )
+from perdura.abi.execution.source_version import (
+    SourceRead,
+    SourceVersion,
+    SourceVersionKind,
+)
 from perdura.abi.execution.syscall import (
+    OperationOrigin,
     OperationOutcome,
     OperationRecord,
     SyscallError,
@@ -114,17 +121,15 @@ from perdura.abi.plugin.web_search_configuration import (
     web_search_endpoint,
 )
 from perdura.abi.temporal import admit_duration_seconds
-from perdura.abi.tool.async_result import AsyncResultMixin, read_async_result
+from perdura.abi.tool.async_result import AsyncResultMixin
 from perdura.abi.tool.definition import (
     Tool,
     ToolCallKind,
-    ToolCallOutcome,
     ToolReturnKind,
     tool_contract,
 )
 from perdura.abi.tool.gist import (
     PREVIEW_KEYS,
-    digest_outcome,
     first_items,
     shape_digest,
     text_digest,
@@ -132,8 +137,6 @@ from perdura.abi.tool.gist import (
 from perdura.abi.tool.handle import (
     BaseHandle,
     CancellableMixin,
-    HandleTool,
-    ResultCapability,
 )
 from perdura.abi.tool.handle_ready import (
     HandleCompletionWithError,
@@ -159,7 +162,6 @@ from perdura.abi.tool.specification import (
     HandleScalarProjection,
     HandleSpec,
     HandleStateSpec,
-    ToolEffect,
     ToolGist,
     ToolTier,
     handle_method_contract,
@@ -188,10 +190,12 @@ from perdura.plugins.builtin.web.http_request import (
     userinfo_basic_credential,
     validate_request_url,
 )
+from perdura.plugins.builtin.web.source_version import response_version
 from perdura.plugins.builtin.web.types import DownloadedFile
 from perdura.plugins.network_httpx import EgressAsyncTransport, host_configured_client
 from perdura.plugins.tool.download_files import (
     DownloadDestination,
+    DownloadDestinationAuthority,
     DownloadDirectory,
 )
 from perdura.plugins.tool.handle_completion_tasks import (
@@ -200,7 +204,7 @@ from perdura.plugins.tool.handle_completion_tasks import (
     HandleOperationCancelled,
     await_operation_outcome,
 )
-from perdura.primitive.identities import ContextId, RunId, StepId
+from perdura.primitive.identities import ContextId, InstanceId, RunId
 from perdura.primitive.secret_input import SecretEncoding, SecretInput
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
@@ -221,9 +225,9 @@ class WebSearchItem(BaseModel):
 
 
 class WebSearchResultsView(BaseModel):
-    """What ``WebSearchHandle.get()`` returns on every route.
+    """What ``await WebSearchHandle`` returns on every route.
 
-    A search that failed raises from ``get()``, so the value states only the
+    A search that failed raises from ``await``, so the value states only the
     query and its ranked rows. A value committed with route fields beside
     them still reads as these two.
     """
@@ -243,7 +247,7 @@ DEFAULT_WEB_SEARCH_TIMEOUT_S = 120.0
 
 
 @builtin_handle
-class WebSearchHandle(CancellableMixin, ResultCapability, BaseHandle):
+class WebSearchHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
     """Handle for one web search running in the background."""
 
     operation_id: OperationId = Field(frozen=True)
@@ -253,30 +257,19 @@ class WebSearchHandle(CancellableMixin, ResultCapability, BaseHandle):
         native_identity_kind=HandleIdentityKind.WEB_SEARCH,
         handle_type="WebSearchHandle",
         tier=HandleDisclosureTier.CHAIN,
-        description="Await or cancel one asynchronous web search.",
+        description=(
+            "Await or cancel one asynchronous web search. await handle returns "
+            "the query and its ranked results; a search past its timeout raises "
+            "OperationTimedOut, a failed one OperationFailed, a cancelled one "
+            "OperationCancelled."
+        ),
         visible_prefix="web.search",
         resource_type="web_search",
         identity_fields=("operation_id", "search_id"),
         lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
         protocols=(
             AsyncResultProtocol(
-                method=handle_method_contract(
-                    "get",
-                    description=(
-                        "Return the query and its ranked results. A search that "
-                        "ran past its timeout raises OperationTimedOut, a "
-                        "search that failed raises OperationFailed, and a "
-                        "cancelled search raises OperationCancelled, instead of "
-                        "returning."
-                    ),
-                    signature="async def get() -> WebSearchResultsDict",
-                    executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
-                    return_kind=ToolReturnKind.VALUE,
-                    gist=ToolGist.VALUE,
-                    kernel_ops=frozenset({"operation.result.read"}),
-                    effect=ToolEffect.OBSERVE,
-                    result_authority=MessageAuthority.EXTERNAL,
-                ),
+                gist=ToolGist.VALUE,
                 result_authority=MessageAuthority.EXTERNAL,
             ),
             CancellableProtocol(
@@ -310,15 +303,6 @@ class WebSearchHandle(CancellableMixin, ResultCapability, BaseHandle):
     def result_value(cls, committed: object) -> dict[str, object]:
         return WebSearchResultsView.model_validate(committed).model_dump(mode="json")
 
-    class get(HandleTool):
-        async def __call__(self) -> dict[str, object]:
-            handle = self._handle
-            if not isinstance(handle, WebSearchHandle):
-                raise TypeError("WebSearchHandle.get called on wrong handle type")
-            return WebSearchHandle.result_value(
-                await read_async_result(handle, operation_id=str(handle.operation_id))
-            )
-
 
 @builtin_tool(module="web")
 class WebSearchTool(Tool):
@@ -331,15 +315,12 @@ class WebSearchTool(Tool):
             kernel_ops=frozenset({WEB_SEARCH_START}),
         ),
         description=(
-            "Start a web search and return its handle at once; await "
-            "handle.get() reads the ranked results with titles, URLs and "
-            "snippets from its result reader. It returns at most "
-            "num_results rows and does not say whether more exist: search "
-            "again with other words. Split a complex boolean OR "
-            "into multiple calls."
+            "Ranked results with title, URL and snippet, at most num_results "
+            "rows; more may exist, so search again with other words. Split a "
+            "complex boolean OR into several searches."
         ),
         signature=(
-            "await web.search(query: str, num_results: int = 10, *, "
+            "web.search(query: str, num_results: int = 10, *, "
             f"timeout: float = {DEFAULT_WEB_SEARCH_TIMEOUT_S:g}) -> WebSearchHandle"
         ),
         tier=ToolTier.SIGNED,
@@ -393,7 +374,7 @@ class WebRedirectView(BaseModel):
 
 
 class WebResponseView(BaseModel):
-    """The snapshot ``WebRequestHandle.get()`` returns.
+    """The snapshot ``await WebRequestHandle`` returns.
 
     It is also the one reader of a snapshot committed before the body rule:
     ``read`` restates such a record in today's keys.
@@ -436,7 +417,7 @@ class WebResponseView(BaseModel):
 
 
 @builtin_handle
-class WebRequestHandle(CancellableMixin, ResultCapability, BaseHandle):
+class WebRequestHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
     """Handle for one HTTP request running in the background."""
 
     operation_id: OperationId = Field(frozen=True)
@@ -447,36 +428,23 @@ class WebRequestHandle(CancellableMixin, ResultCapability, BaseHandle):
         native_identity_kind=HandleIdentityKind.WEB_REQUEST,
         handle_type="WebRequestHandle",
         tier=HandleDisclosureTier.CHAIN,
-        description="Await or cancel one asynchronous HTTP request.",
+        description=(
+            "Await or cancel one asynchronous HTTP request. await handle returns "
+            "the response as a plain dict: read result['status_code'] and "
+            "result['json'], not result.status_code or result.json(). Any HTTP "
+            "status is a response: test its ok. A request past its timeout raises "
+            "OperationTimedOut, one that got no response OperationFailed, and a "
+            "cancelled one OperationCancelled. Text or JSON up to 1 MiB is under "
+            "text or json; binary or larger bodies are saved under "
+            "me.agentdir/downloads/ and named by content_path."
+        ),
         visible_prefix="web.request",
         resource_type="web_request",
         identity_fields=("operation_id", "request_id"),
         lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
         protocols=(
             AsyncResultProtocol(
-                method=handle_method_contract(
-                    "get",
-                    description=(
-                        "Return the response as a plain dict, not a "
-                        "requests.Response: read result['status_code'] and "
-                        "result['json'], not result.status_code or "
-                        "result.json(). Any HTTP status is a "
-                        "response: test its ok. A request that ran past its "
-                        "timeout raises OperationTimedOut, one that got no "
-                        "response raises OperationFailed, and a cancelled "
-                        "request raises OperationCancelled, instead of "
-                        "returning. Text or JSON up to 1 MiB is under text or "
-                        "json; binary or larger bodies are saved under "
-                        "me.agentdir/downloads/ and named by content_path."
-                    ),
-                    signature="async def get() -> WebResponseDict",
-                    executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
-                    return_kind=ToolReturnKind.VALUE,
-                    gist=ToolGist.DIGEST,
-                    kernel_ops=frozenset({"operation.result.read"}),
-                    effect=ToolEffect.OBSERVE,
-                    result_authority=MessageAuthority.EXTERNAL,
-                ),
+                gist=ToolGist.DIGEST,
                 result_authority=MessageAuthority.EXTERNAL,
             ),
             CancellableProtocol(
@@ -557,20 +525,6 @@ class WebRequestHandle(CancellableMixin, ResultCapability, BaseHandle):
         if response.body is WebBodyPlace.NOT_KEPT:
             digest["body"] = response.body.value
         return digest
-
-    class get(HandleTool):
-        async def __call__(self) -> ToolCallOutcome[dict[str, object]]:
-            handle = self._handle
-            if not isinstance(handle, WebRequestHandle):
-                raise TypeError("WebRequestHandle.get called on wrong handle type")
-            return digest_outcome(
-                WebRequestHandle.result_value(
-                    await read_async_result(
-                        handle, operation_id=str(handle.operation_id)
-                    )
-                ),
-                WebRequestHandle.result_digest,
-            )
 
 
 def _names_digest(named: Mapping[str, str]) -> dict[str, object]:
@@ -659,17 +613,17 @@ class WebRequestTool(Tool):
             kernel_ops=frozenset({WEB_REQUEST_START}),
         ),
         description=(
-            "Start an HTTP request with the arguments requests takes and "
-            "return its handle at once; await handle.get() reads the "
-            "response. data wins if json is also passed. timeout is seconds "
-            "for the whole request, or (connect, read). auth is (user, "
+            "An HTTP request with the arguments requests takes; data wins "
+            "over json. timeout is seconds, or (connect, read). auth is (user, "
             f"password), or ({DIGEST_AUTH!r}, user, password) for Digest. "
-            "markdown=True adds the main content of an HTML page as Markdown under markdown and its title under title, keeping the raw body; both are None for a response that is not HTML and for a page with no extractable main content, such as one built by scripts, which the browser reads. A "
-            "secret reference may stand for any string value or sit inside "
-            "one, including URL paths and query values, but never a key, method, scheme, host or port. Perdura substitutes it when sending and masks it as *** in responses."
+            "markdown=True adds a page's main content as markdown and title, "
+            "None when it has none, such as a script-built page. A secret "
+            "reference may stand for or sit inside any string value, including "
+            "URL paths and query values, but not a key, method, scheme, host or "
+            "port; it is masked as *** in responses."
         ),
         signature=(
-            "await web.request(method: str, url: str, *, "
+            "web.request(method: str, url: str, *, "
             "params: dict[str, object] | list[tuple[str, object]] | str | None = None, "
             "data: dict[str, object] | list[tuple[str, object]] | str | bytes | None = None, "
             "json: object | None = None, "
@@ -761,7 +715,7 @@ class WebRequestTool(Tool):
 class WebDownloadHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
     """Handle for a background web download.
 
-    `get()` is explicit and returns only the downloaded file path. Use
+    Awaiting it returns only the downloaded file path. Use
     show(path=...) afterwards to inspect images or make a selected PDF page
     visible; pass page=n for another PDF page.
     """
@@ -773,29 +727,16 @@ class WebDownloadHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
         native_identity_kind=HandleIdentityKind.WEB_DOWNLOAD,
         handle_type="WebDownloadHandle",
         tier=HandleDisclosureTier.CHAIN,
-        description="Cancel or await one asynchronous web download.",
+        description=(
+            "Cancel or await one asynchronous web download. await handle returns "
+            "the absolute path of the downloaded file under me.agentdir/downloads/."
+        ),
         visible_prefix="web.download",
         resource_type="web_download",
         identity_fields=("operation_id", "download_id"),
         protocols=(
             AsyncResultProtocol(
-                method=handle_method_contract(
-                    "get",
-                    description=(
-                        "Return the absolute path of the downloaded file, "
-                        "under me.agentdir/downloads/: the return is the plain "
-                        "path string "
-                        "itself, with no get(key) method. A download that "
-                        "produced no file raises instead of returning an "
-                        "error object."
-                    ),
-                    signature="async def get() -> str",
-                    executor_kind=HandleMethodExecutorKind.KERNEL_CALL,
-                    return_kind=ToolReturnKind.VALUE,
-                    gist=ToolGist.VALUE,
-                    kernel_ops=frozenset({"operation.result.read"}),
-                    result_authority=MessageAuthority.RUNTIME,
-                ),
+                gist=ToolGist.VALUE,
                 result_authority=MessageAuthority.RUNTIME,
             ),
             CancellableProtocol(
@@ -840,11 +781,11 @@ class WebDownloadTool(Tool):
             kernel_ops=frozenset({"web.download"}),
         ),
         description=(
-            "Start downloading a URL into me.agentdir/downloads/ and return a "
-            "Handle whose get() returns the absolute path under me.agentdir/downloads/. Secret references follow web.request rules."
+            "Download a URL into me.agentdir/downloads/; awaiting returns the "
+            "absolute path. Secret references follow web.request rules."
         ),
         signature=(
-            "await web.download(url: str, *, filename: str | None = None, "
+            "web.download(url: str, *, filename: str | None = None, "
             f"timeout: float = {DEFAULT_WEB_DOWNLOAD_TIMEOUT_S:g}, max_bytes: int | None = None, "
             "headers: dict[str, str] | None = None) -> WebDownloadHandle"
         ),
@@ -924,8 +865,6 @@ class PreparedRequestStart(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     request: PreparedWebRequest
     context_id: ContextId
-    run_id: RunId
-    step_id: StepId
     operation_id: OperationId
 
 
@@ -933,17 +872,15 @@ class PreparedWebCancel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     operation_id: OperationId
     resource_id: str = Field(min_length=1)
-    context_id: ContextId
-    run_id: RunId
 
 
 def _endpoint_requirement(
-    ctx: StepKernelCtx, url: str, level: PermissionLevel
+    instance_id: InstanceId, url: str, level: PermissionLevel
 ) -> PermissionRequirement:
     destination = http_destination(url)
     return network_endpoint_requirement(
         destination,
-        instance_id=ctx.instance_id,
+        instance_id=instance_id,
         namespace=NetworkNamespace.TASK,
         level=level,
     )
@@ -1003,8 +940,6 @@ class WebRequestDriver:
         command = PreparedRequestStart(
             request=request,
             context_id=ctx.context_id,
-            run_id=ctx.run_id,
-            step_id=ctx.step_id,
             operation_id=ctx.operation_id,
         )
         destination = await DownloadDestination.prepare(
@@ -1021,7 +956,9 @@ class WebRequestDriver:
             provider_input=command,
             _execute=execute,
             requirements=(
-                _endpoint_requirement(ctx, request.url, PermissionLevel.READ_WRITE),
+                _endpoint_requirement(
+                    ctx.instance_id, request.url, PermissionLevel.READ_WRITE
+                ),
                 destination.requirement,
             ),
             ownership=ctx.filesystem_ownership,
@@ -1036,8 +973,6 @@ class WebRequestDriver:
         command = PreparedWebCancel(
             operation_id=OperationId(str(arguments.get("operation_id") or "")),
             resource_id=str(arguments.get("request_id") or ""),
-            context_id=ctx.context_id,
-            run_id=ctx.run_id,
         )
         record = require_run_owned_operations(ctx).handle_operation_record(
             command.operation_id
@@ -1067,8 +1002,6 @@ class WebRequestDriver:
     async def _execute_cancel(
         self, command: PreparedWebCancel, ctx: StepKernelCtx
     ) -> JsonValue:
-        if (command.context_id, command.run_id) != (ctx.context_id, ctx.run_id):
-            raise PermissionError("Prepared cancellation belongs to another source")
         return _JSON_VALUE_ADAPTER.validate_python(
             await self.web_request_cancel(
                 {
@@ -1092,10 +1025,8 @@ class WebRequestDriver:
     ) -> JsonValue:
         if (
             command.context_id,
-            command.run_id,
-            command.step_id,
             command.operation_id,
-        ) != (ctx.context_id, ctx.run_id, ctx.step_id, ctx.operation_id):
+        ) != (ctx.context_id, ctx.operation_id):
             raise PermissionError("Prepared web request belongs to another source")
         prepared = command.request
         network = _require_network_egress(ctx, operation="web.request")
@@ -1104,7 +1035,9 @@ class WebRequestDriver:
                 "A web request requires its actual rebindable network owner"
             )
         operations = require_run_owned_operations(ctx)
-        endpoint = _endpoint_requirement(ctx, prepared.url, PermissionLevel.READ_WRITE)
+        endpoint = _endpoint_requirement(
+            ctx.instance_id, prepared.url, PermissionLevel.READ_WRITE
+        )
         grant = await operations.prepare_web_transfer_admission(
             directory=destination.requirement,
             endpoint=endpoint,
@@ -1196,16 +1129,16 @@ class WebRequestDriver:
                     "request_id": request_id,
                 },
             )
-        current_run_id = str(ctx.run_id or "")
-        if not current_run_id:
-            raise ValueError("web.request_cancel: run_id is required")
         record = require_run_owned_operations(ctx).handle_operation_record(operation_id)
-        record_owner = str(record.run_id) if record is not None else ""
-        if record is None or record_owner != current_run_id:
+        if record is None or (record.context_id, record.run_id) != (
+            ctx.context_id,
+            ctx.run_id,
+        ):
             raise RuntimeError(
                 "WebRequestDriver.web_request_cancel: operation access denied; "
-                f"operation_id={operation_id!r} expected_run_id={current_run_id!r} "
-                f"actual_run_id={record_owner!r}"
+                f"operation_id={operation_id!r} "
+                f"expected={(ctx.context_id, ctx.run_id)!r} "
+                f"actual={None if record is None else (record.context_id, record.run_id)!r}"
             )
         if record.result is not None or record.error is not None:
             return {"ok": True, "cancelled": False, "request_id": request_id}
@@ -1250,7 +1183,7 @@ class WebRequestDriver:
         self,
         finished: asyncio.Task[dict[str, JsonValue]],
         *,
-        run_id: RunId,
+        run_id: RunId | None,
         operations: RunOwnedOperationPort,
         operation_id: OperationId,
         identity: WebRequestIdentity,
@@ -1497,6 +1430,7 @@ class WebSearchProviderError(ValueError):
 class _WebDownloadResult:
     file: DownloadedFile | None = None
     error: str | None = None
+    sources: tuple[SourceRead, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1505,6 +1439,7 @@ class _DownloadWriteResult:
     content_type: str
     size_bytes: int
     sha256: str
+    page_version: SourceVersion | None
 
 
 class WebDownloadTransfer(FDResource):
@@ -1545,9 +1480,42 @@ class PreparedDownloadStart(BaseModel):
     timeout_seconds: float
     max_bytes: int | None
     context_id: ContextId
-    run_id: RunId
-    step_id: StepId
+    origin: OperationOrigin
     operation_id: OperationId
+
+    @classmethod
+    def from_request(
+        cls,
+        arguments: JsonObject,
+        *,
+        context_id: ContextId,
+        origin: OperationOrigin,
+        operation_id: OperationId,
+    ) -> Self:
+        if arguments.get("connect_id"):
+            raise ValueError("Download reconnection uses its retained Handle identity")
+        url = str(arguments.get("url") or "").strip()
+        validate_request_url(url, tool="web.download")
+        headers = _json_arguments(arguments.get("headers") or {})
+        timeout_seconds = admit_duration_seconds(
+            arguments.get("timeout", DEFAULT_WEB_DOWNLOAD_TIMEOUT_S),
+            parameter="timeout",
+        )
+        maximum = arguments.get("max_bytes")
+        if maximum is not None and (
+            not isinstance(maximum, int) or isinstance(maximum, bool) or maximum < 1
+        ):
+            raise ValueError("web.download max_bytes must be a positive integer")
+        return cls(
+            url=url,
+            headers=headers,
+            filename=_optional_string(arguments.get("filename")),
+            timeout_seconds=timeout_seconds,
+            max_bytes=maximum,
+            context_id=context_id,
+            origin=origin,
+            operation_id=operation_id,
+        )
 
 
 class WebDownloadDriver(ResourceDriver):
@@ -1612,29 +1580,10 @@ class WebDownloadDriver(ResourceDriver):
     async def _prepare_download(
         self, arguments: JsonObject, ctx: StepKernelCtx
     ) -> PreparedEffectPort:
-        if arguments.get("connect_id"):
-            raise ValueError("Download reconnection uses its retained Handle identity")
-        url = str(arguments.get("url") or "").strip()
-        validate_request_url(url, tool="web.download")
-        headers = _json_arguments(arguments.get("headers") or {})
-        timeout_seconds = admit_duration_seconds(
-            arguments.get("timeout", DEFAULT_WEB_DOWNLOAD_TIMEOUT_S),
-            parameter="timeout",
-        )
-        maximum = arguments.get("max_bytes")
-        if maximum is not None and (
-            not isinstance(maximum, int) or isinstance(maximum, bool) or maximum < 1
-        ):
-            raise ValueError("web.download max_bytes must be a positive integer")
-        command = PreparedDownloadStart(
-            url=url,
-            headers=headers,
-            filename=_optional_string(arguments.get("filename")),
-            timeout_seconds=timeout_seconds,
-            max_bytes=maximum,
+        command = PreparedDownloadStart.from_request(
+            arguments,
             context_id=ctx.context_id,
-            run_id=ctx.run_id,
-            step_id=ctx.step_id,
+            origin=ctx.operation_origin,
             operation_id=ctx.operation_id,
         )
         destination = await DownloadDestination.prepare(
@@ -1659,7 +1608,9 @@ class WebDownloadDriver(ResourceDriver):
             provider_input=command,
             _execute=execute,
             requirements=(
-                _endpoint_requirement(ctx, url, PermissionLevel.READ),
+                _endpoint_requirement(
+                    ctx.instance_id, command.url, PermissionLevel.READ
+                ),
                 destination.requirement,
             ),
             ownership=ctx.filesystem_ownership,
@@ -1673,8 +1624,6 @@ class WebDownloadDriver(ResourceDriver):
         command = PreparedWebCancel(
             operation_id=OperationId(str(arguments.get("operation_id") or "")),
             resource_id=str(arguments.get("download_id") or ""),
-            context_id=ctx.context_id,
-            run_id=ctx.run_id,
         )
         record = require_run_owned_operations(ctx).handle_operation_record(
             command.operation_id
@@ -1704,8 +1653,6 @@ class WebDownloadDriver(ResourceDriver):
     async def _execute_cancel(
         self, command: PreparedWebCancel, ctx: StepKernelCtx
     ) -> JsonValue:
-        if (command.context_id, command.run_id) != (ctx.context_id, ctx.run_id):
-            raise PermissionError("Prepared cancellation belongs to another source")
         return _JSON_VALUE_ADAPTER.validate_python(
             await self.web_download_cancel(
                 {
@@ -1742,28 +1689,40 @@ class WebDownloadDriver(ResourceDriver):
     ) -> JsonValue:
         if (
             command.context_id,
-            command.run_id,
-            command.step_id,
+            command.origin,
             command.operation_id,
-        ) != (ctx.context_id, ctx.run_id, ctx.step_id, ctx.operation_id):
+        ) != (ctx.context_id, ctx.operation_origin, ctx.operation_id):
             raise PermissionError("Prepared download belongs to another source")
         network = _require_network_egress(ctx, operation="web.download")
         if not isinstance(network, NetworkPermissionBindingPort):
             raise TypeError("A download requires its actual rebindable network owner")
-        endpoint = _endpoint_requirement(ctx, command.url, PermissionLevel.READ)
-        entry = (
-            destination.directory
-            if destination.directory is not None
-            else destination.creation
+        return await self.start_download(
+            command,
+            destination,
+            files=ctx,
+            operations=require_run_owned_operations(ctx),
+            network=network,
+            instance_id=ctx.instance_id,
+            run_id=ctx.run_id,
         )
-        if entry is None:
-            raise ValueError("Download destination has no actual source")
-        operations = require_run_owned_operations(ctx)
+
+    async def start_download(
+        self,
+        command: PreparedDownloadStart,
+        destination: DownloadDestination,
+        *,
+        files: DownloadDestinationAuthority,
+        operations: WebTransferHandlePort,
+        network: NetworkPermissionBindingPort,
+        instance_id: InstanceId,
+        run_id: RunId | None,
+    ) -> JsonValue:
+        endpoint = _endpoint_requirement(instance_id, command.url, PermissionLevel.READ)
         grant = await operations.prepare_web_transfer_admission(
             directory=destination.requirement,
             endpoint=endpoint,
             bindings=boundary_bindings(),
-            refusal_aliases=await destination.readmit(ctx),
+            refusal_aliases=await destination.readmit(files),
         )
         resolved = _resolve_download(
             command.url,
@@ -1771,9 +1730,9 @@ class WebDownloadDriver(ResourceDriver):
             filled=filled_arguments(),
             credentials=boundary_credentials(),
         )
-        directory = await destination.acquire(ctx)
+        directory = await destination.acquire(files)
         download_id = secrets.token_hex(_REQUEST_ID_BYTES)
-        operation_id = OperationId(f"handle:web:{ctx.context_id}:{download_id}")
+        operation_id = OperationId(f"handle:web:{command.context_id}:{download_id}")
         identity = WebDownloadIdentity(download_id=download_id, url=command.url)
         try:
             await operations.submit_handle_operation(
@@ -1815,21 +1774,21 @@ class WebDownloadDriver(ResourceDriver):
             task=task,
         )
         self._downloads[download_id] = resource
-        self._download_owners[download_id] = str(ctx.context_id)
+        self._download_owners[download_id] = str(command.context_id)
         self._completions.register_context_work(
             operation_id,
-            run_id=ctx.run_id,
-            context_id=ctx.context_id,
+            run_id=run_id,
+            context_id=command.context_id,
             close=resource.close,
         )
         task.add_done_callback(
             lambda future: self._schedule_download_completion(
                 future,
-                run_id=ctx.run_id,
+                run_id=run_id,
                 operations=operations,
                 operation_id=operation_id,
                 identity=identity,
-                context_id=ctx.context_id,
+                context_id=command.context_id,
             )
         )
         return {
@@ -1873,6 +1832,13 @@ class WebDownloadDriver(ResourceDriver):
     async def open_context(self, context_id: ContextId) -> None:
         await self._completions.open_context(context_id)
 
+    def owns_operation(
+        self, operation_id: OperationId, *, context_id: ContextId
+    ) -> bool:
+        """Whether this driver still runs the download and will record its end."""
+
+        return self._completions.owns(operation_id, context_id=context_id)
+
     async def release_context(self, context_id: ContextId) -> None:
         await self._completions.release_context(context_id)
         # A released Job's transfer will never commit a completion, so the
@@ -1899,8 +1865,8 @@ class WebDownloadDriver(ResourceDriver):
         self,
         future: asyncio.Future[_WebDownloadResult],
         *,
-        run_id: RunId,
-        operations: RunOwnedOperationPort,
+        run_id: RunId | None,
+        operations: WebTransferHandlePort,
         operation_id: OperationId,
         identity: WebDownloadIdentity,
         context_id: ContextId,
@@ -1926,7 +1892,7 @@ class WebDownloadDriver(ResourceDriver):
         self,
         future: asyncio.Future[_WebDownloadResult],
         *,
-        operations: RunOwnedOperationPort,
+        operations: WebTransferHandlePort,
         operation_id: OperationId,
         identity: WebDownloadIdentity,
     ) -> None:
@@ -1948,7 +1914,7 @@ class WebDownloadDriver(ResourceDriver):
     async def _complete_download_operation(
         future: asyncio.Future[_WebDownloadResult],
         *,
-        operations: RunOwnedOperationPort,
+        operations: WebTransferHandlePort,
         operation_id: OperationId,
         identity: WebDownloadIdentity,
     ) -> None:
@@ -2032,6 +1998,7 @@ class WebDownloadDriver(ResourceDriver):
                         result=SyscallResult(
                             value=result.file.path,
                         ),
+                        sources=result.sources,
                     )
                 )
                 return
@@ -2079,9 +2046,6 @@ class WebDownloadDriver(ResourceDriver):
                     "download_id": download_id,
                 },
             )
-        current_run_id = str(ctx.run_id or "")
-        if not current_run_id:
-            raise ValueError("web.download_cancel: run_id is required")
         operations = require_run_owned_operations(ctx)
         record = operations.handle_operation_record(operation_id)
         current_context_id = str(ctx.context_id or "")
@@ -2094,6 +2058,14 @@ class WebDownloadDriver(ResourceDriver):
                 "WebDownloadDriver.web_download_cancel: operation access denied; "
                 f"operation_id={operation_id!r} context_id={current_context_id!r}"
             )
+        try:
+            return await self.cancel_download(record, download_id)
+        except PermissionError as refusal:
+            raise RuntimeError(str(refusal)) from refusal
+
+    async def cancel_download(
+        self, record: OperationRecord, download_id: str
+    ) -> dict[str, object]:
         arguments = record.request.arguments
         if not isinstance(arguments, dict):
             raise ValueError(
@@ -2101,19 +2073,15 @@ class WebDownloadDriver(ResourceDriver):
             )
         identity = WebDownloadIdentity.model_validate(arguments.get("identity"))
         if identity.download_id != download_id:
-            raise RuntimeError(
-                "WebDownloadDriver.web_download_cancel: download identity mismatch; "
-                f"operation_id={operation_id!r} download_id={download_id!r}"
+            raise PermissionError(
+                "The requested download differs from its recorded Handle"
             )
-        if record.result is not None or record.error is not None:
+        if record.outcome is not None:
             return {"ok": True, "cancelled": False, "download_id": download_id}
         if not self._is_authorized_live_download_access(
-            current_context_id, download_id
+            str(record.context_id), download_id
         ):
-            raise RuntimeError(
-                "[WebDownloadDriver] live download access denied: "
-                f"download_id={download_id!r}, current_run_id={current_run_id!r}"
-            )
+            raise PermissionError("The download is outside this live driver")
         resource = self._downloads.get(download_id)
         if resource is None:
             return {"ok": True, "cancelled": False, "download_id": download_id}
@@ -2228,7 +2196,23 @@ async def _run_download(
                 content_type=result.content_type,
                 size_bytes=result.size_bytes,
                 sha256=result.sha256,
-            )
+            ),
+            sources=(
+                SourceRead(source=url, version=result.page_version),
+                # A masked file does not hold the bytes that were counted.
+                *(
+                    ()
+                    if resolved.mask
+                    else (
+                        SourceRead(
+                            source=str(result.target_path.resolve()),
+                            version=SourceVersion(
+                                kind=SourceVersionKind.DIGEST, value=result.sha256
+                            ),
+                        ),
+                    )
+                ),
+            ),
         )
     except (
         PermissionDeniedError,
@@ -2314,6 +2298,12 @@ async def _download_to_file(
                         content_type=response_content_type(response),
                         size_bytes=bytes_written,
                         sha256=digest.hexdigest(),
+                        # A check repeats the request without the headers or
+                        # secrets this one may have carried, so only a plain
+                        # request's answer is a version it can compare.
+                        page_version=response_version(response)
+                        if resolved.url == url and not resolved.headers
+                        else None,
                     )
                 finally:
                     stage.close()
@@ -2959,7 +2949,7 @@ class WebSearchDriver:
         self,
         finished: asyncio.Task[WebSearchResultsView],
         *,
-        run_id: RunId,
+        run_id: RunId | None,
         operations: RunOwnedOperationPort,
         operation_id: OperationId,
         identity: WebSearchIdentity,

@@ -296,6 +296,21 @@ class FrozenExecutionRegistrarSource(Protocol):
 
 
 @runtime_checkable
+class ContextExecutionRegistrarSource(Protocol):
+    """Every registrar the calling Context's Plugin views already acquired.
+
+    A CodeRun's call runs on the Context's configuration as it is when the
+    call is made, so work a call started may be owned by a view of an earlier
+    configuration. The owner of a still-pending effect is one of these; none
+    is constructed by this read.
+    """
+
+    def acquired_execution_registrars(
+        self, operation_name: str
+    ) -> tuple[PluginKernelOpRegistrar, ...]: ...
+
+
+@runtime_checkable
 class PluginKernelOpShutdown(Protocol):
     """Optional owner-shutdown capability for stateful execution providers."""
 
@@ -375,7 +390,20 @@ class PluginKernelOpRunScope(Protocol):
     async def release_run(self, context_id: ContextId, run_id: RunId) -> None: ...
 
 
+@runtime_checkable
+class PluginKernelOpProcessScope(Protocol):
+    """Optional release of what the resident process of an Agent's code held.
+
+    Code runs without a Run in one process per Context, and its CodeRuns share
+    what one of them opened. A provider that keeps such work for code declares
+    this, and the Host calls it once when that process ends.
+    """
+
+    async def release_process(self, context_id: ContextId) -> None: ...
+
+
 __all__ = [
+    "ContextExecutionRegistrarSource",
     "ContextReleaseIntent",
     "EffectPreparation",
     "KernelMethodBinding",
@@ -385,6 +413,7 @@ __all__ = [
     "PermissionTargetEvidence",
     "PluginKernelOpCallable",
     "PluginKernelOpContextScope",
+    "PluginKernelOpProcessScope",
     "PluginKernelOpRegistrar",
     "PluginKernelOpRunScope",
     "PluginKernelOpRuntimeOwner",

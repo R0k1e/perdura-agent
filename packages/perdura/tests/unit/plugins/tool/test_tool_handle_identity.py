@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 import cloudpickle
@@ -13,16 +12,12 @@ import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.builtin_plugins import register_standard_plugins
 from helpers.compound_context_facts import observations
-from helpers.context_definitions import context_commands
-from helpers.long_context_history import long_context
-from helpers.native_creation_scenario import native_creation_scenario
 from helpers.native_handle_result import bind_handle_runtime
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from helpers.prepared_shell_context import (
     recorded_shell_context,
     shell_context_resources,
 )
-from helpers.python_values import python_value_ref
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.shell_runtime import default_shell_runtime_services
 from perdura.abi.execution.context import FilesystemDirectoryPort, StepKernelCtx
@@ -44,7 +39,6 @@ from perdura.abi.execution.sandbox import (
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
-    StepOperationOrigin,
     SyscallError,
     SyscallErrorCategory,
     SyscallErrorCode,
@@ -68,21 +62,19 @@ from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import AgentViewContext
 from perdura.abi.plugin.permission_refusal import PermissionRefusal
 from perdura.abi.plugin.shell_runtime import (
+    AgentShellLaunchOwner,
     ShellCancelOutcome,
     ShellLaunchOwner,
     ShellReleaseFence,
     ShellRunningAs,
-    StepShellLaunchOwner,
 )
 from perdura.abi.plugin.tool_result import (
     PluginToolResultPayload,
     build_plugin_tool_result_definition,
     build_plugin_tool_result_presentation,
 )
-from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.handle_ready import (
-    ContextGoalIdentity,
     HandleCompletionWithError,
     HandleCompletionWithResult,
     HandleReady,
@@ -104,11 +96,10 @@ from perdura.abi.tool.specification import (
     ToolGist,
 )
 from perdura.abi.tool.visible_handles import ChannelHandle
-from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.recorded_operation import RecordedOperationRecovery
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
+from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.infra.runtime.sandbox.bootstrap_builtins import invoke_visible_tool_async
@@ -116,29 +107,16 @@ from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.infra.runtime.sandbox.shell_runtime_ports import detect_boundary_violation
 from perdura.infra.runtime.sandbox.syscall_bus import SandboxCtxBus
-from perdura.kernel.config import StepExecutionConfig
-from perdura.kernel.context.definitions import context_message_definitions
-from perdura.kernel.context.goal import (
-    ContextGoalCreator,
-    ContextGoalReturned,
-    ContextGoalSignature,
-)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.operation.context_goal_completion import (
-    plan_context_goal_completion,
-)
 from perdura.kernel.operation.handle_ready import (
     HANDLE_READY,
-    HandleReadyPresentation,
 )
-from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_REQUEST,
     RecordSyscallRequest,
 )
-from perdura.kernel.syscall.messages import SYSCALL_SUCCEEDED
 from perdura.plugins.builtin.im.session_handle import IMSessionHandle
 from perdura.plugins.builtin.mcp.handles import MCPCallHandle
 from perdura.plugins.builtin.shell.driver import (
@@ -298,7 +276,7 @@ class _ExternalShellFactory:
         del shared_dir, process_boundary, sandbox_profile
         del process_registry, network_egress
         del task_session_controlled_routes, start_cwd
-        assert isinstance(owner, StepShellLaunchOwner)
+        assert isinstance(owner, AgentShellLaunchOwner)
         self.opened.append((context_id, owner.run_id))
         return _ExternalShellSession(
             workdir, self.closed, settle_invocations=self.settle_invocations
@@ -630,12 +608,13 @@ def test_universal_state_is_supplied_only_by_the_base_handle_root() -> None:
         }
 
 
-def test_message_endpoint_behavior_does_not_depend_on_the_other_capabilities() -> None:
+def test_im_sessions_share_the_channel_endpoint_behavior() -> None:
     endpoint_only = ChannelHandle.contract
     composed = IMSessionHandle.contract
 
     assert {protocol.kind for protocol in endpoint_only.protocols} == {
-        HandleProtocolKind.MESSAGE_ENDPOINT
+        HandleProtocolKind.MESSAGE_ENDPOINT,
+        HandleProtocolKind.INTERACTION_ENDPOINT,
     }
     assert {protocol.kind for protocol in composed.protocols} >= {
         HandleProtocolKind.MESSAGE_ENDPOINT,
@@ -650,8 +629,9 @@ def test_message_endpoint_behavior_does_not_depend_on_the_other_capabilities() -
         # (CAP-008), so the endpoint call and its result shape are now
         # byte-identical across every composing Handle -- there is no
         # per-Handle receiver left to strip before comparing them.
-        assert alone[name].signature == together[name].signature
         assert alone[name].executor_kind is together[name].executor_kind
+    # Only the channel's send takes alert, which needs a person on the channel.
+    assert alone["messages"].signature == together["messages"].signature
 
     bare = HandleSpec(
         handle_type="BareEndpointHandle",
@@ -718,20 +698,17 @@ def test_observation_and_history_are_never_inferred_from_async_result() -> None:
             ),
         ),
     )
-    assert tuple(method.name for method in async_result_only.methods) == (
-        "get",
-        "state",
-    )
+    assert tuple(method.name for method in async_result_only.methods) == ("state",)
+    assert async_result_only.result_reader() is not None
 
     for handle_class in (MCPCallHandle, WebDownloadHandle):
-        methods = _methods_by_name(handle_class.contract)
-        assert "get" in methods
+        assert handle_class.contract.result_reader() is not None
 
     session_history = _methods_by_name(ShellSessionHandle.contract)
     assert "history" in session_history
 
     both = _methods_by_name(ShellInvocationHandle.contract)
-    assert {"get", "observe", "history"} <= both.keys()
+    assert {"observe", "history"} <= both.keys()
     assert both["observe"].kernel_ops != both["history"].kernel_ops
 
 
@@ -774,7 +751,7 @@ async def _spawn_never_finishing_invocation(
     set_sandbox_ctx(sandbox)
     session = ShellSessionHandle(session_id=session_id, workdir=str(tmp_path))
     session.mark_session_live()
-    handle = await session.spawn(["sleep", "600"])
+    handle = await session.spawn(["sleep", "600"]).handle()
     if not isinstance(handle, ShellInvocationHandle) or sandbox.last_executor is None:
         raise AssertionError(
             "spawn must return a Handle backed by a recorded operation"
@@ -879,7 +856,7 @@ async def test_async_result_factory_returns_a_running_handle_without_waiting(
 
 
 @pytest.mark.anyio
-async def test_async_result_get_reads_the_ready_record_and_types_each_outcome(
+async def test_awaiting_an_async_result_reads_the_ready_record_and_types_each_outcome(
     tmp_path: Path,
 ) -> None:
     succeeded = await _spawn_never_finishing_invocation(tmp_path / "succeeded")
@@ -904,7 +881,7 @@ async def test_async_result_get_reads_the_ready_record_and_types_each_outcome(
     assert committed is not None
     assert committed.outcome is OperationOutcome.SUCCEEDED
     assert committed.result is not None
-    result = await succeeded.handle.get()
+    result = await succeeded.handle
     assert isinstance(result, dict)
     assert {key: value for key, value in result.items() if value is not None} == (
         committed.result.value
@@ -936,11 +913,11 @@ async def test_async_result_get_reads_the_ready_record_and_types_each_outcome(
         assert record.outcome is status
 
         with pytest.raises(KernelError) as raised:
-            await pending.handle.get()
+            await pending.handle
         raised_types[status] = type(raised.value).__name__
 
     assert len(set(raised_types.values())) == len(terminal_outcomes), (
-        "get() must report a distinct typed error for each terminal outcome so "
+        "awaiting must report a distinct typed error for each terminal outcome so "
         "the Agent can tell an uncertain effect from a refused one; "
         f"raised={ {status.value: name for status, name in raised_types.items()}!r}"
     )
@@ -979,13 +956,9 @@ async def test_restart_settles_uncertain_operations_and_tells_the_waiting_owner(
         ),
     )
 
-    async def no_durable_pending_effect(state, operation):
-        assert operation.context_id == state.record.context_id
-        return False
-
-    await RecordedOperationRecovery(
-        _RecoveryRuntime(pending.access), no_durable_pending_effect
-    ).catch_up(pending.operations.context_id)
+    await RecordedOperationRecovery(_RecoveryRuntime(pending.access)).catch_up(
+        pending.operations.context_id
+    )
 
     operations = pending.access.state.operations
     assert operations.require(never_dispatched).outcome is OperationOutcome.TIMED_OUT
@@ -1041,126 +1014,6 @@ def test_malformed_readiness_payload_is_rejected() -> None:
         }
     )
     assert (valid.context_id, valid.owner_run_id) == (_OWNER_CONTEXT, _OWNER_RUN)
-
-
-def test_handle_ready_projection_is_owner_fact_without_result_or_internal_identity() -> (
-    None
-):
-    message = Message(
-        meta=MessageMeta(
-            id=MessageId("handle-ready-1"),
-            name=HANDLE_READY,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("handle-behavior-test"),
-            ),
-            at=OccurredAt(5.0),
-        ),
-        data=HandleReady(
-            operation_id=OperationId("operation-1"),
-            context_id=_OWNER_CONTEXT,
-            owner_run_id=_OWNER_RUN,
-            identity=ShellInvocationIdentity(
-                invocation_id="job-1",
-                session_id="session-1",
-                command=("printf", "done"),
-            ),
-            operation="shell.invocation",
-            status=OperationOutcome.SUCCEEDED,
-        ),
-    )
-    transform = HandleReadyPresentation()
-    projected = transform(message, AgentViewContext())
-
-    assert projected.data == {
-        "operation_id": "operation-1",
-        "status": "succeeded",
-        "error_sentence": None,
-        "handle_type": "ShellInvocationHandle",
-        "call": None,
-        "step": None,
-        "line": None,
-    }
-
-
-def _goal_completion():
-    state = long_context(runs=1, steps_per_run=1, messages_per_run=0).state
-    (owner,) = state.runs
-    target_id = ContextId("child-context")
-    operation_id = OperationId("context-goal-operation")
-    operation = NativeOperationRecord(
-        host_handle_source_operation_id=None,
-        context_id=state.record.context_id,
-        run_id=owner.invocation.run_id,
-        operation_id=operation_id,
-        origin=StepOperationOrigin(step_id=state.steps[-1].step_id),
-        request=SyscallRequest(
-            name=SyscallName("agents.create"),
-            result_authority=MessageAuthority.RUNTIME,
-            arguments={
-                "identity": ContextGoalIdentity(context_id=target_id).model_dump(
-                    mode="json"
-                )
-            },
-        ),
-        request_message_id=MessageId("context-request"),
-        requested_at=OccurredAt(1),
-        deadline_at=OccurredAt(100),
-        phase=OperationPhase.EXECUTING,
-    )
-    state = state.model_copy(
-        update={"operations": NativeOperationState(operations=(operation,))}
-    )
-    outcome = ContextGoalReturned(
-        message_id=MessageId("goal-returned"),
-        occurred_at=OccurredAt(2),
-        execution_id=RunId("child-execution"),
-        step_id=StepId("child-step"),
-        value=python_value_ref("child-result"),
-    )
-    signature = ContextGoalSignature(
-        creator=ContextGoalCreator(
-            context_id=state.record.context_id,
-            execution_id=owner.invocation.run_id,
-            operation_id=operation_id,
-        )
-    )
-    command = plan_context_goal_completion(target_id, signature, outcome, operation)
-    return state, outcome, operation, command
-
-
-def test_context_goal_outcome_and_result_share_one_durable_operation() -> None:
-    state, target, operation, command = _goal_completion()
-    operation_id = operation.operation_id
-    owner = state.runs[-1]
-    definition = next(
-        item
-        for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=30)
-        )
-        if item.name == command.name
-    )
-    assert definition.authorizer(command.data, state)
-    messages = definition.decision(command.data, state)
-    assert tuple(item.meta.name for item in messages) == (
-        SYSCALL_SUCCEEDED,
-        HANDLE_READY,
-    )
-    definitions = {item.name: item for item in context_message_definitions()}
-    current: BaseModel = state
-    for message in messages:
-        current = definitions[message.meta.name].reducer(current, message)
-    assert isinstance(current, ContextState)
-    ready = HandleReady.model_validate(messages[1].data)
-    assert (ready.context_id, ready.owner_run_id, ready.operation_id) == (
-        state.record.context_id,
-        owner.invocation.run_id,
-        operation_id,
-    )
-    assert current.operations.require(
-        operation_id
-    ).succeeded_result.value == target.value.model_dump(mode="json")
 
 
 @pytest.mark.anyio
@@ -1230,85 +1083,6 @@ def test_tool_result_projection_never_becomes_a_second_fact_authority() -> None:
     assert definition.reducer(state, message) is state
 
 
-def test_context_result_takes_no_argument_in_its_call_or_its_declaration() -> None:
-    """The value is read whole and indexed in Python."""
-
-    declared = next(
-        method for method in AgentHandle.contract.methods if method.name == "result"
-    )
-    get = inspect.getattr_static(AgentHandle, "result")
-
-    assert list(inspect.signature(get.__call__).parameters) == ["self"]
-    assert declared.kernel_ops == frozenset({OperationOperation.RESULT_READ.value})
-
-
-@pytest.mark.anyio
-async def test_context_result_reads_the_exact_goal_completion_and_refuses_keys(
-    tmp_path: Path,
-) -> None:
-    async with native_creation_scenario(tmp_path) as scenario:
-        caller, receipt, signature = await scenario.invoke(scenario.requested())
-        owner = await scenario.opened.contexts.snapshot(caller.context_id)
-        operation = owner.operations.require(caller.operation_id)
-        target = ContextGoalReturned(
-            message_id=MessageId("goal-returned"),
-            occurred_at=OccurredAt(12),
-            execution_id=RunId("child-execution"),
-            step_id=StepId("child-step"),
-            value=python_value_ref("child-result"),
-        )
-        command = plan_context_goal_completion(
-            receipt.context_id, signature, target, operation
-        )
-        await scenario.opened.commands.submit(
-            caller.context_id, command, deadline=actor_test_deadline()
-        )
-        boundary = NativeRunOperationBoundary(tmp_path)
-        boundary.state = await scenario.opened.contexts.snapshot(caller.context_id)
-        boundary.peers = scenario.opened.contexts
-        assert operation.run_id is not None
-        assert isinstance(operation.origin, StepOperationOrigin)
-
-        class ActualPermissionLineage:
-            async def lineage(self, context_id: ContextId):
-                async with scenario.opened.configurations.current_lineage(
-                    context_id
-                ) as lineage:
-                    return lineage
-
-        boundary.template = replace(
-            boundary.template,
-            context_id=operation.context_id,
-            run_id=operation.run_id,
-            step_id=operation.origin.step_id,
-            operation_origin=operation.origin,
-            services=replace(
-                boundary.template.services,
-                instance_state=lambda: scenario.opened.instance.state,
-                live_permissions=ContextLivePermissions(
-                    operation.context_id, ActualPermissionLineage()
-                ),
-            ),
-        )
-        bind_handle_runtime(boundary)
-        sandbox = _ShellSandbox(
-            _driver(_ExternalShellFactory()),
-            context_id=operation.context_id,
-            run_id=operation.run_id,
-            workdir=tmp_path,
-            boundary=boundary,
-        )
-        set_sandbox_ctx(sandbox)
-        handle = AgentHandle(**receipt.model_dump())
-
-        value = await handle.result()
-
-        assert value == target.value.model_dump(mode="json")
-        assert handle.result_state is ResultState.COMPLETED
-        with pytest.raises(TypeError):
-            await handle.result(key="answer")
-
-
 @pytest.mark.anyio
 async def test_releasing_a_context_drops_the_invocation_spawned_through_its_handle(
     tmp_path: Path,
@@ -1341,10 +1115,10 @@ async def test_settling_an_invocation_releases_its_live_resource_but_keeps_the_r
     )
     await asyncio.wait_for(completed.wait(), RUNTIME_OBSERVATION_BUDGET_SECONDS)
     try:
-        result = await pending.handle.get()
+        result = await pending.handle
         assert result["exit_code"] == 0
         await pending.driver.release_context(pending.operations.context_id)
-        assert await pending.handle.get() == result
+        assert await pending.handle == result
         assert not pending.driver.holds(
             pending.handle.identity_data(), context_id=pending.operations.context_id
         )

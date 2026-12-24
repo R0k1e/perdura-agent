@@ -75,7 +75,7 @@ async def _create_current_log(
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title=str(context_id),
-                goal="Generation gate fixture",
+                instructions="Generation gate fixture",
             ),
         )
         owner_id = ActorStateOwnerId(str(context_id))

@@ -22,8 +22,12 @@ from perdura.abi.notice.message import (
 from perdura.kernel.messaging.actor_current_state import (
     ActorStateRecordKey,
     actor_state_record_key,
+    forgetting_partition_kinds,
 )
-from perdura.kernel.messaging.actor_state_contracts import keyed_partition_contract
+from perdura.kernel.messaging.actor_state_contracts import (
+    KindedPartitionDeclaration,
+    keyed_partition_contract,
+)
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.actor_state_planning import (
     ActorStatePartitionProjection,
@@ -379,6 +383,75 @@ def test_the_cross_check_refuses_a_projection_that_hides_a_change(
         plan_projected_partition_deltas(
             (hidden,), previous=installed, resulting=resulting
         )
+
+
+class _TwoKinds(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    first: tuple[_Entry, ...]
+    second: tuple[_Entry, ...]
+
+
+@pytest.fixture
+def _own_kinds() -> Iterator[None]:
+    with forgetting_partition_kinds():
+        yield
+
+
+def _kinded_projection() -> ActorStatePartitionProjection[_TwoKinds]:
+    """A partition of two kinds, declared only for this test."""
+
+    partition = ActorStatePartition.CONTEXT_OPERATION
+    first = keyed_partition_contract(partition, _Entry, _counted_key, kind="first")
+    second = keyed_partition_contract(partition, _Entry, _counted_key, kind="second")
+    KindedPartitionDeclaration(partition, (first, second))
+    return ActorStatePartitionProjection[_TwoKinds](
+        partition=partition,
+        read_segments=lambda state: (
+            first.segment(state.first),
+            second.segment(state.second),
+        ),
+    )
+
+
+@pytest.mark.parametrize("cross_check", [False, True])
+@pytest.mark.usefixtures("_own_kinds")
+def test_a_kind_that_grows_writes_one_record_whatever_the_kinds_after_it_hold(
+    monkeypatch: pytest.MonkeyPatch, cross_check: bool
+) -> None:
+    if cross_check:
+        monkeypatch.setenv(CROSS_CHECK_INCREMENTAL_STATE_ENV, "1")
+    projection = _kinded_projection()
+
+    def planned(size: int) -> tuple[int, int, int]:
+        installed = _TwoKinds(first=_entries(_SMALL), second=_entries(size))
+        grown = installed.model_copy(
+            update={"first": (*installed.first, _Entry(identity="grown"))}
+        )
+        (delta,) = plan_projected_partition_deltas(
+            (projection,), previous=installed, resulting=grown
+        )
+        return len(delta.upserts), len(delta.moves), len(delta.deletes)
+
+    assert planned(_SMALL) == planned(_LARGE) == (1, 0, 0)
+
+
+@pytest.mark.usefixtures("_own_kinds")
+def test_records_of_two_kinds_keep_their_order_in_sparse_ordinals() -> None:
+    projection = _kinded_projection()
+    state = _TwoKinds(first=_entries(3), second=_entries(2))
+    (delta,) = plan_projected_partition_deltas(
+        (projection,),
+        previous=_TwoKinds(first=(), second=()),
+        resulting=state,
+    )
+    ordered = [
+        str(record.record_key).split("\0")[0]
+        for record in sorted(delta.upserts, key=lambda record: record.ordinal)
+    ]
+
+    assert ordered == ["first"] * 3 + ["second"] * 2
+    assert len({record.ordinal for record in delta.upserts}) == 5
 
 
 pytestmark = pytest.mark.contract_family("runtime.execution")

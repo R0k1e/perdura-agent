@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 from enum import StrEnum, unique
-from typing import Annotated, Literal
 
 from perdura.abi.context import (
-    ContextGoal,
-    ContextGoalStatus,
+    ContextInstructions,
     ContextLifecycle,
     ContextTitleSource,
 )
-from perdura.abi.execution.done_when import CelCondition
 from perdura.abi.execution.driver_spec import LlmDriverSpec
-from perdura.abi.execution.run_owned_operations import WorkWaitKind
-from perdura.abi.observability import ContextOwnerFailure, ContextUnavailableCause
+from perdura.abi.observability import (
+    ContextOwnerFailure,
+    ContextUnavailableCause,
+    FailedModelCallsView,
+    MeasuredCostView,
+)
 from perdura.abi.plugin.events import (
     FileEventSource,
     SubscriptionId,
@@ -25,10 +26,12 @@ from perdura.abi.plugin.events import (
 )
 from perdura.abi.plugin.permission import PermissionRequest
 from perdura.abi.tool.availability import AgentRole
-from perdura.abi.tool.handle_ready import HandlePublicIdentity
 from perdura.contracts.dashboard.descriptors import DashboardBridgeSpecView
 from perdura.contracts.dashboard.filesystem import DashboardRecordedFileLocation
-from perdura.contracts.dashboard.runs import DashboardRunSummaryView, DashboardStepRef
+from perdura.contracts.dashboard.inferences import (
+    DashboardCodeRunRef,
+    DashboardInferenceSummaryView,
+)
 from perdura.contracts.messaging.cursor import MessageLogCursor
 from perdura.primitive.dashboard_seen import DashboardSeenKind
 from perdura.primitive.identities import (
@@ -36,13 +39,12 @@ from perdura.primitive.identities import (
     ContextId,
     DashboardDescriptorId,
     EndpointId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
-    OperationId,
     PluginName,
     PluginVersion,
     ResourceId,
-    RunId,
     WorkItemId,
 )
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -54,7 +56,7 @@ class _ContextView(BaseModel):
 
 class DashboardContextCreateRequest(_ContextView):
     name: str | None = Field(default=None, min_length=1)
-    goal: ContextGoal = ""
+    instructions: ContextInstructions = ""
     # An existing Host folder the workspace works in; omitted for its own one.
     folder: str | None = Field(default=None, min_length=1)
 
@@ -66,9 +68,11 @@ class DashboardContextCreateRequest(_ContextView):
         return value.strip()
 
     @model_validator(mode="after")
-    def require_name_or_goal(self) -> DashboardContextCreateRequest:
-        if self.name is None and not self.goal.strip():
-            raise ValueError("Context creation requires a name or a nonblank goal")
+    def require_name_or_instructions(self) -> DashboardContextCreateRequest:
+        if self.name is None and not self.instructions.strip():
+            raise ValueError(
+                "Context creation requires a name or nonblank instructions"
+            )
         return self
 
 
@@ -100,16 +104,6 @@ class DashboardUnreadLocationView(_ContextView):
     message_id: MessageId
 
 
-@unique
-class DashboardFiringsHeldUntil(StrEnum):
-    """What admits the work a settled goal's held firings wait for."""
-
-    # Try again on the failed execution.
-    RETRY = "retry"
-    # A message to the Agent, or a goal revision.
-    MESSAGE = "message"
-
-
 class DashboardProviderRetryView(_ContextView):
     """The live execution waits to ask its model provider again."""
 
@@ -117,6 +111,19 @@ class DashboardProviderRetryView(_ContextView):
     attempts: int = Field(ge=1)
     # When the next attempt starts, as the retry recorded it.
     next_attempt_at: OccurredAt
+
+
+class DashboardCodeWait(StrEnum):
+    REPLY = "reply"
+    WORK_ITEM = "work_item"
+    DOWNLOAD = "download"
+    OPERATION = "operation"
+
+
+class DashboardCodeExecutionView(_ContextView):
+    active: bool
+    queued: int = Field(ge=0)
+    waits: tuple[DashboardCodeWait, ...] = ()
 
 
 class DashboardContextDirectoryItemView(_ContextView):
@@ -127,13 +134,13 @@ class DashboardContextDirectoryItemView(_ContextView):
     title: str | None
     title_is_fallback: bool | None = None
     descendant_context_ids: tuple[ContextId, ...] | None = None
-    goal: str | None
+    instructions: str | None
     lifecycle: ContextLifecycle | None
     revision: int | None = Field(ge=0)
     availability: DashboardContextAvailability
     created_at: OccurredAt | None = None
-    latest_step_activity_at: OccurredAt | None = None
-    created_from_step: DashboardStepRef | None = None
+    latest_activity_at: OccurredAt | None = None
+    created_from: DashboardCodeRunRef | None = None
     unavailable_reason: str | None = None
     # Which owner cannot open (this Context or the ancestor it depends on),
     # why, what failed for an owner_failed cause, and the Plugin packages
@@ -148,25 +155,25 @@ class DashboardContextDirectoryItemView(_ContextView):
     unread_count: int | None = Field(default=None, ge=0)
     first_unread: DashboardUnreadLocationView | None = None
     latest_unread_excerpt: str | None = None
-    failed_run_count: int | None = Field(default=None, ge=0)
+    failed_inference_count: int | None = Field(default=None, ge=0)
     active_work_item_count: int | None = Field(default=None, ge=0)
     result_head_count: int | None = Field(default=None, ge=0)
     contextual_preview: (
         DashboardContextRequestView | DashboardContextResultView | None
     ) = None
-    latest_run: DashboardRunSummaryView | None = None
+    latest_inference: DashboardInferenceSummaryView | None = None
     # The earliest next fire of the Context's active Agent timer subscriptions.
     next_timer_fire_at: OccurredAt | None = None
     # The Agent is parked with nothing to await but someone speaking.
     waits_only_for_reply: bool = False
     # Its subscriptions' firings arrive but admit no work until the person acts.
-    firings_held_until: DashboardFiringsHeldUntil | None = None
     # The person paused it: nothing runs until they resume it. Absent for a
     # Context whose current state was not read.
     paused: bool | None = None
-    # The model request its live Step waits to send again, the fact the
+    # The model request its live Inference waits to send again, the fact the
     # workspace's progress states, so a listed workspace reads as waiting.
     provider_retry: DashboardProviderRetryView | None = None
+    code_execution: DashboardCodeExecutionView | None = None
 
     @model_validator(mode="after")
     def valid_availability(self) -> DashboardContextDirectoryItemView:
@@ -174,7 +181,7 @@ class DashboardContextDirectoryItemView(_ContextView):
             value is None
             for value in (
                 self.title,
-                self.goal,
+                self.instructions,
                 self.lifecycle,
                 self.revision,
                 self.cursor,
@@ -216,7 +223,7 @@ class DashboardContextDetailView(_ContextView):
     layer: AgentRole
     title: str
     title_source: ContextTitleSource = ContextTitleSource.UNKNOWN
-    goal: str
+    instructions: str
     lifecycle: ContextLifecycle
     revision: int = Field(ge=0)
     cursor: MessageLogCursor
@@ -224,7 +231,7 @@ class DashboardContextDetailView(_ContextView):
     responsible: DashboardResponsibleBindingView | None
     application_count: int = Field(ge=0)
     created_at: OccurredAt | None = None
-    created_from_step: DashboardStepRef | None = None
+    created_from: DashboardCodeRunRef | None = None
     workspace_folder: DashboardWorkspaceFolderView | None = None
     # Perdura reclaimed this closed workspace; a person's message reopens it.
     reopens_on_message: bool = False
@@ -241,7 +248,7 @@ class DashboardContextResultView(_ContextView):
     context_id: ContextId
     result_id: MessageId
     source_context_id: ContextId | None
-    source_run_id: RunId | None
+    source_inference_id: InferenceAddress | None
     title: str
     resources: tuple[DashboardContextResourceRefView, ...] = Field(min_length=1)
     # The resource a reader shows as the body: the first Markdown, else plain-text, file.
@@ -293,41 +300,6 @@ class DashboardContextEvidenceRefView(_ContextView):
     channel_id: ChannelId | None
 
 
-class DashboardDeadlineWorkWaitView(_ContextView):
-    kind: Literal[WorkWaitKind.DEADLINE]
-    due_at: OccurredAt
-
-
-class DashboardMessageWorkWaitMatchView(_ContextView):
-    reply_to: MessageId | None
-    cel_condition: CelCondition | None
-    awaited_identity: HandlePublicIdentity | None
-
-
-class DashboardMessageWorkWaitView(_ContextView):
-    kind: Literal[WorkWaitKind.MESSAGE]
-    matches: tuple[DashboardMessageWorkWaitMatchView, ...]
-    deadline_at: OccurredAt | None
-
-
-class DashboardOperationWorkWaitView(_ContextView):
-    kind: Literal[WorkWaitKind.OPERATION]
-    operation_ids: tuple[OperationId, ...]
-    deadline_at: OccurredAt | None
-
-
-class DashboardContextWorkWaitView(_ContextView):
-    run_id: RunId
-    registration_id: MessageId
-    condition_failure_reported: bool
-    wait: Annotated[
-        DashboardDeadlineWorkWaitView
-        | DashboardMessageWorkWaitView
-        | DashboardOperationWorkWaitView,
-        Field(discriminator="kind"),
-    ]
-
-
 class DashboardContextWorkItemView(_ContextView):
     context_id: ContextId
     work_item_id: WorkItemId
@@ -336,9 +308,7 @@ class DashboardContextWorkItemView(_ContextView):
     phase: DashboardContextWorkPhase
     result_ids: tuple[MessageId, ...]
     result_version: int | None = None
-    steps: tuple[DashboardStepRef, ...]
     refs: tuple[DashboardContextEvidenceRefView, ...]
-    wait: DashboardContextWorkWaitView | None
 
 
 class DashboardContextRequestView(_ContextView):
@@ -387,24 +357,24 @@ class DashboardContextProgressView(_ContextView):
     plan_counts: DashboardContextPlanCountsView | None
     pending_requests: tuple[DashboardContextRequestView, ...]
     # Current status, latest settlement and phase evidence; history has its own read.
-    runs: tuple[DashboardRunSummaryView, ...]
+    inferences: tuple[DashboardInferenceSummaryView, ...]
     continuation_conditions: tuple[DashboardContextContinuationView, ...]
     # The finally failed Run the person is shown, by the one attention rule.
-    attention_run_id: RunId | None
+    attention_inference_id: InferenceAddress | None
     # The Agent is parked with nothing to await but someone speaking.
     waits_only_for_reply: bool = False
     # Its subscriptions' firings arrive but admit no work until the person acts.
-    firings_held_until: DashboardFiringsHeldUntil | None = None
     # The person paused it: nothing runs until they resume it. Absent for a
     # Context whose current state was not read.
     paused: bool | None = None
     provider_retry: DashboardProviderRetryView | None = None
+    code_execution: DashboardCodeExecutionView | None = None
 
     @model_validator(mode="after")
     def valid_owners(self) -> DashboardContextProgressView:
         if any(item.context_id != self.context_id for item in self.work_items):
             raise ValueError("Plan contains a foreign Context item")
-        if any(item.context_id != self.context_id for item in self.runs):
+        if any(item.context_id != self.context_id for item in self.inferences):
             raise ValueError("Progress contains a foreign Context execution")
         if any(item.context_id != self.context_id for item in self.pending_requests):
             raise ValueError("Progress contains a foreign Context request")
@@ -432,22 +402,21 @@ class DashboardContextSummaryView(_ContextView):
     context_id: ContextId
     cursor: MessageLogCursor
     observed_at: OccurredAt
-    goal_status: ContextGoalStatus
     created_at: OccurredAt | None
     originating_requests: tuple[DashboardOriginatingRequestView, ...] = ()
-    # When the goal returned or failed; None while it has no outcome.
+    # When the work ended; None while it is open. A Context has none.
     outcome_at: OccurredAt | None
     # Seconds from creation to the outcome, or to `observed_at` without one.
     elapsed_seconds: float | None = Field(default=None, ge=0)
     # Seconds the job had a request open to the person: from asking to the
     # answer, or to the end of the job for one still open. Overlaps count once.
     waiting_on_person_seconds: float = Field(ge=0)
-    # Wall time the Agent spent executing: each settled Step's measured inference
-    # plus execution time, and the time so far of a Step running at
+    # Wall time the Agent spent executing: each settled CodeRun's measured inference
+    # plus execution time, and the time so far of the ones running at
     # `observed_at`. Never above `elapsed_seconds`.
     active_seconds: float = Field(ge=0)
-    # Steps that have settled so far.
-    step_count: int = Field(ge=0)
+    # CodeRuns that have settled so far.
+    code_run_count: int = Field(ge=0)
     request_count: int = Field(ge=0)
     open_request_count: int = Field(ge=0)
     # Input tokens include cached ones.
@@ -456,6 +425,12 @@ class DashboardContextSummaryView(_ContextView):
     cost_basis: DashboardJobCostBasis
     # None exactly when the basis is unknown.
     cost: float | None = Field(default=None, ge=0)
+    # Provider calls that gave their request no answer; the tokens and the cost
+    # above include them.
+    failed_calls: FailedModelCallsView = Field(default_factory=FailedModelCallsView)
+    # The cost without the calls that reported no usage, and how many those are.
+    measured_cost: MeasuredCostView = Field(default_factory=MeasuredCostView)
+    unmeasured_call_count: int = Field(default=0, ge=0)
 
     @model_validator(mode="after")
     def valid_totals(self) -> DashboardContextSummaryView:
@@ -468,7 +443,7 @@ class DashboardContextSummaryView(_ContextView):
 
 class DashboardContextApplicationView(_ContextView):
     context_id: ContextId
-    run_id: RunId | None
+    inference_id: InferenceAddress | None
     id: DashboardDescriptorId
     title: str
     src: str
@@ -515,8 +490,8 @@ class DashboardContextAlertView(_ContextView):
     """One alert its Dashboard reader has not yet seen.
 
     Either an alert Message an Agent sent, or, with `delivery_failed`, a
-    Message whose send failed after its Context's goal settled and that no
-    execution has read yet.
+    Message of Personal whose send failed and that no execution has read
+    yet.
     """
 
     context_id: ContextId
@@ -531,6 +506,6 @@ class DashboardAttentionView(_ContextView):
     observed_at: OccurredAt
     pending_requests: tuple[DashboardContextRequestView, ...]
     alerts: tuple[DashboardContextAlertView, ...]
-    failed_runs: tuple[DashboardRunSummaryView, ...]
+    failed_inferences: tuple[DashboardInferenceSummaryView, ...]
     submissions: tuple[DashboardContextResultView, ...]
     sources: tuple[DashboardContextDirectoryItemView, ...]

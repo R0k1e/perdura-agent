@@ -1,25 +1,31 @@
-"""An operator editing a Context's permissions while one of its Steps runs.
+"""An operator editing a Context's permissions during native execution.
 
-The edit changes the Context declarations after the Step started: while the
-Host prepares it, or while it awaits the model. Either way the Run finishes
-with the current configuration instead of refusing the snapshot it took before
-the edit.
+The edit changes the Context declarations while the model is answering, or
+after the CodeRun process applied its file authority but before the code ran.
+Either way the CodeRun uses the current capability declarations and its
+inference finishes.
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import anyio
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
+    ExecutePythonTurn,
     QueuedInferenceServer,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -30,28 +36,43 @@ from helpers.tool_sandbox_lane_support import (
 from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
 )
-from perdura.infra.runtime import context_execution
+from perdura.infra.coderun.code_residency import ContextCodeRuntimeFactory
+from perdura.infra.inbox import scheduler
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.code_run_state import CodeRunSubmission
+from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.sdk import (
     Client,
     ContextCreated,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     IdempotencyKey,
 )
 from perdura.sdk import ContextId as SdkContextId
 from perdura.sdk._generated.models import NetworkNamespace
 from returns.result import Success
 
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
 pytestmark = pytest.mark.contract_family("runtime.context")
 
-_READ_CAPABILITIES_AND_RETURN = execute_python_turn(
-    "Reading the current capabilities after the operator edit.",
-    """capabilities = await me.context.capabilities()
-names = sorted(capabilities)
-return names""",
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Emits one fixed Agent script that reads current capability names; it launches no process or dependency acquisition.",
 )
+def _read_capabilities_and_return() -> ExecutePythonTurn:
+    return execute_python_turn(
+        "Reading the current capabilities after the operator edit.",
+        """capabilities = await me.capabilities()
+names = sorted(capabilities)
+"""
+        + return_expression("names"),
+    )
+
 
 _EDITED_RULES = PermissionRulesDraft(
     rules=[
@@ -93,7 +114,7 @@ async def _run_with_an_edit_during_the_first_step(
         ):
             created = await client.contexts.create(
                 ContextCreateRequest(
-                    goal="read capabilities after a settings edit",
+                    instructions="read capabilities after a settings edit",
                     spec=ContextCreateSpec(
                         model_id=SCRIPTED_MODEL_ID,
                         mcp_servers=[],
@@ -113,23 +134,27 @@ async def _run_with_an_edit_during_the_first_step(
                 )
 
             await edit_during_step(started, edit)
-            completion = await wait_for_context_completion(
-                client, SdkContextId(started.context_id)
+            completion = await wait_for_store_completion(
+                store_root, SdkContextId(started.context_id)
             )
             assert isinstance(completion, Success), completion
             report = completion.unwrap()
-            assert report.status is ContextGoalStatus.RETURNED, report
+            assert report.status is RunOutcomeStatus.RETURNED, report
             assert report.output, report
 
 
 @pytest.mark.anyio
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed Agent script reads current capability names while the test applies an operator permission edit; it launches no process or dependency acquisition.",
+)
 async def test_permissions_edited_while_a_step_awaits_the_model_keep_the_run(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store_root = tmp_path / "instance"
     async with scripted_inference(
-        store_root, monkeypatch, (_READ_CAPABILITIES_AND_RETURN,)
+        store_root, monkeypatch, (_read_capabilities_and_return(),)
     ) as inference:
         inference.hold_first_response()
 
@@ -153,6 +178,10 @@ async def test_permissions_edited_while_a_step_awaits_the_model_keep_the_run(
 
 
 @pytest.mark.anyio
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed Agent script reads current capability names after runtime preparation and an operator permission edit; it launches no process or dependency acquisition.",
+)
 async def test_permissions_edited_while_a_step_is_prepared_keep_the_run(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -160,22 +189,27 @@ async def test_permissions_edited_while_a_step_is_prepared_keep_the_run(
     store_root = tmp_path / "instance"
     preparing = anyio.Event()
     edited = anyio.Event()
-    real_prepare_step = context_execution.prepare_step
+    real_open = ContextCodeRuntimeFactory.__call__
 
-    async def prepare_step_around_an_edit(*args: object, **kwargs: object) -> object:
-        # Hold only the first preparation open, after it read its snapshot,
-        # so the operator edit lands between that snapshot and the Run's
-        # frozen File policy.
-        prepared = await real_prepare_step(*args, **kwargs)  # type: ignore[arg-type]
-        if not preparing.is_set():
-            preparing.set()
-            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                await edited.wait()
-        return prepared
+    @asynccontextmanager
+    async def open_around_an_edit(
+        factory: ContextCodeRuntimeFactory,
+        submission: CodeRunSubmission,
+        *,
+        file_policy: CurrentFilePolicy,
+    ) -> AsyncIterator[scheduler.ExecuteCodeRun]:
+        # The process has read and applied its file authority, but the
+        # CodeRun has not executed any user code yet.
+        async with real_open(factory, submission, file_policy=file_policy) as execute:
+            if not preparing.is_set():
+                preparing.set()
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    await edited.wait()
+            yield execute
 
-    monkeypatch.setattr(context_execution, "prepare_step", prepare_step_around_an_edit)
+    monkeypatch.setattr(ContextCodeRuntimeFactory, "__call__", open_around_an_edit)
     async with scripted_inference(
-        store_root, monkeypatch, (_READ_CAPABILITIES_AND_RETURN,)
+        store_root, monkeypatch, (_read_capabilities_and_return(),)
     ) as inference:
 
         async def edit_while_the_step_is_prepared(

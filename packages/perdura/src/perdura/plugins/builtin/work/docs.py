@@ -10,22 +10,20 @@ from perdura.plugins.builtin.work.tools.work_item_state import (
 
 
 def get_module_docs() -> ModuleDocs:
-    """Return work submodule prose with lifecycle guidance visible every Step."""
+    """Return the work module's summary and its man page prose."""
     prompt_summary = (
-        "Track a subtask or continuing commitment within this Context's goal as a WorkItem across waits "
-        "or executions, or when it needs independent acceptance; record it early. "
-        "A distinct outcome you take on for the person has its own WorkItem, including "
-        "short requests. An internal chain of calls may be carried by that item. "
-        "State the current stage and the remaining work, "
-        "an actual wait or deadline, and the evidence "
-        "each commitment rests on. Update a commitment "
-        "when one of those facts materially changes. Do not record every Step or "
-        "micro-action, and do not invent a later stage, an ETA, or a percentage. "
-        "Start each WorkItem before "
-        "its work. Ordinary progress stays here and does not need a Channel message. "
+        "A WorkItem records work that spans waits, delegation or several CodeRuns, "
+        "or that someone follows: `item = await work.create(goal)` starts it and "
+        "`await item.complete(...)` or `await item.cancel(...)` settles it. "
         "Deleting the last name of an open WorkItem cancels it."
     )
-    info_doc = "WorkItems are the open-work ledger: keep business data in files or variables. Act through the WorkItem Handle you hold. You may start and complete a new item in its creation Step.\nLifecycle:\n  ready => active: item.start()\n  completed => active: item.start()\n  active => completed: item.complete(files=[...])\n  ready or active => cancelled: item.cancel()\n  ready or active => same phase: item.update(...)\n  active => active with a registered wait: item.wait(...)\n  active with a registered wait => active: settlement or item.withdraw()\nCompleting an item or goal does not cancel event subscriptions; review active_subscriptions returned by complete/cancel and unsubscribe those no longer needed."
+    info_doc = (
+        "A WorkItem is active from creation and settles with complete(...) or "
+        "cancel(...); reopen() reopens a completed one, and a cancelled one stays "
+        "ended. update(...) changes an open item. Completing ends no event "
+        "subscription: complete and cancel return the active_subscriptions still "
+        "running."
+    )
     return ModuleDocs(
         prompt_summary=prompt_summary,
         info_doc=info_doc,

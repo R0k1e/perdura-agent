@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 import pytest
-from helpers.queued_inference import execute_python_turn
+from helpers.queued_inference import execute_python_turn, return_expression
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     owned_context_permissions,
@@ -33,7 +33,7 @@ def _reconstruction(marker: Path, value: str) -> str:
     reason="The reduction payload writes only the temporary marker used to distinguish host from sandbox decoding; its generated code contains no environment bootstrap.",
 )
 @pytest.mark.anyio
-@pytest.mark.parametrize("crossing", ["namespace", "return", "arguments"])
+@pytest.mark.parametrize("crossing", ["namespace", "return"])
 async def test_task_reductions_do_not_execute_on_the_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, crossing: str
 ) -> None:
@@ -65,39 +65,16 @@ async def test_task_reductions_do_not_execute_on_the_host(
         )
         programs = (
             execute_python_turn("Bind a namespace value.", code),
-            execute_python_turn("Return the observation.", "return {'done': True}"),
-        )
-    elif crossing == "return":
-        programs = (
             execute_python_turn(
-                "Create a child with an arbitrary Python return shape.",
-                "child = await agents.create('Return the reconstructed value', returns=object)\nawait suspend()",
+                "Return the observation.", return_expression("{'done': True}")
             ),
-            execute_python_turn(
-                "Return an arbitrary Python value.", bind + "return malicious"
-            ),
-            execute_python_turn(
-                "Read the child value through its typed result.",
-                "result = await child.result()",
-            ),
-            execute_python_turn("Return the child result.", "return result"),
         )
     else:
         programs = (
             execute_python_turn(
-                "Pass an arbitrary Python value to a child.",
-                bind
-                + "child = await agents.create('Read the argument', args={'value': malicious}, returns=dict)\n"
-                + "await suspend()",
+                "Return an arbitrary Python value.",
+                bind + return_expression("malicious"),
             ),
-            execute_python_turn(
-                "Read the restored child argument.", "return me.context.args['value']"
-            ),
-            execute_python_turn(
-                "Return the child result.",
-                "result = await child.result()",
-            ),
-            execute_python_turn("Return the child result.", "return result"),
         )
     async with scripted_agent_host(
         store_root=tmp_path / "instance", monkeypatch=monkeypatch, responses=programs

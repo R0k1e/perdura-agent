@@ -16,7 +16,11 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import (
+    wait_for_store_completion,
+)
+from helpers.conversation_runs import post_directed_message
+from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -29,10 +33,16 @@ from helpers.im_activation import (
     install_feishu_doubles,
     marked,
 )
+from helpers.native_communication_inference import (
+    NativeCommunicationInference,
+    wait_for_communication_code,
+    wait_for_delivery_inputs,
+)
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     configure_local_provider,
     execute_python_turn,
+    written_report_return,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import read_written_json_object
@@ -49,13 +59,18 @@ from perdura.sdk import (
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.gateway")]
 
 _SUCCEEDED = "communication.delivery_succeeded"
 
 _SEND_TURN = execute_python_turn(
     "Send one status message on the attached chat and wait for how it ends.",
-    """outcome = await activation.get()
+    """outcome = await activation
 await item.complete()
 session = next(
     s for s in await profile.sessions() if s.session_id == outcome["attached_session_id"]
@@ -84,22 +99,52 @@ return True""",
 )
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Reuse the fixed synthetic IM setup, activation and send programs with native waits and a receipt report.",
+)
+def _native_turns():
+    setup = execute_python_turn(
+        "Set up the synthetic IM account.",
+        TYPED_SETUP_TURN.code.removesuffix("await suspend()\n") + "await setup",
+    )
+    send = execute_python_turn(
+        "Activate the discovered conversation and send its status.",
+        TYPED_ACTIVATE_TURN.code.removesuffix("await suspend()\n")
+        + _SEND_TURN.code.removesuffix("await suspend()")
+        + '\nreport = {"sent": sent_id, "greeting": greeting_id}\n'
+        + written_report_return("report", return_value=None),
+    )
+    return setup, send
+
+
 async def test_an_accepted_im_send_reaches_its_sender(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_root = tmp_path / "instance"
     doubles = install_feishu_doubles(monkeypatch, threading.Event())
-    with ActivationInference(
-        (TYPED_SETUP_TURN, TYPED_ACTIVATE_TURN, _SEND_TURN, *(_RECORD_TURN,) * 3),
-        TYPED_ACTIVATE_TURN,
-        _SEND_TURN,
-    ) as inference:
+    task = "tell the chat the status"
+    send_request = "Activate the discovered IM chat and send its status."
+    selected: NativeCommunicationInference | ActivationInference
+    if native_execution():
+        directed = NativeCommunicationInference()
+        setup, send = _native_turns()
+        directed.answer_when(task, setup)
+        directed.answer_when(send_request, send)
+        selected = directed
+    else:
+        selected = ActivationInference(
+            (TYPED_SETUP_TURN, TYPED_ACTIVATE_TURN, _SEND_TURN, *(_RECORD_TURN,) * 3),
+            TYPED_ACTIVATE_TURN,
+            _SEND_TURN,
+        )
+    with selected as inference:
         await configure_local_provider(store_root, inference.port, monkeypatch)
         async with open_lane_host(store_root) as host:
             try:
                 created = await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="tell the chat the status",
+                        instructions=task,
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
                         ),
@@ -108,11 +153,15 @@ async def test_an_accepted_im_send_reaches_its_sender(
                 )
                 assert isinstance(created, Success), created
                 context_id = ContextId(str(created.unwrap().context_id))
-                ready = await anyio.to_thread.run_sync(
-                    inference.activation_requested.wait,
-                    RUNTIME_OBSERVATION_BUDGET_SECONDS,
-                )
-                assert ready
+                host_state = host_server_state(host.app)
+                if isinstance(inference, NativeCommunicationInference):
+                    await wait_for_communication_code(host_state, str(context_id), 1)
+                else:
+                    ready = await anyio.to_thread.run_sync(
+                        inference.activation_requested.wait,
+                        RUNTIME_OBSERVATION_BUDGET_SECONDS,
+                    )
+                    assert ready
                 snapshot = host_server_state(host.app).services.runtime.resident_state(
                     context_id
                 )
@@ -159,29 +208,45 @@ async def test_an_accepted_im_send_reaches_its_sender(
                     },
                 )
                 assert granted.status_code == 200, granted.text
-                inference.activation_released.set()
-                await marked(store_root, context_id, PARKED_MARKER)
-                await wait_for_context_state(
-                    host_server_state(host.app),
-                    context_id=str(context_id),
-                    predicate=lambda state: any(
-                        operation.request.name == "im.activation"
-                        and operation.outcome is not None
-                        for operation in state.operations.operations
-                    ),
-                    what="the activation to settle on its delivered greeting",
-                )
-                inference.report_released.set()
-                completed = await wait_for_context_result(
-                    host.sdk, SdkContextId(str(context_id))
-                )
-                assert isinstance(completed, Success), completed
-                report = await read_written_json_object(
-                    store_root, context_id, context="IM send outcome report"
-                )
+                if isinstance(inference, NativeCommunicationInference):
+                    await post_directed_message(host, str(context_id), send_request)
+                    await wait_for_communication_code(host_state, str(context_id), 2)
+                    notices = await wait_for_delivery_inputs(
+                        host_state, str(context_id), inference
+                    )
+                    report = await read_written_json_object(
+                        store_root, context_id, context="IM send outcome report"
+                    )
+                    report["seen"] = [
+                        notice["body"]
+                        for notice in notices
+                        if notice["kind"] == _SUCCEEDED
+                    ]
+                else:
+                    inference.activation_released.set()
+                    await marked(store_root, context_id, PARKED_MARKER)
+                    await wait_for_context_state(
+                        host_server_state(host.app),
+                        context_id=str(context_id),
+                        predicate=lambda state: any(
+                            operation.request.name == "im.activation"
+                            and operation.outcome is not None
+                            for operation in state.operations.operations
+                        ),
+                        what="the activation to settle on its delivered greeting",
+                    )
+                    inference.report_released.set()
+                    completed = await wait_for_store_completion(
+                        host.store_root, SdkContextId(str(context_id))
+                    )
+                    assert isinstance(completed, Success), completed
+                    report = await read_written_json_object(
+                        store_root, context_id, context="IM send outcome report"
+                    )
             finally:
-                inference.activation_released.set()
-                inference.report_released.set()
+                if isinstance(inference, ActivationInference):
+                    inference.activation_released.set()
+                    inference.report_released.set()
 
     assert [request.text for request in work.sent][-1] == "Status: all green."
     seen = report["seen"]

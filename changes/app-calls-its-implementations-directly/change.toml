@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "app-calls-its-implementations-directly"
+
+[change.source]
+kind = "human_direction"
+summary = "Deletion member of the architecture consolidation plan approved 2026-12-23/24: remove pure forwarding layers and same-layer interfaces that have exactly one implementation."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized removing forwarding layers and single-implementation application interfaces without behaviour change, as a member of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "476139f6ff6d8e007ba20c603c783dc01b3239c0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The Plugin registry and Plugin use cases bind their family functions directly, application services are typed by their one implementation, and Context Dashboard reads pass through one boundary helper instead of one wrapper per query."
+acceptance = ["Plugin registry, Plugin use case, Context query and Dashboard route tests pass unchanged in what they assert.", "Import contracts and type checks pass with a net reduction of product source lines."]
+
+[change.contract.autonomy]
+allowed = ["Choose the binding and boundary helper shapes and names", "Keep ports that invert a dependency direction", "Update tests that call a removed wrapper or name a removed interface"]
+requires_confirmation = ["Any change to behaviour or to the HTTP contract"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Replace forwarders with direct bindings, replace single-implementation Protocols with their classes, route Context reads through one helper, then run neighbouring tests and static checks."

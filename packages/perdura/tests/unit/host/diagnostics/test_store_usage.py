@@ -47,7 +47,7 @@ def _directory() -> ContextDirectory:
                 layer=layer,
                 operation_id=OperationId(f"{context_id}-op"),
                 title=context_id,
-                goal="",
+                instructions="",
             ),
             MessageId(f"{context_id}-intent"),
         )

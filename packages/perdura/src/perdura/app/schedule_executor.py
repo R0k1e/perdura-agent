@@ -34,18 +34,11 @@ from perdura.kernel.context.scheduling.models import (
     SchedulePhase,
     SchedulePurpose,
     ScheduleRecord,
-    WorkDeadlineTarget,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.commands import FIRE_WORK_DEADLINE
-from perdura.kernel.context.work.models import FireWorkDeadline
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.run.suspend_deadline import (
-    FIRE_SUSPEND_DEADLINE,
-    FireSuspendDeadline,
-)
 from perdura.primitive.identities import CommandId, ContextId, OccurredAt
 
 # Same instrumentation scope name `perdura.infra.telemetry.otel.get_tracer()` uses:
@@ -218,29 +211,6 @@ class DurableScheduleExecutor:
                 deadline=self._runtime.new_deadline(),
             )
             return
-        if schedule.purpose is SchedulePurpose.WORK_DEADLINE:
-            await self._runtime.submit(
-                context_id,
-                _work_deadline_command(schedule, command_id, fired_at),
-                deadline=self._runtime.new_deadline(),
-            )
-            return
-        if schedule.purpose is SchedulePurpose.SUSPEND_DEADLINE:
-            await self._runtime.submit(
-                context_id,
-                Command(
-                    command_id=command_id,
-                    name=FIRE_SUSPEND_DEADLINE,
-                    data=FireSuspendDeadline(
-                        schedule_id=schedule.schedule_id,
-                        fired_at=fired_at,
-                        schedule_message_id=derive_message_id(command_id, 0),
-                        reached_message_id=derive_message_id(command_id, 1),
-                    ),
-                ),
-                deadline=self._runtime.new_deadline(),
-            )
-            return
         if schedule.purpose is SchedulePurpose.DELIVERY_RETRY:
             if not isinstance(schedule.target, DeliveryRetryTarget):
                 raise ValueError(
@@ -350,31 +320,6 @@ def _missed_event_timer_command(
                 if missed_timer_resumes(source)
                 else None
             ),
-        ),
-    )
-
-
-def _work_deadline_command(
-    schedule: ScheduleRecord,
-    command_id: CommandId,
-    fired_at: OccurredAt,
-) -> Command:
-    target = schedule.target
-    if not isinstance(target, WorkDeadlineTarget):
-        raise ValueError(
-            "work deadline schedule requires WorkDeadlineTarget; "
-            f"schedule_id={schedule.schedule_id!r}"
-        )
-    return Command(
-        command_id=command_id,
-        name=FIRE_WORK_DEADLINE,
-        data=FireWorkDeadline(
-            work_item_id=target.work_item_id,
-            registration_id=target.registration_id,
-            schedule_id=schedule.schedule_id,
-            schedule_message_id=derive_message_id(command_id, 0),
-            work_message_id=derive_message_id(command_id, 1),
-            fired_at=fired_at,
         ),
     )
 

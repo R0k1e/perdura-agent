@@ -1,4 +1,4 @@
-"""Mailbox next-action guide for the row of a web request's ``get()``.
+"""Mailbox next-action guide for the row of an awaited web request.
 
 Bound to ``plugin.tool-web.tool_result``. ``web.search`` / ``web.download``
 share that Message name; this contributor fires only on the row that carries
@@ -62,7 +62,7 @@ def declare_web_request_guide_surface(ctx: PluginContext) -> None:
                         "file, names content_path, reading it in code and "
                         "show(path=...), with page=1 for a PDF. When the "
                         "body is inline JSON, states that the API object is "
-                        "the json key of the value the get method returned. Other web "
+                        "the json key of the value awaiting the request returned. Other web "
                         "tools sharing this Message name, and an inline text "
                         "body, emit nothing."
                     ),

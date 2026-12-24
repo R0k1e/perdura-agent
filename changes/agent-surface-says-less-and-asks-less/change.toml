@@ -1,0 +1,70 @@
+[change]
+schema_version = 2
+id = "agent-surface-says-less-and-asks-less"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24 (section 3.13, the Agent-visible surface): everything an Agent reads says how to do a thing briefly and without ambiguity, gives guidance only where it is needed, and asks for no call or field that only satisfies the runtime. The runtime does no semantic checks; where enforcement is uncertain the Agent is told and decides. Inputs: a constraint audit and a full surface review of the batch at 4805c37e2, whose conclusions are carried here. Audit: the protocol restates the code tool, permissions and asyncio basics; the WorkItem summary asks for fields update lacks and for a WorkItem per request; a path-token rule on update never runs for a CodeRun; Judge-era completion wording remains; idle and milestone Maintenance triggers cost a whole inference regardless of size. Review: send and delegate refuse an idle-closed child that the docs say they reopen; the man index binds me.context to the wrong type; a code value is shown as 400 characters on one line; parallel tool calls are refused after the fact; wake inputs are raw payloads with internal ids; WorkItems need create, start and complete; card methods ask for a title and a question that say the same thing and for a scope with one legal value; recurring events need an invented ceiling; the async rule is restated on every Handle method."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized trimming and simplifying the Agent-visible surface (prompts, catalog, tool and Handle documents, signatures, refusals and reminders) under the plan's principle of giving the model the decision, including the settled WorkItem, Maintenance-trigger and closed-child behaviour changes, as a member of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "b053b2eca0946725cab4a7927d4469ecf46e8d39" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A WorkItem is active when created; there is no separate start call, done_when is an optional single string, a completed item is reopened only by its owner's explicit reopen(), and an item stored as ready reads as active. No document asks for a WorkItem per request, for fields update lacks, or for a check that does not run, and the path-token refusal on update is gone."
+acceptance = ["A scripted-model Host scenario creates a WorkItem without done_when and completes it without calling start.", "reopen() reopens a completed item; a cancelled item still refuses it.", "No reference to the removed path-token check or to start() remains in the work module."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Sending to or delegating to an idle-closed child Agent reopens it, as the documents say; the agents documents describe only calls the reading role has, and the Agent search planes use the v7 names."
+acceptance = ["A scripted-model Host scenario sends to an idle-closed child and the child receives the message without a reopen() call.", "A child that cannot be reopened still refuses with a sentence naming why."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Card requests take the question once with an optional body and plain-string options; request_secret and setup default their only legal scope; the catalog header states the async-call rule once and each Handle's state() is one line; the man index binds only what the namespace binds; StaleSource is bound beside NeedsDecision and NeedsDecision has a man page; legacy words (Mailbox, turn, observations) are gone from Agent-visible text."
+acceptance = ["Card calls in the new form raise the same cards as before.", "man() lists no binding the catalog drops."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "A recurring event source needs no invented ceiling, cron defaults to the person's timezone, list_subscriptions returns Handles and the duplicate events.unsubscribe is gone, notify is a typed choice, and a message source accepts a channel or Agent Handle."
+acceptance = ["A timer subscription without max_fires keeps firing until unsubscribed.", "An unsubscribe through a listed Handle ends the subscription."]
+
+[[change.contract.requirements]]
+id = "REQ-005"
+outcome = "The protocol prompt keeps only structural facts and one reply form; [Me] lists the me bindings; a code value is shown with the stdout budget and a whole-value reference; the code tool asks providers for one call per answer, cancels without code and has no background flag; wake inputs and reminders carry only what the Agent can act on, with r_ ids for CodeRuns; state, tail and Handle rows name the person and Agents by ids me.get resolves; cancelling an ended CodeRun is a note, not a refusal."
+acceptance = ["A scripted-model Host scenario ends code with a value longer than 400 characters and the Agent sees it beyond one line.", "A scripted-model Host scenario answers with one tool call and the request asks the provider for one call per answer.", "Fixed prompt tokens per role are measured before and after and recorded in the change journal."]
+
+[[change.contract.requirements]]
+id = "REQ-006"
+outcome = "Idle Maintenance runs only when the tail has at least a configured minimum size; over-budget Maintenance is unaffected; a WorkItem completion or cancellation no longer requests Maintenance, while a changed cited source stays visible to the next Maintenance."
+acceptance = ["An idle Context with a tail below the minimum is not maintained; one above it is.", "Completing a WorkItem requests no Maintenance."]
+
+[[change.contract.requirements]]
+id = "REQ-007"
+outcome = "Documents say what the code does: each decision-constraints row these changes touch is rewritten by an accepted decision that quotes it, and the architecture pages state the WorkItem lifecycle, Maintenance triggers, closed-child reopening and whether an instruction revision cancels running code as the code behaves."
+acceptance = ["just static passes.", "The Maintenance-gate and WorkItem-reopen rows are rewritten through recorded decisions."]
+
+[change.contract.autonomy]
+allowed = ["Choose wording, signatures within the stated outcomes, and which review items to leave when their cost outweighs the saving, recording each left item and why", "Rewrite tests whose expectation is removed behaviour; keep every behaviour assertion", "Fold any storage-format change into the unreleased 5 to 6 step", "Make minimal call-site changes in files owned by other members where a signature change requires it, and report them"]
+requires_confirmation = ["The Workspace directory name row", "Any change to safety, permission, durability or cost bounds"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004"]
+action = "Change the shared document machinery, me, cards, WorkItems, agents, delegation and events; commit these signatures first."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-005", "REQ-006"]
+action = "Change the prompt, code tool, results, wake inputs and Maintenance triggers that render what STEP-001 produces."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-005", "REQ-007"]
+action = "Record the constraint-row decisions, reconcile architecture pages, measure the prompt before and after, and add the scripted-model Host scenario."

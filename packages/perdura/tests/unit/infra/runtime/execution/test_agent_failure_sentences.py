@@ -23,12 +23,12 @@ from perdura.abi.execution.agent_failure import (
 from perdura.abi.execution.syscall import SyscallError, SyscallErrorCategory
 from perdura.abi.plugin.memory_path import admit_memory_path
 from perdura.abi.temporal import admit_duration_seconds
+from perdura.infra.runtime.execution.operation_executor import (
+    WebSearchNotConfigured,
+)
 from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     FailingTool,
     normalize_vfs_error,
-)
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
-    WebSearchNotConfigured,
 )
 from perdura.infra.runtime.sandbox.shell_runtime_ports import (
     detect_boundary_violation,
@@ -39,7 +39,7 @@ from perdura.kernel.context.open_lineage import (
     ContextLifecycleRefused,
 )
 from perdura.kernel.instance.context_provisioning import ContextDeletedError
-from perdura.plugins.builtin.events.events import UnsubscribeTool
+from perdura.plugins.builtin.events.events import RemoveWebhookEndpointTool
 from perdura.plugins.builtin.llm_wiki.frontmatter import load_frontmatter
 from perdura.plugins.builtin.shell.driver import (
     PreparedShellSpawn,
@@ -234,13 +234,13 @@ def test_an_argument_the_agent_got_wrong_is_named_without_its_value() -> None:
 
 
 async def test_a_sandbox_tool_argument_refusal_is_plain_for_the_agent() -> None:
-    tool = UnsubscribeTool()
+    tool = RemoveWebhookEndpointTool()
     tool.setup(MagicMock())
     with pytest.raises(ValueError) as refused:
         await tool("")
 
     assert not is_developer_text(str(refused.value))
-    assert "subscription_id" in str(refused.value)
+    assert "endpoint_id" in str(refused.value)
 
 
 def test_an_internal_invariant_keeps_the_generic_clause() -> None:

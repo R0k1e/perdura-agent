@@ -80,7 +80,6 @@ def test_im_session_contracts_project_fields_for_api_layer() -> None:
     assert tuple(item.value for item in manual.ingress_mechanisms) == (
         IMIngressMechanism.WEBHOOK.value,
     )
-    assert tuple(item.value for item in manual.supported_media) == ()
     assert manual.inbound_supported is True
     assert manual.outbound_supported is True
     assert manual.attachment_supported is False

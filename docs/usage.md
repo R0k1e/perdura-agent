@@ -17,6 +17,16 @@ the provider API root (for example `https://openrouter.ai/api/v1`), rather than
 a completion endpoint; an Anthropic base such as `https://api.anthropic.com` has
 no `/v1`. Model availability depends on your provider account.
 
+A model's API key is sent only to its API base. When the base is empty, the
+provider's own variable gives it (`OPENAI_BASE_URL`, then `OPENAI_API_BASE`;
+`ANTHROPIC_API_BASE`, then `ANTHROPIC_BASE_URL`), and otherwise it is the
+provider's own API. The connection test shows the address it called.
+
+A model without an API key uses `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY` and then
+`ANTHROPIC_AUTH_TOKEN`, only at the provider's own API or at the base from its
+variable. At any other API base it sends no key, as a local server expects. If
+an endpoint redirects to another host, enter that host as the API base.
+
 To use a subscription, sign in with `codex login` or `claude login` first, then
 select **Check for subscriptions again** in setup. Perdura reads the local
 login without modifying it.
@@ -46,11 +56,9 @@ restart. Models and credentials belong in Dashboard settings, not this file.
 
 | Key | Use |
 | --- | --- |
-| `strategy_kind` | Agent strategy |
 | `runtime` | Execution, security, access and webhook limits |
 | `otel` | Optional telemetry exporter and endpoint |
 | `public_base_url` | External callback base URL |
-| `provider_app_config` | Static provider plugin settings |
 
 Unknown top-level keys prevent startup. The default sandbox and approval settings are:
 
@@ -88,7 +96,7 @@ retained state, so export anything you need first.
 
 ## How work continues
 
-Give Perdura a goal, say what you want back and how often you want updates. Continuing work gets its own
+Tell Perdura what you want, what you want back and how often you want updates. Continuing work gets its own
 workspace. **Home** shows the current state of each workspace and takes you
 through pending decisions one at a time. Use the side conversation to send
 new requests. Opening a workspace with unread messages starts its conversation
@@ -97,7 +105,7 @@ at the first unread message.
 **Receipts** lists Work across workspaces. Pick Today, Yesterday, Last 7 days
 or a custom day or range at the page title. The list includes Work that
 started, delivered or ended in the period, and Today also includes Work still
-open. The time, Steps and cost cover the selected dates. The summary links
+open. The time, code runs and cost cover the selected dates. The summary links
 open **Activity** with the same dates and the matching filter.
 
 A workspace's **Overview** shows its own Work, receipts and submitted files
@@ -134,10 +142,10 @@ In the first two modes, touching one needs approval.
 
 With `on-request` (default), allowed operations run at once. Crossing the
 boundary posts an approval card on the Dashboard and on connected messaging
-channels, and the call waits briefly for your answer. If you answer later, the
-Agent wakes and is told the request was approved or denied and that the call
-did not run, so it can run it again; nothing is replayed automatically. With
-`never`, the card is posted but nothing waits and the call is refused. The five
+channels, and the call waits for your answer. An approved call runs once, also
+when you answer after the code that made it has ended; the Agent is then told
+what it did. With `never`, the card is posted but nothing waits and the call is
+refused. The five
 boundary crossings are:
 
 - Writing outside writable roots.
@@ -154,17 +162,21 @@ Agent's reason; a file with its path and access; a web request with its method
 and URL. Messaging channels receive the same facts as text. A card offers four
 choices:
 
-- **Allow once** lets only the item shown run, for the step of work that
-  asked. A later step asks again, even for the same item. On a card that asks
+- **Allow once** lets only the item shown run, for the call that asked. A
+  later call asks again, even for the same item. On a card that asks
   for a watch, it covers that watch on every change until the watch is
-  cancelled or the task ends.
-- **Allow, don't ask again in this task** covers the item for the current
-  goal, including its scheduled continuations. It is forgotten when the goal
-  ends or the Host restarts, and child workspaces do not get it.
+  cancelled or that Agent closes.
+- **Allow, don't ask again in this task** covers the item for that workspace
+  or helper Agent, including its scheduled continuations, and is kept when the
+  Host restarts, when a Run ends and when its instructions change. It ends
+  when that Agent closes. A helper Agent started afterwards begins with it; one
+  already running, the parent and other helpers do not get it.
 - **Allow, never ask again** is stored on the instance, works under either
   policy and can be revoked in Permissions settings.
 - **Deny, tell the Agent what to do instead…** ends the pending call without
-  storing anything; what you write reaches the Agent with the refusal.
+  storing anything; what you write reaches the Agent with the refusal. The same
+  request is refused without a new card until the Agent finishes what it is
+  doing or its instructions change.
 
 The two lasting choices cover the item itself unless you widen the scope with
 the picker beside them: a folder that contains the path (never your home
@@ -289,8 +301,8 @@ For a new local sign-in link, run `perdura dashboard --no-open`.
 The console shows `INFO` and above. On a healthy start it prints the Dashboard
 address, that the listener is loopback-only (remote access is provided by
 Funnel), one line each for the process boundary, remote access and the
-browser module, and a line that the resident services are ready. Requests, model calls, per-step execution and the sandbox's own progress
-are not printed. Start with `perdura --debug start` to print everything, including
+browser module, and a line that the resident services are ready. Requests,
+model calls, code execution and the sandbox's own progress are not printed. Start with `perdura --debug start` to print everything, including
 each HTTP request, at `DEBUG`. A console line shows an identifier such as the
 Context or Run only when it has one; the Host log file keeps every field.
 
@@ -314,10 +326,27 @@ Notes you may see at start:
 - `http.access ... status=4xx` (`INFO`) and `status=5xx` (`WARNING`): a request
   the Host refused or failed. Routine successful requests are `DEBUG`.
 
-## Email
+## Messaging accounts and email
+
+Ask an Agent to connect a messaging app or a mailbox and it starts the setup
+for you. For an app signed in by QR code, it shows you the code; scan it and
+confirm, and the account is ready once you have. For a mailbox, it asks for the
+address and server details. You complete each step yourself; a setup that is
+not completed in time ends and says why. If Perdura restarts while a setup
+waits for you, the setup ends: as connected when the account was made in the
+meantime, otherwise with a note to set it up again. The Agent can then reply in the
+conversation you choose and read or send mail through the account, within the
+messaging approvals described under Permissions.
 
 A Microsoft mailbox connected through Microsoft sign-in sends through
 Microsoft's mail interface.
+
+## Python packages
+
+An Agent installs the Python packages its code needs into its own
+environment, and its later code imports them. Under the `read-only` sandbox,
+installing or removing a package is a write outside the sandbox: it asks first
+with `on-request` and is refused with `never`.
 
 ## Remote MCP servers
 

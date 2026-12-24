@@ -132,7 +132,7 @@ def recorded_shell_context(
             context_id=context_id,
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
-            goal="Recorded Shell transport",
+            instructions="Recorded Shell transport",
         )
     )
     context.live_permissions = ContextLivePermissions(context_id, current)

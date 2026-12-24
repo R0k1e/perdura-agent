@@ -20,7 +20,7 @@ import { useRecentItems } from "./useRecentItems";
 import { whenTruncated } from "@/primitives/tooltip";
 
 const directoryIdentity = (item: DashboardContextDirectoryItemViewOutput) => item.context_id;
-const directoryActivity = (item: DashboardContextDirectoryItemViewOutput) => item.latest_step_activity_at ?? null;
+const directoryActivity = (item: DashboardContextDirectoryItemViewOutput) => item.latest_activity_at ?? null;
 
 export function WorkDirectory({ connectionId, items, observedAt, receivedAt, onOpen, personalContextId, onCreateWork }: {
   connectionId: string;
@@ -41,7 +41,7 @@ export function WorkDirectory({ connectionId, items, observedAt, receivedAt, onO
     <WorkDirectoryIntroduction showArchived={showArchived} archivedCount={archivedCount} onShowArchived={setShowArchived} onCreateWork={onCreateWork} />
     {workItems.length === 0 ? <SurfaceEmptyState icon={<Briefcase aria-hidden="true" size={24} />} title={t("personal.noWork")} body={t("personal.noWorkBody")} action={onCreateWork === undefined ? undefined : <Button variant="primary" onClick={onCreateWork}>{t("personal.createWork")}</Button>} /> : visibleItems.length === 0 ? <SurfaceEmptyState icon={<Briefcase aria-hidden="true" size={24} />} title={t(showArchived ? "personal.noArchivedWork" : "personal.allWorkArchived")} body={t(showArchived ? "personal.noArchivedWorkBody" : "personal.allWorkArchivedBody")} /> : <Grid columns="implicit" gap="loose" className="personal-work-directory">
       {visibleItems.map((item) => {
-        const target = { connectionId, contextId: item.context_id, runId: null };
+        const target = { connectionId, contextId: item.context_id, inferenceId: null };
         const archived = item.lifecycle === "closed";
         const available = item.availability === "available";
         const name = item.title ?? t("personal.unknownWorkSource");
@@ -52,10 +52,10 @@ export function WorkDirectory({ connectionId, items, observedAt, receivedAt, onO
         return <LayoutCard key={item.context_id}
           recordId={item.context_id}
           title={name}
-          description={available ? item.goal : t("personal.unavailable")}
+          description={available ? item.instructions : t("personal.unavailable")}
           preview={!available || item.contextual_preview == null ? null : <Text tone="normal" truncate className="personal-work-preview" {...whenTruncated()}><span className="personal-work-preview-kind">{t("message_id" in item.contextual_preview ? "personal.decisions" : "personal.views.results")}</span>{previewTitle(item.contextual_preview)}</Text>}
-          statistics={!available ? <FailureDetails evidence={JSON.stringify({ context_id: item.context_id, reason: item.unavailable_reason }, null, 2)} /> : <StatStrip>{item.active_work_item_count != null && item.active_work_item_count > 0 ? <span>{t("personal.activeWorkCount", { count: item.active_work_item_count })}</span> : null}{item.result_head_count != null && item.result_head_count > 0 ? <span>{t("personal.resultCount", { count: item.result_head_count })}</span> : null}{item.pending_request_count != null && item.pending_request_count > 0 ? <span>{t("personal.pendingDecisionCount", { count: item.pending_request_count })}</span> : null}{item.failed_run_count != null && item.failed_run_count > 0 ? <span>{t("personal.exceptions")} · {item.failed_run_count}</span> : null}</StatStrip>}
-          activity={available && item.latest_run != null && isLiveRun(item.latest_run) ? <RunningDuration startedAt={item.latest_run.started_at ?? item.latest_run.admitted_at} observedAt={observedAt} receivedAt={receivedAt}>{(duration) => t(item.latest_run?.started_at == null ? "personal.currentExecutionAdmissionElapsed" : "personal.currentExecutionElapsed", { duration })}</RunningDuration> : !available || item.latest_step_activity_at == null ? null : <Text as="time" role="metadata" className="personal-work-activity" dateTime={new Date(item.latest_step_activity_at * 1000).toISOString()}>{t("personal.lastStepActivity", { time: formatAbsoluteInstant(item.latest_step_activity_at) })}</Text>}
+          statistics={!available ? <FailureDetails evidence={JSON.stringify({ context_id: item.context_id, reason: item.unavailable_reason }, null, 2)} /> : <StatStrip>{item.active_work_item_count != null && item.active_work_item_count > 0 ? <span>{t("personal.activeWorkCount", { count: item.active_work_item_count })}</span> : null}{item.result_head_count != null && item.result_head_count > 0 ? <span>{t("personal.resultCount", { count: item.result_head_count })}</span> : null}{item.pending_request_count != null && item.pending_request_count > 0 ? <span>{t("personal.pendingDecisionCount", { count: item.pending_request_count })}</span> : null}{item.failed_inference_count != null && item.failed_inference_count > 0 ? <span>{t("personal.exceptions")} · {item.failed_inference_count}</span> : null}</StatStrip>}
+          activity={available && item.latest_inference != null && isLiveRun(item.latest_inference) ? <RunningDuration startedAt={item.latest_inference.started_at ?? item.latest_inference.admitted_at} observedAt={observedAt} receivedAt={receivedAt}>{(duration) => t(item.latest_inference?.started_at == null ? "personal.currentExecutionAdmissionElapsed" : "personal.currentExecutionElapsed", { duration })}</RunningDuration> : !available || item.latest_activity_at == null ? null : <Text as="time" role="metadata" className="personal-work-activity" dateTime={new Date(item.latest_activity_at * 1000).toISOString()}>{t("personal.lastCodeRunActivity", { time: formatAbsoluteInstant(item.latest_activity_at) })}</Text>}
           status={archived ? t("personal.archivedStatus") : available && item.lifecycle !== "open" ? lifecycleLabel : <span role="status">{available ? presentedDirectoryStatus(item).label : t("personal.agentStatus.unavailable")}</span>}
           onOpen={() => onOpen(target)} openLabel={t("personal.openWork")}
           actions={<WorkspaceActionMenu target={target} title={item.title} lifecycle={item.lifecycle ?? "unavailable"} />} />;

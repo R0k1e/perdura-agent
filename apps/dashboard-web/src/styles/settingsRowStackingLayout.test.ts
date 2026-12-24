@@ -80,7 +80,7 @@ describe("Settings row stacking at the DetailLayer overlay width", () => {
 // switches stay beside their label. Wide rows retain side-by-side controls.
 describe("Settings field rows", () => {
   const renderPage = useStyledPage();
-  const field = (kind: "number" | "boolean" | "timezone" | "readonly") => createElement(SettingField, { label: "Retained traces", description: "Older traces are deleted once more than this many are kept; leave it empty for the default.", children: createElement(FieldControl, { kind, editable: true, value: null, onChange: () => undefined }) });
+  const field = (kind: "number" | "boolean" | "timezone" | "readonly") => createElement(SettingField, { label: "Retained diagnostics", description: "Older traces are deleted once more than this many are kept; leave it empty for the default.", children: createElement(FieldControl, { kind, editable: true, value: null, onChange: () => undefined }) });
 
   it.each([360, 728, 1000])("keeps explanations readable with reachable controls in a %spx settings shell", async (shellWidthPx) => {
     const page = await renderPage({
@@ -152,7 +152,7 @@ describe("Settings diagnostic attention rows", () => {
   const renderPage = useStyledPage();
   it.each([350, 800])("keeps diagnostic text and timestamps separate at %spx", async (width) => {
     const markup = renderToStaticMarkup(createElement(AttentionList, {
-      groups: [{ context_id: null, run_id: null, kind: "diagnostic", severity: "error", subject: "context.owner_failed", summary: "Context owner failed during command (MessageLogOperationFailed)", superseded: false, occurrence_count: 3, first_occurred_at: 1770000000, last_occurred_at: 1770000010, latest_step_seq: null }],
+      groups: [{ context_id: null, inference_id: null, kind: "diagnostic", severity: "error", subject: "context.owner_failed", summary: "Context owner failed during command (MessageLogOperationFailed)", superseded: false, occurrence_count: 3, first_occurred_at: 1770000000, last_occurred_at: 1770000010, latest_code_run_number: null }],
       runLabels: new Map(), onSelect: () => undefined,
     }));
     const page = await renderPage({ markup, harnessStyles: `.attention-list { width: ${width}px; }`, viewport: { width: 1200, height: 800 } });

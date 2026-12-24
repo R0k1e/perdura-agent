@@ -4,7 +4,7 @@ Every test here drives the public run API against a real instance, a real
 inference peer, and a real sandbox subprocess. The ceilings are OS resource
 limits installed inside that subprocess, so nothing about them is observable
 through a stand-in: the assertions read what the running sandbox reports about
-itself, what the Step failure says, and what the persisted boot record carries.
+itself, what the failed CodeRun says, and what the persisted boot record carries.
 """
 
 from __future__ import annotations
@@ -19,8 +19,7 @@ import yaml
 from helpers.context_completion import wait_for_context_completion
 from helpers.http_app import (
     open_test_http_client,
-    read_test_context_steps,
-    read_test_run_step_detail,
+    read_test_context_state,
 )
 from helpers.queued_inference import (
     execute_python_turn,
@@ -28,17 +27,21 @@ from helpers.queued_inference import (
     written_report_return,
 )
 from helpers.tool_sandbox_lane_support import read_written_json_object
+from perdura.abi.context import ContextExecutionStatus
 from perdura.infra.config.paths import instance_config_path
-from perdura.infra.diagnostics.diagnostic_bundle_sandbox import (
-    collect_diagnostic_bundle_sandbox,
+from perdura.infra.persistence.context.layout import (
+    BOOT_STATE_FILENAME,
+    context_runtime_artifacts_root,
+    runtime_boot_root,
 )
 from perdura.kernel.config import SecurityConfig
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.scheduling.status import context_execution_status
+from perdura.primitive.identities import ContextId as OwnerContextId
 from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
-    ContextGoalErrorCode,
     ContextId,
     IdempotencyKey,
 )
@@ -99,7 +102,7 @@ _RESERVE_THEN_REPORT_CEILINGS_STEPS = _report_ceilings_steps(
 )
 
 # Neither ceiling-exhausting block returns. What each scenario observes is the
-# Step's own terminal error, and the allocation or the spin loop below is what
+# CodeRun's own failure, and the allocation or the spin loop below is what
 # produces it; a return is its own block now, and a block that must die inside
 # its own body cannot also be the block that returns.
 _EXCEED_ADDRESS_SPACE_CODE = execute_python_turn(
@@ -128,7 +131,7 @@ def _write_security_overlay(store_root: Path, **security: object) -> None:
 async def _run(client: Client, task: str):
     result = await client.contexts.create(
         ContextCreateRequest(
-            goal=task,
+            instructions=task,
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=(),
@@ -148,23 +151,37 @@ async def _boot_record_ceilings(
     store_root: Path,
     context_id: str,
 ) -> object:
-    steps = await read_test_context_steps(store_root, ContextId(context_id))
-    assert steps
-    observed = steps[-1]
-    collected = collect_diagnostic_bundle_sandbox(
-        store_root=store_root,
-        context_id=context_id,
-        run_id=str(observed.run_id),
-        attempt=observed.attempt,
+    """The compute ceilings every sandbox the Context booted recorded.
+
+    Each code process writes its own boot record; every one of them must name
+    the same ceilings, so the set holds exactly one value.
+    """
+
+    boot_root = runtime_boot_root(
+        context_runtime_artifacts_root(store_root, OwnerContextId(context_id))
     )
-    {warning.code for warning in collected.warnings}
-    payloads = [
-        payload for payload in collected.files if payload.relative_path == "boot_state"
-    ]
-    assert len(payloads) == 1, [payload.relative_path for payload in collected.files]
-    boot_record = json.loads(payloads[0].content.decode("utf-8"))
-    assert isinstance(boot_record, dict), boot_record
-    return boot_record["compute_ceilings"]
+    records = sorted(boot_root.glob(f"*/{BOOT_STATE_FILENAME}"))
+    assert records, boot_root
+    ceilings = {
+        json.dumps(
+            json.loads(path.read_text(encoding="utf-8"))["compute_ceilings"],
+            sort_keys=True,
+        )
+        for path in records
+    }
+    assert len(ceilings) == 1, ceilings
+    return json.loads(ceilings.pop())
+
+
+async def _failed_code_detail(
+    store_root: Path, context_id: str, outcome: CodeRunOutcome
+) -> str:
+    """The detail of the Context's one CodeRun that ended with `outcome`."""
+
+    state = await read_test_context_state(store_root, OwnerContextId(context_id))
+    failed = [item for item in state.code_runs.settled if item.outcome is outcome]
+    assert len(failed) == 1, [item.outcome for item in state.code_runs.settled]
+    return failed[0].detail
 
 
 @pytest.mark.anyio
@@ -182,6 +199,7 @@ async def test_address_space_ceiling_names_itself_and_the_task_keeps_running(
 ) -> None:
     store_root = tmp_path / "instance"
     responses = (_EXCEED_ADDRESS_SPACE_CODE, *_REPORT_CEILINGS_STEPS)
+    # The failed CodeRun goes back to the model, which runs the report next.
     async with scripted_inference(store_root, monkeypatch, responses):
         _write_security_overlay(
             store_root,
@@ -194,9 +212,9 @@ async def test_address_space_ceiling_names_itself_and_the_task_keeps_running(
 
             # The Task survived the exhausted Step: its next Steps ran in a sandbox that
             # still holds the address-space ceiling and no CPU ceiling at all.
-            assert result.execution_status is ContextExecutionStatus.IDLE, (
-                result.execution_error
-            )
+            assert (
+                context_execution_status(result.state) is ContextExecutionStatus.IDLE
+            ), result.error
             assert await read_written_json_object(
                 store_root,
                 ContextId(result.context_id),
@@ -208,18 +226,10 @@ async def test_address_space_ceiling_names_itself_and_the_task_keeps_running(
                 "cpu_hard": _UNLIMITED,
             }
 
-            steps = await read_test_context_steps(
-                store_root, ContextId(result.context_id)
+            # The ceiling surfaces as a MemoryError the program itself raises.
+            summary = await _failed_code_detail(
+                store_root, result.context_id, CodeRunOutcome.FAILED
             )
-            assert tuple(step.status for step in steps) == ("failed", "completed")
-            failed_detail = await read_test_run_step_detail(
-                store_root,
-                ContextId(result.context_id),
-                steps[0].run_id,
-                steps[0].step_id,
-            )
-            assert failed_detail.terminal_error is not None
-            summary = failed_detail.terminal_error.summary
             assert "MemoryError" in summary
             assert "rlimit_as_mb" in summary
             assert f"configured_value={float(_ADDRESS_SPACE_CEILING_MB)}" in summary
@@ -236,7 +246,13 @@ async def test_cpu_ceiling_is_the_reported_cause_and_the_instance_keeps_serving(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store_root = tmp_path / "instance"
-    responses = (_BURN_CPU_CODE, *_RESERVE_THEN_REPORT_CEILINGS_STEPS)
+    # The failed CodeRun goes back to the model, which ends the first Context's
+    # inference; the second Context reports the ceilings it boots with.
+    responses = (
+        _BURN_CPU_CODE,
+        "The code reached the CPU ceiling.",
+        *_RESERVE_THEN_REPORT_CEILINGS_STEPS,
+    )
     async with scripted_inference(store_root, monkeypatch, responses):
         _write_security_overlay(
             store_root,
@@ -248,30 +264,13 @@ async def test_cpu_ceiling_is_the_reported_cause_and_the_instance_keeps_serving(
             exhausted = await _run(client, "exceed the sandbox CPU ceiling")
             recovered = await _run(client, "work normally after a ceiling failure")
 
-            # The CPU ceiling was reached first; the Step never reached step_timeout.
-            assert exhausted.execution_error is not None
-            assert (
-                exhausted.execution_error.code is ContextGoalErrorCode.LIMIT_KILLED
-            ), exhausted.output
-            assert exhausted.execution_error is not None
-            assert "rlimit_cpu_seconds" in exhausted.execution_error.message
-            assert (
-                f"configured_value={_CPU_CEILING_SECONDS}"
-                in exhausted.execution_error.message
+            # The CPU ceiling was reached first: the kernel stopped the process,
+            # which interrupts the CodeRun and names the ceiling as its cause.
+            detail = await _failed_code_detail(
+                store_root, exhausted.context_id, CodeRunOutcome.INTERRUPTED
             )
-
-            steps = await read_test_context_steps(
-                store_root, ContextId(exhausted.context_id)
-            )
-            assert tuple(step.status for step in steps) == ("error",)
-            errored_detail = await read_test_run_step_detail(
-                store_root,
-                ContextId(exhausted.context_id),
-                steps[0].run_id,
-                steps[0].step_id,
-            )
-            assert errored_detail.terminal_error is not None
-            assert "rlimit_cpu_seconds" in errored_detail.terminal_error.summary
+            assert "rlimit_cpu_seconds" in detail
+            assert f"configured_value={_CPU_CEILING_SECONDS}" in detail
 
             assert await _boot_record_ceilings(store_root, exhausted.context_id) == {
                 "rlimit_as_mb": 0.0,
@@ -281,9 +280,9 @@ async def test_cpu_ceiling_is_the_reported_cause_and_the_instance_keeps_serving(
             # Only the offending Task's own sandbox died. The next Task runs normally in
             # a sandbox that boots fresh with the same ceilings in force, and reserves
             # more address space than the opted-out ceiling would have allowed.
-            assert recovered.execution_status is ContextExecutionStatus.IDLE, (
-                recovered.execution_error
-            )
+            assert (
+                context_execution_status(recovered.state) is ContextExecutionStatus.IDLE
+            ), recovered.error
             assert await read_written_json_object(
                 store_root,
                 ContextId(recovered.context_id),
@@ -310,9 +309,9 @@ async def test_shipped_defaults_install_no_address_space_ceiling_and_keep_the_cp
         async with open_test_http_client(store_root) as client:
             result = await _run(client, "run one ordinary Step at shipped defaults")
 
-            assert result.execution_status is ContextExecutionStatus.IDLE, (
-                result.execution_error
-            )
+            assert (
+                context_execution_status(result.state) is ContextExecutionStatus.IDLE
+            ), result.error
             assert await read_written_json_object(
                 store_root,
                 ContextId(result.context_id),

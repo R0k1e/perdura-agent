@@ -13,42 +13,38 @@ the next Step's recorded prompt context.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
+from helpers.context_completion import RunOutcome
 from helpers.http_app import (
+    read_test_context_step_context,
+    read_test_context_step_detail,
     read_test_context_steps,
-    read_test_run_step_context,
-    read_test_run_step_detail,
 )
 from helpers.http_sdk_lane_app import LaneHost
 from helpers.queued_inference import (
     QueuedInferenceServer,
     execute_python_turn,
+    return_expression,
     written_report_turn,
 )
+from helpers.recorded_step import RecordedStepPrompt
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     read_written_json_object,
 )
-from perdura.abi.notice.message_transform import AgentVisibleMessage
 from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
 )
-from perdura.contracts.dashboard.steps import (
-    DashboardStepFullContextView,
-)
-from perdura.sdk import (
-    ContextCompletionReport,
-    ContextId,
-)
+from perdura.sdk import ContextId
 
 pytestmark = [
     pytest.mark.asyncio(loop_scope="session"),
     pytest.mark.contract_family("runtime.execution"),
 ]
 
-_TOOL_RESULT = "plugin.primitives.tool_result"
 
 # The Step's whole block is one bare call: no print, no show, no assignment.
 _BARE_INFO_PROGRAM = execute_python_turn(
@@ -58,7 +54,7 @@ _BARE_INFO_PROGRAM = execute_python_turn(
 
 _RETURN_PROGRAM = execute_python_turn(
     "Reporting that the page was read.",
-    """return {"read": True}""",
+    return_expression('{"read": True}'),
 )
 
 # A documented module name the sandbox also binds as an object, and a Handle
@@ -102,7 +98,7 @@ async def _run_program(
     *,
     turns: tuple[str, ...],
     task: str,
-) -> ContextCompletionReport:
+) -> RunOutcome:
     lane_inference.load(turns)
     return await execute_agent_program(
         host.sdk,
@@ -113,33 +109,15 @@ async def _run_program(
 
 async def _step_context(
     store_root: Path,
-    run: ContextCompletionReport,
+    run: RunOutcome,
     *,
     step_after: int,
-) -> DashboardStepFullContextView:
+) -> RecordedStepPrompt:
     context_id = ContextId(str(run.context_id))
     steps = await read_test_context_steps(store_root, context_id)
     assert len(steps) > step_after, steps
-    return await read_test_run_step_context(
-        store_root, context_id, steps[step_after].run_id, steps[step_after].step_id
-    )
-
-
-def _info_rows(context: DashboardStepFullContextView) -> list[AgentVisibleMessage]:
-    assert context.mailbox_items is not None
-    return [
-        item.message
-        for item in context.mailbox_items
-        if str(item.message.meta.name) == _TOOL_RESULT
-        and item.message.data.get("tool") == "info"
-    ]
-
-
-def _rendered_prompt(context: DashboardStepFullContextView) -> str:
-    return "\n".join(
-        message.content
-        for message in context.full_context
-        if isinstance(message.content, str)
+    return await read_test_context_step_context(
+        store_root, context_id, steps[step_after].step_id
     )
 
 
@@ -213,22 +191,26 @@ async def test_a_direct_call_shows_the_page_as_the_steps_own_output(
     )
     context = await host.read(_step_context, run, step_after=1)
 
-    # The page is something the Agent asked to see, not a tool result: the
-    # Step that called info leaves no Mailbox row for it.
-    assert _info_rows(context) == []
-
-    # The Step's block called neither print nor show, and the page reaches the
-    # next Step as that Step's own output, signatures included and unredacted.
-    prompt = _rendered_prompt(context)
+    # The CodeRun's block called neither print nor show, and the page reaches
+    # the next model request as that CodeRun's own output, unredacted.
     steps = await host.read(read_test_context_steps, ContextId(run.context_id))
     source_step = steps[0]
     detail = await host.read(
-        read_test_run_step_detail,
+        read_test_context_step_detail,
         ContextId(run.context_id),
-        source_step.run_id,
         source_step.step_id,
     )
-    assert detail.text_output is not None
-    recorded_page = detail.text_output.text
+    assert detail.stdout is not None
+    recorded_page = detail.stdout.text
     assert recorded_page
-    assert recorded_page in prompt
+    [shown] = [
+        json.loads(message.content)
+        for message in context.full_context
+        if message.role == "tool"
+        and isinstance(message.content, str)
+        and f'"code_run_id": "{source_step.step_id}"' in message.content
+    ]
+    # The tool result folds the same output; its shown window starts where
+    # the recorded one does and keeps the page's signatures.
+    assert shown["stdout"].startswith(recorded_page)
+    assert "async def state() -> dict" in shown["stdout"]

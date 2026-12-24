@@ -20,10 +20,10 @@ export const zhCNEvents = {
     "outcomeFailed": "失败",
     "outcomeRejected": "已跳过",
     "outcomeUnsettled": "结果未确认",
-    "msgDelivered": "消息已投递到信箱",
-    "codeSettled": "程序已完成",
-    "codeFailed": "程序失败：{error}",
-    "codeRunning": "程序执行中",
+    "agentWoken": "已用事件唤醒 Agent",
+    "codeSettled": "函数已完成",
+    "codeFailed": "函数失败：{error}",
+    "codeRunning": "函数运行中",
     "webhookSummary": "投递到 {endpoint} · {eventName} · {headers} 个请求头 · {characters} 个字符",
     "fileSummary": "{change} · {path}",
     "timerSummary": "计划 {schedule} · 第 {ordinal} 次触发"
@@ -39,6 +39,7 @@ export const zhCNEvents = {
     seconds: { one: "{count} 秒", other: "{count} 秒" },
   },
   "source": {
+    "workItemEnds": "计划项 {id} 结束时",
     "every": "每 {interval}",
     "cronNext": "按计划触发 · 下次 {at}",
     "cronScheduled": "按计划触发",
@@ -58,54 +59,50 @@ export const zhCNEvents = {
     "subdirectoriesLabel": "子目录",
     "subdirectoriesIncluded": "包含",
     "subdirectoriesExcluded": "不包含",
-    "conditionLabel": "仅当"
+    "conditionLabel": "仅当",
+    "messageHeadline": "收到匹配的消息时",
+    "channelLabel": "频道",
+    "senderLabel": "发送者",
+    "replyToLabel": "回复的消息"
   },
   "action": {
-    "messageHeadline": "“{text}”",
-    "textLabel": "消息文本",
-    "resourceNameLabel": "资源名称",
-    "programLabel": "程序",
-    "argumentsLabel": "参数",
+    "wakeHeadline": "用事件唤醒 Agent",
+    "functionLabel": "函数",
+    "codeLabel": "代码",
+    "notifyLabel": "通知 Agent",
+  },
+  "notify": {
+    "always": "每次运行后",
+    "on_failure": "运行失败时",
+    "never": "从不"
   },
   "sourceKind": {
     "timer": "定时",
     "webhook": "Webhook",
-    "file": "文件"
+    "file": "文件",
+    "workItem": "计划项",
+    "message": "消息"
   },
   "actionKind": {
-    "msg": "信箱",
-    "code": "代码",
-    "spawn": "Shell 命令"
+    "wake": "唤醒",
+    "code": "函数"
   },
   "subscriptionStatus": {
     "active": "已启用",
     "paused": "已暂停",
     "exhausted": "已达触发上限",
+    "oneShotFired": "已触发",
     "cancelled": "已停止"
   },
-  "lastRun": {
-    "running": "{at} 起运行中",
-    "exited": "最近一次运行 {at}，退出码 {code}",
-    "ended": "最近一次运行 {at}：{outcome}",
-    "outcome": {
-      "succeeded": "成功",
-      "failed": "失败",
-      "timed_out": "超时",
-      "cancelled": "已取消",
-      "outcome_unknown": "结果未知"
-    }
-  },
   "pauseReason": {
-    "consecutive_failures": "连续 3 次运行失败后已暂停",
-    "outcome_unknown": "一次运行结果未知，已暂停"
+    "no_progress": "多次运行没有进展，已暂停"
   },
   "timeline": {
     "ruleSummary": "{source}：{sourceDetail} → {action}：{actionDetail}"
   },
   "recentRuns": {
     "title": "最近运行",
-    "empty": "还没有运行记录。",
-    "exited": "退出码 {code}"
+    "empty": "还没有运行记录。"
   },
   "overview": {
     "nextFireAt": "下次 {at}",

@@ -84,7 +84,7 @@ def _state() -> ContextState:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Delivery owner",
-            goal="Deliver provider messages",
+            instructions="Deliver provider messages",
             opened_message_id=MessageId("opened-1"),
         ),
     )

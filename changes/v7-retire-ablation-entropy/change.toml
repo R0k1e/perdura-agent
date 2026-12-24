@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "v7-retire-ablation-entropy"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member covers removal of the ablation switches, the entropy record, Task and Job identifiers and the duplicate download entry."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "b916ad63eb906c983d2da1b8bbbbabc825800a39" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Ablation switches (kernel/ablation.py, app/ablation_surfaces.py and their wiring) and the DET-1 entropy record (primitives/determinism.py and its wiring) are removed from the product."
+acceptance = ["No product import or configuration of ablation or the entropy record remains; static and member checks pass."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "TaskId and JobId are removed and web.download and web.download_file are one entry."
+acceptance = ["One download tool contract remains with the combined behaviour; no TaskId or JobId reference remains."]
+
+[change.contract.autonomy]
+allowed = ["Delete code, configuration and tests that exist only for the removed mechanisms"]
+requires_confirmation = ["Removing behaviour used by other features"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Extend the existing owner of this behaviour, delete the replaced path and drive the outcome through its public boundary in tests."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Extend the existing owner of this behaviour, delete the replaced path and drive the outcome through its public boundary in tests."

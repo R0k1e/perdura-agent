@@ -25,7 +25,7 @@ async def agent_observe(
     """Read a runtime object's work content via its observe kernel op.
 
     Non-blocking, non-consuming: sends ``kernel_op`` and returns the projected
-    content dict. Unlike get(), observe never waits for completion or mutates the
+    content dict. Unlike await, observe never waits for completion or mutates the
     handle — it can be called repeatedly while the work is in flight.
     """
     del handle  # observe is identity-addressed via payload; handle kept for symmetry

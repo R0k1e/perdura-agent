@@ -37,7 +37,6 @@
 .agent-chat-heading .text-field-inline__text,
 .approval-decision-object,
 .approval-check-text,
-.step-message-role,
 .plugin-row-desc,
 .personal-application-title,
 .personal-application-plugin,
@@ -238,8 +237,7 @@
   background: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 
-.chat-reply-quote-sender,
-.step-change-name {
+.chat-reply-quote-sender {
   overflow: hidden;
   font-weight: var(--weight-medium);
   text-overflow: ellipsis;
@@ -312,11 +310,6 @@
 
 .chat-flow-item:not(.is-flow-last) {
   padding-bottom: var(--spacing-normal);
-}
-
-.chat-flow-item--group-head.is-open,
-.chat-flow-item--group-step:not(.is-run-last) {
-  padding-bottom: 0;
 }
 .chat-thread-row {
   min-width: 0;
@@ -1055,90 +1048,6 @@
   --flow-row-mark-w: var(--space-8);
   min-width: 0;
 }
-.flow-step-cluster {
-  border: 1px solid var(--line-soft);
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--paper-2) 64%, transparent);
-  overflow: hidden;
-}
-.chat-flow-item--group-head.is-open .flow-step-cluster {
-  border-bottom-left-radius: 0;
-  border-bottom-right-radius: 0;
-}
-
-.flow-step-cluster-segment {
-  border-left: 1px solid var(--line-soft);
-  border-right: 1px solid var(--line-soft);
-  padding-bottom: var(--spacing-tight);
-  background: color-mix(in srgb, var(--paper-2) 64%, transparent);
-}
-
-.chat-flow-item--group-step.is-run-last .flow-step-cluster-segment {
-  border-bottom: 1px solid var(--line-soft);
-  border-bottom-left-radius: var(--radius-md);
-  border-bottom-right-radius: var(--radius-md);
-}
-.step-group-head {
-  padding: var(--spacing-normal) var(--spacing-normal);
-  cursor: pointer;
-}
-
-.step-group-head:hover {
-  background: var(--content-hover-bg);
-}
-
-.step-group-head:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring) inset;
-}
-.step-group-status {
-  flex: 0 0 auto;
-  justify-content: center;
-  width: var(--space-8);
-  height: var(--space-8);
-  border-radius: 50%;
-  font-family: var(--font-mono);
-  font-size: var(--role-chip-size);
-  font-weight: var(--weight-regular);
-  line-height: 1;
-}
-
-.step-group-status.is-ok {
-  background: color-mix(in srgb, var(--status-done) 15%, transparent);
-  color: var(--text-tertiary);
-}
-
-.step-group-status.is-bad {
-  background: color-mix(in srgb, var(--rust) 15%, transparent);
-  color: var(--status-error);
-}
-
-.step-group-title {
-  flex: 0 0 auto;
-  font-weight: var(--weight-semibold);
-}
-
-.step-group-spacer {
-  flex: 1 1 auto;
-}
-
-.step-group-meta {
-  flex: 0 0 auto;
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.flow-step-cluster .fs,
-.flow-step-cluster .fold,
-.flow-step-cluster-segment .fs,
-.flow-step-cluster-segment .fold {
-  border-radius: 0;
-}
-
-.flow-step-origin {
-  color: var(--text-tertiary);
-}
 
 /* Keep this control sticky because the conversation opens at the newest end. */
 .flow-density-control {
@@ -1215,107 +1124,6 @@
     padding: 0 var(--spacing-tight);
   }
 }
-.fs {
-  position: relative;
-  grid-template-columns: var(--flow-row-mark-w) minmax(0, 1fr) auto;
-  align-items: start;
-  align-self: stretch;
-  width: 100%;
-  border-radius: var(--radius-sm);
-  padding: var(--spacing-normal) var(--spacing-normal) var(--spacing-normal) var(--spacing-normal);
-  transition: background var(--dur-fast) var(--ease);
-}
-
-/* Derive the connector offset from the mark column so their centers stay aligned. */
-.fs[data-step-connects-to-next="true"]::before {
-  content: "";
-  position: absolute;
-  left: calc(var(--space-4) + var(--flow-row-mark-w) / 2);
-  top: var(--space-12);
-  bottom: calc(-1 * var(--space-4));
-  width: 1px;
-  background: var(--line-soft);
-}
-
-.fs:hover {
-  background: var(--accent-wash);
-}
-
-.fs:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring) inset;
-}
-
-.fs.fail {
-  background: color-mix(in srgb, var(--rust) 6%, transparent);
-}
-.fs .fm {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: var(--flow-row-mark-w);
-  height: var(--flow-row-mark-w);
-  font-family: var(--font-mono);
-  font-size: var(--role-code-size);
-  line-height: 1;
-  background: var(--paper);
-  border-radius: 50%;
-}
-
-.fs .fm.done {
-  color: var(--text-tertiary);
-}
-
-.fs .fm.now {
-  color: var(--accent);
-}
-
-.fs .fm.fail {
-  color: var(--status-error);
-}
-
-.fs .ft {
-  display: flex;
-  flex-direction: column;
-  gap: var(--spacing-tight);
-  min-width: 0;
-  color: var(--text-primary);
-  font-size: var(--role-list-primary-size);
-  line-height: 1.45;
-}
-
-.fs.done .ft {
-  color: var(--text-secondary);
-}
-
-.fs.now .ft {
-  font-weight: var(--weight-semibold);
-}
-.fs .fline {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  gap: var(--spacing-tight);
-}
-.fs .fint[data-headline-absent="true"] {
-  color: var(--text-tertiary);
-  font-style: italic;
-}
-
-.fs .fcall {
-  flex: 0 1 auto;
-  display: block;
-  overflow: hidden;
-  min-width: 0;
-  max-width: 40%;
-  color: var(--text-tertiary);
-  font-family: var(--font-mono);
-  font-size: var(--role-meta-size);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 
 .dl b {
   border-radius: var(--radius-xs);
@@ -1332,11 +1140,6 @@
   color: var(--status-ok);
 }
 
-.dl b.hnd {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent);
-}
-
 .dl b.op {
   background: color-mix(in srgb, var(--rust) 14%, transparent);
   color: var(--status-error);
@@ -1348,36 +1151,11 @@
   font-weight: var(--weight-regular);
   font-style: italic;
 }
-.fs.sideeffect .fm {
-  color: var(--status-error);
-}
-
-.fs.sideeffect .dl b.op {
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--rust) 35%, transparent);
-}
-
-.fs .fr {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: var(--space-hairline);
-}
-
-.fs .frt {
-  color: var(--text-tertiary);
-  font-family: var(--font-mono);
-  font-size: var(--role-meta-size);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
 .fgo {
   color: var(--accent);
   white-space: nowrap;
   opacity: 0;
   transition: opacity var(--dur-fast) var(--ease);
-}
-.fs .fgo {
-  display: block;
 }
 
 button:hover .fgo,
@@ -1584,9 +1362,6 @@ button.flow-event-firing-row:focus-visible {
 }
 .ch-req {
   padding-left: var(--spacing-normal);
-}
-.fs .fgo {
-  padding-top: var(--spacing-tight);
 }
 .chat-send-status { margin: 0; padding: calc(1.5 * var(--spacing-normal)); }
 .approval-scope { padding-block-start: calc(1.5 * var(--spacing-tight)); }

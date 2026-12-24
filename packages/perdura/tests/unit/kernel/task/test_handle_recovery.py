@@ -8,6 +8,7 @@ from hashlib import sha256
 from pathlib import Path
 
 import pytest
+from helpers.communication_state import complete_communication, with_messages
 from helpers.im_delivery import prepared_im_delivery_binding
 from helpers.long_context_history import LONG_CONTEXT_ID, long_context
 from helpers.resource_authorities import (
@@ -43,7 +44,6 @@ from perdura.abi.plugin.events import (
     EventSourceKind,
     EventSubscription,
     EventSubscriptionOrigin,
-    MsgActionSpec,
     SubscriptionId,
     TimerEverySource,
 )
@@ -83,7 +83,6 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     PostedCommunicationMessage,
 )
-from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.events.models import (
     EventState,
     EventSubscriptionRecord,
@@ -94,9 +93,7 @@ from perdura.kernel.context.work.models import (
     WorkItemRecord,
     WorkPhase,
     WorkState,
-    WorkWaitRegistration,
 )
-from perdura.kernel.context.work.wait import DeadlineWorkWait
 from perdura.kernel.delivery.models import (
     DeliveryPhase,
     DeliveryRecord,
@@ -111,6 +108,7 @@ from perdura.kernel.execution.handle_recovery import (
 )
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.kernel.execution.namespace_generation import NamespaceHandleBinding
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.operation.records import (
     NativeOperationRecord as OperationRecord,
 )
@@ -199,7 +197,7 @@ def _work_state(*, phase: WorkPhase, goal: str) -> ContextState:
 def _interaction_state(message_id: MessageId) -> ContextState:
     return _context_state().model_copy(
         update={
-            "communication": CommunicationState(
+            "communication": complete_communication(
                 messages=(
                     PostedCommunicationMessage(
                         message_id=message_id,
@@ -265,7 +263,6 @@ def _authorities(state: ContextState) -> dict[str, DurableControlAuthority]:
     return context_state_durable_control_authorities(
         CanonicalStateReader(state),
         _CONTEXT_ID,
-        _RUN_ID,
         messages=CanonicalStateReader(state),
     )
 
@@ -710,8 +707,8 @@ async def test_interaction_request_status_comes_from_response_and_delivery_folds
     )
     answered = state.model_copy(
         update={
-            "communication": state.communication.model_copy(
-                update={"messages": (*state.communication.messages, response)}
+            "communication": with_messages(
+                state.communication, (*state.communication.all_messages(), response)
             )
         }
     )
@@ -888,7 +885,6 @@ def test_event_subscription_identity_is_the_subscription_id_alone() -> None:
     handle = EventSubscriptionHandle(
         subscription_id="sub-1",
         source={"kind": "timer", "schedule": "every", "seconds": 5, "max_fires": 3},
-        action={"kind": "msg", "text": "wake"},
     )
     assert handle.identity_data() == {"subscription_id": "sub-1"}
 
@@ -906,7 +902,6 @@ def _event_state(subscription_id: str) -> ContextState:
                             owner_context_id=_CONTEXT_ID,
                             registered_by_run_id=_RUN_ID,
                             source=TimerEverySource(seconds=30.0, max_fires=3),
-                            action=MsgActionSpec(text="ping"),
                         ),
                         registered_message_id=MessageId("message-recovery"),
                     ),
@@ -1052,33 +1047,20 @@ async def test_contradictory_delivery_evidence_drops_the_name_instead_of_inventi
 
 async def test_work_item_authority_observes_the_current_record() -> None:
     state = _work_state(phase=WorkPhase.ACTIVE, goal="wait for reply")
-    item = state.work.require(_WORK_ITEM_ID).model_copy(
-        update={
-            "active_wait": WorkWaitRegistration(
-                run_id=_RUN_ID,
-                registration_id=MessageId("wait-registered"),
-                wait=DeadlineWorkWait(due_at=OccurredAt(60)),
-            )
-        }
-    )
-    state = ContextState.model_validate(
-        {**state.model_dump(mode="python"), "work": WorkState(items=(item,))}
-    )
     observation = await _authorities(state)["WorkItemHandle"].observe(
         {"context_id": str(_CONTEXT_ID), "work_item_id": str(_WORK_ITEM_ID)}
     )
     assert isinstance(observation, DurableControlObservation)
     assert observation.data["phase"] == WorkPhase.ACTIVE.value
     assert observation.data["goal"] == "wait for reply"
-    assert observation.data["active_wait"] == item.active_wait.model_dump(mode="json")
     assert observation.states == HandleStates()
 
 
 @pytest.mark.parametrize("phase", list(RunPhase))
-async def test_context_recovery_does_not_complete_a_goal_when_execution_ends(phase):
+async def test_an_agent_handle_is_restored_whatever_its_execution_phase(phase):
     state = _context_state()
-    run = state.run(_RUN_ID).model_copy(update={"phase": phase})
-    # The authority reads only the Context goal, independently of execution evidence.
+    run = run_by_id(state, _RUN_ID).model_copy(update={"phase": phase})
+    # An Agent has no result of its own: its Handle comes back as a reference.
     state = state.model_copy(update={"runs": (run,)})
     identity = {"context_id": str(_CONTEXT_ID)}
     plan = await plan_handle_recovery(
@@ -1094,8 +1076,8 @@ async def test_context_recovery_does_not_complete_a_goal_when_execution_ends(pha
     ]
     (restored,) = plan.handles
     assert {key: dict(restored.data)[key] for key in identity} == identity
-    assert dict(restored.data)["goal"] == state.record.goal
-    assert restored.states == HandleStates(result=ResultState.PENDING)
+    assert dict(restored.data)["instructions"] == state.record.instructions
+    assert restored.states == HandleStates()
 
 
 async def test_a_malformed_context_does_not_drop_an_unrelated_handle():

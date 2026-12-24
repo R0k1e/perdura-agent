@@ -795,7 +795,7 @@ async def test_agent_read_uses_live_session_and_rw_connection_obeys_current_none
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Email",
-            goal="",
+            instructions="",
             declarations=ContextDeclarations(
                 permissions=PermissionConfiguration(rules=(rule,))
             ),

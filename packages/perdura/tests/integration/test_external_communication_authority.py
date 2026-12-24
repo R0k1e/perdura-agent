@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import httpx
 import pytest
 from helpers.actor_deadline import actor_test_deadline
+from helpers.communication_state import complete_communication
 from helpers.im_delivery import prepared_im_delivery_binding, require_fixture_im_account
 from helpers.instance_state import (
     build_empty_instance_settings,
@@ -103,7 +104,7 @@ from perdura.kernel.communication.reducer import (
     EndpointProjection,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.scheduling.models import (
     DeliveryRetryTarget,
     ScheduleFired,
@@ -272,7 +273,7 @@ def _ingress_context_state(context_id: ContextId) -> ContextState:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Ingress owner",
-            goal="",
+            instructions="",
             opened_message_id=MessageId(f"{context_id}-opened"),
         ),
         communication=CommunicationState(
@@ -416,10 +417,10 @@ async def test_live_polling_and_committed_webhook_route_the_same_ingress_semanti
     webhook, committed = _webhook_runtime_and_message()
 
     await CommunicationIngressService(
-        live, goal_grants=GoalApprovalGrants()
+        live, approval_grants=HostApprovalGrants()
     ).ingest_provider_event(_gateway_profile(), event)
     await CommunicationIngressService(
-        polling, goal_grants=GoalApprovalGrants()
+        polling, approval_grants=HostApprovalGrants()
     ).ingest_provider_event(_gateway_profile(), event)
 
     class _Planner:
@@ -440,7 +441,7 @@ async def test_live_polling_and_committed_webhook_route_the_same_ingress_semanti
             )
 
     await CommittedWebhookIngressSaga(
-        _Planner(), enrich=_unchanged_event, goal_grants=GoalApprovalGrants()
+        _Planner(), enrich=_unchanged_event, approval_grants=HostApprovalGrants()
     ).execute(webhook, committed)
 
     assert len(live.context_commands) == 1
@@ -488,7 +489,7 @@ async def test_gateway_ingress_routes_to_a_healthy_context_while_an_unrelated_co
     )
 
     await CommunicationIngressService(
-        runtime, goal_grants=GoalApprovalGrants()
+        runtime, approval_grants=HostApprovalGrants()
     ).ingest_provider_event(_gateway_profile(), event)
 
     assert len(runtime.context_commands) == 1
@@ -569,10 +570,10 @@ class _DeliveryRuntime:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Delivery owner",
-                goal="",
+                instructions="",
                 opened_message_id=MessageId("delivery-context-opened"),
             ),
-            communication=CommunicationState(messages=(posted,)),
+            communication=complete_communication(messages=(posted,)),
             delivery=DeliveryState(deliveries=(record,)),
         )
         self.commands: list[Command] = []
@@ -624,7 +625,9 @@ class _DeliveryRuntime:
             if decision.failed is not None:
                 delivery = reduce_delivery_failed(delivery, decision.failed)
             if decision.abandoned is not None:
-                delivery = reduce_delivery_abandoned(delivery, decision.abandoned)
+                delivery = reduce_delivery_abandoned(
+                    delivery, decision.abandoned, at=self.command_time()
+                )
             if decision.retry_registration is not None:
                 intent = decision.retry_registration
                 assert outcome.retry_schedule_id is not None

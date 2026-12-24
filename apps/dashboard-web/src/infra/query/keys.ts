@@ -3,13 +3,14 @@ function contextScopeKey(connectionId: string, contextId: string) {
 }
 
 export const queryKeys = {
-  contextPlugins: (connectionId: string, contextId: string, runId: string | null) => [...contextScopeKey(connectionId, contextId), "plugins", runId] as const,
-  contextPluginConfiguration: (connectionId: string, contextId: string, runId: string | null, name: string) => [...contextScopeKey(connectionId, contextId), "plugin-configuration", runId, name] as const,
+  contextPlugins: (connectionId: string, contextId: string, inferenceId: string | null) => [...contextScopeKey(connectionId, contextId), "plugins", inferenceId] as const,
+  contextPluginConfiguration: (connectionId: string, contextId: string, inferenceId: string | null, name: string) => [...contextScopeKey(connectionId, contextId), "plugin-configuration", inferenceId, name] as const,
   recordedMessageHistory: (connectionId: string, contextId: string | null) => ["observability", connectionId, "message-history", contextId] as const,
   contextsForConnection: (connectionId: string) => ["contexts", connectionId] as const,
   contextDirectory: (connectionId: string) => ["contexts", connectionId, "directory"] as const,
   homeDirectory: (connectionId: string) => ["contexts", connectionId, "directory", "home"] as const,
   personalContext: (connectionId: string) => ["contexts", connectionId, "personal"] as const,
+  personalDelegations: (connectionId: string, requestIds: readonly string[]) => ["contexts", connectionId, "personal-delegations", requestIds] as const,
   contextAttention: (connectionId: string) => ["contexts", connectionId, "attention"] as const,
   workspaceApplications: (connectionId: string) => ["contexts", connectionId, "applications"] as const,
   contextSearch: (connectionId: string, query: string, contextId: string | null) => ["contexts", connectionId, "search", query, contextId] as const,
@@ -18,7 +19,6 @@ export const queryKeys = {
   globalActivity: (connectionId: string | null, filter: string, range: string, limit: number, workspaceId?: string) => ["contexts", connectionId, "activity", "global", filter, range, limit, workspaceId] as const,
   // Aggregate over Contexts: no Context owns it, so a change naming any Context refreshes it.
   contextDetail: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "detail"] as const,
-  contextGoalResult: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "goal-result"] as const,
   contextState: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "state"] as const,
   contextLifecycle: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "lifecycle"] as const,
   contextMemory: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "memory"] as const,
@@ -29,20 +29,23 @@ export const queryKeys = {
   contextSummary: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "summary"] as const,
   contextProgress: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "progress"] as const,
   contextFiles: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "files"] as const,
-  contextFileRoots: (connectionId: string, contextId: string, runId: string | null) => [...contextScopeKey(connectionId, contextId), "files", "roots", runId] as const,
-  contextFileTree: (connectionId: string, contextId: string, runId: string | null, root: string, path: string) => [...contextScopeKey(connectionId, contextId), "files", "tree", runId, root, path] as const,
-  contextFileContent: (connectionId: string, contextId: string, runId: string | null, root: string, path: string) => [...contextScopeKey(connectionId, contextId), "files", "content", runId, root, path] as const,
+  contextFileRoots: (connectionId: string, contextId: string, inferenceId: string | null) => [...contextScopeKey(connectionId, contextId), "files", "roots", inferenceId] as const,
+  contextFileTree: (connectionId: string, contextId: string, inferenceId: string | null, root: string, path: string) => [...contextScopeKey(connectionId, contextId), "files", "tree", inferenceId, root, path] as const,
+  contextFileContent: (connectionId: string, contextId: string, inferenceId: string | null, root: string, path: string) => [...contextScopeKey(connectionId, contextId), "files", "content", inferenceId, root, path] as const,
   contextResults: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "results"] as const,
   workspaceResults: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "workspace-results"] as const,
   contextResource: (connectionId: string, contextId: string, resourceId: string) => [...contextScopeKey(connectionId, contextId), "resource", resourceId] as const,
   contextResourceText: (connectionId: string, contextId: string, resourceId: string) => [...contextScopeKey(connectionId, contextId), "resource", resourceId, "text"] as const,
   contextResult: (connectionId: string, contextId: string, submissionId: string) => [...contextScopeKey(connectionId, contextId), "result", submissionId] as const,
   contextHistory: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "history"] as const,
-  contextApplications: (connectionId: string, contextId: string, runId: string | null) => [...contextScopeKey(connectionId, contextId), "applications", runId] as const,
+  contextApplications: (connectionId: string, contextId: string, inferenceId: string | null) => [...contextScopeKey(connectionId, contextId), "applications", inferenceId] as const,
   contextConversation: (connectionId: string, contextId: string, channelId: string | null) => [...contextScopeKey(connectionId, contextId), "conversation", channelId] as const,
-  contextRuns: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "runs"] as const,
-  contextRun: (connectionId: string, contextId: string, runId: string) => [...contextScopeKey(connectionId, contextId), "run", runId] as const,
-  contextStep: (connectionId: string, contextId: string, runId: string, stepId: string) => [...contextScopeKey(connectionId, contextId), "run", runId, "step", stepId] as const,
+  contextInferences: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "inferences"] as const,
+  contextInference: (connectionId: string, contextId: string, inferenceId: string) => [...contextScopeKey(connectionId, contextId), "inference", inferenceId] as const,
+  contextCodeRuns: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "code-runs"] as const,
+  contextCodeRun: (connectionId: string, contextId: string, codeRunId: string) => [...contextScopeKey(connectionId, contextId), "code-run", codeRunId] as const,
+  contextInferenceRequests: (connectionId: string, contextId: string, inferenceId: string) => [...contextScopeKey(connectionId, contextId), "inference-requests", inferenceId] as const,
+  contextNamespace: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "namespace"] as const,
   jobsRoot: ["jobs"] as const,
   tasksRoot: ["tasks"] as const,
   productUpdateRoot: ["product-update"] as const,
@@ -61,8 +64,8 @@ export const queryKeys = {
     connectionId: string,
     scope: string,
     contextId: string | null,
-    runId: string | null,
-  ) => ["settings", "scoped", connectionId, scope, contextId, runId] as const,
+    inferenceId: string | null,
+  ) => ["settings", "scoped", connectionId, scope, contextId, inferenceId] as const,
   productUpdateSummary: (connectionId: string, runtimeMode: string) =>
     ["product-update", "summary", connectionId, runtimeMode] as const,
   pluginsRoot: ["plugins"] as const,
@@ -101,8 +104,8 @@ export const queryKeys = {
   // without tracking which jobs are loaded.
   jobLedgersForConnection: (connectionId: string) =>
     ["jobs", "ledger", connectionId] as const,
-  // What each Task of one Job held at that Task's newest recorded Step. Its own
-  // key rather than a field on the ledger: these figures change when a Step
+  // What each Task of one Job held at that Task's newest recorded CodeRun. Its own
+  // key rather than a field on the ledger: these figures change when a CodeRun
   // settles and on no other event, which is precisely the event the ledger is
   // not invalidated by.
   jobTaskNamespaces: (connectionId: string, jobId: string) =>
@@ -182,7 +185,7 @@ export const queryKeys = {
   namedMounts: (connectionId: string, jobId: string) =>
     ["jobs", "named-mounts", connectionId, jobId] as const,
   // The Job's one memory store, read live at Job scope rather than from a
-  // Task's own recorded Step context.
+  // Task's own recorded CodeRun context.
   jobMemory: (connectionId: string, jobId: string) =>
     ["jobs", "memory", connectionId, jobId] as const,
   // The instance store every Job reads, read live at instance scope.
@@ -205,39 +208,39 @@ export const queryKeys = {
     root: string,
     path: string,
   ) => ["tasks", "file", connectionId, jobId, taskId, root, path] as const,
-  taskStepDetail: (connectionId: string, jobId: string, taskId: string, stepIdx: number) =>
-    ["tasks", "step-detail", connectionId, jobId, taskId, stepIdx] as const,
-  // Every single-Step read of one Task, as one prefix. A Step settling changes
-  // that Step's own view and names no index the invalidator could address, so
-  // the fact has to be spendable against the whole Task's Steps at once.
-  taskStepScope: (connectionId: string, jobId: string, taskId: string) =>
-    ["tasks", "step", connectionId, jobId, taskId] as const,
-  // The single-Step read, addressed by `step_seq` for the same reason
-  // `taskStepDetail` is: a caller that only has a Step id (a citation the
-  // paginated Timeline has not loaded) resolves it through `taskSteps` first.
-  taskStep: (connectionId: string, jobId: string, taskId: string, stepIdx: number) =>
-    ["tasks", "step", connectionId, jobId, taskId, stepIdx] as const,
-  // The complete, unpaginated Step list for one Task — the one read addressed
-  // by Step id rather than index, so a caller holding only a citation's id can
+  taskCodeRunDetail: (connectionId: string, jobId: string, taskId: string, codeRunNumber: number) =>
+    ["tasks", "code-run-detail", connectionId, jobId, taskId, codeRunNumber] as const,
+  // Every single-CodeRun read of one Task, as one prefix. A CodeRun settling changes
+  // that CodeRun's own view and names no index the invalidator could address, so
+  // the fact has to be spendable against the whole Task's CodeRuns at once.
+  taskCodeRunScope: (connectionId: string, jobId: string, taskId: string) =>
+    ["tasks", "code_run", connectionId, jobId, taskId] as const,
+  // The single-CodeRun read, addressed by `number` for the same reason
+  // `taskCodeRunDetail` is: a caller that only has a CodeRun id (a citation the
+  // paginated Timeline has not loaded) resolves it through `taskCodeRuns` first.
+  taskCodeRun: (connectionId: string, jobId: string, taskId: string, codeRunNumber: number) =>
+    ["tasks", "code_run", connectionId, jobId, taskId, codeRunNumber] as const,
+  // The complete, unpaginated CodeRun list for one Task — the one read addressed
+  // by CodeRun id rather than index, so a caller holding only a citation's id can
   // resolve it without paging the windowed Timeline forward.
-  taskSteps: (connectionId: string, jobId: string, taskId: string) =>
-    ["tasks", "steps", connectionId, jobId, taskId] as const,
-  // The read is addressed by `step_seq`, so the entry it caches is too. A Step id
-  // identifies the same Step but addresses nothing, and keying on it would give one
-  // Step two entries the moment a caller can name a Step the Timeline has not loaded.
-  taskStepFullContext: (
+  taskCodeRuns: (connectionId: string, jobId: string, taskId: string) =>
+    ["tasks", "code_runs", connectionId, jobId, taskId] as const,
+  // The read is addressed by `number`, so the entry it caches is too. A CodeRun id
+  // identifies the same CodeRun but addresses nothing, and keying on it would give one
+  // CodeRun two entries the moment a caller can name a CodeRun the Timeline has not loaded.
+  taskCodeRunFullContext: (
     connectionId: string,
     jobId: string,
     taskId: string,
-    stepIdx: number,
+    codeRunNumber: number,
   ) =>
     [
       "tasks",
-      "step-full-context",
+      "code-run-full-context",
       connectionId,
       jobId,
       taskId,
-      stepIdx,
+      codeRunNumber,
     ] as const,
   dashboardsRoot: ["dashboards"] as const,
   dashboardsForConnection: (connectionId: string) =>
@@ -273,10 +276,10 @@ export const queryKeys = {
     jobId: string | null,
     taskId: string | null,
   ) => ["observability", connectionId, "attention", jobId, taskId] as const,
-  observabilityUsage: (connectionId: string, contextId: string | null, runId: string | null) =>
-    ["observability", connectionId, "usage", contextId, runId] as const,
-  observabilityTraces: (connectionId: string, contextId: string | null, runId: string | null) =>
-    ["observability", connectionId, "traces", contextId, runId] as const,
+  observabilityUsage: (connectionId: string, contextId: string | null, inferenceId: string | null) =>
+    ["observability", connectionId, "usage", contextId, inferenceId] as const,
+  observabilityTraces: (connectionId: string, contextId: string | null, inferenceId: string | null) =>
+    ["observability", connectionId, "traces", contextId, inferenceId] as const,
   observabilityTraceDetail: (connectionId: string, traceId: string) =>
     ["observability", connectionId, "traces", traceId] as const,
   observabilityContext: (connectionId: string, jobId: string) =>
@@ -285,11 +288,11 @@ export const queryKeys = {
     ["observability", connectionId, "task", jobId] as const,
   observabilityRun: (connectionId: string, jobId: string, taskId: string) =>
     ["observability", connectionId, "task", jobId, taskId] as const,
-  observabilityStepTranscript: (
+  observabilityCodeRunTranscript: (
     connectionId: string,
     jobId: string,
     taskId: string,
-    stepIdx: number,
+    codeRunNumber: number,
   ) =>
     [
       "observability",
@@ -298,7 +301,7 @@ export const queryKeys = {
       jobId,
       taskId,
       "transcript",
-      stepIdx,
+      codeRunNumber,
     ] as const,
   // The one recorded Message a Job's `pending_request_task_id` names, read for
   // the opening surface's plain-language "wants" line. Its own key rather than

@@ -11,6 +11,8 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy import steps as legacy_steps
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -56,19 +58,19 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     context = require_closed_frozen_model_instance(
         state, model_type=ContextState, location="run.budget.state"
     )
-    run = context.run(command.run_id)
+    run = run_by_id(context, command.run_id)
     if (
         run.phase is not RunPhase.RUNNING
-        or context.active_step(command.run_id) is not None
+        or legacy_steps.active_step(context, command.run_id) is not None
     ):
         raise ValueError("Budget crossing requires its Run between Steps")
-    if context.has_active_step():
+    if legacy_steps.has_active_step(context):
         raise ValueError("Budget crossing requires the conversation between Steps")
-    if command.crossing.step_index != context.next_step_seq():
+    if command.crossing.step_index != legacy_steps.next_step_seq(context):
         raise ValueError("Budget crossing must name the actual next Step number")
     if any(
         entry.step_index == command.crossing.step_index
-        for entry in context.conversation.context_budget_crossings
+        for entry in legacy_steps.conversation_lineage(context).context_budget_crossings
     ):
         raise ValueError("This admission already recorded its budget crossing")
     return (
@@ -99,13 +101,13 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
     )
     if fact.context_id != context.record.context_id:
         raise ValueError("Budget crossing belongs to another Context")
-    context.run(fact.run_id)
+    run_by_id(context, fact.run_id)
     crossing = ContextBudgetCrossing(
         step_index=fact.step_index,
         projected_tokens=fact.projected_tokens,
         context_window=fact.context_window,
     )
-    lineage = context.conversation
+    lineage = legacy_steps.conversation_lineage(context)
     return context.model_copy(
         update={
             "conversation": lineage.model_copy(

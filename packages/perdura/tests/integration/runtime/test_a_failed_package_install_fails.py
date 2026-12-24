@@ -13,7 +13,7 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.queued_inference import execute_python_turn
+from helpers.queued_inference import execute_python_turn, return_expression
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
@@ -26,9 +26,9 @@ from perdura.infra.runtime.sandbox.shell_runtime_ports import ManagedPackageComm
 
 _INSTALL = execute_python_turn(
     "Install pypdf and read the install.",
-    """installing = await me.packages.install("pypdf")
+    """installing = me.packages.install("pypdf")
 try:
-    value = await installing.get()
+    value = await installing
     report = {"raised": None, "keys": sorted(value)}
 except OperationFailed as failure:
     report = {
@@ -41,7 +41,9 @@ except OperationFailed as failure:
     }
 """,
 )
-_RETURN_REPORT = execute_python_turn("Return the install report.", "return report")
+_RETURN_REPORT = execute_python_turn(
+    "Return the install report.", return_expression("report")
+)
 
 
 def _installer_answering(result: ShellResult):

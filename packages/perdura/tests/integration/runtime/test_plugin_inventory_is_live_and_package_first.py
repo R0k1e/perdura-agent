@@ -25,6 +25,7 @@ from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, open_test_http_sync_client
 from perdura.abi.plugin.catalog import PluginArtifactLocation
 from perdura.abi.plugin.surfaces import PluginSurface
+from perdura.abi.tool.catalog import project_callable_capabilities
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.bootstrap import application_host
@@ -44,7 +45,6 @@ from perdura.infra.runtime.builtin_plugin_packages import (
 )
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.execution.agent_projection import project_agent_definition
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.builtin.plugin.docs import (
     get_module_docs as get_plugin_module_docs,
@@ -108,13 +108,10 @@ def _plugin_first_hop() -> str:
             driver_registry=RuntimeDriverRegistry(VFSDispatcher(), browser_driver=None),
         )
     )
-    definition = project_agent_definition(
-        base_instructions=("Act.",),
-        tool_docs_snapshot=registry.build_tool_docs_snapshot(),
-    )
+    capabilities = project_callable_capabilities(registry.build_tool_docs_snapshot())
     plugin_capability = next(
         item
-        for item in definition.capabilities
+        for item in capabilities
         if item.kind == "module" and item.name == "workspace.plugins"
     )
     return f"{_FIRST_HOP_PREFIX}{plugin_capability.description}"
@@ -348,7 +345,7 @@ def test_every_surface_is_presented_under_its_own_package(
 
     assert applications.context_id == owner
     assert all(application.context_id == owner for application in applications.items)
-    assert all(application.run_id is None for application in applications.items)
+    assert all(application.inference_id is None for application in applications.items)
     assert all(application.plugin_name for application in applications.items), (
         "a mounted UI is attributed to the package that ships it, never listed on "
         f"its own: {applications.items}"

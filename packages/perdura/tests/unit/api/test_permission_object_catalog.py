@@ -85,7 +85,7 @@ def _boundary(tmp_path, monkeypatch, *, answered=False, principal="operator"):
                     parent_context_id=owner.record.parent_context_id,
                     layer=owner.record.layer,
                     operation_id=OperationId(f"catalog-{owner.record.context_id}"),
-                    goal=owner.record.goal,
+                    instructions=owner.record.instructions,
                     initial_responsible=read_responsible(owner),
                     initial_declarations=owner.record.declarations,
                     parent_endpoint=None

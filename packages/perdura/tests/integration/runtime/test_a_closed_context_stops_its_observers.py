@@ -6,17 +6,18 @@ from pathlib import Path
 import anyio
 import httpx
 import pytest
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import PARK_PROGRAM, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
+from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.queued_inference import (
     execute_python_turn,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.runtime_diagnostics import RuntimeDiagnosticCode
+from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.infra.plugin.context_package_materialization import ContextPluginRuntime
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.context_observer_supervisor import ContextObserverSupervisor
@@ -24,12 +25,27 @@ from perdura.infra.runtime.event_source_binding import (
     EventSourceBindingRuntime,
 )
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
+from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
 
 pytestmark = [
     pytest.mark.contract_family("runtime.context"),
     pytest.mark.no_dashboard_release_input,
 ]
+
+
+def _parked(snapshot: ContextState) -> bool:
+    """The opening code settled and its inference ended."""
+
+    return (
+        bool(snapshot.code_runs.settled)
+        and snapshot.code_runs.active_inference() is None
+    )
 
 
 @pytest.mark.anyio
@@ -160,7 +176,7 @@ async def test_close_joins_delayed_fanout_before_releasing_its_plugin_view(
     monkeypatch.setattr(EventSourceBindingRuntime, "reconcile", defaults)
     monkeypatch.setattr(ContextHostRuntime, "current", current)
     monkeypatch.setattr(ContextObserverSupervisor, "stop", stop)
-    parked = execute_python_turn("Park until close.", "await suspend()")
+    parked = execute_python_turn("Park until close.", PARK_PROGRAM)
     async with scripted_inference(tmp_path, monkeypatch, (parked,)):
         app = create_test_http_app(tmp_path)
         async with app.router.lifespan_context(app):
@@ -175,7 +191,7 @@ async def test_close_joins_delayed_fanout_before_releasing_its_plugin_view(
                     "/api/v1/contexts",
                     headers={"Idempotency-Key": "run:delayed-observer"},
                     json={
-                        "goal": "park",
+                        "instructions": "park",
                         "spec": {"model_id": "fake-model", "mcp_servers": []},
                     },
                 )
@@ -184,9 +200,8 @@ async def test_close_joins_delayed_fanout_before_releasing_its_plugin_view(
                 await wait_for_context_state(
                     state,
                     context_id=str(owner),
-                    predicate=lambda snapshot: bool(snapshot.runs)
-                    and snapshot.runs[-1].phase is RunPhase.WAITING,
-                    what="the Context creation execution to wait",
+                    predicate=_parked,
+                    what="the Context creation execution to park",
                 )
                 target = owner
                 revision = state.services.runtime.resident_state(target).record.revision
@@ -218,7 +233,7 @@ async def test_close_joins_delayed_fanout_before_releasing_its_plugin_view(
                     headers={"Idempotency-Key": "create:after-delayed-observer"},
                     json={
                         "name": "sibling",
-                        "goal": "Advance residency after release",
+                        "instructions": "Advance residency after release",
                     },
                 )
                 assert sibling.status_code == 200, sibling.text
@@ -233,10 +248,111 @@ async def test_close_joins_delayed_fanout_before_releasing_its_plugin_view(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("outcome", ("prepared", "failed", "cancelled"))
-async def test_observer_joins_plugin_preparation_with_context_owned_failure_and_cancel(
+async def test_a_closing_context_keeps_its_plugin_configuration_readable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closing, release, released = anyio.Event(), anyio.Event(), anyio.Event()
+    reading = ContextVar("configuration_read", default=False)
+    target: ContextId | None = None
+    original_release = ContextPluginRuntime.release_views
+    original_lineage = ContextRuntimeQueries.lineage_for_held
+
+    async def release_views(self, context_id):
+        if context_id != target or released.is_set():
+            await original_release(self, context_id)
+            return
+        closing.set()
+        await release.wait()
+        await original_release(self, context_id)
+        released.set()
+
+    async def lineage(self, state):
+        result = await original_lineage(self, state)
+        if reading.get() and state.record.context_id == target:
+            release.set()
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await released.wait()
+        return result
+
+    monkeypatch.setattr(ContextPluginRuntime, "release_views", release_views)
+    monkeypatch.setattr(ContextRuntimeQueries, "lineage_for_held", lineage)
+    park = execute_python_turn("Park until close.", PARK_PROGRAM)
+    async with scripted_inference(tmp_path, monkeypatch, (park,)):
+        async with open_lane_host(tmp_path) as host:
+            state = host_server_state(host.app)
+            created = await host.http.post(
+                "/api/v1/contexts",
+                headers=headers(
+                    "create-configuration-read", "create-configuration-read"
+                ),
+                json={
+                    "instructions": "Park until close",
+                    "spec": {"model_id": "fake-model", "mcp_servers": []},
+                },
+            )
+            assert created.status_code == 200, created.text
+            target = ContextId(created.json()["context_id"])
+            await wait_for_context_state(
+                state,
+                context_id=str(target),
+                predicate=_parked,
+                what="the Context creation execution to park",
+            )
+            path = f"/ui-api/v1/contexts/{target}/plugins/email/config"
+            before = await host.http.get(path)
+            assert before.status_code == 200, before.text
+            try:
+                archived = await host.http.post(
+                    f"/api/v1/workspaces/{target}:archive",
+                    headers=headers(
+                        "archive-configuration-read", "archive-configuration-read"
+                    ),
+                    json={"expected_revision": before.json()["revision"]},
+                )
+                assert archived.status_code == 200, archived.text
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    await closing.wait()
+                token = reading.set(True)
+                try:
+                    during_close = await host.http.get(path)
+                finally:
+                    reading.reset(token)
+                assert during_close.status_code == 200, during_close.text
+                view = during_close.json()["config"]
+                assert view["read_only"] is True
+                assert view["local_values"] == before.json()["config"]["local_values"]
+            finally:
+                release.set()
+            await wait_for_context_state(
+                state,
+                context_id=str(target),
+                predicate=lambda snapshot: snapshot.record.lifecycle
+                is ContextLifecycle.CLOSED,
+                what="the Context to close after reading its Plugin configuration",
+            )
+
+
+_WATCH_AND_PARK = f"""from pathlib import Path
+(Path(me.workspace) / "inbox").mkdir(exist_ok=True)
+await events.subscribe(source=events.source.file.watch(["inbox/*.txt"]))
+{PARK_PROGRAM}"""
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed program creates one workspace folder and subscribes to it; it launches no process and acquires no dependency.",
+)
+@pytest.mark.anyio
+@pytest.mark.parametrize("outcome", ("prepared", "failed"))
+async def test_residency_joins_plugin_preparation_with_a_context_owned_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
 ) -> None:
+    """A restarted Host prepares a watching Context's Plugin view in its residency.
+
+    A failed preparation is the Context's diagnostic: the Host and a sibling
+    stay available.
+    """
+
     entered, release, diagnosed = anyio.Event(), anyio.Event(), anyio.Event()
     prepared = anyio.Event()
     target: ContextId | None = None
@@ -246,7 +362,7 @@ async def test_observer_joins_plugin_preparation_with_context_owned_failure_and_
     async def ensure(self, configuration):
         gated = (
             configuration.lineage[-1].context_id == target
-            and anyio.get_current_task().name.endswith("._run_fanout")
+            and "._reconcile_watching." in anyio.get_current_task().name
             and not entered.is_set()
         )
         if gated:
@@ -263,123 +379,68 @@ async def test_observer_joins_plugin_preparation_with_context_owned_failure_and_
         if diagnostic.context_id == target:
             diagnosed.set()
 
-    monkeypatch.setattr(ContextPluginRuntime, "ensure", ensure)
-    monkeypatch.setattr(BindableRuntimeDiagnosticSink, "publish", publish)
-    parked = execute_python_turn("Park while observers prepare.", "await suspend()")
-    async with scripted_inference(tmp_path, monkeypatch, (parked,)) as inference:
-        inference.hold_first_response()
-        try:
-            app = create_test_http_app(tmp_path)
-            async with app.router.lifespan_context(app):
-                state = host_server_state(app)
-                async with httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=app),
-                    base_url="http://perdura.test",
-                    headers={"Authorization": f"Bearer {http_app_token(app)}"},
-                ) as http:
-                    result = await http.post(
-                        "/api/v1/contexts",
-                        headers={"Idempotency-Key": "run:observer-preparation"},
-                        json={
-                            "goal": "park",
-                            "spec": {"model_id": "fake-model", "mcp_servers": []},
-                        },
-                    )
-                    assert result.status_code == 200, result.text
-                    owner = ContextId(result.json()["context_id"])
-                    active_snapshot = await wait_for_context_state(
-                        state,
-                        context_id=str(owner),
-                        predicate=lambda snapshot: bool(snapshot.runs)
-                        and snapshot.runs[-1].phase is RunPhase.RUNNING,
-                        what="the Context creation execution to start",
-                    )
-                    execution_id = active_snapshot.runs[-1].invocation.run_id
-                    target = owner
-                    # A committed public edit also supplies the notification if
-                    # admission's initial advance already ran before the reply.
-                    revision = state.services.runtime.resident_state(
-                        target
-                    ).record.revision
-                    changed = await http.patch(
+    park = execute_python_turn("Watch the inbox and park.", _WATCH_AND_PARK)
+    async with scripted_inference(tmp_path, monkeypatch, (park,)):
+        async with open_lane_host(tmp_path) as host:
+            created = await host.http.post(
+                "/api/v1/contexts",
+                headers=headers("run:observer-preparation", "run:observer-preparation"),
+                json={
+                    "instructions": "park",
+                    "spec": {"model_id": "fake-model", "mcp_servers": []},
+                },
+            )
+            assert created.status_code == 200, created.text
+            owner = ContextId(created.json()["context_id"])
+            watching = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=str(owner),
+                predicate=_parked,
+                what="the Context to hold its watch and park",
+            )
+            (watched,) = watching.code_runs.settled
+            assert watched.traceback is None, watched.traceback
+            assert watching.events.subscriptions
+
+        # The restarted Host holds no Plugin view: its residency prepares one.
+        monkeypatch.setattr(ContextPluginRuntime, "ensure", ensure)
+        monkeypatch.setattr(BindableRuntimeDiagnosticSink, "publish", publish)
+        target = owner
+        async with open_lane_host(tmp_path) as host:
+            state = host_server_state(host.app)
+            try:
+                revision = (
+                    await state.services.runtime.snapshot(target)
+                ).record.revision
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    changed = await host.http.patch(
                         f"/ui-api/v1/contexts/{target}",
-                        headers={"Idempotency-Key": "change:observer-preparation"},
+                        headers=headers(
+                            "change:observer-preparation", "change:observer-preparation"
+                        ),
                         json={
                             "expected_revision": revision,
                             "title": "prepare declarations",
                         },
                     )
                     assert changed.status_code == 200, changed.text
-                    try:
-                        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                            await entered.wait()
-                        if outcome == "cancelled":
-                            revision = state.services.runtime.resident_state(
-                                target
-                            ).record.revision
-                            closed = await http.post(
-                                f"/api/v1/workspaces/{target}:archive",
-                                headers={
-                                    "Idempotency-Key": "close:observer-preparation"
-                                },
-                                json={"expected_revision": revision},
-                            )
-                            assert closed.status_code == 200, closed.text
-                            await wait_for_context_state(
-                                state,
-                                context_id=str(target),
-                                predicate=lambda snapshot: snapshot.record.lifecycle
-                                is ContextLifecycle.CLOSED,
-                                what="close cancels observer preparation",
-                            )
-                        else:
-                            release.set()
-                            if outcome == "failed":
-                                with anyio.fail_after(
-                                    RUNTIME_OBSERVATION_BUDGET_SECONDS
-                                ):
-                                    await diagnosed.wait()
-                            else:
-                                with anyio.fail_after(
-                                    RUNTIME_OBSERVATION_BUDGET_SECONDS
-                                ):
-                                    await prepared.wait()
-                                await wait_for_context_state(
-                                    state,
-                                    context_id=str(target),
-                                    predicate=lambda snapshot: any(
-                                        record.subscription.registered_by_run_id
-                                        == execution_id
-                                        for record in snapshot.events.subscriptions
-                                    ),
-                                    what="prepared resident-content subscriptions",
-                                )
-                        sibling = await http.post(
-                            "/ui-api/v1/contexts",
-                            headers={
-                                "Idempotency-Key": "create:after-observer-preparation"
-                            },
-                            # Name only: a goal would start work that asks the
-                            # provider for a turn this script does not hold.
-                            json={"name": "sibling"},
-                        )
-                        assert sibling.status_code == 200, sibling.text
-                        if outcome == "prepared":
-                            # The held provider call belongs to this fixture.
-                            # Join its real suspension before ending the Host,
-                            # rather than starting code during Host teardown.
-                            inference.release_first_response()
-                            await wait_for_context_state(
-                                state,
-                                context_id=str(target),
-                                predicate=lambda current: current.run(
-                                    execution_id
-                                ).phase
-                                is RunPhase.WAITING,
-                                what="the prepared observer's owner to suspend",
-                            )
-                    finally:
-                        release.set()
-                        inference.release_first_response()
-        finally:
-            inference.release_first_response()
+                    await entered.wait()
+                release.set()
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    if outcome == "failed":
+                        await diagnosed.wait()
+                    else:
+                        await prepared.wait()
+                sibling = await host.http.post(
+                    "/ui-api/v1/contexts",
+                    headers=headers(
+                        "create:after-observer-preparation",
+                        "create:after-observer-preparation",
+                    ),
+                    # Name only: instructions would start work that asks the
+                    # provider for a turn this script does not hold.
+                    json={"name": "sibling"},
+                )
+                assert sibling.status_code == 200, sibling.text
+            finally:
+                release.set()

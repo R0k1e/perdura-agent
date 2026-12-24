@@ -19,6 +19,7 @@ from helpers.http_app import open_test_http_client
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -30,11 +31,10 @@ from perdura.infra.runtime.execution.python_runtime_source import (
     PythonRuntimeSource,
 )
 from perdura.infra.runtime.execution.task_environment import SealedRuntime
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
-    ContextGoalErrorCode,
     IdempotencyKey,
 )
 from perdura.sdk import ContextId as SDKContextId
@@ -46,8 +46,8 @@ _REPORT_THE_ENVIRONMENT = execute_python_turn(
 import sys
 from pathlib import Path
 import pydantic
-listing = await me.packages.list()
-listed = json.loads((await listing.get())["stdout"])
+listing = me.packages.list()
+listed = json.loads((await listing)["stdout"])
 runtime_root = str(Path(pydantic.__file__).resolve().parents[1])
 context_root = next(
     entry for entry in sys.path
@@ -59,7 +59,6 @@ report = {
     "runtime_first": sys.path.index(runtime_root) < sys.path.index(context_root),
 }""",
 )
-_RETURN_THE_REPORT = execute_python_turn("Return the report.", "return report")
 
 
 @pytest.mark.anyio
@@ -71,19 +70,36 @@ async def test_every_sandbox_of_two_hosts_imports_one_proven_runtime_over_an_emp
     async with scripted_inference(
         store_root,
         monkeypatch,
-        (_REPORT_THE_ENVIRONMENT, _RETURN_THE_REPORT) * 4,
+        (
+            _REPORT_THE_ENVIRONMENT,
+            execute_python_turn("Return the report.", return_expression("report")),
+        )
+        * 4,
     ) as inference:
         for host in range(2):
             async with open_test_http_client(store_root) as client:
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS * 2):
                     for context in range(2):
+                        requests_before = inference.request_count
                         run = await execute_agent_program(
                             client,
                             f"report the environment {host}.{context}",
                             permissions=owned_context_permissions(),
                         )
+                        settlements = [
+                            run.state.code_runs.settlement(record.code_run_id)
+                            for record in run.state.code_runs.records
+                        ]
+                        assert settlements and all(
+                            item is not None
+                            and item.outcome is CodeRunOutcome.SUCCEEDED
+                            for item in settlements
+                        ), [item.detail if item else None for item in settlements]
                         reports.append(run.output)
-        assert inference.request_count == 8
+                        # Two code calls and the final tool-result completion.
+                        assert inference.request_count - requests_before == 3
+        # Each native final expression is followed by a tool-result completion.
+        assert inference.request_count == 12
 
     assert len(reports) == 4
     runtime_roots = set()
@@ -98,8 +114,8 @@ async def test_every_sandbox_of_two_hosts_imports_one_proven_runtime_over_an_emp
 
 _INSTALL_ANOTHER_PYDANTIC = execute_python_turn(
     "Install a different pydantic.",
-    """installing = await me.packages.install("pydantic-0.0.1-py3-none-any.whl")
-installed = await installing.get()""",
+    """installing = me.packages.install("pydantic-0.0.1-py3-none-any.whl")
+installed = await installing""",
 )
 _READ_PYDANTIC = execute_python_turn(
     "Read which pydantic this Step imports.",
@@ -129,7 +145,7 @@ with zipfile.ZipFile("pydantic-0.0.1-py3-none-any.whl", "w") as wheel:
             ),
             _INSTALL_ANOTHER_PYDANTIC,
             _READ_PYDANTIC,
-            execute_python_turn("Return it.", "return answer"),
+            execute_python_turn("Return it.", return_expression("answer")),
         ),
     ):
         async with open_test_http_client(store_root) as client:
@@ -145,7 +161,7 @@ with zipfile.ZipFile("pydantic-0.0.1-py3-none-any.whl", "w") as wheel:
 
 
 @pytest.mark.anyio
-async def test_a_runtime_that_cannot_import_its_bootstrap_fails_before_any_step(
+async def test_a_runtime_that_cannot_import_its_bootstrap_interrupts_its_code(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     unimportable = tmp_path / "no-runtime-here"
@@ -161,12 +177,18 @@ async def test_a_runtime_that_cannot_import_its_bootstrap_fails_before_any_step(
         SealedRuntime, "require_python_runtime_source", unimportable_source
     )
     store_root = tmp_path / "instance"
-    async with scripted_inference(store_root, monkeypatch, ()) as inference:
+    # The model is asked first; the sandbox starts when its code runs. The
+    # model then reads that its code was interrupted and ends the inference.
+    async with scripted_inference(
+        store_root,
+        monkeypatch,
+        (execute_python_turn("Run code.", "None"), "The code could not run."),
+    ) as inference:
         async with open_test_http_client(store_root) as client:
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 created_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="never reaches a Step",
+                        instructions="never runs its code",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
                         ),
@@ -177,12 +199,13 @@ async def test_a_runtime_that_cannot_import_its_bootstrap_fails_before_any_step(
                 result = await wait_for_context_completion(
                     client, SDKContextId(created_result.unwrap().context_id)
                 )
-        assert inference.request_count == 0
+        assert inference.request_count == 2
     assert isinstance(result, Success), result
     run = result.unwrap()
-    assert run.execution_status is ContextExecutionStatus.FAILED
-    assert run.execution_error is not None
-    assert run.execution_error.code is ContextGoalErrorCode.INFRA_FAILURE
+    (settlement,) = run.state.code_runs.settled
+    assert settlement.outcome is CodeRunOutcome.INTERRUPTED
+    assert settlement.detail == "The CodeRun process could not start"
+    assert settlement.value_excerpt is None
 
 
 pytestmark = pytest.mark.contract_family("runtime.namespace")

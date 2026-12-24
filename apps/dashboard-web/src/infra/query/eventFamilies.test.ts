@@ -5,7 +5,6 @@ import { queryKeys } from "./keys";
 
 const contextReads = {
   detail: queryKeys.contextDetail("c", "x"),
-  goalResult: queryKeys.contextGoalResult("c", "x"),
   state: queryKeys.contextState("c", "x"),
   lifecycle: queryKeys.contextLifecycle("c", "x"),
   memory: queryKeys.contextMemory("c", "x"),
@@ -20,9 +19,11 @@ const contextReads = {
   history: queryKeys.contextHistory("c", "x"),
   applications: queryKeys.contextApplications("c", "x", null),
   conversation: queryKeys.contextConversation("c", "x", null),
-  runs: queryKeys.contextRuns("c", "x"),
-  run: queryKeys.contextRun("c", "x", "run"),
-  step: queryKeys.contextStep("c", "x", "run", "step"),
+  inferences: queryKeys.contextInferences("c", "x"),
+  inference: queryKeys.contextInference("c", "x", "inference"),
+  codeRun: queryKeys.contextCodeRun("c", "x", "code_run"),
+  codeRuns: queryKeys.contextCodeRuns("c", "x"),
+  namespace: queryKeys.contextNamespace("c", "x"),
   channels: queryKeys.contextChannels("c", "x"),
   channelMessages: queryKeys.channelMessages("c", "x", "ch"),
   plugins: queryKeys.contextPlugins("c", "x", null),

@@ -259,7 +259,7 @@ async def test_a_confined_bootstrap_dies_when_its_host_and_broker_die_together(
                 ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,
                 ProcessBoundaryGuarantee.PYTHON_CONFINEMENT,
                 ProcessBoundaryGuarantee.RESOURCE_LIMITS,
-                ProcessBoundaryGuarantee.ZMQ_HANDSHAKE_TIMEOUT,
+                ProcessBoundaryGuarantee.HANDSHAKE_TIMEOUT,
                 ProcessBoundaryGuarantee.FILESYSTEM_ISOLATION,
                 ProcessBoundaryGuarantee.SYSCALL_RESTRICTIONS,
                 ProcessBoundaryGuarantee.NETWORK_ISOLATION,

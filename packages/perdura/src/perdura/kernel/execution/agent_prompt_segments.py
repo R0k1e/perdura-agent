@@ -60,8 +60,8 @@ class RetainedDefinitionSegment(BaseModel):
     Carried on the oldest retained turn's own `AgentGenerationTurn.definition`
     -- the turn at the current floor, which is by construction the same
     physical Step across an entire cycle and only ever a different Step right
-    after a jump. `render_agent_prompt` reuses these fields verbatim in place
-    of rebuilding them from live Data Plane state whenever a retained turn
+    after a jump. A recorded Step's prompt reused these fields verbatim in
+    place of rebuilding them from live Data Plane state whenever a retained turn
     carries one, so the system message and the definition segment of the
     first retained user message are byte-identical on every Step of a cycle,
     and a contribution, Skill or Plugin activation that lands mid-cycle
@@ -186,7 +186,7 @@ class AgentGenerationTurn(BaseModel):
     # Empty only on a transcript turn that added no Requester line.
     mailbox_content: str
     # Ordered media blocks that turn's exact recorded mailbox carried, in the
-    # same order `build_data_plane_sections`/`render_mailbox` observed them.
+    # same order `build_data_plane_sections` observed them.
     # Empty for every text-only turn -- the overwhelming majority.
     mailbox_media: tuple[MediaRefBlock, ...] = ()
     mailbox_segments: tuple[PromptContentSegment, ...] = ()
@@ -194,15 +194,15 @@ class AgentGenerationTurn(BaseModel):
     observations_media: tuple[MediaRefBlock, ...] = ()
     observation_segments: tuple[PromptContentSegment, ...] = ()
     # True when this Step's recorded observation is the previous Step's call
-    # result (`render_call_result`), which is what lets that call be replayed
-    # right before it. False for a plain observation.
+    # result, which is what let that call be replayed right before it. Only
+    # recorded Step prompts carry True.
     observation_is_call_result: bool = False
     completion: ModelCompletion | None
     # This Step's own recorded state segment (PROMPT-TAIL-010), whatever form
     # it had (APPEND-001). None when this window clears the segment.
     # Carried so a later retained turn is both
     # replayable verbatim (`state.rendered_text`) and usable as the anchor
-    # `render_agent_prompt`'s own scan selects by form (APPEND-003) or as the
+    # the recorded prompt's own scan selects by form (APPEND-003) or as the
     # diff base a CHANGES segment computes against, unconditionally the
     # immediately previous retained turn (APPEND-008).
     state: RetainedStateSegment | None = None
@@ -239,13 +239,10 @@ class CurrentState(BaseModel):
 
     @model_validator(mode="after")
     def _state_has_a_step(self) -> Self:
-        if (
-            self.sections or self.form is StateSegmentForm.CHANGES
-        ) and self.step_index is None:
+        if self.form is StateSegmentForm.CHANGES and self.step_index is None:
             raise ValueError(
-                "CurrentState: non-empty state sections, or a CHANGES form "
-                "that renders its heading even with none, require "
-                "current_step_index"
+                "CurrentState: a CHANGES form renders its Step heading even "
+                "with no sections, so it requires current_step_index"
             )
         return self
 

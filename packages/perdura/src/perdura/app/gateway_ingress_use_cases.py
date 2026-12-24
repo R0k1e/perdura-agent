@@ -65,6 +65,10 @@ from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.app.source_supervision import state_source_failure
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.channel_commands import ADD_MEMBER, AddChannelMember
+from perdura.kernel.communication.command_support import (
+    activation_owned_message_command_id,
+    setup_person_greeting_identity,
+)
 from perdura.kernel.communication.endpoint_commands import (
     REGISTER_ENDPOINT,
     RegisterEndpoint,
@@ -73,6 +77,7 @@ from perdura.kernel.communication.interaction_commands import (
     RESOLVE_INTERACTION,
     ResolveInteraction,
     approval_answer_is_current,
+    code_waits_on_card,
 )
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
@@ -107,21 +112,10 @@ from perdura.kernel.context.events.source_failure import (
 )
 from perdura.kernel.context.permission_match import object_covers
 from perdura.kernel.context.permissions import (
-    GoalApprovalGrants,
+    HostApprovalGrants,
     record_answer_grants,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.commands import RECORD_REPLY_REFUSAL
-from perdura.kernel.context.work.reply_refusal import (
-    InboundReplyRefusalReason,
-    RecordInboundReplyRefusal,
-    bounded_reply_refusal_cause,
-    derive_inbound_reply_refusal_command_id,
-    inbound_reply_refusal_cause,
-    inbound_reply_refusal_reason,
-    ingest_failure_cause,
-    waiting_owner_context_ids,
-)
 from perdura.kernel.delivery.models import DeliveryPhase
 from perdura.kernel.instance.im_discovery import RESERVE_IM_DISCOVERY
 from perdura.kernel.instance.im_discovery_models import (
@@ -151,7 +145,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     RunId,
-    SubscriptionId,
 )
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
@@ -402,7 +395,7 @@ def _watched_mail_text(event: EmailEvent) -> str:
     )
     lines.append(
         f"Read: EmailHandle.open(folder={event.folder!r}, imap_uid={event.imap_uid!r})"
-        ", then message.get() or message.download_attachment(index)."
+        ", then message.read() or message.download_attachment(index)."
     )
     return "\n".join(lines)
 
@@ -414,7 +407,7 @@ class CommunicationIngressService:
         self,
         runtime: CommunicationIngressRuntime,
         *,
-        goal_grants: GoalApprovalGrants | None,
+        approval_grants: HostApprovalGrants | None,
         sessions: GatewaySessionLifecyclePort | None = None,
         owner_context_id: ContextId | None = None,
         workspaces: InboundWorkspaces | None = None,
@@ -422,7 +415,7 @@ class CommunicationIngressService:
         | None = None,
     ) -> None:
         self._runtime = runtime
-        self._goal_grants = goal_grants
+        self._approval_grants = approval_grants
         self._sessions = sessions
         self._owner_context_id = owner_context_id
         self._workspaces = workspaces
@@ -450,12 +443,6 @@ class CommunicationIngressService:
                 event.chat_id,
                 event.message_id,
             )
-            await self.record_refused_reply_for_waiters(
-                profile,
-                event,
-                reason=rejection,
-                cause=inbound_reply_refusal_cause(rejection),
-            )
             return None
         if event.source_account_identity is None:
             raise InboundEventRefused(
@@ -463,59 +450,50 @@ class CommunicationIngressService:
                 "reason=authenticated_account_unavailable",
             )
         await self._bind_pending_setup_person(profile, event)
-        try:
-            envelope = normalize_im_event(
-                profile,
-                event,
-                occurred_at=(
-                    self._runtime.command_time() if occurred_at is None else occurred_at
-                ),
-            )
-            recorded_source = await self._runtime.read_instance_command_receipt(
-                im_discovery_command_id(envelope.idempotency_key, RESERVE_IM_DISCOVERY)
-            )
-            if recorded_source is not None:
-                # A provider retry remains the same admitted Source, including
-                # after cancellation, consumption or rebinding. Only its owner
-                # may resume partial registration or consume its original input.
-                await self._retain_discovery(profile, event, envelope)
-                for context_id in self._candidate_context_ids():
-                    await self.catch_up(context_id)
-                return CommunicationIngressResult(
-                    endpoint_id=envelope.endpoint_id,
-                    route_count=0,
-                    submitted_effect_count=0,
-                    preserved=True,
-                )
+        envelope = normalize_im_event(
+            profile,
+            event,
+            occurred_at=(
+                self._runtime.command_time() if occurred_at is None else occurred_at
+            ),
+        )
+        recorded_source = await self._runtime.read_instance_command_receipt(
+            im_discovery_command_id(envelope.idempotency_key, RESERVE_IM_DISCOVERY)
+        )
+        if recorded_source is not None:
+            # A provider retry remains the same admitted Source, including
+            # after cancellation, consumption or rebinding. Only its owner
+            # may resume partial registration or consume its original input.
+            await self._retain_discovery(profile, event, envelope)
             for context_id in self._candidate_context_ids():
                 await self.catch_up(context_id)
-            result = await self.ingest(envelope)
-            if (
-                result.route_count == 0
-                and envelope.source_account is not None
-                and envelope.content is not None
-            ):
-                if isinstance(envelope.content, InteractionResponseContent):
-                    raise InboundEventRefused(
-                        InboundEventRefusalKind.UNKNOWN_REQUEST,
-                        "An unrouted interaction response has no authorized request",
-                    )
-                retained = await self._retain_discovery(profile, event, envelope)
-                result = result.model_copy(update={"preserved": True})
-                if retained is not None:
-                    # Binding can race with preserving the first message. The
-                    # Context observer covers the opposite ordering; this check
-                    # covers a binding whose notification preceded retention.
-                    for context_id in self._candidate_context_ids():
-                        await self.catch_up(context_id)
-        except Exception as error:
-            await self._try_record_refused_reply_for_waiters(
-                profile,
-                event,
-                reason=InboundReplyRefusalReason.INGEST_FAILED.value,
-                cause=ingest_failure_cause(error),
+            return CommunicationIngressResult(
+                endpoint_id=envelope.endpoint_id,
+                route_count=0,
+                submitted_effect_count=0,
+                preserved=True,
             )
-            raise
+        for context_id in self._candidate_context_ids():
+            await self.catch_up(context_id)
+        result = await self.ingest(envelope)
+        if (
+            result.route_count == 0
+            and envelope.source_account is not None
+            and envelope.content is not None
+        ):
+            if isinstance(envelope.content, InteractionResponseContent):
+                raise InboundEventRefused(
+                    InboundEventRefusalKind.UNKNOWN_REQUEST,
+                    "An unrouted interaction response has no authorized request",
+                )
+            retained = await self._retain_discovery(profile, event, envelope)
+            result = result.model_copy(update={"preserved": True})
+            if retained is not None:
+                # Binding can race with preserving the first message. The
+                # Context observer covers the opposite ordering; this check
+                # covers a binding whose notification preceded retention.
+                for context_id in self._candidate_context_ids():
+                    await self.catch_up(context_id)
         if result.route_count > 1:
             raise RuntimeError(
                 "CommunicationIngressService route is ambiguous; "
@@ -731,19 +709,26 @@ class CommunicationIngressService:
                     ):
                         # The queued send can run before its Handle submission. Its exact
                         # source operation already admitted this person and binding.
-                        message = next(
-                            (
-                                message
-                                for message in state.communication.messages
-                                if message.message_id == record.message_id
-                            ),
-                            None,
-                        )
-                        if (
-                            message is not None
-                            and isinstance(message.origin, OperationCommunicationOrigin)
-                            and message.origin.operation_id == operation.operation_id
-                        ):
+                        message = state.communication.find_message(record.message_id)
+                        if message is None:
+                            continue
+                        if operation.run_id is None:
+                            owns = message.message_id == derive_message_id(
+                                activation_owned_message_command_id(
+                                    context_id,
+                                    operation.operation_id,
+                                    message.channel_id,
+                                    setup_person_greeting_identity(0),
+                                ),
+                                0,
+                            )
+                        else:
+                            owns = (
+                                isinstance(message.origin, OperationCommunicationOrigin)
+                                and message.origin.operation_id
+                                == operation.operation_id
+                            )
+                        if owns:
                             waiting.append(operation)
                 if waiting:
                     candidates.append((state, waiting[0], target))
@@ -754,111 +739,6 @@ class CommunicationIngressService:
         await bind_setup_conversation(
             self._runtime, state, operation, target, event.chat_id
         )
-
-    async def record_refused_reply_for_waiters(
-        self,
-        profile: GatewayProfile,
-        event: IMEvent,
-        *,
-        reason: str,
-        cause: str,
-        occurred_at: OccurredAt | None = None,
-    ) -> int:
-        """Mint one waiter-facing refusal fact per owner Task, or none.
-
-        A refused inbound that is not a reply to a waited-on outbound stays a
-        Host log. Ambiguous provider receipts raise, the same as commit.
-        """
-
-        provider_reply = event.reply_to_message_id or None
-        provider_key = event.provider_key
-        if provider_reply is None or not provider_key:
-            return 0
-        endpoint_id = im_session_endpoint_id(
-            profile.platform,
-            profile.connection_name,
-            event.chat_id,
-        )
-        routes = await self._ingress_routes(endpoint_id)
-        if len(routes) > 1:
-            raise RuntimeError(
-                "CommunicationIngressService route is ambiguous; "
-                f"endpoint_id={endpoint_id!r} route_count={len(routes)}"
-            )
-        if not routes:
-            return 0
-        context_id, _channel_id = routes[0]
-        state = await self._runtime.snapshot(context_id)
-        outbound = _delivered_outbound_message_id(
-            state,
-            endpoint_id=endpoint_id,
-            provider_reply=provider_reply,
-        )
-        if outbound is None:
-            return 0
-        owners = waiting_owner_context_ids(state.work, outbound)
-        if not owners:
-            return 0
-        at = occurred_at if occurred_at is not None else self._runtime.command_time()
-        event_key = sha256(
-            bytes(
-                f"{profile.profile_id}\0{event.chat_id}\0{provider_key}",
-                encoding="utf-8",
-            )
-        ).hexdigest()[:32]
-        refusal_reason = inbound_reply_refusal_reason(reason)
-        bounded_cause = bounded_reply_refusal_cause(cause)
-        submitted = 0
-        for owner in owners:
-            command_id = derive_inbound_reply_refusal_command_id(
-                f"im-event:{event_key}",
-                owner,
-            )
-            await self._runtime.submit(
-                context_id,
-                Command(
-                    command_id=command_id,
-                    name=RECORD_REPLY_REFUSAL,
-                    data=RecordInboundReplyRefusal(
-                        outbound_message_id=outbound,
-                        owner_context_id=owner,
-                        reason=refusal_reason,
-                        cause=bounded_cause,
-                        message_id=derive_message_id(command_id, 0),
-                        occurred_at=at,
-                    ),
-                ),
-                deadline=self._runtime.new_deadline(),
-            )
-            submitted += 1
-        return submitted
-
-    async def _try_record_refused_reply_for_waiters(
-        self,
-        profile: GatewayProfile,
-        event: IMEvent,
-        *,
-        reason: str,
-        cause: str,
-        occurred_at: OccurredAt | None = None,
-    ) -> None:
-        try:
-            await self.record_refused_reply_for_waiters(
-                profile,
-                event,
-                reason=reason,
-                cause=cause,
-                occurred_at=occurred_at,
-            )
-        except Exception:
-            logger.exception(
-                "[gateway-ingress] failed to record waiter-facing refusal "
-                "profile={!r} platform={!r} chat={!r} message={!r}",
-                str(profile.profile_id),
-                profile.platform,
-                event.chat_id,
-                event.message_id,
-            )
 
     async def ingest(
         self,
@@ -1172,13 +1052,12 @@ class CommunicationIngressService:
         reply_to = _reply_to(context_state, envelope)
         addressing = _addressing(envelope, reply_to)
         content = envelope.content
-        goal_approval: (
+        answered_grants: (
             tuple[
-                GoalApprovalGrants,
+                HostApprovalGrants,
                 int,
                 tuple[AlwaysAllowEntry, ...],
                 bool,
-                SubscriptionId | None,
             ]
             | None
         ) = None
@@ -1232,18 +1111,20 @@ class CommunicationIngressService:
                     str(error),
                     request_reference=_request_reference(envelope),
                 ) from error
-            if sandbox_entries:
-                grants = self._goal_grants
+            if sandbox_entries and not (
+                response.decision is ApprovalDecision.APPROVE
+                and code_waits_on_card(context_state, request_message.message_id)
+            ):
+                grants = self._approval_grants
                 if grants is None:
                     raise RuntimeError(
-                        "Sandbox approval ingress requires the Host's task grant authority"
+                        "Sandbox approval ingress requires the Host's approval grants"
                     )
-                goal_approval = (
+                answered_grants = (
                     grants,
                     request.goal_epoch,
                     sandbox_entries,
                     response.decision is ApprovalDecision.APPROVE,
-                    request_message.content.subscription_id,
                 )
             always_entries = (
                 sandbox_entries if response.decision is ApprovalDecision.ALWAYS else ()
@@ -1305,17 +1186,19 @@ class CommunicationIngressService:
                 posted = message_by_id(
                     context_state.communication, command.data.request_message_id
                 )
-                card = (
-                    posted.content.request
+                asked = (
+                    posted.content
                     if posted is not None
                     and isinstance(posted.content, InteractionRequestContent)
                     else None
                 )
+                card = None if asked is None else asked.request
                 if (
                     isinstance(command.data.response, ApprovalResponse)
                     and command.data.response.rule_changes
                     and isinstance(descriptor, ImEndpointDescriptor)
                     and descriptor.owner_context_id == context_id
+                    and asked is not None
                     and isinstance(card, ApprovalRequest)
                 ):
 
@@ -1344,6 +1227,7 @@ class CommunicationIngressService:
                         occurred_at=envelope.occurred_at,
                         snapshot=self._runtime.snapshot,
                         run_id=command.data.run_id,
+                        subscription_id=asked.subscription_id,
                         applied_digest=applied_digest,
                     )
             if pending_operation is not None:
@@ -1381,8 +1265,8 @@ class CommunicationIngressService:
                 f"context_id={context_id!r} channel_id={channel_id!r} error={error}",
                 request_reference=_request_reference(envelope),
             ) from error
-        if goal_approval is not None and reply_to is not None:
-            grants, epoch, entries, once, subscription = goal_approval
+        if answered_grants is not None and reply_to is not None:
+            grants, epoch, entries, once = answered_grants
             record_answer_grants(
                 grants,
                 str(context_id),
@@ -1390,7 +1274,6 @@ class CommunicationIngressService:
                 message_id=str(reply_to),
                 once=once,
                 entries=entries,
-                subscription=None if subscription is None else str(subscription),
             )
         if always_entries and self._remember_always is not None:
             await self._remember_always(
@@ -1656,14 +1539,7 @@ def _reply_to(
     parent_id = envelope.interaction_parent or _delivered_message_id(state, envelope)
     if not isinstance(envelope.content, InteractionResponseContent):
         return parent_id
-    parent = next(
-        (
-            posted
-            for posted in state.communication.messages
-            if posted.message_id == parent_id
-        ),
-        None,
-    )
+    parent = None if parent_id is None else state.communication.find_message(parent_id)
     if parent is None or not isinstance(parent.content, InteractionRequestContent):
         raise InboundEventRefused(
             InboundEventRefusalKind.UNKNOWN_REQUEST,

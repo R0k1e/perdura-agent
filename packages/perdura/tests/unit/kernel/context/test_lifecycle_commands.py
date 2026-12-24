@@ -10,7 +10,17 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.admission import admit_run
+from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.conversation import InferenceInvocation
+from perdura.kernel.context.inference_admission import (
+    InferenceAdmitted,
+    TerminateInference,
+    inference_admission_message_definition,
+    inference_termination_command_definition,
+    inference_termination_message_definition,
+    native_admission_fact,
+)
 from perdura.kernel.context.lifecycle_commands import (
     FinalizeContextClose,
     ReopenContext,
@@ -46,7 +56,7 @@ def _state() -> ContextState:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Research",
-                goal="",
+                instructions="",
                 opened_message_id=MessageId("opened"),
             ),
         )
@@ -215,6 +225,54 @@ def test_reopen_refuses_unsettled_run_state() -> None:
         _apply(state, _request(ReopenContext))
 
 
+def test_close_cannot_finalize_an_active_native_inference() -> None:
+    initial = _state()
+    endpoint = initial.record.responsible_endpoint_id
+    assert endpoint is not None
+    request = _request(RequestContextClose)
+    invocation = InferenceInvocation(
+        context_id=OWNER,
+        operation_id=OperationId("pending-inference"),
+        wake_message_id=initial.record.opened_message_id,
+    )
+    fact = native_admission_fact(
+        initial,
+        invocation=invocation,
+        configuration=resolve_context(ContextLineage(nodes=(initial.record,))),
+        model_id="fake-model",
+        endpoint_id=endpoint,
+        skills=(),
+        message_id=MessageId("inference-admitted"),
+        occurred_at=request.occurred_at,
+        source=request.source,
+    )
+    assert isinstance(fact.data, InferenceAdmitted)
+    active = inference_admission_message_definition().reducer(initial, fact)
+    assert isinstance(active, ContextState)
+    assert active.code_runs.active_inference() is not None
+    assert not active.runs
+    closing = _apply(active, request)
+    close = _request(FinalizeContextClose, revision=1)
+    with pytest.raises(ContextCommandRefused):
+        _apply(closing, close)
+    (terminal,) = inference_termination_command_definition().decision(
+        TerminateInference(
+            context_id=OWNER,
+            inference_id=invocation.operation_id,
+            phase=InferencePhase.CANCELLED,
+            message_id=MessageId("cancelled-inference"),
+            occurred_at=OccurredAt(11),
+            source=request.source,
+        ),
+        closing,
+    )
+    settled = inference_termination_message_definition().reducer(closing, terminal)
+    assert isinstance(settled, ContextState)
+    closed = _apply(settled, close)
+    assert closed.record.lifecycle is ContextLifecycle.CLOSED
+    assert closed.code_runs.admissions == settled.code_runs.admissions
+
+
 def test_lifecycle_has_no_archive_state_or_command() -> None:
     assert {phase.value for phase in ContextLifecycle} == {
         "open",
@@ -234,7 +292,7 @@ def _child_under(parent: ContextLifecycle) -> tuple[ContextRecord, ContextState]
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Parent",
-        goal="",
+        instructions="",
         lifecycle=parent,
     )
     original = _state()

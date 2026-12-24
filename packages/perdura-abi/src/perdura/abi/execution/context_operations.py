@@ -5,9 +5,7 @@ from __future__ import annotations
 from enum import StrEnum, unique
 from typing import TYPE_CHECKING, Protocol, Self, runtime_checkable
 
-from perdura.abi.context import ReferenceMode
 from perdura.abi.execution.context import ExecutionContextSettingsPatch
-from perdura.abi.execution.python_value import PythonValueRef, PythonValueTransfer
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.plugin.configuration import PluginConfigEntryRemoval
 from perdura.abi.plugin.host_ports import PreparedEffectPort
@@ -16,13 +14,13 @@ from perdura.abi.plugin.security import OpaqueSecretRef, SecretArg
 from perdura.abi.tool.search_plane import SearchPlane
 from perdura.primitive.identities import (
     ContextId,
-    ExportId,
     MessageId,
     OperationId,
     PluginName,
     PluginVersion,
     RunId,
     SecretName,
+    WorkItemId,
 )
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -35,9 +33,9 @@ class ContextHostOperation(StrEnum):
     CREATE = "agents.create"
     OPEN = "workspace.open"
     SEND = "agents.send"
+    DELEGATE = "agents.delegate"
     LIST = "workspace.list"
     SEARCH = "agents.search"
-    REFERENCE = "agents.reference"
     SETTINGS_SCHEMA = "workspace.settings.schema"
     SETTINGS = "workspace.settings.read"
     CONFIGURE = "workspace.settings.configure"
@@ -60,7 +58,6 @@ class ContextHostOperation(StrEnum):
     RENAME = "agents.rename"
     REVISE = "agents.revise"
     DELETE = "agents.delete"
-    CANCEL_SUBSCRIPTION = "agents.cancel_subscription"
     DELETE_SECRET = ".".join(("workspace", "secrets", "delete"))
     # Personal's operations on the instance, each behind the person's card.
     INSTANCE_DELETE_SECRET = ".".join(("instance", "secrets", "delete"))
@@ -79,10 +76,12 @@ DELEGATED_CONTEXT_OPERATIONS = frozenset({ContextHostOperation.REGISTER_MCP_SERV
 
 
 class ContextCaller(BaseModel):
+    """The recorded call an Agent made. Code names no Run."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     context_id: ContextId
-    run_id: RunId
+    run_id: RunId | None
     operation_id: OperationId
 
 
@@ -90,41 +89,60 @@ class ContextRequest(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+# Keys a creation request carried while a Context had a goal: its arguments,
+# return shape and input files. A request recorded then still decodes.
+_RETIRED_CREATION_KEYS = frozenset(
+    {
+        "goal",
+        "arguments_excerpt",
+        "return_contract_excerpt",
+        "files",
+        "arguments_transfer",
+        "return_contract_transfer",
+        "arguments_ref",
+        "return_contract_ref",
+        "folder_approval_id",
+    }
+)
+
+
+def _instructions_from_retired_goal(data: object, retired: frozenset[str]) -> object:
+    if not isinstance(data, dict) or not retired & data.keys():
+        return data
+    recorded = dict(data)
+    current = {key: value for key, value in recorded.items() if key not in retired}
+    if "goal" in recorded and "instructions" not in recorded:
+        current["instructions"] = recorded["goal"]
+    return current
+
+
 class ContextCreateOptions(ContextRequest):
-    """One declaration of the invocation options shared by both boundaries."""
+    """The one creation request: an Agent's instructions and its options.
+
+    Creation makes an Agent and carries no work. Both Agent entrances and
+    the Host's external creation read this shape. Empty instructions are a
+    workspace a person named before instructing it; an Agent entrance
+    requires them.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    goal: str = Field(min_length=1)
-    arguments_excerpt: str | None = None
-    # The return contract as the child's Agent reads it; see
-    # return_contract_excerpt. Absent exactly when no contract is declared.
-    return_contract_excerpt: str | None = None
-    files: tuple[str, ...] = ()
+    instructions: str = ""
     # workspace.open only: an existing Host folder to be the workspace
     # directory, and a configured model id for the workspace.
     folder: str | None = Field(default=None, min_length=1)
     model_id: str | None = Field(default=None, min_length=1)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _read_retired_goal(cls, data: object) -> object:
+        return _instructions_from_retired_goal(data, _RETIRED_CREATION_KEYS)
+
     @model_validator(mode="after")
     def valid_invocation(self) -> Self:
-        if not self.goal.strip():
-            raise ValueError("Context goal requires non-whitespace text")
+        if self.instructions and not self.instructions.strip():
+            raise ValueError("Context instructions require non-whitespace text")
         return self
-
-
-class ContextCreateRequest(ContextCreateOptions):
-    """Sandbox transfers consumed before a canonical syscall is recorded."""
-
-    arguments_transfer: PythonValueTransfer | None = None
-    return_contract_transfer: PythonValueTransfer | None = None
-
-
-class ContextCreateAdmission(ContextCreateOptions):
-    """Durable references accepted by the Host after transfer admission."""
-
-    arguments_ref: PythonValueRef
-    return_contract_ref: PythonValueRef | None
 
 
 class ContextCreateReceipt(BaseModel):
@@ -181,16 +199,20 @@ class ContextStoreSecretRequest(ContextTargetRequest):
     secret_value: str = Field(repr=False)
 
 
-class ContextReferenceRequest(ContextTargetRequest):
-    source_context_id: ContextId
-    export_id: ExportId
-    mode: ReferenceMode
-    version: MessageId | None
-
-
 class ContextHistoryRequest(ContextTargetRequest):
     limit: int = Field(default=20, ge=1)
     step_seq: int | None = Field(default=None, ge=0)
+    before: MessageId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    work_item_id: WorkItemId | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
+    # The exact records some context entries cite, by their sources: message,
+    # CodeRun, inference or WorkItem ids. Read alone, not with a cursor.
+    refs: tuple[str, ...] = Field(
+        default=(), max_length=64, exclude_if=lambda value: not value
+    )
 
 
 class ContextFetchRequest(ContextTargetRequest):
@@ -227,6 +249,30 @@ class ContextSendRequest(ContextTargetRequest):
     files: tuple[str, ...] = ()
 
 
+class DelegationParent(BaseModel):
+    """The delegating Agent's own WorkItem a delegation is made for."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    work_item_id: WorkItemId
+
+
+class ContextDelegateRequest(ContextTargetRequest):
+    """Delegate one task to an Agent below the caller: a message plus its WorkItem.
+
+    ``returns`` is a JSON Schema the owner's result is checked against;
+    ``inputs`` is a JSON object handed to the owner with the task.
+    """
+
+    task: str = Field(min_length=1, max_length=4000)
+    done_when: tuple[str, ...] | None = None
+    returns: JsonObject | None = None
+    inputs: JsonObject | None = None
+    parent: DelegationParent | None = None
+    files: tuple[str, ...] = ()
+
+
 class ContextRenameRequest(ContextTargetRequest):
     title: str = Field(min_length=1)
 
@@ -238,17 +284,19 @@ class ContextRenameRequest(ContextTargetRequest):
 
 
 class ContextReviseRequest(ContextTargetRequest):
-    goal: str = Field(min_length=1)
+    instructions: str = Field(min_length=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read_retired_goal(cls, data: object) -> object:
+        # A revision recorded before Contexts lost their goal names `goal`.
+        return _instructions_from_retired_goal(data, frozenset({"goal"}))
 
     @model_validator(mode="after")
     def _stated(self) -> Self:
-        if not self.goal.strip():
-            raise ValueError("A workspace goal must not be blank")
+        if not self.instructions.strip():
+            raise ValueError("A workspace's instructions must not be blank")
         return self
-
-
-class ContextSubscriptionRequest(ContextTargetRequest):
-    subscription_id: str = Field(min_length=1)
 
 
 class ContextSecretRequest(ContextTargetRequest):
@@ -277,12 +325,12 @@ class InstanceSettingRequest(ContextRequest):
 
 
 _CONTEXT_REQUEST_TYPES: dict[ContextHostOperation, type[ContextRequest]] = {
-    ContextHostOperation.CREATE: ContextCreateAdmission,
-    ContextHostOperation.OPEN: ContextCreateAdmission,
+    ContextHostOperation.CREATE: ContextCreateOptions,
+    ContextHostOperation.OPEN: ContextCreateOptions,
     ContextHostOperation.SEND: ContextSendRequest,
+    ContextHostOperation.DELEGATE: ContextDelegateRequest,
     ContextHostOperation.LIST: ContextListRequest,
     ContextHostOperation.SEARCH: ContextSearchRequest,
-    ContextHostOperation.REFERENCE: ContextReferenceRequest,
     ContextHostOperation.SETTINGS_SCHEMA: ContextTargetRequest,
     ContextHostOperation.SETTINGS: ContextTargetRequest,
     ContextHostOperation.CONFIGURE: ContextConfigureRequest,
@@ -304,7 +352,6 @@ _CONTEXT_REQUEST_TYPES: dict[ContextHostOperation, type[ContextRequest]] = {
     ContextHostOperation.RENAME: ContextRenameRequest,
     ContextHostOperation.REVISE: ContextReviseRequest,
     ContextHostOperation.DELETE: ContextTargetRequest,
-    ContextHostOperation.CANCEL_SUBSCRIPTION: ContextSubscriptionRequest,
     ContextHostOperation.DELETE_SECRET: ContextSecretRequest,
     ContextHostOperation.INSTANCE_DELETE_SECRET: InstanceSecretRequest,
     ContextHostOperation.INSTANCE_ENABLE_PLUGIN: InstancePluginVersionRequest,
@@ -341,7 +388,6 @@ class ContextOperationPort(Protocol):
         operation: ContextHostOperation,
         request: ContextRequest,
         *,
-        caller: ContextCaller,
         ctx: StepKernelCtx,
     ) -> PreparedEffectPort:
         """Prepare exact typed input and Host-derived authorization targets."""
@@ -364,7 +410,7 @@ class ContextOperationContext(Protocol):
     def context_id(self) -> ContextId: ...
 
     @property
-    def run_id(self) -> RunId: ...
+    def run_id(self) -> RunId | None: ...
 
     @property
     def operation_id(self) -> OperationId: ...
@@ -379,3 +425,14 @@ def require_context_operations(context: object) -> ContextOperationContext:
             "Context operations require native Context and Run authority"
         )
     return context
+
+
+def context_caller(context: object) -> ContextCaller:
+    """The call this operation acts for, with its Run when a Step made it."""
+
+    native = require_context_operations(context)
+    return ContextCaller(
+        context_id=native.context_id,
+        run_id=native.run_id,
+        operation_id=native.operation_id,
+    )

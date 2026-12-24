@@ -3,15 +3,16 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { untilObserved } from "@/__tests__/observedUpdate";
+import { recordedCodeRunDetail } from "@/__tests__/codeRunRecords";
 import { expectSharedSpan } from "@/__tests__/sharedDuration";
 import { ModelFailureDetails, modelFailureEvidence } from "@/infra/platform/failurePresentation";
-import type { DashboardRunSummaryViewOutput } from "@/generated/ui/schemas";
+import type { DashboardInferenceSummaryViewOutput } from "@/generated/ui/schemas";
 import { PageHead, type PageHeadStatus } from "@/shell/PageHead";
 import { t } from "@/infra/i18n/t";
 import { Locale, getLocale, setLocale } from "@/infra/i18n/locale";
-import { planItemStatus, runStatus, stepStatus } from "./pageStatus";
+import { planItemStatus, runStatus, codeRunStatus } from "./pageStatus";
 
-const run: DashboardRunSummaryViewOutput = { context_id: "work", run_id: "run", name: "Import pages", phase: "succeeded", admitted_at: 100, started_at: 100, settled_at: 160, wait_reason: null, failure: null };
+const run: DashboardInferenceSummaryViewOutput = { context_id: "work", inference_id: "run", name: "Import pages", phase: "succeeded", admitted_at: 100, started_at: 100, settled_at: 160, wait_reason: null, failure: null };
 async function reasonOf(status: PageHeadStatus): Promise<string | null> {
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -30,11 +31,11 @@ it("heads a Run with its failure, else its wait reason, else its settled figures
   expect(await reasonOf(runStatus({ ...run, phase: "running", settled_at: null }, 1))).toBeNull();
 });
 
-it("heads a failed Step with the line after its executed boundary and its error text verbatim", async () => {
-  const status = stepStatus({ status: "failed", terminal_error: { summary: "Return not taken at line 2: the value was not held.", executed_line_count: 1, category: "return", location: "line 2" } });
+it("heads a failed CodeRun with the line after its executed boundary and its error text verbatim", async () => {
+  const status = codeRunStatus(recordedCodeRunDetail({ status: "failed" }, { error: { summary: "KeyError: 0", executed_line_count: 1 } }));
   expect(status.word).toContain("2");
-  expect(await reasonOf(status)).toBe("Return not taken at line 2: the value was not held.");
-  expect(stepStatus({ status: "completed", terminal_error: null }).tone).toBe("done");
+  expect(await reasonOf(status)).toBe("KeyError: 0");
+  expect(codeRunStatus(recordedCodeRunDetail()).tone).toBe("done");
 });
 
 it("states a failed model request's reason in the reader's language, with what the provider said as detail", async () => {
@@ -43,9 +44,9 @@ it("states a failed model request's reason in the reader's language, with what t
   try {
     const refused = { code: "invalid_configuration" as const, attempts: null, upstream: "(HTTP 400, type=invalid_request_error) tool_choice: type \"any\" is not supported for this model." };
     const recordedClassSentence = "The model request failed.";
-    const step = await reasonOf(stepStatus({ status: "error", terminal_error: { summary: recordedClassSentence, executed_line_count: null, category: "execution_failed", location: "LiveAgentStepExecution.run.decision", model_failure: refused } }));
+    const codeRun = await reasonOf(codeRunStatus(recordedCodeRunDetail({ status: "failed" }, { error: { summary: recordedClassSentence, model_failure: refused } })));
     const failedRun = await reasonOf(runStatus({ ...run, phase: "failed", failure: recordedClassSentence, failure_cause: "model_request_failed", model_failure: refused }, 1));
-    for (const reason of [step, failedRun]) {
+    for (const reason of [codeRun, failedRun]) {
       expect(reason).toContain(t("failure.modelRequest.invalid_configuration"));
       expect(reason).toContain(refused.upstream);
       expect(reason).not.toContain(recordedClassSentence);

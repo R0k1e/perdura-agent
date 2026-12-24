@@ -19,10 +19,11 @@ from perdura.infra.persistence.security.secrets.backend import LocalSecretBacken
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
+from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt, PositionedMessage
 from perdura.kernel.operation.deadline import create_local_deadline
@@ -140,17 +141,15 @@ def canonical_source_executor(
     source = state.operations.operations[-1]
     coordinator = ContextAdmissionCoordinator()
     ports = CanonicalSourcePorts(state, coordinator)
-    backend = SecretOperationBackend(
-        root / "operations.json", LocalSecretBackend(root / "secrets.json")
-    )
+    backend = SecretOperationBackend(LocalSecretBackend(root / "secrets.json"))
     executor = RunOwnedOperationExecutor(
         contexts=ports,
         access=ports,
         commands=ports,
         coordinator=coordinator,
         context_id=state.record.context_id,
-        run_id=owner.invocation.run_id,
-        step_id=owner.step_ids[-1],
+        origin_run_id=owner.invocation.run_id,
+        origin_step_id=owner.step_ids[-1],
         operation_id=source.operation_id,
         operation_origin=StepOperationOrigin(step_id=owner.step_ids[-1]),
         instance_root=root,
@@ -158,7 +157,6 @@ def canonical_source_executor(
         deadline_factory=lambda: create_local_deadline(10),
         user_timezone="UTC",
         secret_backend=backend,
-        past_is_retrievable=True,
         services=isolated_run_services(state, root, backend),
     )
     return executor, ports
@@ -167,4 +165,4 @@ def canonical_source_executor(
 def recorded_step(
     executor: RunOwnedOperationExecutor, ports: CanonicalSourcePorts, index: int = 0
 ) -> StepId:
-    return ports.state.run(executor.run_id).step_ids[index]
+    return run_by_id(ports.state, executor.run_id).step_ids[index]

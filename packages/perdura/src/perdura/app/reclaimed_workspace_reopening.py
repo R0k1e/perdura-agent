@@ -1,4 +1,4 @@
-"""The one delivery entry for an actionable message to a workspace.
+"""The one delivery entry for an actionable message to a workspace or child Agent.
 
 A message from the person, from an Agent above or from an IM conversation bound
 to the workspace reaches it through `deliver_to_workspace`: a reclaim still closing the workspace is waited for, a
@@ -75,20 +75,22 @@ async def was_reclaimed(
     return await receipt(state.record.context_id, command_id) is not None
 
 
-def recorded_workspace(
+def recorded_lineage(
     directory: ContextDirectory, context_id: ContextId
-) -> ContextId | None:
-    """The workspace a Context belongs to, by the layers its lineage recorded."""
+) -> tuple[ContextId, ...]:
+    """A Context and its ancestors up to its workspace, the workspace first."""
 
+    lineage: list[ContextId] = []
     current: ContextId | None = context_id
     while current is not None:
         entry = directory.entry(current)
         if entry is None or entry.intent.layer is AgentRole.PERSONAL:
-            return None
+            return ()
+        lineage.append(current)
         if entry.intent.layer is AgentRole.WORKSPACE:
-            return current
+            return tuple(reversed(lineage))
         current = entry.intent.parent_context_id
-    return None
+    return ()
 
 
 class ReclaimedWorkspaceSender(Protocol):
@@ -148,34 +150,43 @@ async def deliver_to_workspace[A, T](
 async def _restore_held(
     sender: ReclaimedWorkspaceSender, target: ContextId, *, waiting: bool
 ) -> tuple[ContextId | None, ContextState | None]:
-    """The workspace to wait for, or the target's state after a restore."""
+    """The Context to wait for, or the target's state after a restore.
+
+    Each Context from the workspace down to the target may have been closed by
+    Perdura on its own. They reopen ancestor-first, and one that somebody else
+    closed keeps everything below it closed.
+    """
 
     directory = await sender.directory_held()
-    workspace_id = recorded_workspace(directory, target)
-    if workspace_id is None or not sender.may_restore(directory, workspace_id):
-        return None, None
-    ports = sender.restore_ports(workspace_id)
-    state = await ports.snapshot(workspace_id)
-    if not await was_reclaimed(state, ports.receipt):
-        return None, None
-    if state.record.lifecycle is ContextLifecycle.CLOSING:
-        return (workspace_id if waiting else None), None
-    await WorkspaceRestore(
-        ports,
-        source=RuntimeMessageSource(
-            kind=MessageSourceKind.RUNTIME,
-            content_authority=MessageAuthority.RUNTIME,
-            component_id=WORKSPACE_RECLAIM_COMPONENT,
-        ),
-        clock=sender.command_time,
-    ).restore_held(
-        directory,
-        workspace_id,
-        state.record.revision,
-        reclaimed_reopen_command_id(workspace_id, state.record.revision),
-    )
-    # The restored target as it now reads: the workspace or a Context in it.
-    return None, await ports.snapshot(target)
+    restored: ContextState | None = None
+    for context_id in recorded_lineage(directory, target):
+        if not sender.may_restore(directory, context_id):
+            continue
+        ports = sender.restore_ports(context_id)
+        state = await ports.snapshot(context_id)
+        if state.record.lifecycle is ContextLifecycle.OPEN:
+            continue
+        if not await was_reclaimed(state, ports.receipt):
+            return None, None
+        if state.record.lifecycle is ContextLifecycle.CLOSING:
+            return (context_id if waiting else None), None
+        await WorkspaceRestore(
+            ports,
+            source=RuntimeMessageSource(
+                kind=MessageSourceKind.RUNTIME,
+                content_authority=MessageAuthority.RUNTIME,
+                component_id=WORKSPACE_RECLAIM_COMPONENT,
+            ),
+            clock=sender.command_time,
+        ).restore_held(
+            directory,
+            context_id,
+            state.record.revision,
+            reclaimed_reopen_command_id(context_id, state.record.revision),
+        )
+        # The target as it now reads: the restored Context or one in it.
+        restored = await ports.snapshot(target)
+    return None, restored
 
 
 async def reaching[A](admitted: A, target: ContextId) -> tuple[A, ContextId]:

@@ -276,7 +276,6 @@
   justify-content: flex-start;
 }
 
-.fs .dl,
 .settings-connection-surface .connection-row-controls {
   display: flex;
   align-items: center;

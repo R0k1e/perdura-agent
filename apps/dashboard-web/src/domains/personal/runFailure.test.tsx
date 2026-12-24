@@ -12,21 +12,21 @@ import { ConversationRunFailure } from "./runFailure";
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-const target = { connectionId: "remote", contextId: "personal", runId: null };
+const target = { connectionId: "remote", contextId: "personal", inferenceId: null };
 
-async function render(run: { run_id: string; failure: string | null; failure_cause: "environment_failed" | "agent_reported" | "limit_reached" | null; failure_limit?: "no_progress" | "compute_ceiling" | null }) {
+async function render(run: { inference_id: string; failure: string | null; failure_cause: "environment_failed" | "agent_reported" | "limit_reached" | null; failure_limit?: "no_progress" | "compute_ceiling" | null }) {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const writes: { path: string; body: unknown }[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(vi.fn<typeof globalThis.fetch>().mockImplementation(async (input, init) => {
     const path = new URL(String(input)).pathname;
     if (init?.method === "POST") { writes.push({ path, body: JSON.parse(String(init.body)) }); return Response.json({ context_id: "personal", control_revision: 4, status: "working", goal_status: "pending" }); }
     if (path.endsWith("/state")) return Response.json({ context_id: "personal", control_revision: 3, status: "failed", goal_status: "pending" });
-    if (path.endsWith("/steps")) return Response.json({ context_id: "personal", run_id: run.run_id, observed_at: 1, items: [], next_cursor: null });
+    if (path.endsWith("/codeRuns")) return Response.json({ context_id: "personal", inference_id: run.inference_id, observed_at: 1, items: [], next_cursor: null });
     return Response.json({});
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   const container = document.createElement("div"), root = createRoot(container), navigate = vi.fn();
-  await act(async () => root.render(<QueryClientProvider client={client}><ConversationRunFailure api={createApiClient("https://owner.example")} target={target} runId={run.run_id} run={run} retryable onNavigate={navigate} /></QueryClientProvider>));
+  await act(async () => root.render(<QueryClientProvider client={client}><ConversationRunFailure api={createApiClient("https://owner.example")} target={target} inferenceId={run.inference_id} run={run} retryable onNavigate={navigate} /></QueryClientProvider>));
   const button = (label: string) => [...container.querySelectorAll("button")].find(item => item.textContent === label);
   const shown = (condition: () => void) => act(async () => { await vi.waitFor(condition, untilObserved); });
   await shown(() => expect(container.querySelector(".run-failure-cause")).not.toBeNull());
@@ -35,10 +35,10 @@ async function render(run: { run_id: string; failure: string | null; failure_cau
 
 it("states the cause above the conversation, opens the failed run's records and tries again through the retry control", async () => {
   const diagnostic = "ValueError: invalid input";
-  const view = await render({ run_id: "failed", failure: diagnostic, failure_cause: "environment_failed" });
+  const view = await render({ inference_id: "failed", failure: diagnostic, failure_cause: "environment_failed" });
   expect(view.container.querySelector(".failure-note__details")?.textContent).toContain(diagnostic);
   await act(async () => view.button(t("personal.runFailure.details"))?.click());
-  expect(view.navigate).toHaveBeenCalledWith({ ...target, runId: "failed" }, "records", { kind: "run" });
+  expect(view.navigate).toHaveBeenCalledWith({ ...target, inferenceId: "failed" }, "records", { kind: "inference" });
   // The retry control is offered once the Context's revision has been read.
   await view.shown(() => expect(view.button(t("personal.overview.tryAgain"))?.hasAttribute("disabled")).toBe(false));
   await act(async () => view.button(t("personal.overview.tryAgain"))?.click());
@@ -47,7 +47,7 @@ it("states the cause above the conversation, opens the failed run's records and 
 });
 
 it("states a failure with no recorded cause as an error, still with its details", async () => {
-  const view = await render({ run_id: "failed", failure: null, failure_cause: null });
+  const view = await render({ inference_id: "failed", failure: null, failure_cause: null });
   expect(view.container.querySelector(".run-failure-cause")?.textContent).toBeTruthy();
   expect(view.container.querySelector(".failure-note__details")).toBeNull();
   expect(view.button(t("personal.runFailure.details"))).toBeDefined();
@@ -57,9 +57,9 @@ it("states a failure with no recorded cause as an error, still with its details"
 it.each([Locale.EN, Locale.ZH_CN])("states a limit-stopped run by its typed cause in %s, with the runtime's sentence only in technical details", async locale => {
   const previous = getLocale();
   setLocale(locale);
-  const recorded = "No progress in Steps 2..6: no new input, no state change and no new observation";
+  const recorded = "No progress in CodeRuns 2..6: no new input, no state change and no new observation";
   try {
-    const view = await render({ run_id: "failed", failure: recorded, failure_cause: "limit_reached" });
+    const view = await render({ inference_id: "failed", failure: recorded, failure_cause: "limit_reached" });
     expect(view.container.querySelector(".run-failure-cause")?.textContent).toBe(t("personal.runFailure.cause.limit_reached"));
     const details = view.container.querySelector(".failure-note__details");
     expect(details?.textContent).toContain(recorded);
@@ -75,7 +75,7 @@ it.each([Locale.EN, Locale.ZH_CN])("names the limit a no-progress and a compute-
   try {
     const named: string[] = [];
     for (const limit of ["no_progress", "compute_ceiling"] as const) {
-      const view = await render({ run_id: `failed-${limit}`, failure: "recorded", failure_cause: "limit_reached", failure_limit: limit });
+      const view = await render({ inference_id: `failed-${limit}`, failure: "recorded", failure_cause: "limit_reached", failure_limit: limit });
       const cause = view.container.querySelector(".run-failure-cause")?.textContent ?? "";
       expect(cause).toBe(t(`personal.runFailure.limit.${limit}`));
       named.push(cause);

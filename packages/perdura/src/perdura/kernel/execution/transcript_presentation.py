@@ -1,8 +1,7 @@
 """Which Data Plane sections an ordinary transcript admits.
 
 One predicate, used by the canonical assembly and by recorded reconstruction.
-Renderers do not branch on ablation level names, and they do not read section
-prose. A state-projecting presentation returns its sections unchanged.
+Renderers do not read section prose. A state-projecting presentation returns its sections unchanged.
 
 Ordinary input admits required normative definition and instruction sections,
 and the invocation and recovery sections the execution contract requires. An
@@ -21,14 +20,13 @@ from perdura.abi.notice.agent_context import (
 )
 
 # Roles the execution contract still has to show when no directory is projected.
-# Instructions are state. Goal, model and definition changes are notices.
+# Instructions are state. Model and definition changes are notices.
 # Invocation and namespace recovery carry boundary feedback, not an inventory.
 _REQUIRED_STATE_ROLES = frozenset(
     {
         AgentDataPlaneSectionKind.INSTRUCTIONS.value,
         AgentDataPlaneSectionKind.INVOCATION.value,
         AgentDataPlaneSectionKind.NAMESPACE_RECOVERY.value,
-        "goal_state",
         "model_change",
         "definition_change",
     }

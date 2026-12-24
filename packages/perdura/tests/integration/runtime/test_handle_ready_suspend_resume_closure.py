@@ -1,8 +1,8 @@
 """Context work continues on canonical Handle readiness and human confirmation.
 
-Each suspension ends its execution. A later Step restores the Context's
-namespace, reads the Shell result, and completes Plugin pack, install and
-binding without reopening an execution record.
+Each inference that ends leaves the Context's namespace in place. A later
+CodeRun reads the Shell result, and the inference the confirmation wakes
+completes Plugin pack, install and binding.
 """
 
 from __future__ import annotations
@@ -13,17 +13,15 @@ import anyio
 import httpx
 import pytest
 from helpers.context_completion import wait_for_context_completion
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import (
     create_test_http_app,
     http_app_token,
-    read_test_context_step_context,
-    read_test_context_steps,
 )
 from helpers.http_sdk_lane_app import LaneHost
-from helpers.json_narrowing import as_dict, as_list
 from helpers.queued_inference import (
+    NATIVE_REPORT_RETURN_REPLY,
     ExecutePythonTurn,
     QueuedInferenceServer,
     execute_python_turn,
@@ -49,14 +47,12 @@ from perdura.abi.plugin.permission import (
     PluginCatalogPermissionObject,
 )
 from perdura.api.http.deps import HostServerState
-from perdura.contracts.dashboard.steps import DashboardRunStepView
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import (
     ContextId as RuntimeContextId,
-)
-from perdura.primitive.identities import (
-    StepId,
 )
 from perdura.sdk import (
     AddressableChannelInteractionRequestData,
@@ -113,14 +109,13 @@ print(json.dumps({"result": int(call["left"]) * int(call["right"])}))
 """
 
 
-# KEEP: named_wake — spawn then suspend(); the next Provider turn is a new Step.
 _SHELL_INSPECTION_PROGRAM = execute_python_turn(
     "Inspecting the workspace before authoring.",
     """session = await shell.new_session()
-inspection = await session.spawn(
+inspection = session.spawn(
     ["bash", "-lc", "sleep 6; printf workbench"],
     timeout=None)
-await suspend()""",
+None""",
 )
 
 
@@ -130,7 +125,7 @@ def _scaffold_observation_program() -> ExecutePythonTurn:
         "Reviewing the plugin scaffold before authoring it.",
         f"""from pathlib import Path
 
-inspected = await inspection.get()
+inspected = await inspection
 if inspected["exit_code"] != 0:
     raise RuntimeError(f"shell inspection failed: {{inspected!r}}")
 await session.close()
@@ -144,15 +139,15 @@ manifest_doc = await show(path=str(draft_root / "plugin.json"))""",
 
 
 def _plugin_authoring_program() -> ExecutePythonTurn:
-    # KEEP: previous work did not park; this Step requests confirmation then suspends.
+    # Requests confirmation; the inference then ends with `_AWAIT_CONFIRMATION`.
     return execute_python_turn(
         "Applying the plugin proposal after observing its scaffold.",
         f"""command_root.mkdir(parents=True, exist_ok=True)
 (draft_root / "plugin.json").write_text({_MANIFEST!r}, encoding="utf-8")
 (command_root / "compute.py").write_text({_COMPUTE_COMMAND!r}, encoding="utf-8")
 
-confirmation_request = await me.dashboard.request_confirmation(
-    title="Create calculator-workbench@0.1.0?",
+confirmation_request = me.dashboard.request_confirmation(
+    question="Create calculator-workbench@0.1.0?",
     body=(
         "Plugin proposal\\n\\n"
         "Package\\n"
@@ -173,13 +168,15 @@ confirmation_request = await me.dashboard.request_confirmation(
         "  Network: none\\n"
         "  Steps: create → validate → install → enable → verify"
     ))
-await suspend()""",
+None""",
     )
 
 
+_AWAIT_CONFIRMATION = "Waiting for the person to confirm the proposal."
+
 _confirmed_authoring_program = execute_python_turn(
     "Completing the confirmed plugin proposal.",
-    """confirmation = await confirmation_request.get()
+    """confirmation = await confirmation_request
 if confirmation["status"] != "answered" or confirmation["confirmed"] is not True:
     raise RuntimeError(
         f"the confirmed proposal requires an answered confirmation: "
@@ -209,14 +206,14 @@ report = {
 
 _COMMAND_MAY_FINISH_MARKER = "command_may_finish.marker"
 
-# KEEP: named_wake — wait(pending) then suspend(); the next Provider turn is a new Step.
+# One CodeRun starts the command; the next awaits it in the same inference.
 _SPAWN_PENDING_COMMAND_PROGRAM = execute_python_turn(
     "Starting a command that ends when released and waiting for it.",
     f"""from pathlib import Path
 
 release_marker = str(Path(me.agentdir) / {_COMMAND_MAY_FINISH_MARKER!r})
 session = await shell.new_session()
-pending = await session.spawn(
+pending = session.spawn(
     [
         "bash",
         "-c",
@@ -227,18 +224,15 @@ pending = await session.spawn(
     timeout=None)
 pending_work = await work.create(
     goal="wait for the pending command",
-    refs=[me.mailbox[0][0]],
+    refs=[],
     done_when=["the command finished"])
-await pending_work.start()
-await pending_work.wait(pending)
-await suspend()""",
+None""",
 )
 
-# The one Step the readiness earns. A Step the Task took before the command
-# ended would park again here and leave `observed_stdout` unbound.
+# The CodeRun that awaits the command and reads its result.
 _READ_PENDING_RESULT_PROGRAM = execute_python_turn(
     "Reading the command result the previous Step waited for.",
-    """pending_result = await pending.get()
+    """pending_result = await pending
 observed_stdout = pending_result["stdout"]
 await pending_work.complete()
 await session.close()
@@ -249,14 +243,14 @@ report = {"stdout": observed_stdout}
 
 _BARE_RELEASE_MARKER = "bare_spawn_may_finish.marker"
 
-# No WorkItem and no wait(): the spawned program's Handle alone wakes the parked Task.
+# No WorkItem: the next CodeRun awaits the spawned program's Handle alone.
 _SPAWN_AND_SUSPEND_PROGRAM = execute_python_turn(
     "Starting a program that exits when released and suspending.",
     f"""from pathlib import Path
 
 release_marker = str(Path(me.agentdir) / {_BARE_RELEASE_MARKER!r})
 session = await shell.new_session()
-pending = await session.spawn(
+pending = session.spawn(
     [
         "bash",
         "-c",
@@ -265,12 +259,12 @@ pending = await session.spawn(
         release_marker,
     ],
     timeout=None)
-await suspend()""",
+None""",
 )
 
 _READ_SPAWN_RESULT_PROGRAM = execute_python_turn(
     "Reading the program result its exit woke.",
-    """pending_result = await pending.get()
+    """pending_result = await pending
 await session.close()
 report = {"stdout": pending_result["stdout"]}
 """
@@ -312,7 +306,7 @@ def _creation_request(
     # A permission-rule draft is not a creation field. A stored rule does not grant or deny.
     del permissions
     return ContextCreateRequest(
-        goal=goal,
+        instructions=goal,
         spec=ContextCreateSpec(
             model_id="fake-model",
             mcp_servers=[],
@@ -332,9 +326,9 @@ async def _wait_for_confirmation(
             while True:
                 snapshot = state.services.runtime.resident_state(runtime_context_id)
                 failed = [
-                    step.terminal.error
-                    for step in snapshot.steps
-                    if step.terminal is not None and step.terminal.error is not None
+                    settled
+                    for settled in snapshot.code_runs.settled
+                    if settled.outcome is not CodeRunOutcome.SUCCEEDED
                 ]
                 assert not failed, failed
                 listed = await client.channels.list_messages(
@@ -357,10 +351,6 @@ async def _wait_for_confirmation(
         await subscription.aclose()
 
 
-def _step_id_at_index(steps: list[DashboardRunStepView], step_index: int) -> StepId:
-    return next(step.step_id for step in steps if int(step.step_seq) == step_index)
-
-
 @pytest.mark.anyio
 async def test_shell_inspection_readiness_resumes_authoring_through_context_binding(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -373,6 +363,7 @@ async def test_shell_inspection_readiness_resumes_authoring_through_context_bind
             _SHELL_INSPECTION_PROGRAM,
             _scaffold_observation_program(),
             _plugin_authoring_program(),
+            _AWAIT_CONFIRMATION,
         ),
     ) as inference:
         app = create_test_http_app(store_root)
@@ -417,9 +408,12 @@ async def test_shell_inspection_readiness_resumes_authoring_through_context_bind
                 await wait_for_context_state(
                     state,
                     context_id=owner,
-                    predicate=lambda snapshot: len(snapshot.steps) == 3
-                    and snapshot.runs[-1].phase is RunPhase.WAITING,
-                    what="the confirmation Step to park before the human reply",
+                    predicate=lambda snapshot: any(
+                        note.text == _AWAIT_CONFIRMATION
+                        for note in snapshot.code_runs.notes
+                    )
+                    and parked(snapshot),
+                    what="the confirmation inference to end before the human reply",
                 )
                 inference.enqueue_response(_confirmed_authoring_program)
                 answered = await client.interactions.respond(
@@ -436,6 +430,17 @@ async def test_shell_inspection_readiness_resumes_authoring_through_context_bind
                     ),
                 )
                 assert isinstance(answered, Success), answered
+                # The answer wakes the inference that completes the proposal; a
+                # completion read before it would see the earlier idle Context.
+                await wait_for_context_state(
+                    state,
+                    context_id=owner,
+                    predicate=lambda snapshot: any(
+                        note.text == NATIVE_REPORT_RETURN_REPLY
+                        for note in snapshot.code_runs.notes
+                    ),
+                    what="the inference the confirmation woke to finish",
+                )
                 completed = await wait_for_context_completion(
                     client, ContextId(created.context_id)
                 )
@@ -460,23 +465,21 @@ async def test_shell_inspection_readiness_resumes_authoring_through_context_bind
                 assert authored["binding_version"] == _PLUGIN_VERSION
                 assert authored["disabled"] is False
                 snapshot = state.services.runtime.resident_state(owner)
-                assert snapshot.runs[-1].phase is RunPhase.SUCCEEDED
+                assert inference_read_facts(snapshot)[-1].phase is RunPhase.SUCCEEDED
                 assert any(
                     binding.name == _PLUGIN_NAME and binding.version == _PLUGIN_VERSION
                     for binding in snapshot.record.declarations.plugin_bindings
                 )
                 assert any(
                     operation.request.name == ContextHostOperation.ENABLE_PLUGIN.value
-                    for step in snapshot.steps
-                    for operation in snapshot.operations.submitted_by_step(step.step_id)
+                    for operation in snapshot.operations.operations
                 )
                 plugin_operations = {
                     operation.value: operation for operation in PluginOperation
                 }
                 assert frozenset(
                     plugin_operations[str(operation.request.name)]
-                    for step in snapshot.steps
-                    for operation in snapshot.operations.submitted_by_step(step.step_id)
+                    for operation in snapshot.operations.operations
                     if str(operation.request.name) in plugin_operations
                 ) == frozenset(
                     {
@@ -486,195 +489,103 @@ async def test_shell_inspection_readiness_resumes_authoring_through_context_bind
                         PluginOperation.PACK,
                     }
                 )
-                steps = await read_test_context_steps(store_root, owner)
-                assert len(steps) == 4
-                assert len({step.run_id for step in steps}) == 3
-                resumed = await read_test_context_step_context(
-                    store_root, owner, _step_id_at_index(steps, 1)
-                )
-                assert resumed.mailbox_items is not None
-                assert "handle.ready" in tuple(
-                    str(item.message.meta.name) for item in resumed.mailbox_items
-                )
-                receipt = await read_test_context_step_context(
-                    store_root, owner, _step_id_at_index(steps, 3)
-                )
-                assert receipt.mailbox_items is not None
-                own_posts = tuple(
-                    item
-                    for item in receipt.mailbox_items
-                    if str(item.message.meta.name) == "communication.message_posted"
-                    and str(item.message.meta.authority) != "user"
-                )
-                assert own_posts
-                assert all(item.message.guide == () for item in own_posts)
+                # Four CodeRuns: the inspection, the scaffold read and the
+                # proposal in the opening inference, then the completion in the
+                # inference the confirmation woke.
+                settled = snapshot.code_runs.settled
+                assert len(settled) == 4, settled
+                assert all(
+                    item.outcome is CodeRunOutcome.SUCCEEDED for item in settled
+                ), settled
+                records = snapshot.code_runs.records
+                assert len({record.inference_id for record in records}) == 2, records
+
+
+async def _released_and_read(
+    host: LaneHost,
+    lane_inference: QueuedInferenceServer,
+    owner: RuntimeContextId,
+    marker: str,
+) -> None:
+    """Release a command one CodeRun started while the next one awaits it.
+
+    The awaiting CodeRun reads the result once the command ends, in the same
+    inference; the model is asked nothing while the command runs.
+    """
+
+    state = host_server_state(host.app)
+    waiting = await host.on_loop(
+        wait_for_context_state,
+        state,
+        context_id=owner,
+        predicate=lambda current: len(current.code_runs.settled) == 1
+        and bool(current.code_runs.running),
+        what="the next CodeRun to await the running command",
+    )
+    (started,) = waiting.code_runs.settled
+    assert started.outcome is CodeRunOutcome.SUCCEEDED, started.traceback
+    assert lane_inference.request_count == 2
+    release = context_shared_root(host.store_root, owner) / marker
+    release.parent.mkdir(parents=True, exist_ok=True)
+    release.write_text("released", encoding="utf-8")
+    read = await host.on_loop(
+        wait_for_context_state,
+        state,
+        context_id=owner,
+        predicate=lambda current: len(current.code_runs.settled) == 2
+        and bool(inference_read_facts(current))
+        and inference_read_facts(current)[-1].phase is RunPhase.SUCCEEDED,
+        what="the awaiting CodeRun to read the command result",
+    )
+    ended = read.code_runs.settled[-1]
+    assert ended.outcome is CodeRunOutcome.SUCCEEDED, ended.traceback
+    assert len(inference_read_facts(read)) == 1
+    # The two code turns and the reply after the report.
+    assert lane_inference.request_count == 3
 
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_pending_command_wait_takes_one_step_per_readiness(
     host: LaneHost, lane_inference: QueuedInferenceServer
 ) -> None:
-    lane_inference.load((_SPAWN_PENDING_COMMAND_PROGRAM, _READ_PENDING_RESULT_PROGRAM))
-    state = host_server_state(host.app)
+    lane_inference.load(
+        (
+            _SPAWN_PENDING_COMMAND_PROGRAM,
+            _READ_PENDING_RESULT_PROGRAM,
+        )
+    )
     result = await host.sdk.contexts.create(
         _creation_request("read a command result that is still pending"),
         idempotency_key=IdempotencyKey("context:pending-get-parks"),
     )
     assert isinstance(result, Success), result
-    created = result.unwrap()
-    owner = RuntimeContextId(created.context_id)
-    parked = await host.on_loop(
-        wait_for_context_state,
-        state,
-        context_id=owner,
-        predicate=lambda current: bool(current.runs)
-        and current.runs[-1].phase is RunPhase.WAITING,
-        what="the pending command's first Step to park",
-    )
-    assert len(parked.steps) == 1
-    assert parked.runs[-1].wait_reason is not None
-    assert lane_inference.request_count == 1
-    release = context_shared_root(host.store_root, owner) / _COMMAND_MAY_FINISH_MARKER
-    release.parent.mkdir(parents=True, exist_ok=True)
-    release.write_text("released", encoding="utf-8")
-    completed = await wait_for_context_completion(
-        host.sdk, ContextId(created.context_id)
-    )
-    assert isinstance(completed, Success), completed
-    report = completed.unwrap()
-    assert report.status.value == "returned", report
-    assert report.error is None
+    owner = RuntimeContextId(result.unwrap().context_id)
+    await _released_and_read(host, lane_inference, owner, _COMMAND_MAY_FINISH_MARKER)
     assert await host.read(
         read_written_json_object, owner, context="pending command stdout"
     ) == {"stdout": "released"}
-    steps = await host.read(read_test_context_steps, owner)
-    assert len(steps) == 2, [(step.step_seq, step.status) for step in steps]
-    assert len({step.run_id for step in steps}) == 2
-    resumed = await host.read(
-        read_test_context_step_context, owner, _step_id_at_index(steps, 1)
-    )
-    assert resumed.mailbox_items is not None
-    assert "handle.ready" in tuple(
-        str(item.message.meta.name) for item in resumed.mailbox_items
-    )
 
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_spawned_program_that_exits_wakes_a_suspended_task_once(
     host: LaneHost, lane_inference: QueuedInferenceServer
 ) -> None:
-    lane_inference.load((_SPAWN_AND_SUSPEND_PROGRAM, _READ_SPAWN_RESULT_PROGRAM))
-    state = host_server_state(host.app)
+    lane_inference.load(
+        (
+            _SPAWN_AND_SUSPEND_PROGRAM,
+            _READ_SPAWN_RESULT_PROGRAM,
+        )
+    )
     result = await host.sdk.contexts.create(
         _creation_request("wake on a program's exit"),
         idempotency_key=IdempotencyKey("context:bare-spawn-suspend"),
     )
     assert isinstance(result, Success), result
-    created = result.unwrap()
-    owner = RuntimeContextId(created.context_id)
-    parked = await host.on_loop(
-        wait_for_context_state,
-        state,
-        context_id=owner,
-        predicate=lambda current: bool(current.runs)
-        and current.runs[-1].phase is RunPhase.WAITING,
-        what="the Step that spawned the program to park",
-    )
-    # The program is still running: the Task is parked and no further Step ran.
-    assert len(parked.steps) == 1
-    assert lane_inference.request_count == 1
-    release = context_shared_root(host.store_root, owner) / _BARE_RELEASE_MARKER
-    release.parent.mkdir(parents=True, exist_ok=True)
-    release.write_text("released", encoding="utf-8")
-    completed = await wait_for_context_completion(
-        host.sdk, ContextId(created.context_id)
-    )
-    assert isinstance(completed, Success), completed
-    assert completed.unwrap().status.value == "returned", completed
+    owner = RuntimeContextId(result.unwrap().context_id)
+    await _released_and_read(host, lane_inference, owner, _BARE_RELEASE_MARKER)
     assert await host.read(
         read_written_json_object, owner, context="spawned program stdout"
     ) == {"stdout": "released"}
-    # One wake: the exit started exactly one more Step.
-    steps = await host.read(read_test_context_steps, owner)
-    assert len(steps) == 2, [(step.step_seq, step.status) for step in steps]
-    assert lane_inference.request_count == 2
-    resumed = await host.read(
-        read_test_context_step_context, owner, _step_id_at_index(steps, 1)
-    )
-    assert resumed.mailbox_items is not None
-    assert "handle.ready" in tuple(
-        str(item.message.meta.name) for item in resumed.mailbox_items
-    )
 
 
 pytestmark = pytest.mark.contract_family("runtime.handles")
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_a_child_result_wait_reports_its_reason_in_the_woken_mailbox(
-    host: LaneHost, lane_inference: QueuedInferenceServer
-) -> None:
-    lane_inference.load(
-        (
-            execute_python_turn(
-                "Delegate and wait.",
-                'pending_work = await work.create("Receive child result", '
-                'refs=[me.mailbox[0][0]], done_when=["result received"])\n'
-                "await pending_work.start()\n"
-                'child = await agents.create("Return seven", returns=int)\n'
-                "await pending_work.wait(child)\nawait suspend()",
-            ),
-            execute_python_turn("Return seven.", "return 7"),
-            execute_python_turn(
-                "Read result and finish.",
-                "answer = await child.result()\nawait pending_work.complete()\n",
-            ),
-            execute_python_turn("Return result.", "return answer"),
-        )
-    )
-    result = await host.sdk.contexts.create(
-        _creation_request("receive a child result with its wait reason"),
-        idempotency_key=IdempotencyKey("context:child-wait-reason"),
-    )
-    assert isinstance(result, Success), result
-    created = result.unwrap()
-    completed = await wait_for_context_completion(
-        host.sdk, ContextId(created.context_id)
-    )
-    assert isinstance(completed, Success), completed
-    assert completed.unwrap().error is None
-    owner = RuntimeContextId(created.context_id)
-    steps = await host.read(read_test_context_steps, owner)
-    resumed = await host.read(
-        read_test_context_step_context, owner, _step_id_at_index(steps, 1)
-    )
-    assert resumed.mailbox_items is not None
-    reasons = [
-        line["wake_reason"]
-        for item in resumed.mailbox_items
-        if str(item.message.meta.name) == "context.changed"
-        for entry in as_list(item.message.data.get("lines"), description="Work lines")
-        for line in [as_dict(entry, description="Work outcome")]
-        if line.get("transition") == "wait_resolved"
-    ]
-    assert reasons == ["matching_message"]
-    resolution_ids = {
-        item.message.meta.message_id
-        for item in resumed.mailbox_items
-        if str(item.message.meta.name) == "context.changed"
-        and any(
-            as_dict(entry, description="Work outcome").get("transition")
-            == "wait_resolved"
-            for entry in as_list(
-                item.message.data.get("lines"), description="Work lines"
-            )
-        )
-    }
-    assert len(resolution_ids) == 1
-    following = await host.read(
-        read_test_context_step_context, owner, _step_id_at_index(steps, 2)
-    )
-    assert following.mailbox_items is not None
-    assert resolution_ids.isdisjoint(
-        item.message.meta.message_id for item in following.mailbox_items
-    )

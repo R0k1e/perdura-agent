@@ -35,6 +35,7 @@ from perdura.infra.runtime.sandbox.network_egress import (
 )
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.primitive.identities import OperationId
 
 _API = NetworkDestinationRequirement(host="api.example.test", port=443)
@@ -102,7 +103,7 @@ def _authority(root):
 def _set_run_policy(boundary, *, network: bool, approval: ApprovalPolicy) -> None:
     """Copy sandbox network and approval onto the run the lineage resolver reads."""
 
-    run = boundary.state.run(boundary.template.run_id)
+    run = run_by_id(boundary.state, boundary.template.run_id)
     settings = run.configuration.settings.model_copy(
         update={"network": network, "approval": approval}
     )
@@ -162,7 +163,7 @@ async def test_network_off_refuses_the_task_endpoint_before_the_host_route_is_us
             boundary, _requirement(route.host_source, namespace=NetworkNamespace.HOST)
         )
         _set_run_policy(boundary, network=False, approval=ApprovalPolicy.NEVER)
-        before = boundary.state.communication.messages
+        before = boundary.state.communication.all_messages()
         with pytest.raises(NetworkEgressDenied) as captured:
             async with router.open_tcp(route.task_destination):
                 pytest.fail("Network off reached the Host route")
@@ -173,7 +174,9 @@ async def test_network_off_refuses_the_task_endpoint_before_the_host_route_is_us
         )
         assert contacts == []
         [explanation] = [
-            item for item in boundary.state.communication.messages if item not in before
+            item
+            for item in boundary.state.communication.all_messages()
+            if item not in before
         ]
         assert not explanation.content.request.waits_for_decision
         assert (
@@ -187,7 +190,7 @@ async def test_network_off_refuses_the_task_endpoint_before_the_host_route_is_us
             assert await stream.receive() == b"controlled-route"
         assert contacts == [(("127.0.0.1",), echo.port)]
         _set_run_policy(boundary, network=False, approval=ApprovalPolicy.NEVER)
-        before = boundary.state.communication.messages
+        before = boundary.state.communication.all_messages()
         with pytest.raises(NetworkEgressDenied) as denied:
             async with router.open_tcp(route.task_destination):
                 pytest.fail("Network off contacted the route")
@@ -196,7 +199,7 @@ async def test_network_off_refuses_the_task_endpoint_before_the_host_route_is_us
         assert denied.value.refusal.requirements == (
             _requirement(route.task_destination),
         )
-        assert boundary.state.communication.messages == before
+        assert boundary.state.communication.all_messages() == before
         assert contacts == [(("127.0.0.1",), echo.port)]
 
 
@@ -291,16 +294,16 @@ async def test_live_authority_reads_the_current_network_policy(tmp_path: Path):
     )
     assert await authority.authorize(_API) is None
     _rules(boundary, _requirement(_API), refused=(_requirement(_API),))
-    before = boundary.state.communication.messages
+    before = boundary.state.communication.all_messages()
     assert await authority.authorize(_API) is None
-    assert boundary.state.communication.messages == before
+    assert boundary.state.communication.all_messages() == before
     _set_run_policy(boundary, network=False, approval=ApprovalPolicy.NEVER)
-    before = boundary.state.communication.messages
+    before = boundary.state.communication.all_messages()
     with pytest.raises(
         ContextCommandRefused, match="stopped or belongs to an unavailable goal"
     ):
         await authority.authorize(_API)
-    assert boundary.state.communication.messages == before
+    assert boundary.state.communication.all_messages() == before
 
 
 @pytest.mark.parametrize("host", ("169.254.169.254", "fe80::1", "169.254.0.1"))
@@ -325,12 +328,12 @@ async def test_a_link_local_endpoint_is_denied_before_permission_or_connect(
             level=PermissionLevel.READ_WRITE,
         ),
     )
-    before = boundary.state.communication.messages
+    before = boundary.state.communication.all_messages()
     with pytest.raises(NetworkEgressDenied, match="cannot be reached") as denied:
         async with authority.open_tcp(destination):
             pytest.fail("A forbidden address reached connect")
     assert denied.value.refusal is None
-    assert boundary.state.communication.messages == before
+    assert boundary.state.communication.all_messages() == before
 
 
 @pytest.mark.parametrize("host", ("0.0.0.0", "::"))

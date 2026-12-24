@@ -9,6 +9,7 @@ provider's own network endpoint is a double.
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 from urllib.parse import quote
 
@@ -16,8 +17,10 @@ import anyio
 import httpx
 import pytest
 from helpers.builtin_plugins import builtin_plugin_module
+from helpers.host_context_observation import parked
+from helpers.http_app import read_test_context_state
 from helpers.json_narrowing import as_dict
-from helpers.queued_inference import execute_python_turn
+from helpers.queued_inference import execute_python_turn, return_expression
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
@@ -25,6 +28,8 @@ from helpers.tool_sandbox_lane_support import (
     scripted_agent_host,
 )
 from helpers.wire_recording_origin import WireRecordingOrigin
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -70,27 +75,35 @@ def telegram(monkeypatch: pytest.MonkeyPatch) -> _TelegramEndpoint:
     return endpoint
 
 
+# A completed setup settles its CodeRun after the inference that started it
+# ended; the inference that settlement wakes ends on this reply.
+_SETUP_READ = "Telegram is set up."
+
+
 def _telegram_setup(arguments: str) -> object:
     return execute_python_turn(
         "Storing a bot token and starting Telegram setup.",
         f"""ref = await workspace.secrets.store({_SECRET_NAME!r}, {_BOT_TOKEN!r})
 try:
-    handle = await comms.telegram.setup.begin(name="main", scope="context", {arguments})
-    state = await handle.get()
+    handle = comms.telegram.setup.begin(name="main", scope="context", {arguments})
+    state = await handle
     outcome = {{"status": state["status"]}}
 except BaseException as exc:
     outcome = {{"refused": type(exc).__name__}}
-return outcome""",
+{return_expression("outcome")}""",
     )
 
 
 async def _run(
-    store_root: Path, monkeypatch: pytest.MonkeyPatch, program: object
+    store_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    program: object,
+    *after: object,
 ) -> dict[str, object]:
     async with scripted_agent_host(
         store_root=store_root,
         monkeypatch=monkeypatch,
-        responses=(program,),  # type: ignore[arg-type]
+        responses=(program, *after),  # type: ignore[arg-type]
     ) as (client, _inference):
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             run = await execute_agent_program(
@@ -98,14 +111,29 @@ async def _run(
                 "a secret reference is resolved at the boundary",
                 permissions=owned_context_permissions(),
             )
-    return as_dict(run.output, description="the Step return")
+            # A setup can settle its CodeRun after the inference that ran it
+            # ended; its value is read once the Context has nothing running.
+            while True:
+                state = await read_test_context_state(
+                    store_root, ContextId(run.context_id)
+                )
+                values = [
+                    item.value_excerpt
+                    for item in state.code_runs.settled
+                    if item.outcome is CodeRunOutcome.SUCCEEDED
+                    and item.value_excerpt is not None
+                ]
+                if values and parked(state):
+                    break
+                await anyio.sleep(0.1)
+    return as_dict(ast.literal_eval(values[-1]), description="the final CodeRun value")
 
 
 async def test_a_collected_token_reaches_the_telegram_check_as_its_value(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, telegram: _TelegramEndpoint
 ) -> None:
     outcome = await _run(
-        tmp_path / "instance", monkeypatch, _telegram_setup("token=ref")
+        tmp_path / "instance", monkeypatch, _telegram_setup("token=ref"), _SETUP_READ
     )
 
     assert telegram.paths[0] == f"/bot{_BOT_TOKEN}/getMe"
@@ -120,6 +148,7 @@ async def test_a_literal_token_is_used_as_typed(
         tmp_path / "instance",
         monkeypatch,
         _telegram_setup('token="123:ABC"'),
+        _SETUP_READ,
     )
 
     assert telegram.paths[0] == "/bot123:ABC/getMe", outcome
@@ -151,7 +180,7 @@ try:
     outcome = {{"refused": None}}
 except BaseException as exc:
     outcome = {{"refused": type(exc).__name__}}
-return outcome""",
+{return_expression("outcome")}""",
     )
 
 
@@ -172,8 +201,8 @@ async def test_a_secret_reference_in_a_web_header_and_url_reaches_the_origin_as_
             tmp_path,
             monkeypatch,
             origin,
-            'handle = await web.request("GET", {url!r} + "?token=" + str(ref), '
-            'headers={{"Authorization": ref}})\n    await handle.get()',
+            'handle = web.request("GET", {url!r} + "?token=" + str(ref), '
+            'headers={{"Authorization": ref}})\n    await handle',
         )
         received = origin.only_request_for("/get")
 
@@ -190,7 +219,7 @@ async def test_a_secret_reference_in_the_web_method_is_refused_and_nothing_is_se
             tmp_path,
             monkeypatch,
             origin,
-            "handle = await web.request(str(ref), {url!r})\n    await handle.get()",
+            "handle = web.request(str(ref), {url!r})\n    await handle",
         )
 
         assert outcome["refused"] is not None
@@ -203,12 +232,10 @@ _SHELL_PROGRAM = execute_python_turn(
 report = {{}}
 try:
     session = await shell.new_session()
-    done = await (
-        await session.spawn(
-            ["bash", "-c", 'printf "%s" "$API_TOKEN" | wc -c'],
-            env={{"API_TOKEN": ref}},
-        )
-    ).get()
+    done = await session.spawn(
+        ["bash", "-c", 'printf "%s" "$API_TOKEN" | wc -c'],
+        env={{"API_TOKEN": ref}},
+    )
     report["length"] = str(done)
 except BaseException as exc:
     report["length_error"] = type(exc).__name__ + ": " + str(exc)[:300]
@@ -217,7 +244,7 @@ try:
     report["echo_refused"] = None
 except BaseException as exc:
     report["echo_refused"] = type(exc).__name__
-return report""",
+{return_expression("report")}""",
 )
 
 

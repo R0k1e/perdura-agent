@@ -33,7 +33,7 @@ export const settings = {
     },
     fields: {
       diagnosticsTraceEnabled: {title: "Record execution traces", description: ""},
-      diagnosticsRetentionMaxTraces: {title: "Retained traces", description: ""},
+      diagnosticsRetentionMaxDiagnostics: {title: "Retained diagnostics", description: ""},
       diagnosticsEvaluationPreset: {title: "Evaluation capture", description: "Capture additional evidence for evaluation."},
       userTimezone: {
         title: "User timezone",
@@ -290,7 +290,6 @@ export const settings = {
       "The sidebar's status line turns into a warning once usage reaches this percentage of your plan's quota.",
 
     saveRegistryFailed: "The model registry could not be saved.",
-    saveDefaultModelFailed: "The default model could not be saved.",
     duplicateModelIds: "Model IDs must be unique.",
     defaultsUnavailable: "Default model metadata is unavailable.",
     scopedUnavailable: "Scoped model settings are unavailable.",
@@ -351,6 +350,7 @@ export const settings = {
   scopedSection: {
     retrySave: "Retry save",
     reloadSettings: "Reload settings and discard draft",
+    reloadStoredSettings: "Reload settings",
     restartRequired: "New values take effect the next time Perdura starts.",
     restartTag: "After restart",
     saveFailed: "{label} could not be saved.",

@@ -100,8 +100,7 @@ async def test_registry_get_threads_a_resolved_capture_into_retry_wrapped_servic
     tmp_path, monkeypatch
 ):
     capture = LocalTraceCapture(
-        db_path=tmp_path / "traces.db",
-        retention_max_traces=50,
+        span_path=tmp_path / "spans.jsonl",
         capture_completion_content=True,
         completion_content_char_limit=12,
     )
@@ -125,8 +124,7 @@ async def test_registry_get_builds_redaction_replacements_from_resolved_secrets(
 ):
     secret = "sk-live-abc123"  # pragma: allowlist secret
     capture = LocalTraceCapture(
-        db_path=tmp_path / "traces.db",
-        retention_max_traces=50,
+        span_path=tmp_path / "spans.jsonl",
         capture_completion_content=True,
     )
     registry = LLMRegistry(
@@ -149,8 +147,7 @@ async def test_registry_get_reads_a_bound_capture_live_even_for_a_cached_service
     assert "llm.completion" not in await _completion_attributes(registry, monkeypatch)
     binding.bind(
         LocalTraceCapture(
-            db_path=tmp_path / "traces.db",
-            retention_max_traces=50,
+            span_path=tmp_path / "spans.jsonl",
             capture_completion_content=True,
         )
     )
@@ -188,7 +185,7 @@ async def test_evaluation_preset_selected_at_instance_level_captures_a_real_comp
     async with open_trace_capture(
         otel=OTelConfig(),
         tracing=TracingCaptureRuntimeConfig(
-            trace_enabled=True, evaluation_preset=True, retention_max_traces=500
+            trace_enabled=True, evaluation_preset=True, retention_max_diagnostics=500
         ),
         instance_dir=tmp_path,
         capture_binding=binding,
@@ -230,7 +227,7 @@ async def test_without_the_evaluation_preset_a_real_completion_carries_no_comple
     async with open_trace_capture(
         otel=OTelConfig(),
         tracing=TracingCaptureRuntimeConfig(
-            trace_enabled=True, evaluation_preset=False, retention_max_traces=500
+            trace_enabled=True, evaluation_preset=False, retention_max_diagnostics=500
         ),
         instance_dir=tmp_path,
         capture_binding=binding,

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
+from contextlib import closing
 from hashlib import sha256
+from itertools import pairwise
 from multiprocessing.connection import Connection
 from pathlib import Path
 
@@ -24,6 +27,9 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.tool.availability import AgentRole
+from perdura.infra.persistence.message_log.record_payload import (
+    unpack_record_payload,
+)
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.aggregate_reduction import reduce_context_work
@@ -38,8 +44,13 @@ from perdura.kernel.context.messages import (
     RunAdmitted,
     reduce_context_message,
 )
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.models import ContextPluginConfiguration, ContextRecord
+from perdura.kernel.context.partitions.configuration import CONTEXT_RUN_CONFIGURATION
+from perdura.kernel.context.resolution import (
+    ContextLineage,
+    ResolvedContext,
+    resolve_context,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.messages import WORK_CREATED
 from perdura.kernel.context.work.models import WorkCreated
@@ -54,13 +65,17 @@ from perdura.kernel.execution.models import (
     StepTextOutput,
 )
 from perdura.kernel.execution.namespace_observation import StepNamespaceObservation
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
+from perdura.kernel.legacy.runs import run_by_id
+from perdura.kernel.messaging.actor_current_state import (
+    ActorStateOwnerId,
+)
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
     compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
+from perdura.kernel.messaging.json_codec import canonical_model_json
+from perdura.kernel.plugin_configuration import ValidatedPluginConfig
 from perdura.kernel.run.commands import RunContinue, RunWait
 from perdura.kernel.run.messages import (
     RUN_IDLE,
@@ -85,6 +100,8 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
+    PluginContentDigest,
+    PluginName,
     RunId,
     RuntimeComponentId,
     StepId,
@@ -119,7 +136,7 @@ def _initial() -> ContextState:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Frozen Run configuration",
-                goal="Preserve exact admitted authority",
+                instructions="Preserve exact admitted authority",
             )
         )
     )
@@ -243,16 +260,7 @@ async def test_ten_unchanged_admissions_reference_one_exact_configuration(
         assert refs[10] != refs[0]
         assert starts == [{"run_id": f"run-{number}"} for number in range(11)]
         persisted = await log.read_complete_state()
-        configurations = [
-            record
-            for record in persisted.records
-            if record.partition is ActorStatePartition.CONTEXT_RUN_CONFIGURATION
-        ]
-        assert len(configurations) == 2
-        assert [len(record.payload_json.encode()) for record in configurations] == [
-            refs[0]["size"],
-            refs[10]["size"],
-        ]
+        assert len(CONTEXT_RUN_CONFIGURATION.record_keys(persisted)) == 2
     finally:
         await log.close()
 
@@ -272,6 +280,123 @@ async def test_ten_unchanged_admissions_reference_one_exact_configuration(
             == state
             == assemble_context_state(await reopened.read_complete_state())
         )
+    finally:
+        await reopened.close()
+
+
+def _changed(state: ContextState, number: int) -> ContextState:
+    """The Context after one more settings change: a new title each time."""
+
+    configured = ContextPluginConfiguration(
+        name=PluginName("ledger"),
+        config=ValidatedPluginConfig(
+            content_digest=PluginContentDigest("a" * 64),
+            values={f"account-{item}": "settled every month" for item in range(60)},
+        ),
+        configuration_message_id=MessageId("configured"),
+    )
+    return state.model_copy(
+        update={
+            "record": state.record.model_copy(
+                update={
+                    "revision": number,
+                    "title": f"Title {number}",
+                    "declarations": state.record.declarations.model_copy(
+                        update={"plugin_configurations": (configured,)}
+                    ),
+                }
+            )
+        }
+    )
+
+
+def _stored_bytes(path: Path) -> int:
+    """The bytes the configurations of a store take."""
+
+    with closing(sqlite3.connect(path)) as store:
+        return sum(
+            len(unpack_record_payload(payload).encode())
+            for (payload,) in store.execute(
+                "SELECT payload_json FROM actor_state_record "
+                "WHERE partition LIKE 'context.run_configuration%'"
+            )
+        )
+
+
+def _store_whole(path: Path, configuration: ResolvedContext) -> None:
+    """Keep one configuration as stores did before its parts were shared."""
+
+    body = canonical_model_json(configuration)
+    with closing(sqlite3.connect(path)) as store, store:
+        changed = store.execute(
+            "UPDATE actor_state_record SET payload_json = ?, payload_sha256 = ? "
+            "WHERE partition = 'context.configuration' AND ordinal = 0",
+            (body, sha256(body.encode()).hexdigest()),
+        )
+        assert changed.rowcount == 1
+
+
+def _whole_size(state: ContextState) -> int:
+    return len(canonical_model_json(state.runs[-1].configuration).encode())
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("first_is_whole", (False, True), ids=("new", "old-body"))
+async def test_a_settings_change_stores_only_what_changed(
+    tmp_path: Path, first_is_whole: bool
+) -> None:
+    path = tmp_path / "domain.db"
+    initial = _initial()
+    log = await SQLiteMessageLog.create_exclusive(
+        path,
+        definitions=_definitions(),
+        scope=MessageScope.CONTEXT,
+        owner_id=_OWNER,
+        initial_plan=plan_initial_context_state(initial),
+    )
+    state = initial
+    stored: list[int] = []
+    try:
+        for number in range(6):
+            state = _changed(state, number)
+            state = await _commit(log, state, _admission(state, number))
+            stored.append(_stored_bytes(path))
+    finally:
+        await log.close()
+    whole = _whole_size(state)
+    for before, after in pairwise(stored):
+        assert after - before < whole / 3
+    if first_is_whole:
+        _store_whole(path, state.runs[0].configuration)
+    kept = _stored_bytes(path)
+
+    reopened = await SQLiteMessageLog.open(
+        path,
+        definitions=_definitions(),
+        scope=MessageScope.CONTEXT,
+        owner_id=_OWNER,
+        existing_only=True,
+    )
+    try:
+        materialized = await reopened.read_complete_state()
+        restored = assemble_context_state(materialized)
+        assert [run.configuration for run in restored.runs] == [
+            run.configuration for run in state.runs
+        ]
+        assert [run.configuration.lineage[0].revision for run in restored.runs] == list(
+            range(6)
+        )
+        history = [fact async for _, _, fact in reopened.iter_after(LogPosition(0))]
+        assert [
+            fact.data.run.configuration
+            for fact in history
+            if isinstance(fact.data, RunAdmitted)
+        ] == [run.configuration for run in state.runs]
+        # What is stored stays as it is, whichever way it was written.
+        unchanged = _changed(restored, 5)
+        again = await _commit(reopened, unchanged, _admission(unchanged, 6))
+        assert _stored_bytes(path) == kept
+        assert again.run_configurations() == restored.run_configurations()
     finally:
         await reopened.close()
 
@@ -497,9 +622,9 @@ async def test_run_configuration_and_start_survive_exactly_the_committed_prefix(
         if phase is None:
             assert not state.runs
         else:
-            assert state.run(RunId("run-0")).phase is phase
+            assert run_by_id(state, RunId("run-0")).phase is phase
             if phase is RunPhase.RUNNING:
-                assert state.run(RunId("run-0")).attempt == 1
+                assert run_by_id(state, RunId("run-0")).attempt == 1
         assert len(state.run_configurations()) == int(phase is not None)
     finally:
         await reopened.close()
@@ -555,7 +680,7 @@ async def test_step_exit_publishes_idle_and_reachability_at_one_crash_cut(
         state = assemble_context_state(await reopened.read_complete_state())
         expected = cut == "exit-after"
         assert (state.step(StepId("working-step")).terminal is not None) is expected
-        assert state.run(RunId("run-0")).observed_handle_types == (
+        assert run_by_id(state, RunId("run-0")).observed_handle_types == (
             ("NestedHandle",) if expected else ()
         )
         locator = derive_run_idle_message_id(MessageId("step-exit"))

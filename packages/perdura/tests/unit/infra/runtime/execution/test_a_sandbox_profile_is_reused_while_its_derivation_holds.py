@@ -48,6 +48,7 @@ from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.models import AttemptOrdinal
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import ContextId, InstanceId, OperationId, RunId
 
@@ -81,7 +82,7 @@ def _activation(*rules: ObjectPermissionRule) -> RunActivation:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Context",
-                goal="",
+                instructions="",
             )
         )
     )
@@ -111,8 +112,7 @@ def _activation(*rules: ObjectPermissionRule) -> RunActivation:
             goal_epoch=state.record.permission_goal_epoch,
             lineage=lineage,
         ),
-        goal_signature=state.record.goal_signature,
-        run=state.run(_RUN),
+        run=run_by_id(state, _RUN),
         attempt=AttemptOrdinal(1),
         settings=ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE),
     )

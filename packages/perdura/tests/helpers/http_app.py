@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -27,18 +28,16 @@ from perdura.app.config.sections.execution import ExecutionSettingsPatch
 from perdura.app.execution.sandbox_capability import DANGEROUS_SANDBOX_CAPABILITY
 from perdura.bootstrap.application_host import ShutdownClock
 from perdura.bootstrap.http_server import open_host_server_state
-from perdura.contracts.dashboard.runs import DashboardRunListView
-from perdura.contracts.dashboard.steps import (
-    DashboardRunStepDetailView,
-    DashboardRunStepPage,
-    DashboardRunStepView,
-    DashboardStepFullContextView,
+from perdura.contracts.dashboard.code_runs import (
+    DashboardCodeRunDetailView,
+    DashboardCodeRunPage,
+    DashboardCodeRunPromptView,
 )
 from perdura.infra.config.paths import build_instance_paths
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.runtime.execution.network_routes import (
-    RunSessionNetworkRouteResolver,
-    no_run_session_network_routes,
+    SessionNetworkRouteResolver,
+    no_session_network_routes,
 )
 from perdura.infra.runtime.stop_budget import HOST_STOP_DEADLINE_SECONDS
 from perdura.kernel.context.state import ContextState
@@ -59,6 +58,12 @@ from returns.result import Success
 from helpers.host_state import host_server_state
 from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.permissions_preview import state_harness_permissions
+from helpers.recorded_step import (
+    RecordedStep,
+    RecordedStepPrompt,
+    native_code_run_prompt,
+    step_decision_prompt,
+)
 
 test_operator_http: contextvars.ContextVar[httpx.AsyncClient | None] = (
     contextvars.ContextVar("test_operator_http", default=None)
@@ -70,7 +75,12 @@ test_operator_http: contextvars.ContextVar[httpx.AsyncClient | None] = (
 _TEST_SHUTDOWN_DEADLINE_SECONDS = HOST_STOP_DEADLINE_SECONDS
 _TEST_TRANSPORT_AUTHORITY_STATE_KEY = "perdura_test_transport_authority"
 _LIVE_TEST_APPS_LOCK = threading.Lock()
-_LIVE_TEST_APPS: dict[Path, FastAPI] = {}
+# Each live Host with the loop it runs on: a worker lane's Host turns on its own
+# loop thread, and its objects are only awaited there.
+_LIVE_TEST_APPS: dict[Path, tuple[FastAPI, asyncio.AbstractEventLoop]] = {}
+# The store each open test client talks to, so a helper given only the client
+# can read that Host's committed state.
+_TEST_CLIENT_ROOTS: dict[int, Path] = {}
 
 
 class _TestTransportState:
@@ -115,8 +125,8 @@ def create_test_http_app(
     *,
     authority_reader: HttpTransportAuthorityReader | None = None,
     app_shell_invocation: RunAppShellInvocation | None = None,
-    task_session_network_route_resolver: RunSessionNetworkRouteResolver = (
-        no_run_session_network_routes
+    task_session_network_route_resolver: SessionNetworkRouteResolver = (
+        no_session_network_routes
     ),
     shutdown_clock: ShutdownClock | None = None,
     shutdown_deadline: float | None = None,
@@ -155,7 +165,7 @@ def create_test_http_app(
     async def lifespan_context(app: FastAPI) -> AsyncIterator[None]:
         async with inner_lifespan(app):
             with _LIVE_TEST_APPS_LOCK:
-                _LIVE_TEST_APPS[resolved_root] = app
+                _LIVE_TEST_APPS[resolved_root] = (app, asyncio.get_running_loop())
             try:
                 yield
             finally:
@@ -262,115 +272,97 @@ async def open_test_http_client(
                     transport=transport,
                     token=token,
                 ) as client:
-                    yield client
+                    with known_test_client(client, store_root):
+                        yield client
             finally:
                 test_operator_http.reset(marker)
+
+
+async def _read_test_code_runs(
+    store_root: Path,
+    context_id: ContextId | PublicContextId,
+    run_id: RunId | None,
+) -> list[RecordedStep]:
+    path = f"/ui-api/v1/contexts/{_context_text(context_id)}/code-runs"
+    steps: list[RecordedStep] = []
+    after: int | None = None
+    while True:
+        query = {
+            **({} if run_id is None else {"inference_id": str(run_id)}),
+            **({} if after is None else {"after": str(after)}),
+        }
+        content = await _read_test_dashboard_response(
+            store_root, path=f"{path}?{urlencode(query)}" if query else path
+        )
+        page = DashboardCodeRunPage.model_validate_json(content)
+        steps.extend(RecordedStep(code_run=item) for item in page.items)
+        if page.next_after is None:
+            return steps
+        after = page.next_after
+
+
+def _context_text(context_id: ContextId | PublicContextId) -> str:
+    return (
+        str(context_id.root)
+        if isinstance(context_id, PublicContextId)
+        else str(context_id)
+    )
 
 
 async def read_test_run_steps(
     store_root: Path,
     context_id: ContextId | PublicContextId,
     run_id: RunId,
-) -> list[DashboardRunStepView]:
-    context_text = (
-        str(context_id.root)
-        if isinstance(context_id, PublicContextId)
-        else str(context_id)
-    )
-    run_text = str(run_id)
-    path = f"/ui-api/v1/contexts/{context_text}/runs/{run_text}/steps"
-    steps: list[DashboardRunStepView] = []
-    after: StepId | None = None
-    while True:
-        page_path = path if after is None else f"{path}?{urlencode({'after': after})}"
-        content = await _read_test_dashboard_response(store_root, path=page_path)
-        page = DashboardRunStepPage.model_validate_json(content)
-        steps.extend(page.items)
-        if page.next_after is None:
-            return steps
-        after = page.next_after
+) -> list[RecordedStep]:
+    """The Steps of one Run as the Dashboard serves them."""
+
+    return await _read_test_code_runs(store_root, context_id, run_id)
 
 
 async def read_test_context_steps(
     store_root: Path, context_id: ContextId | PublicContextId
-) -> list[DashboardRunStepView]:
-    """Read all retained execution Steps through their exact Dashboard references."""
+) -> list[RecordedStep]:
+    """Every Step of a Context in order, as the Dashboard serves them."""
 
-    context_text = (
-        str(context_id.root)
-        if isinstance(context_id, PublicContextId)
-        else str(context_id)
-    )
-    content = await _read_test_dashboard_response(
-        store_root, path=f"/ui-api/v1/contexts/{context_text}/runs"
-    )
-    executions = DashboardRunListView.model_validate_json(content)
-    steps = [
-        step
-        for execution in executions.items
-        for step in await read_test_run_steps(store_root, context_id, execution.run_id)
-    ]
-    return sorted(steps, key=lambda step: step.step_seq)
-
-
-async def read_test_run_step_detail(
-    store_root: Path,
-    context_id: ContextId | PublicContextId,
-    run_id: RunId,
-    step_id: StepId,
-) -> DashboardRunStepDetailView:
-    context_text = (
-        str(context_id.root)
-        if isinstance(context_id, PublicContextId)
-        else str(context_id)
-    )
-    run_text = str(run_id)
-    content = await _read_test_dashboard_response(
-        store_root,
-        path=(
-            f"/ui-api/v1/contexts/{context_text}/runs/{run_text}/steps/{step_id}/detail"
-        ),
-    )
-    return DashboardRunStepDetailView.model_validate_json(content)
+    return await _read_test_code_runs(store_root, context_id, None)
 
 
 async def read_test_context_step_detail(
     store_root: Path, context_id: ContextId | PublicContextId, step_id: StepId
-) -> DashboardRunStepDetailView:
-    steps = await read_test_context_steps(store_root, context_id)
-    step = next(item for item in steps if item.step_id == step_id)
-    return await read_test_run_step_detail(store_root, context_id, step.run_id, step_id)
+) -> DashboardCodeRunDetailView:
+    content = await _read_test_dashboard_response(
+        store_root,
+        path=f"/ui-api/v1/contexts/{_context_text(context_id)}/code-runs/{step_id}",
+    )
+    return DashboardCodeRunDetailView.model_validate_json(content)
 
 
 async def read_test_context_step_context(
     store_root: Path, context_id: ContextId | PublicContextId, step_id: StepId
-) -> DashboardStepFullContextView:
-    steps = await read_test_context_steps(store_root, context_id)
-    step = next(item for item in steps if item.step_id == step_id)
-    return await read_test_run_step_context(
-        store_root, context_id, step.run_id, step_id
-    )
+) -> RecordedStepPrompt:
+    """The prompt one Step's decision, or one CodeRun's inference, was given.
 
+    A Step's is assembled from the committed state; a CodeRun's is the
+    Provider messages the Dashboard serves for it.
+    """
 
-async def read_test_run_step_context(
-    store_root: Path,
-    context_id: ContextId | PublicContextId,
-    run_id: RunId,
-    step_id: StepId,
-) -> DashboardStepFullContextView:
-    context_text = (
-        str(context_id.root)
-        if isinstance(context_id, PublicContextId)
-        else str(context_id)
+    state = await read_test_context_state(
+        store_root, ContextId(_context_text(context_id))
     )
-    run_text = str(run_id)
+    if state.find_step(step_id) is not None:
+        return step_decision_prompt(state, step_id)
+    detail = await read_test_context_step_detail(store_root, context_id, step_id)
     content = await _read_test_dashboard_response(
         store_root,
         path=(
-            f"/ui-api/v1/contexts/{context_text}/runs/{run_text}/steps/{step_id}/full-context"
+            f"/ui-api/v1/contexts/{_context_text(context_id)}"
+            f"/code-runs/{step_id}/prompt"
         ),
     )
-    return DashboardStepFullContextView.model_validate_json(content)
+    return native_code_run_prompt(
+        RecordedStep(code_run=detail.code_run),
+        DashboardCodeRunPromptView.model_validate_json(content),
+    )
 
 
 async def read_test_contextdir_file(
@@ -385,14 +377,50 @@ async def read_test_contextdir_file(
         if isinstance(context_id, PublicContextId)
         else str(context_id)
     )
-    return await _read_test_dashboard_response(
-        store_root,
-        path=(
-            f"/api/v1/contexts/{quote(context_text, safe='')}"
-            "/files/content"
-            f"?{urlencode({'root': 'agent', 'path': path})}"
-        ),
+    request = (
+        f"/api/v1/contexts/{quote(context_text, safe='')}"
+        "/files/content"
+        f"?{urlencode({'root': 'agent', 'path': path})}"
     )
+    try:
+        return await _read_test_dashboard_response(store_root, path=request)
+    except httpx.HTTPStatusError as error:
+        if error.response.status_code != httpx.codes.CONFLICT:
+            raise
+    # The Host was closing the returned workspace, which changes what the read
+    # was admitted against. A close happens once, so one more read answers.
+    return await _read_test_dashboard_response(store_root, path=request)
+
+
+@contextmanager
+def known_test_client(client: Client, store_root: Path) -> Iterator[None]:
+    """Record which live test Host an open client talks to, while it is open."""
+
+    _TEST_CLIENT_ROOTS[id(client)] = store_root
+    try:
+        yield
+    finally:
+        _TEST_CLIENT_ROOTS.pop(id(client), None)
+
+
+async def read_client_context_state(
+    client: Client, context_id: ContextId
+) -> ContextState:
+    """Read committed Context state of the Host an open test client talks to."""
+
+    store_root = _TEST_CLIENT_ROOTS.get(id(client))
+    if store_root is None:
+        # A client the test connected itself talks to the one Host it started on
+        # its own loop; a lane Host runs on another.
+        loop = asyncio.get_running_loop()
+        with _LIVE_TEST_APPS_LOCK:
+            live_roots = tuple(
+                root for root, (_, owner) in _LIVE_TEST_APPS.items() if owner is loop
+            )
+        if len(live_roots) != 1:
+            raise RuntimeError("The client names none of several live test Hosts")
+        (store_root,) = live_roots
+    return await read_test_context_state(store_root, context_id)
 
 
 async def read_test_context_state(
@@ -404,33 +432,36 @@ async def read_test_context_state(
     The store must belong to a currently live test Host.
     """
 
-    async with _test_read_app(store_root) as app:
-        return await host_server_state(app).services.runtime.snapshot(context_id)
+    app, host_loop = _live_test_app(store_root)
+    read = host_server_state(app).services.runtime.snapshot(context_id)
+    if host_loop is asyncio.get_running_loop():
+        return await read
+    return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(read, host_loop))
 
 
-@asynccontextmanager
-async def _test_read_app(store_root: Path) -> AsyncIterator[FastAPI]:
+def _live_test_app(store_root: Path) -> tuple[FastAPI, asyncio.AbstractEventLoop]:
     resolved_root = store_root.expanduser().resolve(strict=False)
     with _LIVE_TEST_APPS_LOCK:
-        live_app = _LIVE_TEST_APPS.get(resolved_root)
-    if live_app is not None:
-        yield live_app
-        return
-    raise RuntimeError(f"A live test Host is required to read store {resolved_root}")
+        live = _LIVE_TEST_APPS.get(resolved_root)
+    if live is None:
+        raise RuntimeError(
+            f"A live test Host is required to read store {resolved_root}"
+        )
+    return live
 
 
 async def _read_test_dashboard_response(store_root: Path, *, path: str) -> bytes:
-    async with _test_read_app(store_root) as app:
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(
-            base_url=_test_app_request_base_url(app),
-            transport=transport,
-            headers={"Authorization": f"Bearer {InstanceApiToken(store_root).read()}"},
-        ) as client:
-            response = await client.get(path)
-        try:
-            response.raise_for_status()
-        except httpx.HTTPStatusError as error:
-            error.add_note(f"Boundary response: {response.text}")
-            raise
-        return response.content
+    app, _ = _live_test_app(store_root)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(
+        base_url=_test_app_request_base_url(app),
+        transport=transport,
+        headers={"Authorization": f"Bearer {InstanceApiToken(store_root).read()}"},
+    ) as client:
+        response = await client.get(path)
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as error:
+        error.add_note(f"Boundary response: {response.text}")
+        raise
+    return response.content

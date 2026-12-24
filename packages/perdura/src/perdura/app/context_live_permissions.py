@@ -5,8 +5,7 @@ from pathlib import Path
 from typing import Protocol
 
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.process_boundary import SandboxMode
-from perdura.abi.execution.sandbox_policy import ApprovalPolicy
+from perdura.abi.execution.sandbox_policy import NO_REQUEST_FLAGS, RequestFlags
 from perdura.abi.plugin.permission import (
     FilesystemRefusalAliases,
     ObjectPermissionDecision,
@@ -39,24 +38,15 @@ class ContextLivePermissions:
         workspace_root: Path | None = None,
         personal_root: Path | None = None,
         home: Path | None = None,
-        sandbox: SandboxMode | None = None,
-        approval: ApprovalPolicy | None = None,
-        network: bool | None = None,
+        flags: RequestFlags = NO_REQUEST_FLAGS,
     ) -> ObjectPermissionDecision:
         lineage = await self.source.lineage(self.context_id)
         if lineage.nodes[-1].context_id != self.context_id:
             raise ValueError("Permission lineage belongs to another Context")
         if any(node.lifecycle is not ContextLifecycle.OPEN for node in lineage.nodes):
             raise PermissionError("Context lineage is closed to execution")
-        overlay: dict[str, object] = {}
-        if sandbox is not None:
-            overlay["sandbox"] = sandbox
-        if approval is not None:
-            overlay["approval"] = approval
-        if network is not None:
-            overlay["network"] = network
-        if overlay:
-            lineage = lineage.model_copy(update=overlay)
+        if flags.stated:
+            lineage = lineage.model_copy(update=flags.model_dump())
         decision = resolve_context_permissions(
             lineage,
             requirements,

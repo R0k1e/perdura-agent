@@ -1,0 +1,347 @@
+"""Prepare the Context calls of a CodeRun for the shared driver.
+
+A CodeRun speaks for its whole Context: it names no Run, so it delegates,
+creates and sends with the Context's own identity.
+"""
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from functools import partial
+
+from perdura.abi.execution.agent_failure import OperationRefused
+from perdura.abi.execution.context import StepKernelCtx
+from perdura.abi.execution.context_operations import (
+    CONTEXT_CREATION_OPERATIONS,
+    ContextCaller,
+    ContextCreateOptions,
+    ContextDelegateRequest,
+    ContextFetchRequest,
+    ContextHistoryRequest,
+    ContextHostOperation,
+    ContextRequest,
+    ContextSendRequest,
+    ContextTargetRequest,
+    DeliveredFile,
+    validate_context_request,
+)
+from perdura.abi.execution.sandbox_policy import RequestFlags
+from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.json import (
+    JsonObject,
+    JsonValue,
+    validate_json_object_projection,
+)
+from perdura.abi.plugin.host_ports import (
+    PermissionTargetEvidence,
+    PreparedEffect,
+    PreparedEffectPort,
+)
+from perdura.abi.plugin.permission import (
+    ContextPermissionObject,
+    PermissionLevel,
+    PermissionRequirement,
+    workspace_folder_object,
+)
+from perdura.app.context_actor_access import (
+    ContextAccessDenied,
+    ContextNotFoundError,
+    require_context_control_access,
+)
+from perdura.app.context_agent_reads import context_execution_history
+from perdura.app.context_capabilities import ContextCapabilitiesQuery
+from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
+from perdura.app.context_delegation import Attach
+from perdura.app.plugin_host.code_run_tool_surface import absent_operations
+from perdura.app.plugin_host.registry import PluginRegistry
+from perdura.infra.coderun.host_services import CodeHostServices
+from perdura.infra.runtime.context_agent_creation import ContextAgentCreation
+from perdura.infra.runtime.execution.operation_executor import (
+    RunOwnedOperationExecutor,
+)
+from perdura.kernel.communication.context_opening import parent_context_channel_id
+from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.work.records import WorkItemRecord
+from perdura.kernel.run.runtime_projection import (
+    flags_for_a_child,
+    instance_flags,
+)
+from perdura.primitive.identities import ContextId
+
+# What code does with its Context's own identity. The rest is prepared as for a
+# Step, under the same checks.
+_PREPARED_HERE = frozenset(
+    {
+        *CONTEXT_CREATION_OPERATIONS,
+        ContextHostOperation.SEND,
+        ContextHostOperation.DELEGATE,
+        ContextHostOperation.HISTORY,
+        ContextHostOperation.CAPABILITIES,
+    }
+)
+_READS = frozenset({ContextHostOperation.HISTORY, ContextHostOperation.CAPABILITIES})
+
+
+def require_available_to_code(
+    registry: PluginRegistry,
+    configuration: ResolvedContext,
+    name: str,
+    arguments: JsonObject,
+    *,
+    caller: ContextId,
+) -> None:
+    """Refuse a call that no Tool or Handle offers code of this Agent."""
+
+    if name in absent_operations(registry):
+        raise ContextAccessDenied(f"{name} is not available to code")
+    availabilities = registry.syscall_availabilities(name)
+    if not availabilities:
+        # Internal to ``me`` and Handles; its typed preparation decides.
+        return
+    # Any callable that offers the operation to this Agent admits it; the
+    # Plugin that performs it checks its own callables again.
+    if not any(
+        availability.allows(configuration.layer, caller=caller, arguments=arguments)
+        for availability in availabilities
+    ):
+        raise ContextAccessDenied(f"{name} is not available to this Agent and target")
+
+
+@dataclass(frozen=True)
+class CodeContextOperations:
+    """The Context operations of one recorded call this Context's code made."""
+
+    runtime: CodeHostServices
+    operations: RunOwnedOperationExecutor
+    conversations: ContextConversationDispatcher
+    creation: ContextAgentCreation
+    capabilities: ContextCapabilitiesQuery
+    security: RequestFlags
+    attach: Callable[[tuple[str, ...], ContextId], Attach | None]
+    item_value: Callable[[WorkItemRecord], JsonObject]
+
+    async def prepare(
+        self,
+        operation: ContextHostOperation,
+        request: ContextRequest,
+        *,
+        ctx: StepKernelCtx,
+    ) -> PreparedEffectPort:
+        validate_context_request(operation, request)
+        if operation not in _PREPARED_HERE:
+            return await self.runtime.authorities.operations.prepare(
+                operation, request, ctx=ctx
+            )
+        target_id = (
+            request.context_id
+            if isinstance(request, ContextTargetRequest)
+            else self.operations.context_id
+        )
+        async with self.operations.coordinator.hold():
+            await self._current_held(operation, request)
+            owned = await self._is_own_held(target_id)
+        target = PermissionRequirement(
+            object=ContextPermissionObject(
+                instance_id=ctx.instance_id, context_id=target_id
+            ),
+            level=PermissionLevel.READ
+            if operation in _READS
+            else PermissionLevel.READ_WRITE,
+        )
+        ownership = (target,) if owned else ()
+        # An Agent this one does not own is refused where the call executes.
+        requirements = (target,) if owned or operation in _READS else ()
+
+        def effect[Request: ContextRequest](
+            admitted: Request,
+            execute: Callable[[Request, StepKernelCtx], Awaitable[JsonValue]],
+            *asked: PermissionTargetEvidence,
+        ) -> PreparedEffectPort:
+            return PreparedEffect(
+                provider_input=admitted,
+                _execute=execute,
+                requirements=(
+                    *requirements,
+                    *(
+                        PermissionRequirement(
+                            object=item.object, level=PermissionLevel.READ_WRITE
+                        )
+                        for item in asked
+                    ),
+                ),
+                ownership=ownership,
+                target_evidence=asked,
+            )
+
+        match request:
+            case ContextCreateOptions():
+                folder = self.creation.admit_options(request, operation)
+                create = partial(self._create, operation, folder)
+                if folder is None:
+                    return effect(request, create)
+                # The person answers the folder itself before anything opens.
+                return effect(
+                    request,
+                    create,
+                    PermissionTargetEvidence(
+                        object=workspace_folder_object(
+                            ctx.instance_id, self.operations.context_id, folder
+                        ),
+                        reason=f"Open a workspace in this folder: {folder}",
+                    ),
+                )
+            case ContextSendRequest():
+                return effect(request, self._send)
+            case ContextDelegateRequest():
+                return effect(request, self._delegate)
+            case ContextHistoryRequest():
+                return effect(request, self._history)
+            case ContextTargetRequest() if (
+                operation is ContextHostOperation.CAPABILITIES
+            ):
+                return effect(request, self._capabilities)
+            case _:
+                raise OperationRefused(
+                    f"Code cannot call {operation.value}, so nothing was done.",
+                    details={"operation": operation.value},
+                )
+
+    async def delivered_file(
+        self,
+        caller: ContextCaller,
+        request: ContextFetchRequest,
+        *,
+        preparation: bool,
+    ) -> DeliveredFile:
+        return await self.runtime.authorities.operations.delivered_file(
+            caller, request, preparation=preparation
+        )
+
+    async def _current_held(
+        self, operation: ContextHostOperation, request: ContextRequest
+    ) -> ContextState:
+        arguments = validate_json_object_projection(
+            request.model_dump(mode="json", exclude_unset=True),
+            location="Context call of code",
+        )
+        state = await self.operations.validate(operation.value, arguments)
+        configurations = self.runtime.configurations
+        configuration = await configurations.configuration_for_held(state)
+        require_available_to_code(
+            configurations.runtime_for(configuration).registry,
+            configuration,
+            operation.value,
+            arguments,
+            caller=state.record.context_id,
+        )
+        return state
+
+    async def _is_own_held(self, target_id: ContextId) -> bool:
+        source_id = self.operations.context_id
+        if target_id == source_id:
+            return True
+        try:
+            target = await self.runtime.contexts.current(target_id)
+        except ContextNotFoundError:
+            return False
+        return target.record.parent_context_id == source_id
+
+    async def _create(
+        self,
+        operation: ContextHostOperation,
+        folder: str | None,
+        request: ContextCreateOptions,
+        _ctx: StepKernelCtx,
+    ) -> JsonObject:
+        operations = self.operations
+        async with operations.coordinator.hold():
+            state = await self._current_held(operation, request)
+            if operations.sources is not None:
+                await operations.sources.confirm_held()
+            policy = await self.runtime.configurations.runtime_file_policy(state)
+            receipt = await self.creation.create_from_code_held(
+                state,
+                request,
+                operation,
+                operation_id=operations.operation_id,
+                folder=folder,
+                child_flags=flags_for_a_child(
+                    self.security, instance=instance_flags(policy)
+                ),
+            )
+        return validate_json_object_projection(
+            receipt.model_dump(mode="json"), location="Agent creation receipt"
+        )
+
+    async def _send(
+        self, request: ContextSendRequest, _ctx: StepKernelCtx
+    ) -> JsonObject:
+        operations = self.operations
+        message_id = await self.conversations.send_from_code_operation(
+            operations.context_id,
+            operations.operation_origin,
+            operations.operation_id,
+            request,
+            attach=self.attach(request.files, request.context_id),
+        )
+        return {
+            "message_id": str(message_id),
+            "channel_id": str(
+                parent_context_channel_id(request.context_id, operations.context_id)
+            ),
+        }
+
+    async def _delegate(
+        self, request: ContextDelegateRequest, _ctx: StepKernelCtx
+    ) -> JsonObject:
+        operations = self.operations
+        return self.item_value(
+            await self.conversations.delegate_from_code_operation(
+                operations.context_id,
+                operations.operation_origin,
+                operations.operation_id,
+                request,
+                attach=self.attach(request.files, request.context_id),
+            )
+        )
+
+    async def _capabilities(
+        self, request: ContextTargetRequest, _ctx: StepKernelCtx
+    ) -> JsonValue:
+        if request.context_id != self.operations.context_id:
+            raise PermissionError("A CodeRun reads only its own Context's capabilities")
+        async with self.operations.coordinator.hold():
+            state = await self._current_held(ContextHostOperation.CAPABILITIES, request)
+            view = await self.capabilities.read_held(state)
+        return view.model_dump(mode="json")
+
+    async def _history(
+        self, request: ContextHistoryRequest, _ctx: StepKernelCtx
+    ) -> JsonObject:
+        operations = self.operations
+        configurations = self.runtime.configurations
+        async with operations.coordinator.hold():
+            state = await self._current_held(ContextHostOperation.HISTORY, request)
+            target = (
+                state
+                if request.context_id == operations.context_id
+                else await self.runtime.contexts.snapshot(request.context_id)
+            )
+            require_context_control_access(
+                await configurations.lineage_for_held(target),
+                operations.context_id,
+                FileAccess.READ_ONLY,
+            )
+            page = await context_execution_history(
+                self.runtime.contexts,
+                target,
+                limit=request.limit,
+                step_seq=request.step_seq,
+                before=request.before,
+                work_item_id=request.work_item_id,
+                refs=request.refs,
+            )
+            return page.response(request.context_id)
+
+
+__all__ = ["CodeContextOperations", "require_available_to_code"]

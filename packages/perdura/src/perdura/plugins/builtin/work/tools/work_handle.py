@@ -1,10 +1,11 @@
 """Agent capability for one canonical WorkItem in Context-owned WorkState."""
 
+from collections.abc import Generator
 from dataclasses import dataclass
 from typing import ClassVar
 
 from perdura.abi.execution.current_context import (
-    get_sandbox_ctx_optional,
+    get_sandbox_ctx,
 )
 from perdura.abi.execution.work_claim import claim_clauses
 from perdura.abi.json import JsonObject, validate_json_object_projection
@@ -12,6 +13,7 @@ from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.tool.availability import AVAILABLE, CallableAvailability
 from perdura.abi.tool.definition import ToolReturnKind
 from perdura.abi.tool.handle import BaseHandle, HandleTool, handle_states
+from perdura.abi.tool.object_reference import read_current_fields
 from perdura.abi.tool.registration import builtin_handle
 from perdura.abi.tool.specification import (
     HandleDisclosureTier,
@@ -33,12 +35,12 @@ from perdura.plugins.builtin.work.tools.work_item_state import (
     WORK_ITEM_ALWAYS_PRESENT,
     WORK_ITEM_STATE_FIELD_DESCRIPTIONS,
 )
-from pydantic import ConfigDict, Field, field_validator
+from pydantic import ConfigDict, Field, PrivateAttr, TypeAdapter, field_validator
 
 
 @dataclass(frozen=True, slots=True)
 class UnlocatedWorkRef:
-    """A cited Message no view bound in this Step holds.
+    """A cited Message no view bound to this code holds.
 
     It keeps the ref's place in ``refs`` and states its id, so a ref
     is never dropped silently.
@@ -47,10 +49,7 @@ class UnlocatedWorkRef:
     message_id: str
 
     def __repr__(self) -> str:
-        return (
-            f"<ref message_id={self.message_id!r}: no Mailbox "
-            "bound in this Step holds it>"
-        )
+        return f"<ref message_id={self.message_id!r}: read it with me.get(message_id)>"
 
 
 def _method(
@@ -76,7 +75,17 @@ def _method(
     )
 
 
-ABSOLUTE_TIMER_WAIT = " An absolute wall-clock wake is events.source.timer.at then wait that subscription."
+class WorkItemNotCompleted(RuntimeError):
+    """An awaited WorkItem ended failed or abandoned instead of completed."""
+
+    def __init__(self, *, work_item_id: str, outcome: str, note: object) -> None:
+        self.work_item_id = work_item_id
+        self.outcome = outcome
+        self.note = note if isinstance(note, str) else None
+        super().__init__(
+            f"WorkItem {work_item_id} ended {outcome}"
+            + (f": {self.note}" if self.note else "")
+        )
 
 
 @builtin_handle
@@ -88,54 +97,53 @@ class WorkItemHandle(BaseHandle):
     contract: ClassVar[HandleSpec] = HandleSpec(
         handle_type="WorkItemHandle",
         tier=HandleDisclosureTier.RESIDENT,
-        description=(
-            "Durable control surface for one WorkItem. Phase ready means created "
-            "and not yet started."
-        ),
+        description="Durable control surface for one WorkItem.",
         visible_prefix="work.item",
         resource_type="work_item",
         identity_fields=("context_id", "work_item_id"),
         custom_methods=(
             _method(
-                "start",
-                description=(
-                    "Start this ready WorkItem, or reopen a completed one for more work. A cancelled WorkItem cannot be started. "
-                    "To revise a deliverable you already completed, start this item again and complete with the revised file at the same path."
-                ),
-                signature="async def start() -> WorkItemHandleStateDict",
-                kernel_operation="work.start",
-            ),
-            _method(
                 "complete",
                 description=(
-                    "Complete this active WorkItem, not the Context goal; the returned phase confirms it. "
-                    "files= delivers Work results, one history per path. Changed bytes make the next version. "
-                    "To announce the delivery, pass the returned result['attachments'] to files= on the outgoing message. "
-                    "title= names what the result is and defaults to the goal; Perdura numbers its versions, "
-                    "so the title carries no version number; with no files there is no result. "
-                    "Completing states that done_when is now true and runs no check, so call it in the "
-                    "block that did the work. If done_when cannot be met, cancel instead of producing "
-                    "something only so completion can fire. A WorkItem still holding a registered wait "
-                    "is refused: withdraw the wait or let it settle first."
+                    "Complete this WorkItem. result= is the value its delegator "
+                    "receives (JSON, a pydantic model or a dataclass), checked "
+                    "against the returns= they declared; a mismatch raises and "
+                    "the item stays open. files= delivers result files, one "
+                    "version history per path; title= names the result and "
+                    "defaults to the goal. Attach the returned "
+                    "result['attachments'] to a message to send the exact files."
                 ),
-                signature="async def complete(*, files: list[str] = [], title: str | None = None) -> WorkItemTerminalResultDict",
+                signature="async def complete(*, result: object = <none>, files: list[str] = [], title: str | None = None) -> WorkItemTerminalResultDict",
                 kernel_operation="work.complete",
+            ),
+            _method(
+                "reopen",
+                description=(
+                    "Reopen this completed WorkItem for more work, such as a "
+                    "revised result at the same path. A cancelled item cannot "
+                    "be reopened."
+                ),
+                signature="async def reopen() -> WorkItemHandleStateDict",
+                kernel_operation="work.start",
             ),
             _method(
                 "update",
                 description=(
-                    "Change the goal or the done_when sentence of this ready or active WorkItem "
-                    "when an observation shows it was wrong; done_when "
-                    "follows work.create's rule. "
-                    "A change that drops a path or file-name token (such as ~/x, ./x, /x or name.ext) from the prior done_when while that token is still in the goal is refused. Start a completed item before updating it."
+                    "Change this open WorkItem. waiting_for= names what it now "
+                    "waits for (a card, a sent message, an Operation Handle, "
+                    "another WorkItem or its id) and clears when that ends; "
+                    "progress= is one line its delegator and the Dashboard show."
                 ),
-                signature="async def update(*, goal: str | None = None, done_when: str | list[str] | None = None) -> WorkItemHandleStateDict",
+                signature="async def update(*, goal: str | None = None, done_when: str | None = None, waiting_for: object | None = None, progress: str | None = None) -> WorkItemHandleStateDict",
                 kernel_operation="work.update",
             ),
             _method(
                 "cancel",
                 description=(
-                    "Cancel this ready or active WorkItem. result='abandoned' means it is no longer wanted; result='failed' means every available route was tried without meeting the goal and requires note= describing what you tried and where you got stuck. A completed or cancelled item is returned unchanged.\n\nA condition that may become true later can be waited on instead. The returned phase confirms this item is terminal; cancellation does not complete your goal. Report to the person separately when needed."
+                    "Cancel this open WorkItem: 'abandoned' when it is no longer "
+                    "wanted, 'failed' when the goal could not be met; note= is an "
+                    "optional account. On an item you delegated, this asks its "
+                    "owner to stop. An ended item is returned unchanged."
                 ),
                 signature=(
                     "async def cancel(result: Literal['abandoned', 'failed'] = 'abandoned', "
@@ -143,83 +151,11 @@ class WorkItemHandle(BaseHandle):
                 ),
                 kernel_operation="work.cancel",
             ),
-            _method(
-                "wait",
-                description=(
-                    "Register one durable wait, dispatched by protocol: one "
-                    "AsyncResultHandle, EventSubscriptionHandle, or "
-                    "ReplyAnchorHandle, or a homogeneous collection of "
-                    "AsyncResult or EventSubscription Handles. timeout is "
-                    "seconds from registration. A line of the waking item's "
-                    "gist states wake_reason: handle_ready, matching_message, "
-                    "timeout, or refused.\n"
-                    "\n"
-                    "A ReplyAnchorHandle target is a message Handle you sent, or a communication Mailbox item "
-                    "(name=communication.message_posted). cel_condition is "
-                    "CEL (Common Expression Language) over `message`, the "
-                    "mailbox item (`meta` and `gist`), and is legal only with "
-                    "a ReplyAnchorHandle target; it rejects Python's `and`/`or` "
-                    "(`&&`/`||` are required), an entirely different grammar "
-                    "from the sibling `done_when`, which is one "
-                    "natural-language sentence, not code in any language. "
-                    "For example, "
-                    '`message.meta.name == "communication.message_posted"`.\n'
-                    "\n"
-                    "A collection waits for every Handle in it and wakes "
-                    "once, when the last lands. A Handle cannot be awaited "
-                    "twice in one wait. ReplyAnchorHandle collections and mixed "
-                    "kinds are refused. If any awaited Handle ends without "
-                    "succeeding, the Agent wakes because the wait can no "
-                    "longer be satisfied.\n"
-                    "\n"
-                    "timeout may accompany any kind or stand alone as a "
-                    "deadline wait. A call with neither a target nor timeout "
-                    "is refused. A deadline that fires first wakes with "
-                    "wake_reason=timeout and leaves a message wait "
-                    "registered." + ABSOLUTE_TIMER_WAIT + "\n"
-                    "\n"
-                    "A WorkItem holds one wait: registering this one replaces "
-                    "whatever it was holding. To await one more thing, name "
-                    "everything in a single call."
-                ),
-                signature=(
-                    "async def wait("
-                    "target: AsyncResultHandle | EventSubscriptionHandle | "
-                    "ReplyAnchorHandle | "
-                    "Sequence[AsyncResultHandle | EventSubscriptionHandle] "
-                    "| None = None, "
-                    "*, timeout: float | None = None, "
-                    "cel_condition: str | None = None) "
-                    "-> WorkItemHandleStateDict"
-                ),
-                kernel_operation="work.register_wait",
-            ),
-            _method(
-                "withdraw",
-                description=(
-                    "Withdraw this WorkItem's registered wait; its phase stays "
-                    "active. This neither claims the awaited "
-                    "condition occurred nor ends the WorkItem.\n"
-                    "\n"
-                    "Use it when the wait no longer earns its place -- its "
-                    "deadline is further off than the budget left, or what it "
-                    "waited for stopped mattering. The registration is dropped "
-                    "and a deadline wait's pending schedule is cancelled with "
-                    "it, so a new wait can then be registered. Withdrawing "
-                    "when an active item holds no wait is not an error; it returns "
-                    "the item's state. complete() asserts done_when without "
-                    "evaluating it, so withdrawing skips no condition check."
-                ),
-                signature="async def withdraw() -> WorkItemHandleStateDict",
-                kernel_operation="work.withdraw_wait",
-            ),
         ),
         catalog_signed_methods=(
-            "start",
             "complete",
+            "reopen",
             "update",
-            "wait",
-            "withdraw",
             "cancel",
         ),
         state=HandleStateSpec(
@@ -232,17 +168,17 @@ class WorkItemHandle(BaseHandle):
                     HandleScalarProjection(
                         display_key="done_when", clip=80, type_text="list[str]"
                     ),
-                    HandleScalarProjection(
-                        display_key="wait",
-                        source_key="active_wait_display",
-                        clip=120,
-                    ),
                     HandleVectorSummaryProjection(
                         source_key="ref_displays",
                         display_key="refs",
                         count_key="ref_count",
                         head=3,
                         sep="; ",
+                    ),
+                    HandleScalarProjection(
+                        display_key="waiting_for",
+                        source=HandleProjectionSource.DETAILS_ONLY,
+                        type_text="dict[str, str] | None",
                     ),
                     HandleScalarProjection(
                         display_key="result",
@@ -259,7 +195,7 @@ class WorkItemHandle(BaseHandle):
     context_id: str = Field(frozen=True)
     goal: str = ""
     done_when: tuple[str, ...] = ()
-    phase: str = "ready"
+    phase: str = "active"
 
     @field_validator("done_when", mode="before")
     @classmethod
@@ -269,12 +205,44 @@ class WorkItemHandle(BaseHandle):
     # The kernel's ref records; `refs` resolves each to what it cites.
     ref_records: tuple[JsonObject, ...] = ()
     ref_displays: tuple[str, ...] = ()
-    active_wait: JsonObject | None = None
-    # The kernel renders the registered wait where WorkWait is defined and
-    # hands the Handle the finished display value beside the structured
-    # authority above; nothing on this side formats a wait.
-    active_wait_display: str = ""
     result: JsonObject | None = None
+    waiting_for: JsonObject | None = None
+    progress: str | None = None
+    _returns_type: object | None = PrivateAttr(default=None)
+
+    def bind_returns(self, returns: object) -> None:
+        """Keep the Python type the delegator declared, to rebuild the result."""
+
+        self._returns_type = returns
+
+    def __await__(self) -> Generator[object, None, object]:
+        return self._await_completion().__await__()
+
+    async def _await_completion(self) -> object:
+        """Wait for this WorkItem to end and return its result.
+
+        A failed or abandoned item raises ``WorkItemNotCompleted`` with the
+        owner's note. A result declared with a Python type comes back as it.
+        """
+
+        value = await get_sandbox_ctx().sys_call(
+            "work.await_completion", self._command_payload()
+        )
+        self._apply_work_item(value, operation="work.await_completion")
+        outcome = value.get("outcome") if isinstance(value, dict) else None
+        if outcome != "completed":
+            raise WorkItemNotCompleted(
+                work_item_id=self.work_item_id,
+                outcome=str(outcome),
+                note=value.get("note") if isinstance(value, dict) else None,
+            )
+        returned = value.get("returned") if isinstance(value, dict) else None
+        if not isinstance(returned, dict):
+            return None
+        result = returned.get("value")
+        if self._returns_type is not None:
+            return TypeAdapter(self._returns_type).validate_python(result)
+        return result
 
     def tool_result_data(self) -> dict[str, object]:
         return {
@@ -284,24 +252,17 @@ class WorkItemHandle(BaseHandle):
             "operation": "work",
         }
 
+    async def read_current(self) -> bool | None:
+        return await read_current_fields(self, self.work_item_id)
+
     @property
     def refs(self) -> tuple[object, ...]:
-        """The items this WorkItem cites, in the order ``[Handles]`` shows them.
+        """The Messages this WorkItem cites, in the order ``[Handles]`` shows them."""
 
-        Each is the ``me.mailbox`` item its recorded coordinate reads,
-        so its full content is one attribute away. A ref no bound view holds is an
-        ``UnlocatedWorkRef`` in its place.
-        """
-
-        ctx = get_sandbox_ctx_optional()
-        resolved: list[object] = []
-        for record in self.ref_records:
-            message_id = str(record.get("message_id") or "")
-            item = None if ctx is None else ctx.visible_message(message_id)
-            resolved.append(
-                item if item is not None else UnlocatedWorkRef(message_id=message_id)
-            )
-        return tuple(resolved)
+        return tuple(
+            UnlocatedWorkRef(message_id=str(record.get("message_id") or ""))
+            for record in self.ref_records
+        )
 
     def _command_payload(self, **fields: object) -> JsonObject:
         return validate_json_object_projection(
@@ -339,18 +300,15 @@ class WorkItemHandle(BaseHandle):
                 for ref in raw_refs
                 if isinstance(ref, dict)
             )
-        raw_wait = item.get("active_wait")
-        self.active_wait = (
-            validate_json_object_projection(
-                raw_wait,
-                location="WorkItemHandle active_wait",
-            )
+        self.ref_displays = _text_tuple(item.get("ref_displays"))
+        raw_wait = item.get("waiting_for")
+        self.waiting_for = (
+            validate_json_object_projection(raw_wait, location="WorkItem wait")
             if isinstance(raw_wait, dict)
             else None
         )
-        raw_display = item.get("active_wait_display")
-        self.active_wait_display = raw_display if isinstance(raw_display, str) else ""
-        self.ref_displays = _text_tuple(item.get("ref_displays"))
+        raw_progress = item.get("progress")
+        self.progress = raw_progress if isinstance(raw_progress, str) else None
         raw_result = item.get("result")
         self.result = (
             validate_json_object_projection(raw_result, location="WorkItem result")
@@ -358,12 +316,10 @@ class WorkItemHandle(BaseHandle):
             else None
         )
 
-    start: ClassVar[type[HandleTool]] = _work_tools.start
     complete: ClassVar[type[HandleTool]] = _work_tools.complete
+    reopen: ClassVar[type[HandleTool]] = _work_tools.reopen
     update: ClassVar[type[HandleTool]] = _work_tools.update
     cancel: ClassVar[type[HandleTool]] = _work_tools.cancel
-    wait: ClassVar[type[HandleTool]] = _work_tools.wait
-    withdraw: ClassVar[type[HandleTool]] = _work_tools.withdraw
 
 
 def _text_tuple(value: object) -> tuple[str, ...]:
@@ -372,4 +328,4 @@ def _text_tuple(value: object) -> tuple[str, ...]:
     return tuple(item for item in value if isinstance(item, str))
 
 
-__all__ = ["UnlocatedWorkRef", "WorkItemHandle"]
+__all__ = ["UnlocatedWorkRef", "WorkItemHandle", "WorkItemNotCompleted"]

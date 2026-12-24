@@ -32,6 +32,7 @@ from perdura.kernel.context.resolution import (
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     MessageId,
     PluginContentDigest,
     PluginName,
@@ -115,7 +116,7 @@ def _fixture() -> Fixture:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Personal",
-            goal="",
+            instructions="",
             declarations=ContextDeclarations(plugin_bindings=(inherited,)),
         ),
         ContextRecord(
@@ -123,7 +124,7 @@ def _fixture() -> Fixture:
             parent_context_id=ROOT,
             layer=AgentRole.WORKSPACE,
             title="Research",
-            goal="",
+            instructions="",
             declarations=ContextDeclarations(plugin_bindings=(local,)),
         ),
         inherited,
@@ -141,12 +142,12 @@ def test_effective_context_binding_projects_one_winner_and_exact_source_grant(
         bindings=fixture.registry,
         context_id=CHILD,
         configuration=fixture.configuration(local=local),
-        run_id=RunId("report"),
+        inference_id=InferenceAddress("report"),
     )
     expected = fixture.local if local else fixture.inherited
     assert application.plugin_version == expected.version
     assert application.context_id == CHILD
-    assert application.run_id == RunId("report")
+    assert application.inference_id == InferenceAddress("report")
     assert application.bridge is not None
     binding = fixture.registry.resolve_plugin_port_binding(application.bridge.token)
     assert binding is not None

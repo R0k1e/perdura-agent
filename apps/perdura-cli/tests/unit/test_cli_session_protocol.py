@@ -1,4 +1,4 @@
-"""Context session routing, authoritative completion and transport cleanup."""
+"""Context session routing, authoritative state reads and transport cleanup."""
 
 from __future__ import annotations
 
@@ -10,11 +10,12 @@ import anyio
 import perdura.cli.commands.session as session_commands
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.abi.context import ContextExecutionStatus
 from perdura.cli.session_adapter import run_session_adapter
+from perdura.contracts.context_control import ContextSchedulingView
 from perdura.contracts.messaging.cursor import encode_message_log_cursor
 from perdura.contracts.public.channels.commands import MessageReceipt
 from perdura.contracts.public.channels.views import ChannelEvent
-from perdura.contracts.public.context_completion import ContextCompletionReport
 from perdura.contracts.public.context_creation import ContextCreated
 from perdura.primitive.identities import ChannelId, ContextId, LogPosition
 from perdura.sdk.errors import (
@@ -42,31 +43,24 @@ def _start(index=1, **spec):
     )
 
 
-def _result(context_id="ctx-1"):
-    return ContextCompletionReport(
-        context_id=context_id,
-        status="returned",
-        output={"answer": "done"},
-        execution_status="idle",
-        own_step_count=1,
-        step_count=1,
-        duration_ms=1,
-        active_duration_ms=1,
-        usage={},
-        retry_count=0,
+def _state(context_id="ctx-1"):
+    return ContextSchedulingView(
+        context_id=ContextId(context_id),
+        control_revision=1,
+        status=ContextExecutionStatus.IDLE,
     )
 
 
 class _Contexts:
     def __init__(self):
         self.started = anyio.Event()
-        self.result_requested = anyio.Event()
-        self.release_result = None
+        self.state_requested = anyio.Event()
+        self.release_state = None
         (
             self.profiles,
             self.specs,
             self.cancelled,
-            self.result_calls,
+            self.state_calls,
             self.attach_calls,
         ) = [], [], [], [], []
         self.count = 0
@@ -101,21 +95,20 @@ class _Contexts:
             )
         )
 
-    async def result(self, context_id, *, wait_for_result=False):
-        assert wait_for_result
-        self.result_calls.append(context_id)
-        self.result_requested.set()
-        if self.conflict_first and len(self.result_calls) == 1:
+    async def state(self, context_id):
+        self.state_calls.append(context_id)
+        self.state_requested.set()
+        if self.conflict_first and len(self.state_calls) == 1:
             return Failure(
                 RemoteProblem(
                     code=RemoteProblemKind.CONFLICT,
-                    message="Completion unavailable",
-                    request_id="completion-conflict",
+                    message="State unavailable",
+                    request_id="state-conflict",
                 )
             )
-        if self.release_result is not None:
-            await self.release_result.wait()
-        return Success(_result(context_id))
+        if self.release_state is not None:
+            await self.release_state.wait()
+        return Success(_state(context_id))
 
     async def cancel(self, context_id, *, idempotency_key):
         self.cancelled.append(context_id)
@@ -232,7 +225,7 @@ async def test_routes_one_context_and_serializes_stdout(client):
         "session.finished",
     }
     assert client.channels.sent == [("ctx-1", "channel-1", "continue")]
-    assert rows[-1]["result"] == _result().model_dump(mode="json")
+    assert rows[-1]["result"] == _state().model_dump(mode="json")
     assert rows[-1]["request_id"] == "session.finish"
     accepted = next(row for row in rows if row["kind"] == "message.accepted")
     assert accepted["request_id"] == "message.send"
@@ -353,8 +346,10 @@ async def test_finish_conflict_allows_explicit_cancel(client):
 
 
 @pytest.mark.parametrize("kind", ["session.finish", "session.cancel"])
-async def test_completion_is_awaited_before_finished_or_cancelled_output(client, kind):
-    client.contexts.release_result = anyio.Event()
+async def test_the_state_read_is_awaited_before_finished_or_cancelled_output(
+    client, kind
+):
+    client.contexts.release_state = anyio.Event()
     rows = []
 
     async def lines():
@@ -362,19 +357,19 @@ async def test_completion_is_awaited_before_finished_or_cancelled_output(client,
         yield _line(kind)
 
     async def release():
-        await client.contexts.result_requested.wait()
+        await client.contexts.state_requested.wait()
         assert not any(
             row["kind"] in {"session.finished", "session.cancelled"} for row in rows
         )
         assert client.contexts.cancelled == (
             ["ctx-1"] if kind == "session.cancel" else []
         )
-        client.contexts.release_result.set()
+        client.contexts.release_state.set()
 
     async with anyio.create_task_group() as group:
         group.start_soon(release)
         code, rows = await _run(client, lines(), output=rows)
-    assert code == 0 and client.contexts.result_calls == ["ctx-1"]
+    assert code == 0 and client.contexts.state_calls == ["ctx-1"]
     assert rows[-1]["kind"] == (
         "session.finished" if kind == "session.finish" else "session.cancelled"
     )

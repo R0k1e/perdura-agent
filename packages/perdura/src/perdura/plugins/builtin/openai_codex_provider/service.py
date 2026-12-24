@@ -18,7 +18,6 @@ from perdura.abi.json import JsonValue
 from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
 from perdura.abi.plugin.native_calls import (
     NO_NATIVE_CALLS,
-    NativeCallPart,
     NativeCalls,
     NativeCallShapeError,
     native_calls,
@@ -26,7 +25,6 @@ from perdura.abi.plugin.native_calls import (
 )
 from perdura.abi.plugin.provider import (
     CREDENTIAL_REJECTED_STATUS_CODES,
-    NATIVE_TOOL_CHOICE_POLICY_KEY,
     ILLMService,
     LLMMessage,
     ModelCompletion,
@@ -48,7 +46,6 @@ from perdura.abi.plugin.responses_output import (
 )
 from perdura.abi.plugin.upstream_error import (
     UPSTREAM_ERROR_KEY,
-    error_body,
     upstream_error_text,
 )
 from perdura.plugins.builtin.openai_codex_provider.credentials import (
@@ -63,11 +60,29 @@ from perdura.plugins.builtin.openai_codex_provider.credentials import (
 )
 from perdura.plugins.builtin.openai_codex_provider.identity import OPENAI_CODEX_PROVIDER
 from perdura.plugins.builtin.openai_codex_provider.input_protocol import (
-    chat_messages_to_responses_input,
-    preflight_codex_api_kwargs,
+    codex_request_input,
 )
 from perdura.plugins.network_httpx import host_configured_client
 from perdura.plugins.provider_http import retry_after_seconds
+from perdura.plugins.provider_inference import (
+    PROVIDER_ERROR_CATEGORY,
+    cause_type,
+    close_stream,
+    provider_error,
+    read_stream_event,
+    refused_request_text,
+    refused_status_code,
+    require_bound_model,
+    reread_login,
+    stop_sequence_list,
+    stream_timeout_context,
+    take_tool_choice_policy,
+    truncate_at_first_stop,
+)
+from perdura.plugins.provider_responses import (
+    function_call_parts,
+    read_openai_usage,
+)
 from perdura.primitive.identities import ContextId, RunId, StepId
 from returns.result import Failure, Result, Success
 
@@ -137,14 +152,8 @@ def _stating_the_upstream_answer(
             credentials=carried,
         )
     elif isinstance(exc, CodexResponsesRequestRefused):
-        response_text = exc.body.decode("utf-8", errors="replace")
-        try:
-            body = error_body(json.loads(response_text))
-        except ValueError:
-            body = None
-        upstream = upstream_error_text(
-            body=body,
-            text=response_text,
+        upstream = refused_request_text(
+            exc.body.decode("utf-8", errors="replace"),
             error_type=type(exc).__name__,
             credentials=carried,
             status=exc.status,
@@ -465,7 +474,7 @@ class CodexSubscriptionService:
                 ),
             ) from exc
         finally:
-            await _close_codex_stream(stream)
+            await close_stream(stream)
             logger.debug(
                 "[LLM/CodexSubscription] stage=stream_cleanup "
                 "model={!r} terminal={!r} elapsed_ms={:.1f}",
@@ -498,23 +507,6 @@ class CodexSubscriptionService:
             tool_calls,
         )
 
-    @staticmethod
-    def _finalize_generation_content(
-        *,
-        content: str,
-        stop_sequences: list[str],
-        finish_reason: str,
-        model_name: str,
-        provider: str,
-    ) -> tuple[str, str]:
-        truncated_content, matched_stop = _truncate_at_first_stop(
-            content,
-            stop_sequences,
-        )
-        if matched_stop:
-            finish_reason = "stop"
-        return truncated_content, finish_reason
-
     async def complete(
         self,
         messages: Sequence[LLMMessage],
@@ -533,12 +525,11 @@ class CodexSubscriptionService:
         # use for them and is never called with them directly (retry.py never
         # forwards them to the wrapped service it decorates).
         del temperature, context_id, run_id, step_id
-        if model_name and model_name != self.model_name:
-            raise ValueError(
-                "CodexSubscriptionService.complete: model_name does not match the "
-                f"service's bound model; bound={self.model_name!r} "
-                f"requested={model_name!r}"
-            )
+        require_bound_model(
+            "CodexSubscriptionService.complete",
+            bound=self.model_name,
+            requested=model_name,
+        )
         # Copied so that taking the conversation identity out of it below
         # leaves the caller's own mapping untouched.
         kwargs = dict(request_kwargs or {})
@@ -566,7 +557,9 @@ class CodexSubscriptionService:
                     request_kwargs=kwargs,
                 )
             )
-            stop_sequences = _string_list_value(kwargs.get("stop"))
+            stop_sequences = stop_sequence_list(
+                kwargs.get("stop"), provider="Codex Responses"
+            )
             credentials = await run_sync(self._resolve_credentials)
             while True:
                 token = credentials.access_token
@@ -596,16 +589,14 @@ class CodexSubscriptionService:
                 except _CodexResponseFailure as exc:
                     if not exc.refused_before_stream or prior_attempts:
                         raise
-                    renewed = None
-                    with anyio.move_on_after(
-                        deadline.transport_timeout_seconds(anyio.current_time())
-                    ):
-                        renewed = await run_sync(
+                    renewed = await reread_login(
+                        partial(
                             read_replacement_codex_credentials,
                             self._resolve_credentials,
                             token,
-                            abandon_on_cancel=True,
-                        )
+                        ),
+                        deadline,
+                    )
                     if renewed is None:
                         raise
                     prior_attempts = exc.error.calls()
@@ -613,24 +604,9 @@ class CodexSubscriptionService:
                     request_state = _CodexRequestState()
                 else:
                     break
-            try:
-                content, finish_reason = self._finalize_generation_content(
-                    content=raw_content,
-                    stop_sequences=stop_sequences,
-                    finish_reason=finish_reason,
-                    model_name=self.model_config.model_name,
-                    provider=OPENAI_CODEX_PROVIDER,
-                )
-            except _CodexResponseFailure as exc:
-                # An empty completion is still a call the provider billed.
-                return Failure(
-                    exc.error.model_copy(
-                        update={
-                            "usage": usage.measured,
-                            "prior_attempts": prior_attempts,
-                        }
-                    )
-                )
+            content, matched_stop = truncate_at_first_stop(raw_content, stop_sequences)
+            if matched_stop:
+                finish_reason = "stop"
         except _CodexResponseFailure as exc:
             return Failure(
                 _stating_the_upstream_answer(exc.error, exc, carried).model_copy(
@@ -642,9 +618,11 @@ class CodexSubscriptionService:
             )
         except _CodexAuthenticationFailure as exc:
             return Failure(
-                _codex_authentication_error(self.model_config, exc).model_copy(
-                    update={"provider_called": False}
-                )
+                _codex_error(
+                    self.model_config,
+                    ProviderErrorCode.AUTHENTICATION_FAILED,
+                    f"Codex subscription auth is unavailable: {exc}",
+                ).model_copy(update={"provider_called": False})
             )
         except (TimeoutError, httpx.TimeoutException) as exc:
             return Failure(
@@ -659,12 +637,6 @@ class CodexSubscriptionService:
                     }
                 )
             )
-        except httpx.HTTPError as exc:
-            return Failure(
-                _codex_transport_error(self.model_config, exc, carried).model_copy(
-                    update={"provider_called": request_state.provider_called}
-                )
-            )
         except ValueError as exc:
             return Failure(
                 _codex_configuration_error(self.model_config, exc).model_copy(
@@ -673,11 +645,9 @@ class CodexSubscriptionService:
             )
         except Exception as exc:
             return Failure(
-                _stating_the_upstream_answer(
-                    _codex_transport_error(self.model_config, exc, carried),
-                    exc,
-                    carried,
-                ).model_copy(update={"provider_called": request_state.provider_called})
+                _codex_transport_error(self.model_config, exc, carried).model_copy(
+                    update={"provider_called": request_state.provider_called}
+                )
             )
 
         logger.debug(
@@ -733,7 +703,7 @@ class CodexSubscriptionService:
             async for event in stream:
                 yield event
         finally:
-            await _close_codex_stream(stream)
+            await close_stream(stream)
 
 
 def _build_codex_responses_payload(
@@ -748,43 +718,46 @@ def _build_codex_responses_payload(
     # real Codex subscription endpoint -- identical at a median of 99.3%
     # cached with or without them, and the derived key partitions nothing.
     request_options = dict(request_kwargs or {})
-    raw_tool_choice_policy = request_options.pop(NATIVE_TOOL_CHOICE_POLICY_KEY, None)
-    if raw_tool_choice_policy is not None and not isinstance(
-        raw_tool_choice_policy, NativeToolChoicePolicy
-    ):
-        raise ValueError(
-            "Codex native tool-choice policy must be a NativeToolChoicePolicy; "
-            f"actual={type(raw_tool_choice_policy).__name__}"
-        )
-    instructions, _ = _split_responses_messages(messages)
+    tool_choice_policy = take_tool_choice_policy(request_options, provider="Codex")
+    model = model_config.model_name.strip()
+    if not model:
+        raise ValueError("Codex Responses request 'model' must be a non-empty string.")
+    args = model_config.args
+    instructions, input_items = codex_request_input(
+        messages, model=model_config.model_name
+    )
     payload: dict[str, object] = {
-        "model": model_config.model_name,
-        "input": chat_messages_to_responses_input(
-            messages,
-            model=model_config.model_name,
-        ),
+        "model": model,
+        "input": input_items,
         "store": False,
-        # The Codex subscription gateway has no non-streaming reply mode; it
-        # always receives stream=true, regardless of ModelConfig.stream.
-        "stream": True,
     }
-    payload.update(_codex_payload_options(model_config))
+    if instructions.strip():
+        payload["instructions"] = instructions.strip()
     if request_options.get("tools") is not None:
         payload["tools"] = _codex_request_tools(request_options["tools"])
-    if raw_tool_choice_policy is NativeToolChoicePolicy.REQUIRED_SINGLE:
-        payload["tool_choice"] = "required"
-        payload["parallel_tool_calls"] = False
-    effort = model_config.reasoning_effort
-    if effort is not None:
-        existing_reasoning = payload.get("reasoning")
-        reasoning = (
-            dict(existing_reasoning) if isinstance(existing_reasoning, dict) else {}
-        )
-        reasoning["effort"] = effort
-        payload["reasoning"] = reasoning
-    if instructions:
-        payload["instructions"] = instructions
-    return preflight_codex_api_kwargs(payload)
+    configured_reasoning = args.get("reasoning")
+    reasoning = (
+        {str(name): value for name, value in configured_reasoning.items()}
+        if isinstance(configured_reasoning, Mapping)
+        else {}
+    )
+    reasoning["context"] = "current_turn"
+    if model_config.reasoning_effort is not None:
+        reasoning["effort"] = model_config.reasoning_effort
+    payload["reasoning"] = reasoning
+    if isinstance(args.get("include"), list):
+        payload["include"] = args["include"]
+    required_single = tool_choice_policy is NativeToolChoicePolicy.REQUIRED_SINGLE
+    tool_choice = "required" if required_single else args.get("tool_choice")
+    if tool_choice is not None:
+        payload["tool_choice"] = tool_choice
+    at_most_one = required_single or tool_choice_policy is NativeToolChoicePolicy.SINGLE
+    parallel_tool_calls = False if at_most_one else args.get("parallel_tool_calls")
+    if parallel_tool_calls is not None:
+        payload["parallel_tool_calls"] = parallel_tool_calls
+    # The Codex subscription gateway refuses a request that does not stream.
+    payload["stream"] = True
+    return payload
 
 
 def _codex_request_tools(raw_tools: object) -> list[dict[str, object]]:
@@ -794,33 +767,21 @@ def _codex_request_tools(raw_tools: object) -> list[dict[str, object]]:
     for index, raw_tool in enumerate(raw_tools):
         if not isinstance(raw_tool, Mapping):
             raise ValueError(f"Codex request tools[{index}] must be an object")
-        tool = {str(key): value for key, value in raw_tool.items()}
-        if tool.get("type") != "function":
+        if raw_tool.get("type") != "function":
             raise ValueError(f"Codex request tools[{index}] must have type='function'")
-        name = tool.get("name")
+        name = raw_tool.get("name")
         if not isinstance(name, str) or not name.strip():
             raise ValueError(f"Codex request tools[{index}] needs a non-empty name")
-        tools.append(tool)
+        tools.append(
+            {
+                "type": "function",
+                "name": name.strip(),
+                "description": str(raw_tool.get("description") or ""),
+                "strict": bool(raw_tool.get("strict", False)),
+                "parameters": raw_tool.get("parameters", {}),
+            }
+        )
     return tools
-
-
-def _codex_payload_options(model_config: ProviderModelConfig) -> dict[str, object]:
-    allowed_keys = (
-        "reasoning",
-        "include",
-        "parallel_tool_calls",
-        "tool_choice",
-    )
-    options: dict[str, object] = {}
-    for key in allowed_keys:
-        value = model_config.args.get(key)
-        if value is not None:
-            options[key] = value
-    reasoning_value = options.get("reasoning")
-    reasoning = dict(reasoning_value) if isinstance(reasoning_value, Mapping) else {}
-    reasoning["context"] = "current_turn"
-    options["reasoning"] = reasoning
-    return options
 
 
 def _codex_responses_transport(
@@ -866,35 +827,35 @@ def _codex_request_headers(
     return headers
 
 
+def _codex_error(
+    model_config: ProviderModelConfig,
+    code: ProviderErrorCode,
+    summary: str,
+    context: Mapping[str, JsonValue] | None = None,
+    *,
+    location: str = "openai_codex_provider.complete",
+) -> ProviderError:
+    return provider_error(
+        code,
+        summary,
+        provider=OPENAI_CODEX_PROVIDER,
+        model=model_config.model_name,
+        location=location,
+        context=context,
+    )
+
+
 def _codex_timeout_error(
     model_config: ProviderModelConfig,
     exc: BaseException,
     *,
     timeout: float | None,
 ) -> ProviderError:
-    # `exc.context` is present exactly when `exc` is a
-    # `ProviderStreamIdleTimeout` the shared idle-liveness helper raised
-    # (`provider_stream_liveness.py`); it carries the guardrail's own
-    # `timeout_owner="transport"`/`transport_phase="idle"`/`timeout_seconds`,
-    # which take precedence over this function's own deadline-derived
-    # defaults below. A plain `TimeoutError`/`httpx.TimeoutException` from
-    # the outer absolute-deadline backstop carries no `.context`, so
-    # `timeout_owner` falls back to `"operation_deadline"`.
-    context: dict[str, JsonValue] = {
-        "provider": OPENAI_CODEX_PROVIDER,
-        "model": model_config.model_name,
-        "timeout_reason": "response_stream",
-        "timeout_seconds": timeout,
-        "cause_type": f"{type(exc).__module__}.{type(exc).__name__}",
-    }
-    context.update(getattr(exc, "context", {}))
-    context.setdefault("timeout_owner", "operation_deadline")
-    return ProviderError(
-        category=ProviderErrorCategory.TRANSPORT,
-        code=ProviderErrorCode.TIMEOUT,
-        summary="Codex Responses request timed out",
-        location="openai_codex_provider.complete",
-        context=context,
+    return _codex_error(
+        model_config,
+        ProviderErrorCode.TIMEOUT,
+        "Codex Responses request timed out",
+        stream_timeout_context(exc, timeout_seconds=timeout),
     )
 
 
@@ -909,16 +870,11 @@ def _codex_transport_error(
         error_type=type(exc).__name__,
         credentials=carried,
     ).message
-    return ProviderError(
-        category=ProviderErrorCategory.TRANSPORT,
-        code=ProviderErrorCode.TRANSPORT_FAILED,
-        summary=f"Codex Responses transport failed: {message}",
-        location="openai_codex_provider.complete",
-        context={
-            "provider": OPENAI_CODEX_PROVIDER,
-            "model": model_config.model_name,
-            "cause_type": f"{type(exc).__module__}.{type(exc).__name__}",
-        },
+    return _codex_error(
+        model_config,
+        ProviderErrorCode.TRANSPORT_FAILED,
+        f"Codex Responses transport failed: {message}",
+        {"cause_type": cause_type(exc)},
     )
 
 
@@ -932,55 +888,25 @@ def _codex_http_refusal_error(
         body = {}
     error = body.get("error", {}) if isinstance(body, dict) else {}
     upstream_code = str(error.get("code", "")) if isinstance(error, dict) else ""
-    if exc.status in CREDENTIAL_REJECTED_STATUS_CODES:
-        category, code = (
-            ProviderErrorCategory.AUTHENTICATION,
-            ProviderErrorCode.AUTHENTICATION_FAILED,
-        )
-    elif upstream_code == "context_length_exceeded":
-        category, code = (
-            ProviderErrorCategory.RESPONSE,
-            ProviderErrorCode.CONTEXT_OVERFLOW,
-        )
-    elif exc.status == 429:
-        category, code = ProviderErrorCategory.CAPACITY, ProviderErrorCode.RATE_LIMITED
-    elif exc.status == 408 or exc.status >= 500:
-        category, code = ProviderErrorCategory.CAPACITY, ProviderErrorCode.UNAVAILABLE
-    else:
-        category, code = (
-            ProviderErrorCategory.CONFIGURATION,
-            ProviderErrorCode.INVALID_CONFIGURATION,
-        )
+    code = refused_status_code(exc.status)
+    if (
+        code is not ProviderErrorCode.AUTHENTICATION_FAILED
+        and upstream_code == "context_length_exceeded"
+    ):
+        code = ProviderErrorCode.CONTEXT_OVERFLOW
     context: dict[str, JsonValue] = {
-        "provider": OPENAI_CODEX_PROVIDER,
-        "model": model_config.model_name,
         "status_code": exc.status,
         "upstream_code": upstream_code,
     }
-    if exc.retry_after is not None and category is ProviderErrorCategory.CAPACITY:
+    if exc.retry_after is not None and (
+        PROVIDER_ERROR_CATEGORY[code] is ProviderErrorCategory.CAPACITY
+    ):
         context["retry_after_seconds"] = exc.retry_after
-    return ProviderError(
-        category=category,
-        code=code,
-        summary=f"Codex Responses request refused (HTTP {exc.status})",
-        location="openai_codex_provider.complete",
-        context=context,
-    )
-
-
-def _codex_authentication_error(
-    model_config: ProviderModelConfig,
-    exc: _CodexAuthenticationFailure,
-) -> ProviderError:
-    return ProviderError(
-        category=ProviderErrorCategory.AUTHENTICATION,
-        code=ProviderErrorCode.AUTHENTICATION_FAILED,
-        summary=f"Codex subscription auth is unavailable: {exc}",
-        location="openai_codex_provider.complete",
-        context={
-            "provider": OPENAI_CODEX_PROVIDER,
-            "model": model_config.model_name,
-        },
+    return _codex_error(
+        model_config,
+        code,
+        f"Codex Responses request refused (HTTP {exc.status})",
+        context,
     )
 
 
@@ -989,33 +915,22 @@ def _codex_malformed_call_error(
     exc: NativeCallShapeError,
     usage: UsageMetrics,
 ) -> ProviderError:
-    return ProviderError(
-        category=ProviderErrorCategory.RESPONSE,
-        code=ProviderErrorCode.INVALID_RESPONSE,
-        summary=f"Codex Responses function_call was malformed: {exc}",
-        location="openai_codex_provider.complete",
-        context={
-            "provider": OPENAI_CODEX_PROVIDER,
-            "model": model_config.model_name,
-            **exc.context,
-        },
-        usage=usage.measured,
-    )
+    return _codex_error(
+        model_config,
+        ProviderErrorCode.INVALID_RESPONSE,
+        f"Codex Responses function_call was malformed: {exc}",
+        exc.context,
+    ).model_copy(update={"usage": usage.measured})
 
 
 def _codex_configuration_error(
     model_config: ProviderModelConfig,
     exc: ValueError,
 ) -> ProviderError:
-    return ProviderError(
-        category=ProviderErrorCategory.CONFIGURATION,
-        code=ProviderErrorCode.INVALID_CONFIGURATION,
-        summary=f"Invalid Codex Provider configuration: {exc}",
-        location="openai_codex_provider.complete",
-        context={
-            "provider": OPENAI_CODEX_PROVIDER,
-            "model": model_config.model_name,
-        },
+    return _codex_error(
+        model_config,
+        ProviderErrorCode.INVALID_CONFIGURATION,
+        f"Invalid Codex Provider configuration: {exc}",
     )
 
 
@@ -1031,16 +946,12 @@ def _codex_stream_truncated_error(
     iterator EOF rather than an ``httpx.HTTPError``. The reliability layer owns
     retry control, so this helper only supplies its existing transport signal.
     """
-    return ProviderError(
-        category=ProviderErrorCategory.TRANSPORT,
-        code=ProviderErrorCode.TRANSPORT_FAILED,
-        summary="Codex Responses stream ended before a terminal event",
+    return _codex_error(
+        model_config,
+        ProviderErrorCode.TRANSPORT_FAILED,
+        "Codex Responses stream ended before a terminal event",
+        {"transport_phase": "response_stream"},
         location="openai_codex_provider.stream",
-        context={
-            "provider": OPENAI_CODEX_PROVIDER,
-            "model": model_config.model_name,
-            "transport_phase": "response_stream",
-        },
     )
 
 
@@ -1057,74 +968,31 @@ def _codex_response_error(
     if _is_object_map(upstream_error):
         upstream_code = _string_field(upstream_error, "code")
         upstream_message = _string_field(upstream_error, "message")
-    context: dict[str, JsonValue] = {
-        "provider": OPENAI_CODEX_PROVIDER,
-        "model": model_config.model_name,
-        "event_type": event.event,
-        "upstream_code": upstream_code,
-        "upstream_message": upstream_message,
-    }
-    category, code = _codex_upstream_error_classification(upstream_code)
-    return ProviderError(
-        category=category,
-        code=code,
-        summary=f"Codex Responses reported terminal failure: {event.event}",
-        location="openai_codex_provider.complete",
-        context=context,
+    return _codex_error(
+        model_config,
+        _codex_upstream_error_code(upstream_code),
+        f"Codex Responses reported terminal failure: {event.event}",
+        {
+            "event_type": event.event,
+            "upstream_code": upstream_code,
+            "upstream_message": upstream_message,
+        },
     )
 
 
-def _codex_upstream_error_classification(
-    upstream_code: str,
-) -> tuple[ProviderErrorCategory, ProviderErrorCode]:
+def _codex_upstream_error_code(upstream_code: str) -> ProviderErrorCode:
     if upstream_code in {
         "server_error",
         "service_unavailable",
         "overloaded_error",
         "server_is_overloaded",
     }:
-        return ProviderErrorCategory.CAPACITY, ProviderErrorCode.UNAVAILABLE
+        return ProviderErrorCode.UNAVAILABLE
     if upstream_code in {"rate_limit_error", "rate_limit_exceeded"}:
-        return ProviderErrorCategory.CAPACITY, ProviderErrorCode.RATE_LIMITED
+        return ProviderErrorCode.RATE_LIMITED
     if upstream_code == "context_length_exceeded":
-        return ProviderErrorCategory.RESPONSE, ProviderErrorCode.CONTEXT_OVERFLOW
-    return ProviderErrorCategory.RESPONSE, ProviderErrorCode.INVALID_RESPONSE
-
-
-def _split_responses_messages(
-    messages: Sequence[LLMMessage],
-) -> tuple[str, list[dict[str, str]]]:
-    instructions: list[str] = []
-    input_messages: list[dict[str, str]] = []
-    for message in messages:
-        role = message["role"]
-        content = _format_message_content(message["content"])
-        if role == "system":
-            instructions.append(content)
-            continue
-        input_messages.append({"role": _responses_role(role), "content": content})
-    return "\n\n".join(instructions), input_messages
-
-
-def _responses_role(role: str) -> str:
-    if role in {"user", "assistant"}:
-        return role
-    return "user"
-
-
-def _format_message_content(content: str | list[dict[str, object]]) -> str:
-    if isinstance(content, str):
-        return content
-    parts: list[str] = []
-    for item in content:
-        block_type = item.get("type")
-        if block_type == "text":
-            text = item.get("text")
-            if isinstance(text, str):
-                parts.append(text)
-                continue
-        parts.append(json.dumps(item, ensure_ascii=False, default=str))
-    return "\n".join(parts)
+        return ProviderErrorCode.CONTEXT_OVERFLOW
+    return ProviderErrorCode.INVALID_RESPONSE
 
 
 def _responses_url(model_config: ProviderModelConfig) -> str:
@@ -1152,11 +1020,6 @@ def _terminal_event_type(
     return None
 
 
-async def _close_codex_stream(stream: AsyncGenerator[CodexResponsesEvent]) -> None:
-    with anyio.CancelScope(shield=True):
-        await stream.aclose()
-
-
 def _remaining_transport_timeout(deadline: LocalDeadline) -> float | None:
     remaining = deadline.transport_timeout_seconds(anyio.current_time())
     if remaining is not None and remaining <= 0.0:
@@ -1165,16 +1028,11 @@ def _remaining_transport_timeout(deadline: LocalDeadline) -> float | None:
 
 
 def _parse_sse_line(line: str) -> CodexResponsesEvent | None:
-    if not line.startswith("data:"):
+    data = read_stream_event(line)
+    if data is None:
         return None
-    raw_data = line.removeprefix("data:").strip()
-    if not raw_data or raw_data == "[DONE]":
-        return None
-    parsed = json.loads(raw_data)
-    if not isinstance(parsed, dict):
-        return None
-    event = parsed.get("type") or parsed.get("event") or ""
-    return CodexResponsesEvent(event=str(event), data=parsed)
+    event = data.get("type") or data.get("event") or ""
+    return CodexResponsesEvent(event=str(event), data=data)
 
 
 def _extract_text_delta(event: CodexResponsesEvent) -> str:
@@ -1199,99 +1057,52 @@ def _extract_reasoning_delta(event: CodexResponsesEvent) -> str:
     return delta if isinstance(delta, str) else ""
 
 
-def _extract_terminal_output_text(event: CodexResponsesEvent) -> str:
-    if event.event == "response.output_text.done":
-        return _string_field(event.data, "text")
-    terminal_event = _terminal_event_type(event)
-    if terminal_event not in {
+def _terminal_response(event: CodexResponsesEvent) -> dict[str, object]:
+    """The response a completed or incomplete reply ended with, else nothing."""
+    response = event.data.get("response")
+    if _terminal_event_type(event) in {
         CodexResponsesTerminalEvent.COMPLETED,
         CodexResponsesTerminalEvent.INCOMPLETE,
-    }:
-        return ""
-    response = event.data.get("response")
-    if not _is_object_map(response):
-        return ""
-    direct_output_text = _string_field(response, "output_text")
-    if direct_output_text:
-        return direct_output_text
-    output = response.get("output")
-    if not isinstance(output, list):
-        return ""
-    output_text_parts: list[str] = []
-    for output_item in output:
-        if not _is_object_map(output_item):
-            continue
-        content = output_item.get("content")
-        if not isinstance(content, list):
-            continue
-        for content_item in content:
-            if not _is_object_map(content_item):
-                continue
-            if _string_field(content_item, "type") != "output_text":
-                continue
-            text = _string_field(content_item, "text")
-            if text:
-                output_text_parts.append(text)
-    return "".join(output_text_parts)
+    } and _is_object_map(response):
+        return response
+    return {}
 
 
-def _extract_terminal_reasoning_content(event: CodexResponsesEvent) -> str:
-    """Reasoning-summary text from a terminal event's `response.output` list.
-
-    A `type: "reasoning"` output item carries its text as `summary`, a list of
-    `{"type": "summary_text", "text": ...}` blocks (OpenAI Responses API).
-    """
-    terminal_event = _terminal_event_type(event)
-    if terminal_event not in {
-        CodexResponsesTerminalEvent.COMPLETED,
-        CodexResponsesTerminalEvent.INCOMPLETE,
-    }:
-        return ""
-    response = event.data.get("response")
-    if not _is_object_map(response):
-        return ""
-    output = response.get("output")
-    if not isinstance(output, list):
-        return ""
-    reasoning_parts: list[str] = []
-    for output_item in output:
-        if not _is_object_map(output_item) or output_item.get("type") != "reasoning":
-            continue
-        summary = output_item.get("summary")
-        if not isinstance(summary, list):
-            continue
-        for summary_item in summary:
-            if not _is_object_map(summary_item):
-                continue
-            text = _string_field(summary_item, "text")
-            if text:
-                reasoning_parts.append(text)
-    return "".join(reasoning_parts)
-
-
-def _call_parts_from_output_items(items: Sequence[object]) -> list[NativeCallPart]:
-    """The ``function_call`` items of a Responses ``output``, in order."""
-
+def _output_part_texts(item: object, parts_field: str) -> list[str]:
+    parts = item.get(parts_field) if _is_object_map(item) else None
+    if not isinstance(parts, list):
+        return []
     return [
-        NativeCallPart(
-            call_id=_string_field(item, "call_id") or _string_field(item, "id"),
-            name=_string_field(item, "name"),
-            arguments=item.get("arguments"),
-        )
-        for item in items
-        if _is_object_map(item) and item.get("type") == "function_call"
+        _string_field(part, "text")
+        for part in parts
+        if _is_object_map(part)
+        and (parts_field != "content" or part.get("type") == "output_text")
     ]
 
 
-def _tool_calls_from_output_items(items: Sequence[object]) -> NativeCalls:
-    """The native calls of a sequence of Responses ``output`` items, in order.
+def _output_items(response: dict[str, object]) -> list[object]:
+    output = response.get("output")
+    return list(output) if isinstance(output, list) else []
 
-    Fed the items `assemble_responses_output_items` read from the stream and
-    the terminal snapshot. Only a malformed first call refuses the response.
-    """
-    return native_calls(
-        _call_parts_from_output_items(items),
-        location=_TOOL_CALLS_LOCATION,
+
+def _extract_terminal_output_text(event: CodexResponsesEvent) -> str:
+    if event.event == "response.output_text.done":
+        return _string_field(event.data, "text")
+    response = _terminal_response(event)
+    return _string_field(response, "output_text") or "".join(
+        text
+        for item in _output_items(response)
+        for text in _output_part_texts(item, "content")
+    )
+
+
+def _extract_terminal_reasoning_content(event: CodexResponsesEvent) -> str:
+    """The reasoning-summary text of a terminal event's `reasoning` items."""
+    return "".join(
+        text
+        for item in _output_items(_terminal_response(event))
+        if _is_object_map(item) and item.get("type") == "reasoning"
+        for text in _output_part_texts(item, "summary")
     )
 
 
@@ -1316,20 +1127,16 @@ def _extract_terminal_tool_calls(
         CodexResponsesTerminalEvent.INCOMPLETE,
     }:
         return None, NO_NATIVE_CALLS
-    response = event.data.get("response")
-    terminal_output: Sequence[object] = ()
-    if _is_object_map(response):
-        raw_output = response.get("output")
-        if isinstance(raw_output, list):
-            terminal_output = raw_output
-    items = assemble_responses_output_items(streamed_output_items, terminal_output)
+    items = assemble_responses_output_items(
+        streamed_output_items, _output_items(_terminal_response(event))
+    )
     if terminal_event is CodexResponsesTerminalEvent.INCOMPLETE:
         return output_limit_calls(
-            _call_parts_from_output_items(items),
+            function_call_parts(items),
             assistant_text,
             location=_TOOL_CALLS_LOCATION,
         )
-    return None, _tool_calls_from_output_items(items)
+    return None, native_calls(function_call_parts(items), location=_TOOL_CALLS_LOCATION)
 
 
 def _record_streamed_output_item(
@@ -1368,106 +1175,12 @@ def _extract_usage(
         usage = event.data.get("usage")
     if not _is_object_map(usage):
         return None
-    input_tokens = _combine_optional_max(
-        _optional_int_field(usage, "input_tokens"),
-        _optional_int_field(usage, "prompt_tokens"),
-    )
-    output_tokens = _combine_optional_max(
-        _optional_int_field(usage, "output_tokens"),
-        _optional_int_field(usage, "completion_tokens"),
-    )
-    # A field the provider did not send stays None all the way through: no
-    # count here is ever estimated from another one (USAGE-AUTH-002),
-    # mirroring `perdura.plugins.builtin.litellm.service._usage_metrics_from_raw`.
-    total_tokens = _optional_int_field(usage, "total_tokens")
-    input_details = usage.get("input_tokens_details")
-    prompt_details = usage.get("prompt_tokens_details")
-    cached_tokens = _combine_optional_max(
-        _optional_int_field(input_details, "cached_tokens")
-        if _is_object_map(input_details)
-        else None,
-        _optional_int_field(prompt_details, "cached_tokens")
-        if _is_object_map(prompt_details)
-        else None,
-    )
-    cache_write_tokens = _combine_optional_max(
-        _optional_int_field(input_details, "cache_write_tokens")
-        if _is_object_map(input_details)
-        else None,
-        _optional_int_field(prompt_details, "cache_write_tokens")
-        if _is_object_map(prompt_details)
-        else None,
-    )
-    if (
-        cached_tokens is not None
-        and input_tokens is not None
-        and cached_tokens > input_tokens
-    ):
-        # cached_tokens is a breakdown of input_tokens, never an addition to it.
-        # Clamping here would hide a provider whose accounting disagrees.
-        raise ValueError(
-            "Codex usage reports more cached input than input; "
-            f"model={model_config.model_name!r} input={input_tokens} "
-            f"cached={cached_tokens} output={output_tokens}"
-        )
-    if (
-        cache_write_tokens is not None
-        and input_tokens is not None
-        and cache_write_tokens > input_tokens - (cached_tokens or 0)
-    ):
-        raise ValueError(
-            "Codex usage reports more cache writes than uncached input; "
-            f"model={model_config.model_name!r} input={input_tokens} "
-            f"cached={cached_tokens} writes={cache_write_tokens} "
-            f"output={output_tokens}"
-        )
-    output_details = usage.get("output_tokens_details")
-    reasoning_tokens = (
-        _optional_int_field(output_details, "reasoning_tokens")
-        if _is_object_map(output_details)
-        else None
+    usage_metrics = read_openai_usage(
+        usage, provider="Codex", model=model_config.model_name
     )
     # A subscription call is not itemised by the provider, so the cost is what
     # these tokens would have cost at the configured prices.
-    usage_metrics = UsageMetrics(
-        input_tokens=input_tokens,
-        cached_input_tokens=cached_tokens,
-        cache_write_input_tokens=cache_write_tokens,
-        output_tokens=output_tokens,
-        total_tokens=total_tokens,
-        reasoning_tokens=reasoning_tokens,
-    )
     return estimate_usage_cost(usage_metrics, model_config)
-
-
-def _optional_int_field(value: Mapping[str, object], key: str) -> int | None:
-    """A count the provider actually reported, or None when it did not.
-
-    A missing, non-numeric, or boolean field stays None rather than reading
-    as zero: every `UsageMetrics` token field this backs must never fabricate
-    a count a provider never sent (USAGE-AUTH-002),
-    mirroring `perdura.plugins.builtin.litellm.service._usage_value`.
-    """
-    raw_value = value.get(key)
-    if isinstance(raw_value, bool):
-        return None
-    if isinstance(raw_value, int):
-        return raw_value
-    if isinstance(raw_value, float) and raw_value.is_integer():
-        return int(raw_value)
-    return None
-
-
-def _combine_optional_max(*values: int | None) -> int | None:
-    """The largest reported candidate, or None when none of them reported.
-
-    Mirrors `perdura.plugins.builtin.litellm.service._combine_optional_max`:
-    picks the larger of two mutually-exclusive field spellings (e.g. the
-    Responses API's `input_tokens` vs a Chat-Completions-shaped
-    `prompt_tokens`) without letting an absent candidate read as zero.
-    """
-    present = tuple(value for value in values if value is not None)
-    return max(present) if present else None
 
 
 def _string_field(value: Mapping[str, object], key: str) -> str:
@@ -1488,33 +1201,6 @@ def _optional_string_arg(model_config: ProviderModelConfig, key: str) -> str | N
     if isinstance(raw_value, str):
         return raw_value
     raise ValueError(f"Invalid Codex model config: args.{key} must be a string")
-
-
-def _string_list_value(value: object) -> list[str]:
-    if value is None:
-        return []
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, list) and all(isinstance(item, str) for item in value):
-        return [item for item in value if isinstance(item, str)]
-    raise ValueError("Invalid Codex Responses stop value: expected string or list[str]")
-
-
-def _truncate_at_first_stop(
-    content: str, stop_sequences: Sequence[str]
-) -> tuple[str, bool]:
-    first_index: int | None = None
-    for stop in stop_sequences:
-        if not stop:
-            continue
-        index = content.find(stop)
-        if index == -1:
-            continue
-        if first_index is None or index < first_index:
-            first_index = index
-    if first_index is None:
-        return content, False
-    return content[:first_index], True
 
 
 def build_codex_service(

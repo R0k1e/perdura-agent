@@ -67,7 +67,7 @@ async def test_first_setup_message_requires_the_exact_authenticated_source(
             await ingress.ingest_provider_event(profile, event)
     received = [
         message
-        for message in boundary.state.communication.messages
+        for message in boundary.state.communication.all_messages()
         if isinstance(message.content, TextMessageContent)
         and message.content.text == event.text
     ]
@@ -113,5 +113,5 @@ async def test_a_setup_recipient_is_not_an_inbound_conversation_route(
     assert not any(
         isinstance(message.content, TextMessageContent)
         and message.content.text == event.text
-        for message in boundary.state.communication.messages
+        for message in boundary.state.communication.all_messages()
     )

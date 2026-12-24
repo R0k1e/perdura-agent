@@ -500,7 +500,7 @@ def test_health_accepts_a_legal_overlay(tmp_path: Path) -> None:
     service, config_path = _health_service(tmp_path)
     config_path.write_text(
         "runtime:\n"
-        "  step_execution:\n"
+        "  execution:\n"
         "    runtime_operation_timeout_seconds: 30\n"
         "  security:\n"
         "    max_var_value_len: 45\n",

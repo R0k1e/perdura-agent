@@ -4,10 +4,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from perdura.abi.plugin.provider import ProviderCatalog
-from perdura.app.config.final_bootstrap import (
-    FinalBootstrapConfig,
-    FinalRuntimeBootstrapConfig,
-)
+from perdura.app.config.final_bootstrap import FinalBootstrapConfig
 from perdura.app.config.service import ConfigService
 from perdura.app.secret_operations import SecretOperationPort
 from perdura.infra.config.paths import build_instance_paths, resolve_perdura_paths
@@ -17,7 +14,7 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
 from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.config import RuntimeConfig, StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig, RuntimeConfig
 
 from helpers.instance_state import build_empty_instance_state
 
@@ -26,8 +23,8 @@ TEST_RUNTIME_OPERATION_TIMEOUT_SECONDS = 30.0
 
 def build_test_bootstrap_config() -> FinalBootstrapConfig:
     return FinalBootstrapConfig(
-        runtime=FinalRuntimeBootstrapConfig(
-            step_execution=StepExecutionConfig(
+        runtime=RuntimeConfig(
+            execution=ExecutionConfig(
                 runtime_operation_timeout_seconds=(
                     TEST_RUNTIME_OPERATION_TIMEOUT_SECONDS
                 )
@@ -38,7 +35,7 @@ def build_test_bootstrap_config() -> FinalBootstrapConfig:
 
 def build_test_runtime_config() -> RuntimeConfig:
     return RuntimeConfig(
-        step_execution=StepExecutionConfig(
+        execution=ExecutionConfig(
             runtime_operation_timeout_seconds=TEST_RUNTIME_OPERATION_TIMEOUT_SECONDS
         )
     )
@@ -47,7 +44,6 @@ def build_test_runtime_config() -> RuntimeConfig:
 def build_test_secret_backend(instance_dir: Path) -> SecretOperationBackend:
     secrets_dir = instance_dir / "secrets"
     return SecretOperationBackend(
-        secrets_dir / "operations.json",
         build_secret_backend(
             build_test_bootstrap_config().runtime.security.secret_backend,
             secrets_dir,

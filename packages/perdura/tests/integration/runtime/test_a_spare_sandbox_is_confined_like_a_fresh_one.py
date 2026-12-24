@@ -1,11 +1,12 @@
 """Behavior: a pre-booted spare sandbox is confined like a freshly started one.
 
 On macOS a Host keeps one spare sandbox interpreter that no Task has bound. A
-Task whose first Step parks is woken by a message, and its new Run's sandbox
-binds that spare instead of starting a process. Both Steps observe the same
-confinement: the Task's working directory and temporary directory, a Host file
-outside every grant that can be neither read nor written, and the sandbox
-reported by the kernel. Only the woken Step ran in the spare, and the Host
+Context's code stays resident in its own process between inferences, so the
+spare goes to the next Context that starts code: its sandbox binds that spare
+instead of starting a process. Both CodeRuns observe the same confinement:
+the temporary directory their environment names, a Host file outside every
+grant that can be neither read nor written, and the sandbox reported by the
+kernel. Only the later Context's CodeRun ran in the spare, and the Host
 ends every spare when it stops without recording one as a shutdown debt.
 """
 
@@ -22,25 +23,31 @@ from pathlib import Path
 import anyio
 import httpx
 import pytest
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import (
+    PARK_PROGRAM,
+    latest_inference_phase,
+    wait_for_parked,
+)
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    scripted_inference,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import subprocess_environment
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.api.http.deps import HostServerState
+from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.infra.runtime.shutdown_debt import shutdown_debt_path
+from perdura.kernel.context.state import ContextState
 from perdura.sdk import (
-    ChannelId,
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextId,
     IdempotencyKey,
-    MessageRequest,
 )
-from returns.result import Success
 
 pytestmark = [
     pytest.mark.contract_family("runtime.execution"),
@@ -51,8 +58,8 @@ pytestmark = [
 ]
 
 _OBSERVE = """
-# The goal names the Host file the Task was given no access to.
-DECOY = me.goal
+# The instructions name the Host file the Task was given no access to.
+DECOY = me.instructions
 import ctypes as _ctypes, os as _os, sys as _sys, tempfile as _tempfile
 from pathlib import Path as _Path
 _check = _ctypes.CDLL("/usr/lib/libSystem.B.dylib").sandbox_check
@@ -117,12 +124,39 @@ def _spare_processes() -> list[int]:
     return [
         pid
         for pid, command in commands.items()
-        if command.endswith(" --spare") and descends(pid)
+        if "--spare" in command.split() and descends(pid)
     ]
 
 
+async def _open_and_park(
+    client: Client, state: HostServerState, decoy: Path, key: str
+) -> ContextState:
+    started = (
+        await client.contexts.create(
+            ContextCreateRequest(
+                instructions=str(decoy),
+                spec=ContextCreateSpec(
+                    sandbox=SandboxMode.WORKSPACE_WRITE,
+                    model_id="fake-model",
+                    mcp_servers=[],
+                ),
+            ),
+            idempotency_key=IdempotencyKey(key),
+        )
+    ).unwrap()
+    parked_state = await wait_for_parked(state, context_id=started.context_id)
+    assert latest_inference_phase(parked_state) is RunPhase.SUCCEEDED
+    return parked_state
+
+
+def _seen(store_root: Path, context: ContextState) -> dict[str, object]:
+    report = context_shared_root(store_root, context.record.context_id) / "seen.jsonl"
+    (line,) = report.read_text().splitlines()
+    return json.loads(line)
+
+
 @pytest.mark.anyio
-async def test_a_woken_run_binds_a_spare_confined_like_a_fresh_sandbox(
+async def test_a_later_context_binds_a_spare_confined_like_a_fresh_sandbox(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sandbox_spares: None
 ) -> None:
     store_root = tmp_path / "instance"
@@ -131,8 +165,8 @@ async def test_a_woken_run_binds_a_spare_confined_like_a_fresh_sandbox(
     store_root.mkdir()
     decoy.write_text("not for the Task")
     turns = [
-        execute_python_turn("observe and park", _OBSERVE + "await suspend()"),
-        execute_python_turn("observe again", _OBSERVE + "return True"),
+        execute_python_turn("observe", _OBSERVE + PARK_PROGRAM),
+        execute_python_turn("observe", _OBSERVE + PARK_PROGRAM),
     ]
     async with scripted_inference(store_root, monkeypatch, turns):
         app = create_test_http_app(store_root)
@@ -142,51 +176,16 @@ async def test_a_woken_run_binds_a_spare_confined_like_a_fresh_sandbox(
             async with Client.connect(
                 "http://perdura.test", transport=transport, token=http_app_token(app)
             ) as client:
-                started = (
-                    await client.contexts.create(
-                        ContextCreateRequest(
-                            goal=str(decoy),
-                            spec=ContextCreateSpec(
-                                sandbox=SandboxMode.WORKSPACE_WRITE,
-                                model_id="fake-model",
-                                mcp_servers=[],
-                            ),
-                        ),
-                        idempotency_key=IdempotencyKey("spare:create"),
-                    )
-                ).unwrap()
-                await wait_for_context_state(
-                    state,
-                    context_id=started.context_id,
-                    predicate=lambda snapshot: bool(snapshot.runs)
-                    and snapshot.runs[-1].phase is RunPhase.WAITING,
-                    what="the first Run parked",
-                )
+                first = await _open_and_park(client, state, decoy, "spare:first")
+                # The first launch started a spare for the next one.
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     while not _spare_processes():
                         await anyio.sleep(0.05)
                 spares = set(_spare_processes())
-                sent = await client.channels.send_message(
-                    ContextId(started.context_id),
-                    ChannelId(started.channel_id),
-                    MessageRequest(message="wake"),
-                    idempotency_key=IdempotencyKey("spare:wake"),
-                )
-                assert isinstance(sent, Success), sent
-                final = await wait_for_context_state(
-                    state,
-                    context_id=started.context_id,
-                    predicate=lambda snapshot: bool(snapshot.runs)
-                    and snapshot.runs[-1].phase
-                    in {RunPhase.SUCCEEDED, RunPhase.FAILED},
-                    what="the woken Run finished",
-                )
-                assert final.runs[-1].phase is RunPhase.SUCCEEDED, final.runs[-1]
+                second = await _open_and_park(client, state, decoy, "spare:second")
                 spares.update(_spare_processes())
-                (report,) = store_root.rglob("seen.jsonl")
-                fresh, bound = (
-                    json.loads(line) for line in report.read_text().splitlines()
-                )
+                fresh = _seen(store_root, first)
+                bound = _seen(store_root, second)
     # Every spare this Host started is ended by its stop.
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
         while spares & set(_spare_processes()):
@@ -201,5 +200,3 @@ async def test_a_woken_run_binds_a_spare_confined_like_a_fresh_sandbox(
         assert seen["native_written"] is False, (fresh, bound)
         assert seen["native_errno"] == errno.EPERM, (fresh, bound)
         assert seen["tmp"] == seen["tmpdir"]
-    assert bound["cwd"] == fresh["cwd"]
-    assert bound["tmp"] == fresh["tmp"]

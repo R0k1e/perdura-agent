@@ -5,31 +5,28 @@ from __future__ import annotations
 from bisect import bisect_left
 from collections.abc import Callable, Mapping
 from itertools import pairwise
-from typing import Literal
 
 from perdura.abi.execution.done_when import ConditionRejection
 from perdura.abi.plugin.events import (
-    CodeActionSpec,
-    EventActionKind,
+    EventFunctionAction,
     EventSourceValue,
     EventSubscription,
     EventSubscriptionStatus,
     FileEventValue,
-    MsgActionSpec,
     RecurringTimerEventSource,
-    SpawnHoldReason,
+    SubscriptionHoldReason,
     SubscriptionId,
     TimerAtSource,
     TimerCronSource,
     TimerEventValue,
     TimerEverySource,
     WebhookEventValue,
+    WorkItemEventSource,
 )
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
-    OperationId,
     ScheduleId,
 )
 from perdura.primitive.identity_span import IdentitySpan
@@ -89,6 +86,9 @@ class RuntimeSubscriptionNotCancellable(PermissionError):
 class EventSubscriptionRegistered(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     subscription: EventSubscription
+    code_goal_revision: int | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
     timer_armed: bool = False
     timer_due_at: OccurredAt | None = None
 
@@ -110,26 +110,21 @@ class EventSubscriptionResumed(BaseModel):
     subscription_id: SubscriptionId
 
 
-class SpawnFireReference(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    kind: Literal[EventActionKind.SPAWN] = EventActionKind.SPAWN
-    registration_id: MessageId
-    selected: bool
-
-
 class EventFired(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     subscription_id: SubscriptionId
     source: EventSourceValue
-    action: MsgActionSpec | CodeActionSpec | SpawnFireReference = Field(
-        discriminator="kind"
-    )
+    # The subscription's function, or None for a firing that wakes the model.
+    action: EventFunctionAction | None = None
     timer_due_at: OccurredAt | None = None
     # The timer occurrence that used the subscription's last firing: nothing
     # fires after it, so its notice tells the owner the subscription ended.
     last_firing: bool = Field(default=False, exclude_if=lambda value: not value)
+    # The message input a message-source subscription claimed with this firing.
+    claimed_input: MessageId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class EventTimerMissed(BaseModel):
@@ -171,24 +166,22 @@ class EventSourceConditionFailed(BaseModel):
 
 
 class EventSubscriptionRecord(BaseModel):
-    """A retained rule, its occurrence count, and the Spawn dispatch slots."""
+    """A retained rule, its occurrence count, and why it is held, if it is."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     subscription: EventSubscription
     registered_message_id: MessageId
+    code_goal_revision: int | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
     cancelled: bool = False
     fire_count: int = Field(default=0, ge=0)
     # Timer occurrences that passed while the Host was stopped or the machine
     # slept. They never fired and used no count.
     missed_count: int = Field(default=0, ge=0)
     last_fired_message_id: MessageId | None = None
-    pending_spawn_fire_id: MessageId | None = None
-    pending_spawn_fired_at: OccurredAt | None = None
-    active_spawn_operation_id: OperationId | None = None
-    active_spawn_fired_at: OccurredAt | None = None
-    spawn_failure_streak: int = Field(default=0, ge=0, le=3)
-    spawn_hold: SpawnHoldReason | None = None
+    hold: SubscriptionHoldReason | None = None
 
     @property
     def status(self) -> EventSubscriptionStatus:
@@ -214,13 +207,13 @@ def _is_exhausted(record: EventSubscriptionRecord) -> bool:
     if timer_fires_once(source) and record.missed_count > 0:
         # A one-off timer whose only time passed unfired has nothing left.
         return True
-    if isinstance(source, TimerAtSource):
+    if isinstance(source, (TimerAtSource, WorkItemEventSource)):
         return record.fire_count > 0
     if isinstance(source, RecurringTimerEventSource):
         # A one-shot relative timer (formerly `TimerAfterSource`) is
         # `TimerEverySource(max_fires=1)`: this branch already exhausts it
         # after its one fire, identically to the absolute-timer branch above.
-        return record.fire_count >= source.max_fires
+        return source.max_fires is not None and record.fire_count >= source.max_fires
     return False
 
 
@@ -238,7 +231,7 @@ def timer_fires_once(source: object) -> bool:
 
 
 def _is_paused(record: EventSubscriptionRecord) -> bool:
-    return record.spawn_hold is not None
+    return record.hold is not None
 
 
 def _is_active(record: EventSubscriptionRecord) -> bool:
@@ -368,7 +361,11 @@ class EventState(BaseModel):
         )
 
     def register(
-        self, subscription: EventSubscription, message_id: MessageId
+        self,
+        subscription: EventSubscription,
+        message_id: MessageId,
+        *,
+        code_goal_revision: int | None = None,
     ) -> EventState:
         if self.get(subscription.subscription_id) is not None:
             raise ValueError(
@@ -383,6 +380,7 @@ class EventState(BaseModel):
                 EventSubscriptionRecord(
                     subscription=subscription,
                     registered_message_id=message_id,
+                    code_goal_revision=code_goal_revision,
                 ),
                 *records[position:],
             )
@@ -398,7 +396,7 @@ class EventState(BaseModel):
         return self.replace(record.model_copy(update={"subscription": subscription}))
 
     def resume(self, subscription_id: SubscriptionId) -> EventState:
-        """Clear a paused subscription's hold and its failure streak."""
+        """Clear a paused subscription's hold."""
 
         record = self.require(subscription_id)
         if record.status is not EventSubscriptionStatus.PAUSED:
@@ -406,9 +404,7 @@ class EventState(BaseModel):
                 "EventState.resume: subscription is not paused; "
                 f"subscription_id={subscription_id!r} status={record.status.value!r}"
             )
-        return self.replace(
-            record.model_copy(update={"spawn_hold": None, "spawn_failure_streak": 0})
-        )
+        return self.replace(record.model_copy(update={"hold": None}))
 
     def cancel(self, subscription_ids: frozenset[SubscriptionId]) -> EventState:
         """Record that these subscriptions will never fire again."""
@@ -425,13 +421,7 @@ class EventState(BaseModel):
             )
         return EventState(
             subscriptions=tuple(
-                record.model_copy(
-                    update={
-                        "cancelled": True,
-                        "pending_spawn_fire_id": None,
-                        "pending_spawn_fired_at": None,
-                    }
-                )
+                record.model_copy(update={"cancelled": True})
                 if record.subscription.subscription_id in subscription_ids
                 else record
                 for record in self.subscriptions

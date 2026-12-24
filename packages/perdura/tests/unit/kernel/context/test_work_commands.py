@@ -12,7 +12,7 @@ from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.current_state import plan_initial_context_state
 from perdura.kernel.context.definitions import context_message_definitions
@@ -22,7 +22,6 @@ from perdura.kernel.context.work.commands import CREATE_WORK, UPDATE_WORK
 from perdura.kernel.context.work.models import (
     CompleteWorkItem,
     CreateWorkItem,
-    StartWorkItem,
     UpdateWorkItem,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
@@ -51,7 +50,7 @@ def _apply(state: ContextState, name: str, data: BaseModel) -> ContextState:
     command = next(
         item
         for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
+            ExecutionConfig(runtime_operation_timeout_seconds=5)
         )
         if str(item.name) == name
     )
@@ -76,7 +75,7 @@ def test_context_work_completion_does_not_settle_run_or_submit_result() -> None:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Work",
-            goal="Durable goal",
+            instructions="Durable goal",
         ),
     )
     created = _apply(
@@ -93,17 +92,8 @@ def test_context_work_completion_does_not_settle_run_or_submit_result() -> None:
             occurred_at=OccurredAt(1),
         ),
     )
-    started = _apply(
-        created,
-        "work.start",
-        StartWorkItem(
-            work_item_id=WorkItemId("plan"),
-            message_id=MessageId("started"),
-            occurred_at=OccurredAt(2),
-        ),
-    )
     completed = _apply(
-        started,
+        created,
         "work.complete",
         CompleteWorkItem(
             work_item_id=WorkItemId("plan"),
@@ -155,7 +145,7 @@ async def test_work_update_keeps_unrelated_partitions_and_refuses_foreign_proven
             context_id=context_id,
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
-            goal="Investigate",
+            instructions="Investigate",
         )
     )
     bootstrap = MessageDefinitionRegistry()
@@ -165,7 +155,7 @@ async def test_work_update_keeps_unrelated_partitions_and_refuses_foreign_proven
     definitions, installer = compose_effective_message_definition_registry(bootstrap)
     commands = CommandDefinitionRegistry()
     for command in context_commands(
-        StepExecutionConfig(runtime_operation_timeout_seconds=5)
+        ExecutionConfig(runtime_operation_timeout_seconds=5)
     ):
         commands.register(command)
     commands.close()

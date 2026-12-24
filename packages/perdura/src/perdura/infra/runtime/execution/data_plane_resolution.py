@@ -24,7 +24,7 @@ containment is decided on the resolved location.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,6 +40,7 @@ from perdura.abi.plugin.data_plane import (
     DataPlaneContentPath,
     DataPlaneContentRoot,
     DataPlanePathsSource,
+    DataPlaneResidentContentProvider,
     DataPlaneResidentContentRequest,
 )
 from perdura.abi.plugin.data_plane_binding import (
@@ -50,6 +51,7 @@ from perdura.abi.plugin.data_plane_binding import (
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.runtime.execution.memory_filesystem import UnadoptableMemoryDirectory
 from perdura.infra.runtime.execution.memory_runtimes import (
+    BoundMemory,
     MemoryRuntimes,
 )
 from perdura.kernel.execution.agent_prompt_dashboard_assembly import (
@@ -82,21 +84,33 @@ class MemoryIndexProvider:
 
     async def __call__(self, request: DataPlaneResidentContentRequest) -> str | None:
         memory = self.memory.bound(context_id=request.context_id, run_id=request.run_id)
-        if memory is None:
-            return None
-        indexes: list[str] = []
-        for index, runtime in enumerate(memory.runtimes.values()):
-            title = "Primary memory" if index == 0 else "Shared memory"
-            try:
-                snapshot = await runtime.build_context_snapshot()
-            except UnadoptableMemoryDirectory as refusal:
-                # The Agent's own file write left the store unusable; it reads
-                # why here and its next Step runs, rather than the Run failing.
-                indexes.append(f"{title}\n{refusal}")
-                continue
-            if snapshot.prompt_text.strip():
-                indexes.append(f"{title}\n{_without_frontmatter(snapshot.prompt_text)}")
-        return "\n\n".join(indexes) or None
+        return await _memory_index(memory)
+
+
+@dataclass(frozen=True)
+class InferenceMemoryIndexProvider:
+    memory: BoundMemory | None
+
+    async def __call__(self, request: DataPlaneResidentContentRequest) -> str | None:
+        return await _memory_index(self.memory)
+
+
+async def _memory_index(memory: BoundMemory | None) -> str | None:
+    if memory is None:
+        return None
+    indexes: list[str] = []
+    for index, runtime in enumerate(memory.runtimes.values()):
+        title = "Primary memory" if index == 0 else "Shared memory"
+        try:
+            snapshot = await runtime.build_context_snapshot()
+        except UnadoptableMemoryDirectory as refusal:
+            # The Agent's own file write left the store unusable; it reads
+            # why here and its next Step runs, rather than the Run failing.
+            indexes.append(f"{title}\n{refusal}")
+            continue
+        if snapshot.prompt_text.strip():
+            indexes.append(f"{title}\n{_without_frontmatter(snapshot.prompt_text)}")
+    return "\n\n".join(indexes) or None
 
 
 def _without_frontmatter(text: str) -> str:
@@ -110,12 +124,12 @@ def _without_frontmatter(text: str) -> str:
     return text
 
 
-def host_data_plane_declarations(
-    memory: MemoryRuntimes,
+def inference_data_plane_declarations(
+    memory: BoundMemory | None,
 ) -> tuple[OwnedDataPlaneSurfaceBinding, ...]:
     return tuple(
         OwnedDataPlaneSurfaceBinding(owner=HOST_DATA_PLANE_OWNER, declaration=item)
-        for item in _host_declarations(memory)
+        for item in _host_declarations(InferenceMemoryIndexProvider(memory))
     )
 
 
@@ -130,8 +144,12 @@ def register_host_data_plane_declarations(
     and the Memory index ahead of every third-party contribution.
     """
 
-    for declaration in _host_declarations(memory):
+    for declaration in _host_declarations(MemoryIndexProvider(memory)):
         registry.register_data_plane_surface(declaration, owner=HOST_DATA_PLANE_OWNER)
+
+
+def _shown_whole(path: str) -> str:
+    return f"show(path={path!r})"
 
 
 async def resolve_data_plane_content(
@@ -141,11 +159,13 @@ async def resolve_data_plane_content(
     run_workdir_root: Path,
     context_id: ContextId,
     run_id: RunId,
+    continued_by: Callable[[str], str] = _shown_whole,
 ) -> ResolvedDataPlaneContent:
     """Read every declaration's content for one Step assembly, in order.
 
     A provider that raises fails the Step assembly it participates in; nothing
-    here catches on its behalf.
+    here catches on its behalf. ``continued_by`` writes the call that reads the
+    whole of a file too long to be resident.
     """
 
     roots: Mapping[DataPlaneContentRoot, Path] = {
@@ -166,7 +186,9 @@ async def resolve_data_plane_content(
             isinstance(source, DataPlanePathsSource)
             and section_kind == AgentDataPlaneSectionKind.INSTRUCTIONS.value
         ):
-            read_files = _read_declared_paths(source, roots=roots, owner=owned.owner)
+            read_files = _read_declared_paths(
+                source, roots=roots, owner=owned.owner, continued_by=continued_by
+            )
             instruction_files.extend(read_files)
             for read_file in read_files:
                 contributions.append(
@@ -181,7 +203,9 @@ async def resolve_data_plane_content(
                     )
                 )
             continue
-        body, read_files = await _resolve_source(owned, roots=roots, request=request)
+        body, read_files = await _resolve_source(
+            owned, roots=roots, request=request, continued_by=continued_by
+        )
         instruction_files.extend(read_files)
         if not body:
             continue
@@ -232,10 +256,13 @@ async def _resolve_source(
     *,
     roots: Mapping[DataPlaneContentRoot, Path],
     request: DataPlaneResidentContentRequest,
+    continued_by: Callable[[str], str],
 ) -> tuple[str, tuple[DashboardInstructionFile, ...]]:
     source = owned.declaration.source
     if isinstance(source, DataPlanePathsSource):
-        read_files = _read_declared_paths(source, roots=roots, owner=owned.owner)
+        read_files = _read_declared_paths(
+            source, roots=roots, owner=owned.owner, continued_by=continued_by
+        )
         return "\n\n".join(file.text for file in read_files), read_files
     if isinstance(source, DataPlaneProviderBinding):
         produced = await source.provider(request)
@@ -252,6 +279,7 @@ def _read_declared_paths(
     *,
     roots: Mapping[DataPlaneContentRoot, Path],
     owner: str,
+    continued_by: Callable[[str], str],
 ) -> tuple[DashboardInstructionFile, ...]:
     read_files: list[DashboardInstructionFile] = []
     for declared in source.paths:
@@ -268,7 +296,7 @@ def _read_declared_paths(
             read_files.append(
                 DashboardInstructionFile(
                     path=str(contained),
-                    text=_read_capped(contained),
+                    text=_read_capped(contained, continued_by),
                 )
             )
     return tuple(read_files)
@@ -304,7 +332,7 @@ def _expand(path: Path) -> tuple[Path, ...]:
     return ()
 
 
-def _read_capped(path: Path) -> str:
+def _read_capped(path: Path, continued_by: Callable[[str], str]) -> str:
     raw = path.read_bytes()
     if len(raw) <= MAX_RESIDENT_FILE_BYTES:
         return raw.decode("utf-8", errors="replace")
@@ -314,12 +342,12 @@ def _read_capped(path: Path) -> str:
         kept + rest,
         limit=len(kept),
         keep=Keep.START,
-        where=whole_at(f"show(path={str(path)!r})"),
+        where=whole_at(continued_by(str(path))),
     ).text
 
 
 def _host_declarations(
-    memory: MemoryRuntimes,
+    provider: DataPlaneResidentContentProvider,
 ) -> tuple[DataPlaneSurfaceBinding, ...]:
     return (
         DataPlaneSurfaceBinding(
@@ -345,7 +373,7 @@ def _host_declarations(
             section_kind=AgentDataPlaneSectionKind.MEMORY_INDEX,
             title="Memory Index",
             placement=SectionPlacement.STATE,
-            source=DataPlaneProviderBinding(provider=MemoryIndexProvider(memory)),
+            source=DataPlaneProviderBinding(provider=provider),
         ),
     )
 

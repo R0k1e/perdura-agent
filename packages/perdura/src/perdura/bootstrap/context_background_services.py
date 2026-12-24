@@ -6,54 +6,47 @@ from collections.abc import Callable
 from functools import partial
 
 from anyio import to_thread
+from loguru import logger
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.plugin.data_plane_binding import OwnedDataPlaneSurfaceBinding
 from perdura.abi.plugin.module_reference import package_module_reference
-from perdura.app.ablation_surfaces import resolved_lost_outcome_settlement
+from perdura.abi.tool.availability import AgentRole
 from perdura.app.communication_catch_up import CommunicationCatchUp
-from perdura.app.config.experiment import ExperimentConfig
-from perdura.app.config.final_bootstrap import FinalBootstrapConfig
 from perdura.app.config.service import ConfigService
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_applications import ContextOwnedApplications
 from perdura.app.context_close_completion import ContextCloseCompletion
 from perdura.app.context_deletion_use_cases import ContextDeletionUseCases
-from perdura.app.context_goal_pending import ContextGoalPendingProof
 from perdura.app.context_run_closing import ContextRunClosing
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.delivery_executor import DurableDeliveryExecutor
 from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
+from perdura.app.im_setup_restart import ConfiguredSetupAccounts
 from perdura.app.inbound_workspace_delivery import InboundWorkspaces
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.recorded_operation import RecordedOperationRecovery
-from perdura.app.run_naming import RunNaming
 from perdura.app.schedule_executor import DurableScheduleExecutor
-from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.app.webhook_ingress_saga import (
     CommittedIMIngressEnricher,
     CommittedWebhookIngressPlanner,
 )
 from perdura.app.workspace_reclaim import WorkspaceReclaim
 from perdura.bootstrap.context_execution_observers import ContextExecutionObservers
-from perdura.bootstrap.context_execution_services import ContextExecutionAuthorities
-from perdura.bootstrap.context_inference import RunNamingInference
+from perdura.infra.coderun.execution_authorities import ContextExecutionAuthorities
+from perdura.infra.inbox.scheduler import ContextScheduler
 from perdura.infra.persistence.context.layout import context_environment_root
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.runtime.context_deletion import LocalContextDeletion
-from perdura.infra.runtime.context_execution import ContextExecutionSupervisor
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.context_observer_supervisor import (
     OBSERVER_RESTART_POLICY,
     ContextObserverSupervisor,
     ObserverQuarantine,
-    SubscriptionSpawnDispatch,
+    PendingConversationDispatcher,
 )
 from perdura.infra.runtime.context_residency import ContextResidencyCoordinator
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.event_source_binding import EventSourceBindingRuntime
-from perdura.infra.runtime.execution.data_plane_resolution import (
-    host_data_plane_declarations,
-)
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.infra.runtime.execution.task_environment_registry import (
     TaskEnvironmentRegistry,
@@ -63,19 +56,25 @@ from perdura.infra.runtime.gateway.im_adapter_coordinator import (
 )
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
-from perdura.infra.runtime.secret_operation_recovery import SecretOperationRecovery
 from perdura.infra.runtime.webhook_delivery_supervisor import (
     DeferredCommittedWebhookIngressPlanner,
     WebhookDeliverySupervisor,
     load_committed_webhook_planner,
 )
-from perdura.infra.telemetry.otel import BindableLocalTraceCapture
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
+from perdura.kernel.instance.context_provisioning import (
+    ContextDeletedError,
+    ContextDirectory,
+)
 from perdura.kernel.operation.stop_clock import SharedStopClock
-from perdura.kernel.run.models import RunRecord
-from perdura.primitive.identities import OccurredAt, OperationId, PluginName
+from perdura.primitive.identities import (
+    ContextId,
+    OccurredAt,
+    OperationId,
+    PluginName,
+)
 
 
 def compose_context_observers(
@@ -83,39 +82,16 @@ def compose_context_observers(
     context_actors: ContextSupervisor,
     execution_authorities: ContextExecutionAuthorities,
     context_configurations: ContextRuntimeQueries,
-    context_admission: ContextAdmissionCoordinator,
-    config: ConfigService,
-    execution_deadline: Callable[[], LocalDeadline],
-    execution: ContextExecutionSupervisor,
     plugin_library_runtime: ContextHostRuntime,
     schedule: DurableScheduleExecutor,
     delivery: DurableDeliveryExecutor,
     ingress: CommunicationIngressService,
-    bootstrap: FinalBootstrapConfig,
-    memory_runtimes: MemoryRuntimes,
     runtime_diagnostic_sink: RuntimeDiagnosticSink,
     shutdown_deadline: float,
     shutdown_clock: SharedStopClock | None = None,
-    runtime: InstanceLifecycle,
     observer_quarantine: ObserverQuarantine,
-    settings: SettingsUseCases,
-    inference_config: Callable[[], ExperimentConfig],
-    execution_clock: Callable[[], OccurredAt],
-    completion_capture: BindableLocalTraceCapture,
-    subscription_spawns: SubscriptionSpawnDispatch,
     owns_live_operation: Callable[[OperationId], bool],
 ) -> ContextObserverSupervisor:
-    async def prepared_data_plane_declarations(
-        run: RunRecord,
-    ) -> tuple[OwnedDataPlaneSurfaceBinding, ...]:
-        await context_configurations.prepare_configuration(run.configuration)
-        return (
-            *host_data_plane_declarations(memory_runtimes),
-            *context_configurations.runtime_for(
-                run.configuration
-            ).registry.list_data_plane_surface_declarations(),
-        )
-
     context_observers = ContextObserverSupervisor(
         diagnostics=runtime_diagnostic_sink,
         cleanup_timeout_seconds=shutdown_deadline,
@@ -127,48 +103,49 @@ def compose_context_observers(
         schedule_reconciler=schedule,
         delivery_catch_up=CommunicationCatchUp(inbound=ingress, outbound=delivery),
         schedule_clock=SystemScheduleClock(),
-        naming=RunNaming(
-            contexts=context_actors,
-            commands=execution_authorities.commands,
-            coordinator=context_admission,
-            inference=RunNamingInference(
-                context_configurations,
-                inference_config,
-                partial(settings.read_instance_secret_values, runtime),
-                runtime_diagnostic_sink,
-                completion_capture,
-            ),
-            clock=execution_clock,
-            deadline=execution_deadline,
-            started_at=execution_clock(),
-        ),
         operation_recovery=RecordedOperationRecovery(
             runtime=plugin_library_runtime,
-            durable_pending=ContextGoalPendingProof(
-                context_actors, lambda: runtime.state.contexts
-            ),
-            lost_outcome=resolved_lost_outcome_settlement(bootstrap.runtime.ablation),
             owns_live_operation=owns_live_operation,
+            setup_account_exists=ConfiguredSetupAccounts(context_configurations),
         ),
         source_bindings=EventSourceBindingRuntime(
             runtime=plugin_library_runtime,
-            declarations=prepared_data_plane_declarations,
             file_sources=execution_authorities.file_sources,
         ),
-        subscription_spawns=subscription_spawns,
     )
     return context_observers
 
 
+async def _reconcile_delegator(
+    context_id: ContextId,
+    *,
+    directory: Callable[[], ContextDirectory],
+    conversations: PendingConversationDispatcher,
+) -> None:
+    """Let the parent, which alone may have delegated to it, read a close."""
+
+    entry = directory().entry(context_id)
+    parent_id = None if entry is None else entry.intent.parent_context_id
+    if parent_id is None:
+        return
+    try:
+        await conversations.dispatch_pending_context_conversation(parent_id)
+    except (ContextDeletedError, ContextRuntimeUnavailableError) as error:
+        # A parent that cannot serve now reads the close when it next opens.
+        logger.debug(
+            "Context {} did not read a close: {}", parent_id, type(error).__name__
+        )
+
+
 def compose_context_lifecycle_services(
     *,
-    goal_grants: GoalApprovalGrants,
+    approval_grants: HostApprovalGrants,
     registry: PluginRegistry,
     context_actors: ContextSupervisor,
     runtime: InstanceLifecycle,
     execution_authorities: ContextExecutionAuthorities,
     context_admission: ContextAdmissionCoordinator,
-    execution: ContextExecutionSupervisor,
+    execution: ContextScheduler,
     execution_deadline: Callable[[], LocalDeadline],
     execution_clock: Callable[[], OccurredAt],
     package_roots: PluginPackageRootStore,
@@ -178,7 +155,6 @@ def compose_context_lifecycle_services(
     context_observers: ContextObserverSupervisor,
     shutdown_deadline: float,
     shutdown_clock: SharedStopClock | None = None,
-    secret_operation_recovery: SecretOperationRecovery,
     activity: LogAdvanceHub,
     runtime_diagnostic_sink: RuntimeDiagnosticSink,
     config: ConfigService,
@@ -209,6 +185,11 @@ def compose_context_lifecycle_services(
         deadline=execution_deadline,
         clock=execution_clock,
         begin_settlement=run_closing,
+        closed=partial(
+            _reconcile_delegator,
+            directory=lambda: runtime.state.contexts,
+            conversations=plugin_library_runtime.conversations,
+        ),
     )
 
     async def reclaim_package_roots() -> None:
@@ -225,9 +206,11 @@ def compose_context_lifecycle_services(
             execution,
             cleanup_timeout_seconds=shutdown_deadline,
             stop_clock=shutdown_clock,
+            admission=plugin_library_runtime.conversations,
         ),
         closing=closing,
         reclaim_workspace=WorkspaceReclaim(
+            forwarding=plugin_library_runtime.conversations,
             definitions=lambda context_id: context_actors.artifacts_for(
                 context_id
             ).message_definitions,
@@ -239,7 +222,7 @@ def compose_context_lifecycle_services(
             coordinator=context_admission,
             deadline=execution_deadline,
             clock=execution_clock,
-            busy=context_observers.naming_in_flight,
+            layer=AgentRole.CHILD,
         ),
         reclaim_cache=reclaim_package_roots,
         evict_environment=lambda context_id, still_closed: (
@@ -248,8 +231,7 @@ def compose_context_lifecycle_services(
                 still_closed,
             )
         ),
-        secrets=secret_operation_recovery,
-        subscribe=activity.subscribe,
+        subscribe=activity.subscribe_changes,
         diagnostics=runtime_diagnostic_sink,
         cleanup_timeout_seconds=shutdown_deadline,
         stop_clock=shutdown_clock,
@@ -290,7 +272,7 @@ def compose_context_lifecycle_services(
         )
 
     webhook_deliveries = WebhookDeliverySupervisor(
-        goal_grants=goal_grants,
+        approval_grants=approval_grants,
         instance=runtime,
         runtime=plugin_library_runtime,
         planner=DeferredCommittedWebhookIngressPlanner(

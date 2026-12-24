@@ -80,7 +80,6 @@ from perdura.cli.composition import trajectory
 from perdura.infra.config.paths import build_instance_paths
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.instance.store_layout import instance_cache_root
-from perdura.kernel.ablation import AblationLevel, AblationPolicy
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import (
     opening_communication_facts,
@@ -123,13 +122,14 @@ from perdura.kernel.execution.models import (
     StepTerminalKind,
 )
 from perdura.kernel.instance.run_manifest import RunContextBounds, project_run_manifest
-from perdura.kernel.run.budget_crossing import ContextBudgetCrossing
-from perdura.kernel.run.models import RunInvocation
-from perdura.kernel.run.projections import StepProjection
-from perdura.kernel.syscall.recorded_prompt import (
+from perdura.kernel.legacy.runs import run_by_id
+from perdura.kernel.legacy.step_prompt import (
     assemble_recorded_prompt,
     recorded_run_history,
 )
+from perdura.kernel.run.budget_crossing import ContextBudgetCrossing
+from perdura.kernel.run.models import RunInvocation
+from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -160,7 +160,7 @@ def _state(run_id: str) -> ContextState:
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Trajectory",
-        goal="Test",
+        instructions="Test",
         opened_message_id=MessageId("opened"),
         responsible_endpoint_id=context_endpoint_id(CONTEXT),
         declarations=ContextDeclarations(
@@ -183,7 +183,7 @@ def _state(run_id: str) -> ContextState:
         responsible=descriptor,
         system_recovery_ceiling=3,
     )
-    run = state.run(RunId(run_id)).model_copy(
+    run = run_by_id(state, RunId(run_id)).model_copy(
         update={
             "phase": RunPhase.SUCCEEDED,
             "attempt": 1,
@@ -210,29 +210,23 @@ def test_trajectory_export_writes_canonical_members_and_manifest(
     assert {
         "manifest.json",
         "canonical/operations.jsonl",
-        "canonical/steps.jsonl",
-        "canonical/completions.jsonl",
+        "canonical/inferences.jsonl",
+        "canonical/inference_prompts.jsonl",
+        "canonical/context_full.jsonl",
+        "canonical/code_runs.jsonl",
+        "canonical/work_items.jsonl",
         "canonical/file_events.jsonl",
-        "canonical/prompts.jsonl",
         "canonical/context_budget_crossings.jsonl",
         "canonical/context.json",
-        "canonical/result.json",
         "canonical/usage.json",
         "canonical/chat.jsonl",
         "canonical/python_value_bodies.jsonl",
-        STEP_PROMPTS_MEMBER,
-        PROMPT_DEFINITIONS_MEMBER,
     } == names
     assert manifest["context_id"] == "context-1"
-    # The fixture's goal is still pending, so its trajectory is not complete.
-    assert manifest["complete"] is False
+    # The fixture's one Run settled, so its trajectory is complete.
+    assert manifest["complete"] is True
+    assert manifest["schema_version"] == 3
     assert {row["path"] for row in manifest["files"]} == names - {"manifest.json"}
-    # A Task none of whose Steps recorded a prompt has both members, empty.
-    assert {
-        row["path"]: (row["byte_size"], row["record_count"])
-        for row in manifest["files"]
-        if row["path"] in {STEP_PROMPTS_MEMBER, PROMPT_DEFINITIONS_MEMBER}
-    } == {STEP_PROMPTS_MEMBER: (0, 0), PROMPT_DEFINITIONS_MEMBER: (0, 0)}
     assert files["canonical/python_value_bodies.jsonl"] == b""
     assert "Channel communication projection" in manifest["data_sources"]
     with ZipFile(output) as archive:
@@ -243,13 +237,37 @@ def test_trajectory_export_writes_canonical_members_and_manifest(
             .splitlines()
         ]
     assert len(chat_entries) == 1
-    assert chat_entries[0]["source"] == "context_goal"
-    assert chat_entries[0]["arguments_excerpt"] is None
+    assert chat_entries[0]["source"] == "context"
+    assert chat_entries[0]["instructions"] == "Test"
 
     output.write_bytes(b"sentinel")
     with pytest.raises(FileExistsError):
         trajectory.write_zip_exclusive(output, files)
     assert output.read_bytes() == b"sentinel"
+
+
+def test_work_recorded_as_steps_has_its_step_members() -> None:
+    state = _state("run-1").model_copy(
+        update={"steps": (_settled_step(step_id="step-1", run_id="run-1", index=0),)}
+    )
+    files, manifest = trajectory.build_trajectory_files(
+        state=state, context_id="context-1"
+    )
+    assert {
+        "canonical/steps.jsonl",
+        "canonical/completions.jsonl",
+        "canonical/prompts.jsonl",
+        STEP_PROMPTS_MEMBER,
+        PROMPT_DEFINITIONS_MEMBER,
+    } <= set(files)
+    # A Task none of whose Steps recorded a prompt has both members, empty.
+    listed = manifest["files"]
+    assert isinstance(listed, list)
+    assert {
+        row["path"]: (row["byte_size"], row["record_count"])
+        for row in listed
+        if row["path"] in {STEP_PROMPTS_MEMBER, PROMPT_DEFINITIONS_MEMBER}
+    } == {STEP_PROMPTS_MEMBER: (0, 0), PROMPT_DEFINITIONS_MEMBER: (0, 0)}
 
 
 _CHAT_RUN_ID = "run-chat"
@@ -485,7 +503,7 @@ def _state_with_channel_history(run_id: str) -> ContextState:
         communication = reduce_communication(communication, fact)
 
     state = _state(run_id)
-    run = state.run(typed_run_id).model_copy(
+    run = run_by_id(state, typed_run_id).model_copy(
         update={"phase": RunPhase.RUNNING, "settled_at": None}
     )
     return state.model_copy(update={"communication": communication, "runs": (run,)})
@@ -500,7 +518,7 @@ def test_trajectory_export_chat_jsonl_covers_chat_and_interaction_in_order() -> 
     all_entries = [json.loads(line) for line in lines]
 
     assert len(all_entries) == 6
-    assert all_entries[0]["source"] == "context_goal"
+    assert all_entries[0]["source"] == "context"
     entries = all_entries[1:]
     assert len(entries) == 5
     assert all(entry["source"] == "channel" for entry in entries)
@@ -575,7 +593,7 @@ def _state_with_operations_and_no_channel(
     steps: tuple[StepProjection, ...] = (),
 ) -> ContextState:
     state = _state(run_id)
-    run = state.run(RunId(run_id))
+    run = run_by_id(state, RunId(run_id))
     run = run.model_copy(update={"step_ids": tuple(step.step_id for step in steps)})
     return state.model_copy(
         update={
@@ -720,7 +738,7 @@ def test_trajectory_export_chat_jsonl_merges_assistant_and_tool_call_when_channe
 
     assert len(chat_entries) == 3
     assert [entry["source"] for entry in chat_entries] == [
-        "context_goal",
+        "context",
         "tool_call",
         "assistant",
     ]
@@ -780,18 +798,7 @@ def test_trajectory_export_completions_jsonl_gains_requested_at() -> None:
     )
 
 
-def test_trajectory_export_workspace_changed_scans_file_events_once_per_run(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """TRAJECTORY-EXPORT-STEP-RECORDS-ARE-LINEAR: `build_trajectory_files` used to
-    call `_recorded_files` (itself a full scan of every Step of this Task and
-    every Operation of the Job) once per Step inside the `step_records` loop,
-    so `step_recorded_file_operations` calls grew with
-    steps_in_task^2 rather than steps_in_task. This reproduces that shape with
-    5 Steps -- only one of which recorded a file write -- and pins both the
-    call count (linear, not quadratic) and the per-Step `workspace_changed`
-    correctness the old quadratic form was also computing."""
-
+def test_trajectory_export_names_the_execution_that_changed_the_workspace() -> None:
     run_id = "run-workspace-changed"
     step_count = 5
     steps = tuple(
@@ -812,27 +819,10 @@ def test_trajectory_export_workspace_changed_scans_file_events_once_per_run(
         run_id, (write_operation,), steps=steps
     )
 
-    scanned_step_ids: list[str] = []
-    real_step_recorded_file_operations = trajectory.step_recorded_file_operations
-
-    def _counting_step_recorded_file_operations(
-        state: object, step_id: object
-    ) -> object:
-        scanned_step_ids.append(str(step_id))
-        return real_step_recorded_file_operations(state, step_id)
-
-    monkeypatch.setattr(
-        trajectory,
-        "step_recorded_file_operations",
-        _counting_step_recorded_file_operations,
-    )
-
     files, _manifest = trajectory.build_trajectory_files(
         state=state,
         context_id="context-1",
     )
-
-    assert scanned_step_ids == [f"step-{index}" for index in range(step_count)]
 
     step_entries = {
         entry["step_id"]: entry
@@ -1345,61 +1335,52 @@ def test_trajectory_prompt_history_spans_every_context_execution() -> None:
 
 
 def _recorded_manifest(
-    name: str, *, at: float, level: AblationLevel
+    name: str, *, at: float, bounds: RunContextBounds
 ) -> trajectory.RecordedRunManifest:
     return trajectory.RecordedRunManifest(
         message_id=MessageId(name),
         recorded_at=OccurredAt(at),
-        manifest=project_run_manifest(AblationPolicy(level=level), _BOUNDS),
+        manifest=project_run_manifest(bounds),
     )
 
 
 _BOUNDS = RunContextBounds(
     observation_window=3, observation_window_ceiling=9, context_window=128_000
 )
+_WIDER = RunContextBounds(
+    observation_window=5, observation_window_ceiling=12, context_window=128_000
+)
 
 
-def test_the_manifest_names_every_configuration_the_context_ran_under() -> None:
+def test_the_manifest_names_every_set_of_bounds_the_context_ran_under() -> None:
     state = long_context(runs=1, steps_per_run=3, messages_per_run=0).state
     starts = sorted(float(step.started_at) for step in state.steps)
     assert len(starts) == 3
-    superseded = _recorded_manifest("superseded", at=0.0, level=AblationLevel.FULL)
-    transcript = _recorded_manifest(
-        "transcript", at=starts[0] - 1.0, level=AblationLevel.MINUS_N
-    )
-    restarted = _recorded_manifest(
-        "restarted", at=starts[1] - 1.0, level=AblationLevel.MINUS_L
-    )
-    later = _recorded_manifest(
-        "later", at=starts[-1] + 1.0, level=AblationLevel.MINUS_W
-    )
+    superseded = _recorded_manifest("superseded", at=0.0, bounds=_BOUNDS)
+    first = _recorded_manifest("first", at=starts[0] - 1.0, bounds=_BOUNDS)
+    restarted = _recorded_manifest("restarted", at=starts[1] - 1.0, bounds=_WIDER)
+    later = _recorded_manifest("later", at=starts[-1] + 1.0, bounds=_BOUNDS)
 
     _files, manifest = trajectory.build_trajectory_files(
         state=state,
         context_id=str(LONG_CONTEXT_ID),
-        run_manifests=(later, restarted, superseded, transcript),
+        run_manifests=(later, restarted, superseded, first),
     )
 
     assert manifest["run_manifests"] == [
         {
             "recorded_at": starts[0] - 1.0,
-            **project_run_manifest(
-                AblationPolicy(level=AblationLevel.MINUS_N), _BOUNDS
-            ).model_dump(mode="json"),
+            **project_run_manifest(_BOUNDS).model_dump(mode="json"),
         },
         {
             "recorded_at": starts[1] - 1.0,
-            **project_run_manifest(
-                AblationPolicy(level=AblationLevel.MINUS_L), _BOUNDS
-            ).model_dump(mode="json"),
+            **project_run_manifest(_WIDER).model_dump(mode="json"),
         },
     ]
-    assert [entry["level"] for entry in manifest["run_manifests"]] == [
-        "minus_n",
-        "minus_l",
+    assert [entry["observation_window"] for entry in manifest["run_manifests"]] == [
+        3,
+        5,
     ]
-    assert manifest["run_manifests"][0]["namespace_persistence"] is False
-    assert manifest["run_manifests"][0]["observation_window"] == 3
 
 
 def test_a_context_with_no_recorded_manifest_names_no_configuration() -> None:

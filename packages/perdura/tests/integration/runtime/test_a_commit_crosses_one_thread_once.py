@@ -213,7 +213,7 @@ async def log(tmp_path: Path) -> AsyncIterator[SQLiteMessageLog]:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Commit crossings",
-            goal="Commit Messages and records atomically",
+            instructions="Commit Messages and records atomically",
         ),
     )
     message_log = await SQLiteMessageLog.create_exclusive(

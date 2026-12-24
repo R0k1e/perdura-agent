@@ -8,16 +8,16 @@ import {
   dashboardContextState,
   dashboardWorkspacesList,
   dashboardPersonalContextUiApiV1PersonalContextGet,
+  dashboardPersonalDelegations,
   dashboardContextUiApiV1ContextsContextIdGet,
   dashboardContextResultsUiApiV1ContextsContextIdResultsGet,
   dashboardContextResultUiApiV1ContextsContextIdResultsResultIdGet,
-  dashboardContextRunsUiApiV1ContextsContextIdRunsGet,
-  dashboardContextRunUiApiV1ContextsContextIdRunsRunIdGet,
+  dashboardContextInferencesUiApiV1ContextsContextIdInferencesGet,
+  dashboardContextInferenceUiApiV1ContextsContextIdInferencesInferenceIdGet,
   dashboardContextApplicationsUiApiV1ContextsContextIdApplicationsGet,
   dashboardAttentionUiApiV1AttentionGet,
   dashboardContextProgressUiApiV1ContextsContextIdProgressGet,
   contextResourceUiApiV1ContextsContextIdResourcesResourceIdGet,
-  dashboardWorkspaceResultsUiApiV1ContextsContextIdWorkspaceResultsGet,
 } from "@/generated/ui/client";
 import { requireApiClient, type ApiClient } from "@/infra/platform/apiClient";
 import { queryKeys } from "@/infra/query/keys";
@@ -71,10 +71,26 @@ export function usePersonalContextQuery(api: ApiClient | null, connectionId: str
   return useQuery(personalContextQueryOptions(api, connectionId));
 }
 
+export function usePersonalDelegationsQuery(api: ApiClient | null, connectionId: string, requestIds: readonly string[]) {
+  return useQuery({
+    queryKey: queryKeys.personalDelegations(connectionId, requestIds),
+    queryFn: async ({ signal }) => {
+      const fetch = requireApiClient(api, "personalDelegations").fetch;
+      const batches = Array.from({ length: Math.ceil(requestIds.length / 80) }, (_, index) =>
+        requestIds.slice(index * 80, (index + 1) * 80),
+      );
+      return (await Promise.all(batches.map(request_message_id =>
+        dashboardPersonalDelegations({ request_message_id }, { signal }, fetch),
+      ))).flat();
+    },
+    enabled: api !== null && requestIds.length > 0,
+  });
+}
+
 export function contextApplicationsQueryOptions(api: ApiClient | null, target: ContextTarget | null) {
   return queryOptions({
-    queryKey: queryKeys.contextApplications(target?.connectionId ?? "none", target?.contextId ?? "none", target?.runId ?? null),
-    queryFn: ({ signal }) => dashboardContextApplicationsUiApiV1ContextsContextIdApplicationsGet(target?.contextId ?? "", target?.runId === null || target === null ? undefined : { run_id: target.runId }, { signal }, requireApiClient(api, "contextApplications").fetch),
+    queryKey: queryKeys.contextApplications(target?.connectionId ?? "none", target?.contextId ?? "none", target?.inferenceId ?? null),
+    queryFn: ({ signal }) => dashboardContextApplicationsUiApiV1ContextsContextIdApplicationsGet(target?.contextId ?? "", target?.inferenceId === null || target === null ? undefined : { inference_id: target.inferenceId }, { signal }, requireApiClient(api, "contextApplications").fetch),
     enabled: api !== null && target !== null,
   });
 }
@@ -103,19 +119,6 @@ export function useContextResultsQuery(api: ApiClient | null, target: ContextTar
   return useQuery(contextResultsQueryOptions(api, target));
 }
 
-/** The current results of a workspace member's whole workspace; Personal has no workspace, so it reads its own. */
-export function useWorkspaceResultsQuery(api: ApiClient | null, target: ContextTarget | null) {
-  const personal = usePersonalContextQuery(api, target?.connectionId ?? "none");
-  const isPersonal = target !== null && personal.data?.context_id === target.contextId;
-  const own = useQuery({ ...contextResultsQueryOptions(api, target), enabled: api !== null && target !== null && isPersonal });
-  const workspace = useQuery({
-    queryKey: queryKeys.workspaceResults(target?.connectionId ?? "none", target?.contextId ?? "none"),
-    queryFn: ({ signal }) => dashboardWorkspaceResultsUiApiV1ContextsContextIdWorkspaceResultsGet(target?.contextId ?? "", { signal }, requireApiClient(api, "workspaceResults").fetch),
-    enabled: api !== null && target !== null && personal.isSuccess && !isPersonal,
-  });
-  return isPersonal ? own.data?.items : workspace.data?.items;
-}
-
 export function useContextResultQuery(api: ApiClient | null, target: ContextTarget | null, submissionId: string | null) {
   return useQuery({
     queryKey: queryKeys.contextResult(target?.connectionId ?? "none", target?.contextId ?? "none", submissionId ?? "none"),
@@ -139,8 +142,8 @@ export function useSubmissionPrimaryText(api: ApiClient | null, connectionId: st
 
 export function contextRunsQueryOptions(api: ApiClient | null, target: ContextTarget | null) {
   return queryOptions({
-    queryKey: queryKeys.contextRuns(target?.connectionId ?? "none", target?.contextId ?? "none"),
-    queryFn: ({ signal }) => dashboardContextRunsUiApiV1ContextsContextIdRunsGet(target?.contextId ?? "", { signal }, requireApiClient(api, "contextRuns").fetch),
+    queryKey: queryKeys.contextInferences(target?.connectionId ?? "none", target?.contextId ?? "none"),
+    queryFn: ({ signal }) => dashboardContextInferencesUiApiV1ContextsContextIdInferencesGet(target?.contextId ?? "", { signal }, requireApiClient(api, "contextRuns").fetch),
     enabled: api !== null && target !== null,
   });
 }
@@ -149,9 +152,9 @@ export function useContextRunsQuery(api: ApiClient | null, target: ContextTarget
 
 export function useContextRunQuery(api: ApiClient | null, target: ContextTarget | null) {
   return useQuery({
-    queryKey: queryKeys.contextRun(target?.connectionId ?? "none", target?.contextId ?? "none", target?.runId ?? "none"),
-    queryFn: ({ signal }) => dashboardContextRunUiApiV1ContextsContextIdRunsRunIdGet(target?.contextId ?? "", target?.runId ?? "", { signal }, requireApiClient(api, "contextRun").fetch),
-    enabled: api !== null && target !== null && target.runId !== null,
+    queryKey: queryKeys.contextInference(target?.connectionId ?? "none", target?.contextId ?? "none", target?.inferenceId ?? "none"),
+    queryFn: ({ signal }) => dashboardContextInferenceUiApiV1ContextsContextIdInferencesInferenceIdGet(target?.contextId ?? "", target?.inferenceId ?? "", { signal }, requireApiClient(api, "contextRun").fetch),
+    enabled: api !== null && target !== null && target.inferenceId !== null,
   });
 }
 
@@ -163,14 +166,14 @@ export function useContextStateQuery(api: ApiClient | null, target: ContextTarge
       if (state.context_id !== target.contextId) throw new Error("Context state returned another owner");
       return state;
     },
-    enabled: api !== null && target.runId === null,
+    enabled: api !== null && target.inferenceId === null,
   });
 }
 
 
-export function viewWorkspaceTitle(item?: Readonly<{ context_id: string; title?: string | null; goal?: string | null }>): string {
+export function viewWorkspaceTitle(item?: Readonly<{ context_id: string; title?: string | null; instructions?: string | null }>): string {
   if (item?.title?.trim() && item.title !== item.context_id) return item.title;
-  return item?.goal?.trim() || t("personal.unknownWorkSource");
+  return item?.instructions?.trim() || t("personal.unknownWorkSource");
 }
 
 /**

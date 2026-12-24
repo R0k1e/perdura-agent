@@ -38,10 +38,10 @@ import anyio
 import psutil
 import typer
 from dashboard_release_input import DashboardReleaseInput, NpmInstall
-from declared_paths import declared_path_sets
-from git_command import GitCommandError, changed_paths, git_output
+from git_command import GitCommandError, git_output
 from local_launch_contract import LaunchEffect, local_launch_effect
 from operation_result import OperationResult, OperationStatus, status_for_exit_code
+from pass_records import nearest_pass, paths_since, record_pass
 from perdura.infra.config.host_environment import PERDURA_TASK_ENVIRONMENT_CACHE_DIR_ENV
 from perdura.infra.plugin.builtin_declaration_documents import (
     write_builtin_declaration_documents,
@@ -56,6 +56,7 @@ from repository_bytecode_cache import (
     store_repository_bytecode,
 )
 from repository_inventory import RepositoryInventoryError, repository_inventory
+from repository_manifest import DELIVERY_BRANCH
 from repository_modules import repository_module
 from schedule_weights import (
     WEIGHTS_FILE,
@@ -65,71 +66,13 @@ from schedule_weights import (
     static_test_nodes,
 )
 from test_dependence import (
-    DependenceResult,
     DependenceSelection,
     ImportBoundary,
-    import_closure,
     select_test_files_for,
     select_unit_files,
 )
-from test_execution_record import (
-    LineSelection,
-    environment_site,
-    install_child_hook,
-    publish_line_record,
-    remove_child_hook,
-    select_by_lines,
-)
-from test_execution_record import (
-    record_path as line_record_path,
-)
-from test_impact import (
-    IMPACT_DIR_ENV,
-    LINES_DIR_ENV,
-    SelectionRoots,
-    nearest_pass,
-    paths_since,
-    publish_map,
-    record_pass,
-    select_by_impact,
-)
 from typer._click.exceptions import UsageError
 from validation_cache import validation_cache_root
-from validation_receipt import (
-    DELIVERY_BRANCH,
-    FIRST_FAILURE_EXCEPTION_TYPE_LIMIT,
-    FIRST_FAILURE_LOCATION_LIMIT,
-    FIRST_FAILURE_MESSAGE_LIMIT,
-    CiObligations,
-    CommonShardOutcome,
-    FailureKind,
-    FailurePhase,
-    FinalReceiptShard,
-    FinalSliceEvidence,
-    FirstFailure,
-    PhaseTiming,
-    ReceiptGate,
-    ReceiptVerdictKind,
-    ShardEvidenceClass,
-    ShardOutcomeStatus,
-    UnitSelectionMode,
-    ValidationReceipt,
-    WorkspaceBaseError,
-    bounded_text,
-    build_member_evidence,
-    combine_slice_receipts,
-    command_digest,
-    member_commit_shape_errors,
-    member_contribution_paths,
-    member_receipt_path,
-    member_receipt_verdict,
-    nearest_member_test_evidence,
-    publish_member_validation_receipt,
-    publish_validation_receipt,
-    recent_recoveries,
-    resolve_git_revision,
-    workspace_base,
-)
 from worker_memory import WorkerMemoryWatch, report_worker_memory
 
 # A killed run loses everything a block-buffered stdout was still holding, so
@@ -153,7 +96,7 @@ DEFAULT_CONFIG = REPO_ROOT / GATE_MANIFEST
 SIGNETUM_MANIFEST_NAME = "signetum.toml"
 SIGNETUM_MANIFEST = REPO_ROOT / SIGNETUM_MANIFEST_NAME
 # quality_gate.sh remains the single definition of what static analysis is; this
-# module owns only when it runs and what evidence that produces.
+# module owns only when it runs.
 # Long enough for a faulthandler dump across every worker, short enough that a
 # process too broken to dump does not become a second unbounded wait.
 _ABORT_DUMP_GRACE_S = 30.0
@@ -161,35 +104,12 @@ _ABORT_DUMP_GRACE_S = 30.0
 _HUNG_JOB_EXIT_CODE = 99
 _CI_DIAGNOSTIC_FILE_BYTES = 32 * 1024 * 1024
 _STATIC_GATE_SCRIPT = "./tools/perdura_development/scripts/validation/quality_gate.sh"
-# The static gate takes its scope as an argument. `final` judges the whole tree
-# with every check; `member` judges what one member owns and additionally needs
-# the workspace's base, its ratchet baseline and the member's changed paths to
-# narrow and to ratchet against.
+# The static gate takes its scope as an argument; this gate runs `final`, the
+# whole tree with every check.
 STATIC_GATE_COMMAND = (_STATIC_GATE_SCRIPT, "final")
 
 
-@local_launch_effect(
-    LaunchEffect.DATA_ONLY,
-    reason="Construct a fixed quality_gate argv with separate base and path arguments; the actual shell commands and their Python entrypoints are independently inspected by the launch-effect authority.",
-)
-def _member_static_gate_command(
-    base_commit: str, ratchet_baseline: str, changed_paths_file: Path
-) -> list[str]:
-    return [
-        _STATIC_GATE_SCRIPT,
-        "member",
-        "--base",
-        base_commit,
-        "--ratchet-baseline",
-        ratchet_baseline,
-        "--changed-paths-file",
-        os.fspath(changed_paths_file),
-    ]
-
-
-_JSON_COMMANDS = frozenset(
-    {"targeted", "static", "changed", "member", "final", "signetum-check"}
-)
+_JSON_COMMANDS = frozenset({"targeted", "static", "changed", "final", "signetum-check"})
 RAMDISK_ROOT_ENV = "PERDURA_TEST_RAMDISK"
 INTEGRATION_ASSET_REPORT_ENV = "PERDURA_INTEGRATION_ASSET_REPORT_DIR"
 # The automatic volume's declared capacity: 2.5 times the largest peak an
@@ -301,7 +221,6 @@ _FRONT_END_WHOLE_SUITE_PATHS = frozenset(
 )
 # Each OpenAPI document the Dashboard generates a client from, and that client.
 _GENERATED_CLIENT_SCHEMAS = {
-    "schemas/openapi/public-v1.json": "public",
     "schemas/openapi/ui-v1.json": "ui",
     "schemas/openapi/bridge-v1.json": "bridge",
 }
@@ -578,6 +497,70 @@ class FinalShard(str, Enum):
     COMPATIBILITY = "compatibility"
 
 
+# Bounds of one recovered node's first-failure record.
+FIRST_FAILURE_EXCEPTION_TYPE_LIMIT = 128
+FIRST_FAILURE_LOCATION_LIMIT = 256
+FIRST_FAILURE_MESSAGE_LIMIT = 512
+
+
+def bounded_text(text: str, limit: int) -> str:
+    """Return `text` cut to at most `limit` characters, marked when cut."""
+    if len(text) <= limit:
+        return text
+    cut = len(text)
+    # The marker's own width depends on how much it reports cut; settle it.
+    while True:
+        marker = f"...[{cut} characters cut]"
+        kept = limit - len(marker)
+        if len(text) - kept == cut:
+            return text[:kept] + marker
+        cut = len(text) - kept
+
+
+class FailurePhase(str, Enum):
+    SETUP = "setup"
+    CALL = "call"
+    TEARDOWN = "teardown"
+
+
+class FailureKind(str, Enum):
+    """What a first failure was, read from its report record.
+
+    `assertion` is a failed assert, `timeout` a deadline type, `crash` a worker
+    that died running the node, and `error` any other exception.
+    """
+
+    ASSERTION = "assertion"
+    TIMEOUT = "timeout"
+    CRASH = "crash"
+    ERROR = "error"
+
+
+class FirstFailure(BaseModel):
+    """Why a node the solo retry recovered failed in the parallel run."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    node_id: str = Field(min_length=1)
+    shard: FinalShard
+    phase: FailurePhase
+    kind: FailureKind
+    exception_type: str = Field(
+        min_length=1, max_length=FIRST_FAILURE_EXCEPTION_TYPE_LIMIT
+    )
+    message: str = Field(max_length=FIRST_FAILURE_MESSAGE_LIMIT)
+    location: str = Field(min_length=1, max_length=FIRST_FAILURE_LOCATION_LIMIT)
+    duration_seconds: float = Field(ge=0)
+
+
+class PhaseTiming(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    phase: str = Field(min_length=1)
+    seconds: float = Field(ge=0, allow_inf_nan=False)
+    workers: int | None = Field(default=None, ge=0)
+
+
 class StaticScope(str, Enum):
     FINAL = "final"
 
@@ -670,7 +653,6 @@ class ShardResult(BaseModel):
     shard: FinalShard
     measurement: GateMeasurement
     recovered: tuple[FirstFailure, ...]
-    terminal_test_count: int
 
 
 class ShardPlanResult(BaseModel):
@@ -682,14 +664,6 @@ class ShardPlanResult(BaseModel):
     @property
     def recovered(self) -> tuple[FirstFailure, ...]:
         return tuple(failure for shard in self.shards for failure in shard.recovered)
-
-    @property
-    def integration_terminal_test_count(self) -> int:
-        return sum(
-            shard.terminal_test_count
-            for shard in self.shards
-            if shard.shard is FinalShard.INTEGRATION
-        )
 
 
 class RamdiskReady(BaseModel):
@@ -1013,20 +987,6 @@ class ShardTimeBounds(BaseModel):
         return self.shards.get(shard, self.default_seconds)
 
 
-class FlakeRecord(BaseModel):
-    """When a node that keeps needing the solo retry is named.
-
-    A node recovered in this run that the stored receipts also recovered in at
-    least `flake_repeat_threshold` of the latest `flake_window_receipts`,
-    counting this run, blocks member readiness. Final reports the same count.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    flake_window_receipts: int = Field(ge=1)
-    flake_repeat_threshold: int = Field(ge=1)
-
-
 class ScriptAuthority(BaseModel):
     """One declared validation script and whether a gate runs it.
 
@@ -1040,11 +1000,19 @@ class ScriptAuthority(BaseModel):
     reason: str = ""
 
 
+class CiObligations(BaseModel):
+    """The manifest-owned hosted jobs outside the local partition."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    required_jobs: tuple[str, ...] = Field(min_length=1)
+    aggregate_job: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
+
+
 class TestGateManifest(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     time_bounds: ShardTimeBounds
-    flakes: FlakeRecord
     authorities: dict[str, ScriptAuthority] = Field(default_factory=dict)
     worker_budget: WorkerBudget
     test_roots: tuple[str, ...] = Field(min_length=1)
@@ -1088,11 +1056,6 @@ def _test_timeout_argument() -> str:
     return f"--timeout={_declared_time_bounds().test_seconds:g}"
 
 
-# What this invocation actually ran, in order, for the evidence document. A
-# shard is recorded only after it succeeds: a failing shard ends the gate and
-# publishes nothing, so there is no outcome to describe.
-_executed_shards: list[CommonShardOutcome] = []
-
 # First-attempt pytest node outcomes of this invocation, for the installed
 # Skill's failure memory. A solo retry never changes them.
 _first_attempt_failed: set[str] = set()
@@ -1134,28 +1097,6 @@ def _write_node_report() -> None:
     staged = _node_report_path.with_name(f".{_node_report_path.name}.{os.getpid()}.tmp")
     staged.write_text(json.dumps(outcomes), encoding="utf-8")
     staged.replace(_node_report_path)
-
-
-def _record_shard(
-    shard: str, arguments: list[str], evidence: ShardEvidenceClass
-) -> None:
-    _executed_shards.append(
-        CommonShardOutcome(
-            name=f"perdura:{shard}",
-            command_digest=command_digest(arguments),
-            evidence=evidence,
-            status=ShardOutcomeStatus.PASSED,
-            # Only a shard whose result depends on when it was taken records
-            # the instant it was taken.
-            observed_at=(
-                datetime.now(UTC).isoformat()
-                if evidence is ShardEvidenceClass.WORLD
-                else None
-            ),
-            waivers=(),
-            findings=(),
-        )
-    )
 
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
@@ -1368,9 +1309,6 @@ def _public_gate_entrypoint(arguments: list[str]) -> NoReturn:
             err=True,
         )
         raise SystemExit(2) from error
-    app.registered_commands[:] = [
-        command for command in app.registered_commands if command.callback is not member
-    ]
     command = _public_command(arguments[1:])
     if command is None or command not in _JSON_COMMANDS or "--help" in arguments:
         app()
@@ -1642,25 +1580,6 @@ def _path_matches(changed_path: str, configured_path: str) -> bool:
     )
 
 
-def _member_paths(mode: GateMode) -> tuple[str, ...]:
-    """This workspace's own contribution, the one member path set."""
-    try:
-        return member_contribution_paths(REPO_ROOT, DELIVERY_BRANCH)
-    except ValueError as error:
-        _fail(
-            mode,
-            "member paths",
-            "cannot compute this workspace's own changed paths",
-            f"delivery={DELIVERY_BRANCH}, error={error}",
-        )
-
-
-def _uncommitted_paths() -> tuple[str, ...]:
-    """Tracked or untracked, non-ignored paths that differ from HEAD."""
-    status = git_output(REPO_ROOT, "status", "--porcelain", "--untracked-files=all")
-    return tuple(line[3:] for line in status.splitlines() if line.strip())
-
-
 def _validate_changed_manifest(
     changed: ChangedGate,
     mode: GateMode,
@@ -1742,22 +1661,6 @@ def _changed_selection(
         ):
             requires_final = True
     return selected, requires_final
-
-
-def _modified_test_files(
-    changed_paths: tuple[str, ...], test_roots: tuple[Path, ...]
-) -> set[Path]:
-    """Return changed executable test files, excluding test support modules."""
-    return {
-        candidate
-        for raw_path in changed_paths
-        if (
-            (candidate := (REPO_ROOT / raw_path).resolve()).is_file()
-            and candidate.name.startswith("test_")
-            and candidate.suffix == ".py"
-            and any(candidate.is_relative_to(root) for root in test_roots)
-        )
-    }
 
 
 def _affected_contract_families(
@@ -1903,186 +1806,10 @@ def select_member_integration(
     )
 
 
-@dataclass(frozen=True)
-class MemberExecutionSelection:
-    """The member integration files: by recorded lines, then by imports."""
-
-    files: tuple[str, ...]
-    lines: LineSelection
-    imports: MemberIntegrationSelection
-    unrecorded: tuple[str, ...]
-
-
-def _line_candidates(
-    manifest: TestGateManifest,
-    changed_paths: tuple[str, ...],
-    file_owners: Mapping[str, str],
-) -> tuple[str, ...]:
-    """Paths the line record may select for.
-
-    Changed integration tests and global inputs keep their own selection; so
-    does every path outside the source and test roots.
-    """
-    changed = manifest.changed
-    return tuple(
-        path
-        for path in sorted(set(changed_paths))
-        if path not in file_owners
-        and not any(_path_matches(path, root) for root in changed.global_paths)
-        and (
-            any(_path_matches(path, root) for root in changed.source_roots)
-            or (
-                any(_path_matches(path, root) for root in manifest.test_roots)
-                and not _is_pytest_test_file(Path(path))
-            )
-        )
-    )
-
-
-def sandbox_modules(
-    repository: Path, manifest: TestGateManifest
-) -> frozenset[str] | None:
-    """Committed Python files the sandbox Task interpreter can load.
-
-    The import closure of the manifest's sandbox entries, plus the dynamic
-    loaders' paths, which the sandbox loads by name through the Plugin loader.
-    None when the graph cannot be built.
-    """
-    selection = manifest.selection
-    try:
-        return import_closure(
-            repository,
-            selection.sandbox_entries,
-            manifest.changed.source_roots,
-            manifest.test_roots,
-            selection,
-        )
-    except (OSError, SyntaxError, ValueError, GitCommandError):
-        return None
-
-
-def _declared_families(manifest: TestGateManifest, path: str) -> bool:
-    return any(
-        _path_matches(path, source)
-        for impact in manifest.changed.impacts
-        if impact.families
-        for source in impact.paths
-    )
-
-
-def _sandbox_loaded(
-    path: str, modules: frozenset[str], manifest: TestGateManifest
-) -> bool:
-    return path in modules or any(
-        _path_matches(path, root)
-        for loader in manifest.selection.dynamic_loaders
-        for root in loader.paths
-    )
-
-
-def select_member_integration_by_lines(
-    repository: Path,
-    manifest: TestGateManifest,
-    changed_paths: tuple[str, ...],
-    families: frozenset[str],
-    file_owners: Mapping[str, str],
-    base: str,
-    head: str,
-) -> MemberExecutionSelection:
-    """Select by the lines the member changed, and by imports for the rest.
-
-    The newest line record of an ancestor of `base` selects, for each changed
-    path it can map, the integration files that executed the changed lines or
-    opened the changed file, plus the files it could not observe and every
-    integration file it does not name. A path with declared families keeps
-    them and adds what its lines select. A module the sandbox Task
-    interpreter can load, which no recording observes, and every path the
-    record cannot decide go through `select_member_integration`, each with
-    its reason.
-    """
-    candidates = _line_candidates(manifest, changed_paths, file_owners)
-    declared = {path for path in candidates if _declared_families(manifest, path)}
-    fallbacks: dict[str, str] = {}
-    if len(candidates) > len(declared):
-        modules = sandbox_modules(repository, manifest)
-        for path in candidates:
-            if path in declared:
-                continue
-            if modules is None:
-                fallbacks[path] = "sandbox_modules_unknown"
-            elif _sandbox_loaded(path, modules, manifest):
-                fallbacks[path] = "sandbox_module"
-    remaining = tuple(path for path in candidates if path not in fallbacks)
-    if not base:
-        lines = LineSelection(
-            record=None,
-            selected={},
-            fallbacks=dict.fromkeys(remaining, "no_member_base"),
-            opaque=(),
-        )
-    else:
-        lines = select_by_lines(
-            repository,
-            base,
-            head,
-            remaining,
-            (*declared_path_sets(repository)["source"], *manifest.test_roots),
-        )
-    lines = LineSelection(
-        record=lines.record,
-        selected=lines.selected,
-        fallbacks=dict(sorted({**lines.fallbacks, **fallbacks}.items())),
-        opaque=lines.opaque,
-        recorded=lines.recorded,
-    )
-    imports = select_member_integration(
-        repository,
-        manifest,
-        tuple(
-            path
-            for path in changed_paths
-            if path not in lines.selected or path in declared
-        ),
-        families,
-        file_owners,
-    )
-    files = set(imports.files)
-    unrecorded: tuple[str, ...] = ()
-    if lines.selected:
-        files.update(
-            file
-            for selected in lines.selected.values()
-            for file in selected
-            if file in file_owners
-        )
-        files.update(file for file in lines.opaque if file in file_owners)
-        unrecorded = tuple(
-            sorted(file for file in file_owners if file not in lines.recorded)
-        )
-        files.update(unrecorded)
-    return MemberExecutionSelection(
-        files=tuple(sorted(files)), lines=lines, imports=imports, unrecorded=unrecorded
-    )
-
-
 def _declared_contract_families(test_file: Path) -> tuple[str, ...]:
     return tuple(
         _CONTRACT_FAMILY_PATTERN.findall(test_file.read_text(encoding="utf-8"))
     )
-
-
-def _integration_files_for_families(
-    integration_files: set[Path], families: tuple[str, ...]
-) -> set[Path]:
-    wanted = frozenset(families)
-    if not wanted:
-        return set()
-    selected: set[Path] = set()
-    for test_file in integration_files:
-        declared = _declared_contract_families(test_file)
-        if len(declared) == 1 and declared[0] in wanted:
-            selected.add(test_file)
-    return selected
 
 
 def _registered_contract_families(
@@ -2817,7 +2544,7 @@ _EXCEPTION_TYPE_PATTERN = re.compile(r"[A-Za-z_][\w.]*(?=:|$)")
 # A message pytest renders as the exception's repr, `AssertionError('...')`.
 _EXCEPTION_REPR_PATTERN = re.compile(r"([A-Za-z_][\w.]*)\(")
 # How much of a first failure's message the per-node gate line shows; the
-# receipt keeps up to FIRST_FAILURE_MESSAGE_LIMIT.
+# record keeps up to FIRST_FAILURE_MESSAGE_LIMIT.
 _FIRST_FAILURE_LINE_MESSAGE_LIMIT = 160
 
 
@@ -2937,7 +2664,7 @@ def _first_failure(
     duration = record.get("duration")
     return FirstFailure(
         node_id=node_id,
-        shard=FinalReceiptShard(shard.value),
+        shard=shard,
         phase=(
             FailurePhase.CALL if phase == _CRASHED_WORKER_PHASE else FailurePhase(phase)
         ),
@@ -2951,49 +2678,6 @@ def _first_failure(
             else 0.0
         ),
     )
-
-
-def _report_repeated_flakes(
-    flakes: FlakeRecord, recovered: tuple[FirstFailure, ...]
-) -> tuple[FirstFailure, ...]:
-    """Name each node recovered here that the stored receipts keep recovering.
-
-    Read before this run's receipt is published, so this run counts once.
-    """
-    if not recovered:
-        return ()
-    stored = recent_recoveries(flakes.flake_window_receipts, REPO_ROOT)
-    repeated: list[FirstFailure] = []
-    for node_id in dict.fromkeys(failure.node_id for failure in recovered):
-        history = stored.get(node_id)
-        recoveries = 1 + (0 if history is None else history.receipts)
-        if recoveries < flakes.flake_repeat_threshold:
-            continue
-        kinds = {failure.kind for failure in recovered if failure.node_id == node_id}
-        if history is not None:
-            kinds.update(history.kinds)
-        current = next(failure for failure in recovered if failure.node_id == node_id)
-        repeated.append(current)
-        typer.echo(
-            f"repeated_flake={node_id} recoveries={recoveries} "
-            f"kinds={','.join(sorted(kind.value for kind in kinds))} "
-            f"window_receipts={flakes.flake_window_receipts}"
-        )
-    return tuple(repeated)
-
-
-def _refuse_repeated_member_recoveries(
-    flakes: FlakeRecord, recovered: tuple[FirstFailure, ...]
-) -> None:
-    repeated = _report_repeated_flakes(flakes, recovered)
-    if not repeated:
-        return
-    for failure in repeated:
-        typer.echo(
-            "mode=member result=failed cause=repeated-recovered-defect "
-            f"first_failure={failure.model_dump_json()}"
-        )
-    raise typer.Exit(code=3)
 
 
 def _first_failure_line(failure: FirstFailure) -> str:
@@ -3110,7 +2794,6 @@ def _execute(
     environment: dict[str, str] | None = None,
     *,
     shard: str,
-    evidence: ShardEvidenceClass = ShardEvidenceClass.TREE,
 ) -> float:
     start = time.perf_counter()
     process = subprocess.Popen(
@@ -3135,7 +2818,6 @@ def _execute(
     elapsed = time.perf_counter() - start
     if returncode != 0:
         raise typer.Exit(code=returncode)
-    _record_shard(shard, arguments, evidence)
     return elapsed
 
 
@@ -3151,9 +2833,7 @@ def _execute_selection(
     for this gate to run, exactly like an empty selection.
     """
     elapsed, status = _execute_status(arguments, environment, shard=shard)
-    if status == _PYTEST_NO_TESTS_COLLECTED:
-        _record_shard(shard, arguments, ShardEvidenceClass.TREE)
-    elif status != 0:
+    if status not in (0, _PYTEST_NO_TESTS_COLLECTED):
         raise typer.Exit(code=status)
     return elapsed
 
@@ -3163,9 +2843,7 @@ def _execute_status(
     environment: dict[str, str] | None = None,
     *,
     shard: str,
-    evidence: ShardEvidenceClass = ShardEvidenceClass.TREE,
     quiet_stdout: bool = False,
-    record: bool = True,
     worker_memory: tuple[str, int] | None = None,
     accept_empty: bool = False,
 ) -> tuple[float, int]:
@@ -3224,8 +2902,6 @@ def _execute_status(
             typer.echo(f"job={shard} result=no-local-tests")
             returncode = 0
         returncode = _judge_leftovers(returncode, arguments, shard, process.pid)
-        if returncode == 0 and record:
-            _record_shard(shard, arguments, evidence)
         if captured is not None and returncode != 0:
             captured.seek(0, os.SEEK_END)
             size = captured.tell()
@@ -3898,7 +3574,7 @@ def _shard_report_log_path(shard: FinalShard) -> Path:
 
 
 def _delivery_check_log_root() -> Path:
-    """Where failed delivery-check output is kept, beside the receipts."""
+    """Where failed delivery-check output is kept, under the Git common directory."""
     common_dir = git_output(
         REPO_ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir"
     ).strip()
@@ -3952,7 +3628,6 @@ def _archive_ci_report_log(
             json.dumps(
                 {
                     "diagnostic_only": True,
-                    "receipt": False,
                     "source_bytes": size,
                     "head_bytes": len(raw),
                     "tail_offset": size - limit // 2 if truncated else None,
@@ -3975,7 +3650,6 @@ def _archive_ci_report_log(
                 json.dumps(
                     {
                         "diagnostic_only": True,
-                        "receipt": False,
                         "cohort_available": False,
                         "diagnostic_error": type(error).__name__,
                     }
@@ -4780,23 +4454,9 @@ def targeted(
     typer.echo(f"mode=targeted elapsed_seconds={elapsed:.3f} result=passed")
 
 
-def _workspace_base(mode: GateMode) -> str:
-    """This workspace's immutable base, read rather than accepted.
-
-    A caller-supplied base makes evidence a property of the invocation instead
-    of a property of the workspace, and a wrong one cannot be detected where it
-    is used.
-    """
-    try:
-        return workspace_base(REPO_ROOT)
-    except WorkspaceBaseError as error:
-        _fail(mode, "workspace base", "this workspace has no usable base", str(error))
-
-
 @app.command()
 def static(
     scope: Annotated[StaticScope, typer.Option("--scope")] = StaticScope.FINAL,
-    receipt_output: Annotated[Path | None, typer.Option("--receipt-output")] = None,
     without: Annotated[
         list[str] | None,
         typer.Option(
@@ -4805,14 +4465,13 @@ def static(
         ),
     ] = None,
 ) -> None:
-    """Run the repository static gate and publish its evidence.
+    """Run the repository static gate.
 
     Separated from the test shards because it answers a different question and
     costs the same regardless of how the tests are partitioned. A complete
     verdict needs both this and every shard, and in hosted CI the job of each
     check left out with `--without`.
     """
-    started_at = datetime.now(UTC).isoformat()
     _load_manifest(DEFAULT_CONFIG, GateMode.FINAL)
     delegated = [
         argument for check in without or () for argument in ("--without", check)
@@ -4822,55 +4481,23 @@ def static(
             [_STATIC_GATE_SCRIPT, scope.value, *delegated],
             _temporary_environment(temporary_root),
             shard="static",
-            evidence=ShardEvidenceClass.WORLD,
-        )
-    if receipt_output is not None:
-        publish_validation_receipt(
-            gate=ReceiptGate.STATIC,
-            completed_shards=(),
-            static_analysis=True,
-            output=receipt_output,
-            executed_shards=tuple(_executed_shards),
-            phase_timings=(PhaseTiming(phase="static", seconds=round(elapsed, 3)),),
-            started_at=started_at,
         )
     typer.echo(f"mode=static elapsed_seconds={elapsed:.3f} result=passed")
 
 
 @app.command()
 def changed(
-    changed_paths: Annotated[list[str] | None, typer.Argument()] = None,
+    changed_paths: Annotated[list[str], typer.Argument()],
     validate_only: Annotated[bool, typer.Option("--validate-only")] = False,
     explain: Annotated[bool, typer.Option("--explain")] = False,
     config: Annotated[Path, typer.Option("--config")] = DEFAULT_CONFIG,
 ) -> None:
-    """Run tests selected by explicit paths, or by this workspace's own commits.
+    """Run the tests the named paths select.
 
-    Without paths, `changed` validates what this workspace committed: it refuses
-    uncommitted work, which it would run without selecting for it, and states
-    that a workspace with nothing committed has nothing to validate. Explicit
-    paths take no such precondition. Selecting nothing is reported as that, never as a pass.
+    Selecting nothing is reported as that, never as a pass.
     """
     mode = GateMode.CHANGED
-    explicit_paths = tuple(changed_paths or ())
-    if not explicit_paths:
-        _workspace_base(mode)
-        uncommitted = _uncommitted_paths()
-        if uncommitted:
-            _fail(
-                mode,
-                "working tree",
-                "uncommitted work is not validated by changed",
-                f"uncommitted_paths={len(uncommitted)}; commit it, then run changed",
-            )
-    resolved_changed_paths = explicit_paths or _member_paths(mode)
-    if not resolved_changed_paths:
-        _fail(
-            mode,
-            "workspace commits",
-            "nothing committed to validate",
-            f"no path differs from {DELIVERY_BRANCH} in this workspace's own commits",
-        )
+    resolved_changed_paths = tuple(changed_paths)
     manifest = _load_manifest(config, mode)
     test_roots = _resolve_test_roots(manifest.test_roots, mode)
     inventory = _repository_inventory(mode)
@@ -4947,15 +4574,6 @@ def changed(
     )
 
 
-_SECRET_SCAN_COMMAND = (
-    "uv",
-    "run",
-    "--no-sync",
-    "python",
-    ".github/ci/checks/check_secrets.py",
-)
-
-
 _PERSISTED_DECLARATIONS_COMMAND = (
     "uv",
     "run",
@@ -4965,26 +4583,19 @@ _PERSISTED_DECLARATIONS_COMMAND = (
 )
 
 
-def _member_declarations(
-    mode: GateMode = GateMode.MEMBER, *, secret_scan: bool = True
-) -> None:
+def _member_declarations() -> None:
     """Judge every declaration a member must register before any test runs.
 
-    A missing persisted structure digest, write-site classification, fixture
-    or secret-baseline record means only "register this intended change", and
-    each check names every such problem it finds. Every check therefore runs
-    to completion and the phase fails once, after all of them have reported,
-    so one run lists everything a member still has to register. Under the
-    installed Skill the secret scan runs per
-    changed file in the per-file check shard instead, so the Signetum phase
-    passes `secret_scan=False`. Final runs both in its static gate.
+    A missing persisted structure digest, write-site classification or fixture
+    means only "register this intended change". The check names every such
+    problem it finds. The secret scan runs per changed file in the per-file
+    check shard, and final runs both in its static gate.
     """
+    mode = GateMode.MEMBER
     failed: list[str] = []
     checks: list[tuple[str, list[str]]] = [
         ("persisted_declarations", list(_PERSISTED_DECLARATIONS_COMMAND))
     ]
-    if secret_scan:
-        checks.append(("secret_scan", list(_SECRET_SCAN_COMMAND)))
     with _temporary_root(mode) as temporary_root:
         environment = _temporary_environment(temporary_root)
         for shard, command in checks:
@@ -5010,45 +4621,6 @@ def _member_declarations(
     typer.echo("mode=declarations result=passed pytest_started=false")
 
 
-def _member_unit_selection(
-    manifest: TestGateManifest, changed_paths: tuple[str, ...], unit_files: set[Path]
-) -> DependenceResult:
-    return select_unit_files(
-        REPO_ROOT,
-        changed_paths,
-        tuple(path.relative_to(REPO_ROOT).as_posix() for path in sorted(unit_files)),
-        manifest.changed.source_roots,
-        manifest.test_roots,
-        manifest.changed.global_paths,
-        manifest.selection,
-    )
-
-
-def _member_unit_shard(
-    manifest: TestGateManifest,
-    mode: GateMode,
-    changed_paths: tuple[str, ...],
-    test_roots: tuple[Path, ...],
-    inventory: tuple[str, ...],
-    changed_selected: set[Path],
-) -> tuple[GateShard, set[Path], DependenceResult, set[Path]]:
-    """The unit shard a change selects.
-
-    Returns `(spec, unit_files, dependence_selection, selected_unit_files)`;
-    the spec is sliced to the selected files unless they are every unit file.
-    """
-    unit_spec = _final_shard(manifest, FinalShard.UNIT)
-    unit_paths, unit_excludes = _validated_shard_paths(unit_spec, mode, test_roots)
-    unit_files = _test_files(unit_paths, unit_excludes, inventory)
-    unit_selection = _member_unit_selection(manifest, changed_paths, unit_files)
-    selected_unit_files = {REPO_ROOT / path for path in unit_selection.files} | (
-        changed_selected & unit_files
-    )
-    if selected_unit_files != unit_files:
-        unit_spec = _slice_shard(unit_spec, selected_unit_files)
-    return unit_spec, unit_files, unit_selection, selected_unit_files
-
-
 def _slice_shard(spec: GateShard, files: set[Path]) -> GateShard:
     paths = tuple(path.relative_to(REPO_ROOT).as_posix() for path in sorted(files))
     # Static function count is a conservative width bound, not a collection
@@ -5066,281 +4638,6 @@ def _slice_shard(spec: GateShard, files: set[Path]) -> GateShard:
             "excludes": (),
             "workers": min(spec.workers, max(1, nodes)),
         }
-    )
-
-
-def _no_test_fixup(
-    ancestor: ValidationReceipt,
-    manifest: TestGateManifest,
-    test_roots: tuple[Path, ...],
-    inventory: tuple[str, ...],
-) -> bool:
-    if ancestor.member is None:
-        return False
-    paths = changed_paths(REPO_ROOT, ancestor.member.commit, "HEAD")
-    if any(
-        _path_matches(path, source)
-        for path in paths
-        for impact in manifest.changed.impacts
-        for source in impact.paths
-    ):
-        return False
-    guarded = (
-        manifest.changed.source_roots
-        + manifest.changed.global_paths
-        + tuple(root.relative_to(REPO_ROOT).as_posix() for root in test_roots)
-    )
-    if (
-        any(_path_matches(path, root) for path in paths for root in guarded)
-        or _touches_front_end(paths)
-        or _touches_desktop(paths)
-        or _affected_contract_families(manifest.changed.impacts, paths)
-    ):
-        return False
-    selected, requires_final = _changed_selection(
-        manifest, paths, test_roots, inventory
-    )
-    return not selected and not requires_final
-
-
-@app.command()
-def member(
-    validate_only: Annotated[bool, typer.Option("--validate-only")] = False,
-    config: Annotated[Path, typer.Option("--config")] = DEFAULT_CONFIG,
-) -> None:
-    """Close one delivery member and publish exact reusable evidence."""
-    started_at = datetime.now(UTC).isoformat()
-    mode = GateMode.MEMBER
-    resolved_base = _workspace_base(mode)
-    # The native path has no verified synchronization, so its recorded base is
-    # its ratchet baseline.
-    resolved_ratchet_baseline = resolved_base
-    shape_errors = member_commit_shape_errors(REPO_ROOT, resolved_base, DELIVERY_BRANCH)
-    if shape_errors:
-        _fail(
-            mode,
-            "member commit shape",
-            "member must be clean, descend from its recorded base and be implementation-ready",
-            f"base={resolved_base}, delivery={DELIVERY_BRANCH}, errors={shape_errors}",
-        )
-    manifest = _load_manifest(config, mode)
-    test_roots = _resolve_test_roots(manifest.test_roots, mode)
-    inventory = _repository_inventory(mode)
-    _validate_changed_manifest(manifest.changed, mode, test_roots, inventory)
-    _validate_final(manifest, test_roots, inventory)
-    changed_paths = _member_paths(mode)
-    selected, requires_final = _changed_selection(
-        manifest, changed_paths, test_roots, inventory
-    )
-    changed_selected_files = len(selected)
-    affected_families = _affected_contract_families(
-        manifest.changed.impacts, changed_paths
-    )
-    unit_spec, unit_files, unit_selection, selected_unit_files = _member_unit_shard(
-        manifest, mode, changed_paths, test_roots, inventory, selected
-    )
-    integration_spec = _final_shard(manifest, FinalShard.INTEGRATION)
-    integration_paths, integration_excludes = _validated_shard_paths(
-        integration_spec, mode, test_roots
-    )
-    integration_files = _test_files(integration_paths, integration_excludes, inventory)
-    selected = selected | _integration_files_for_families(
-        integration_files, affected_families
-    )
-    compatibility_spec = _final_shard(manifest, FinalShard.COMPATIBILITY)
-    compatibility_paths, compatibility_excludes = _validated_shard_paths(
-        compatibility_spec, mode, test_roots
-    )
-    compatibility_files = _test_files(
-        compatibility_paths, compatibility_excludes, inventory
-    )
-    modified_test_files = _modified_test_files(changed_paths, test_roots)
-    explicit_modified = tuple(
-        str(path.relative_to(REPO_ROOT))
-        for path in sorted(modified_test_files - unit_files)
-    )
-    changed_targets = tuple(
-        str(path.relative_to(REPO_ROOT))
-        for path in sorted(selected - unit_files - modified_test_files)
-    )
-    integration_selected = (
-        (selected | modified_test_files) - unit_files - compatibility_files
-    )
-    # Each integration slice requires the complete compatibility suite as well;
-    # explicit compatibility changes also select it on their own.
-    compatibility_required = bool(
-        integration_selected or ((selected | modified_test_files) & compatibility_files)
-    )
-    if compatibility_required:
-        selected.update(compatibility_files)
-        changed_targets = tuple(
-            path.relative_to(REPO_ROOT).as_posix()
-            for path in sorted(selected - unit_files - modified_test_files)
-        )
-    frontend_required = _touches_front_end(changed_paths)
-    desktop_required = _touches_desktop(changed_paths)
-    commit = git_output(REPO_ROOT, "rev-parse", "HEAD").strip()
-    receipt = member_receipt_path(commit)
-    selection_summary = (
-        f"changed_paths={len(changed_paths)} selected_files={changed_selected_files} "
-        f"unit_selected_files={len(selected_unit_files)} integration_selected_files={len(integration_selected)} "
-        f"unit_selection={'full' if unit_selection.fallbacks else 'dependence'} "
-        f"unit_fallbacks={len(unit_selection.fallbacks)} "
-        f"unit_fallback_reasons={json.dumps(unit_selection.fallbacks, separators=(',', ':'))} "
-        f"modified_tests={len(explicit_modified)} changed_targets={len(changed_targets)} "
-        f"frontend_required={str(frontend_required).lower()} "
-        f"desktop_required={str(desktop_required).lower()}"
-    )
-    typer.echo(f"mode=member {selection_summary}", err=True)
-    for reason in unit_selection.fallbacks:
-        typer.echo(f"unit_fallback={reason}", err=True)
-    if member_receipt_verdict(receipt, resolved_base).kind is ReceiptVerdictKind.READY:
-        typer.echo(
-            f"mode=member result=passed reused=true receipt={receipt} "
-            f"{selection_summary} requires_final={str(requires_final).lower()}"
-        )
-        return
-    if validate_only:
-        typer.echo(
-            f"mode=member validation=passed {selection_summary} "
-            f"requires_final={str(requires_final).lower()} pytest_started=false"
-        )
-        for family in affected_families:
-            typer.echo(f"affected_integration_family={family}")
-        for target in changed_targets:
-            typer.echo(f"selected={target}")
-        for path in sorted(selected_unit_files):
-            typer.echo(f"selected_unit={path.relative_to(REPO_ROOT).as_posix()}")
-        for reason in unit_selection.fallbacks:
-            typer.echo(f"unit_fallback={reason}")
-        return
-    _member_declarations()
-    ancestor = nearest_member_test_evidence(resolved_base, REPO_ROOT)
-    if ancestor is not None and _no_test_fixup(
-        ancestor, manifest, test_roots, inventory
-    ):
-        with _temporary_root(mode) as temporary_root:
-            paths_file = temporary_root / "member-changed-paths.txt"
-            paths_file.write_text(
-                "".join(f"{path}\n" for path in changed_paths), encoding="utf-8"
-            )
-            result = _run_shard_plan(
-                ShardPlan(
-                    mode=mode,
-                    static_command=tuple(
-                        _member_static_gate_command(
-                            resolved_base, resolved_ratchet_baseline, paths_file
-                        )
-                    ),
-                ),
-                _dedicated_marker_expression(manifest),
-                temporary_root,
-            )
-        inherited = ancestor.member
-        if inherited is None:
-            raise ValueError("inherited receipt requires member evidence")
-        evidence = build_member_evidence(
-            base_commit=resolved_base,
-            changed_paths=changed_paths,
-            executed_changed_targets=inherited.executed_changed_targets,
-            executed_modified_tests=inherited.executed_modified_tests,
-            frontend_required=frontend_required,
-            frontend_complete=frontend_required,
-            desktop_required=desktop_required,
-            desktop_complete=desktop_required,
-            requires_final=requires_final,
-            executed_unit_tests=inherited.executed_unit_tests,
-            unit_selection_fallbacks=inherited.unit_selection_fallbacks,
-            unit_shard_complete=inherited.unit_shard_complete,
-            unit_selection=inherited.unit_selection,
-        )
-        timings = result.timings
-        static_elapsed = timings[0].seconds
-        output = publish_member_validation_receipt(
-            evidence,
-            executed_shards=tuple(_executed_shards)
-            + tuple(
-                outcome
-                for outcome in ancestor.evidence.execution.shards
-                if outcome.name != "perdura:static"
-            ),
-            flaky_recovered_first_failures=ancestor.flaky_recovered_first_failures,
-            phase_timings=timings,
-            started_at=started_at,
-            inherited_test_evidence_from=inherited.commit,
-        )
-        typer.echo(
-            f"mode=member result=passed reused=false receipt={output} "
-            f"inherited_test_evidence_from={inherited.commit} {selection_summary} "
-            f"requires_final={str(requires_final).lower()} phases=static:{static_elapsed:.3f}"
-        )
-        return
-    with _temporary_root(mode) as temporary_root:
-        changed_paths_file = temporary_root / "member-changed-paths.txt"
-        changed_paths_file.write_text(
-            "".join(f"{path}\n" for path in changed_paths), encoding="utf-8"
-        )
-        plan = ShardPlan(
-            mode=mode,
-            static_command=tuple(
-                _member_static_gate_command(
-                    resolved_base, resolved_ratchet_baseline, changed_paths_file
-                )
-            ),
-            unit=unit_spec if selected_unit_files else None,
-            compatibility=compatibility_spec if compatibility_required else None,
-            integration=(
-                _slice_shard(integration_spec, integration_selected)
-                if integration_selected
-                else None
-            ),
-            frontend=frontend_required or bool(integration_selected),
-            desktop=desktop_required,
-        )
-        result = _run_shard_plan(
-            plan,
-            _dedicated_marker_expression(manifest),
-            temporary_root,
-        )
-    measurements = result.timings
-    member_flaky_recovered_failures = result.recovered
-    evidence = build_member_evidence(
-        base_commit=resolved_base,
-        changed_paths=changed_paths,
-        executed_changed_targets=changed_targets,
-        executed_modified_tests=explicit_modified,
-        frontend_required=frontend_required,
-        frontend_complete=frontend_required,
-        desktop_required=desktop_required,
-        desktop_complete=desktop_required,
-        requires_final=requires_final,
-        executed_unit_tests=tuple(
-            path.relative_to(REPO_ROOT).as_posix()
-            for path in sorted(selected_unit_files)
-        ),
-        unit_selection_fallbacks=unit_selection.fallbacks,
-        unit_shard_complete=selected_unit_files == unit_files,
-        unit_selection=UnitSelectionMode.FULL
-        if unit_selection.fallbacks
-        else UnitSelectionMode.DEPENDENCE,
-    )
-    _refuse_repeated_member_recoveries(manifest.flakes, member_flaky_recovered_failures)
-    output = publish_member_validation_receipt(
-        evidence,
-        executed_shards=tuple(_executed_shards),
-        flaky_recovered_first_failures=member_flaky_recovered_failures,
-        phase_timings=tuple(measurements),
-        started_at=started_at,
-    )
-    phase_summary = ",".join(
-        f"{item.phase}:{item.seconds:.3f}" for item in measurements
-    )
-    typer.echo(
-        f"mode=member result=passed reused=false receipt={output} "
-        f"{selection_summary} requires_final={str(requires_final).lower()} "
-        f"flaky_recovered={len(member_flaky_recovered_failures)} "
-        f"flaky_recovered_details={output}:flaky_recovered_first_failures "
-        f"phases={phase_summary}"
     )
 
 
@@ -5386,7 +4683,7 @@ def _engine_commit(value: str, option: str, phase: SignetumPhase) -> str:
             "member or batch gate",
             f"{option}={value!r}",
         )
-    return resolve_git_revision(value)
+    return value
 
 
 def _engine_paths(document: str, phase: SignetumPhase) -> tuple[str, ...]:
@@ -5488,23 +4785,6 @@ def paths_since_pass(
     )
 
 
-def _impact_roots(manifest: TestGateManifest) -> SelectionRoots:
-    return SelectionRoots(
-        source_roots=manifest.changed.source_roots,
-        python_sources=declared_path_sets(REPO_ROOT)["source"],
-        test_roots=manifest.test_roots,
-        global_paths=manifest.changed.global_paths,
-        whole_shard_paths=(
-            *manifest.selection.impact_whole_shard_paths,
-            *(
-                path
-                for loader in manifest.selection.dynamic_loaders
-                for path in loader.paths
-            ),
-        ),
-    )
-
-
 def _signetum_member_unit(
     base: str,
     changed_paths: tuple[str, ...],
@@ -5514,8 +4794,7 @@ def _signetum_member_unit(
     """The unit tests the member's paths since its last pass may affect.
 
     The paths count from the nearest commit after the base at which this phase
-    passed, otherwise from the base. Their dependence selection is narrowed by
-    the nearest execution map, and the files of owed nodes are always added.
+    passed, otherwise from the base. The files of owed nodes are always added.
     """
     mode = GateMode.MEMBER
     manifest = _load_manifest(DEFAULT_CONFIG, mode)
@@ -5531,15 +4810,10 @@ def _signetum_member_unit(
     unit_spec = _final_shard(manifest, FinalShard.UNIT)
     unit_paths, unit_excludes = _validated_shard_paths(unit_spec, mode, test_roots)
     unit_files = _test_files(unit_paths, unit_excludes, inventory)
-    relative_units = tuple(
-        path.relative_to(REPO_ROOT).as_posix() for path in sorted(unit_files)
-    )
-    head = git_output(REPO_ROOT, "rev-parse", "HEAD").strip()
-    impact = select_by_impact(REPO_ROOT, head, relative_units, _impact_roots(manifest))
-    unit_selection, reach = select_test_files_for(
+    unit_selection = select_unit_files(
         REPO_ROOT,
-        (since, impact.reach_paths),
-        relative_units,
+        since,
+        tuple(path.relative_to(REPO_ROOT).as_posix() for path in sorted(unit_files)),
         manifest.changed.source_roots,
         manifest.test_roots,
         manifest.changed.global_paths,
@@ -5547,12 +4821,6 @@ def _signetum_member_unit(
     )
     dependence_files = {REPO_ROOT / path for path in unit_selection.files} | (
         selected & unit_files
-    )
-    narrowed = not impact.full and not reach.fallbacks
-    selected_unit_files = (
-        dependence_files & {REPO_ROOT / path for path in impact.kept | set(reach.files)}
-        if narrowed
-        else dependence_files
     )
     owed_files = {
         path
@@ -5563,25 +4831,20 @@ def _signetum_member_unit(
             for entry in owed
         )
     }
-    selected_unit_files = selected_unit_files | owed_files
+    selected_unit_files = dependence_files | owed_files
     if selected_unit_files != unit_files:
         unit_spec = _slice_shard(unit_spec, selected_unit_files)
-    impact_reasons = impact.reasons + reach.fallbacks
     typer.echo(
         f"mode=member-unit changed_paths={len(changed_paths)} "
         f"since={last_pass or base} paths_since={len(since)} "
         f"unit_files={len(unit_files)} dependence_files={len(dependence_files)} "
         f"unit_selected_files={len(selected_unit_files)} owed_files={len(owed_files)} "
         f"unit_selection={'full' if unit_selection.fallbacks else 'dependence'} "
-        f"unit_fallbacks={len(unit_selection.fallbacks)} "
-        f"execution_map={impact.map_commit or 'none'} "
-        f"impact_narrowed={str(narrowed).lower()}",
+        f"unit_fallbacks={len(unit_selection.fallbacks)}",
         err=True,
     )
     for reason in unit_selection.fallbacks:
         typer.echo(f"unit_fallback={reason}", err=True)
-    for reason in impact_reasons[:20]:
-        typer.echo(f"impact_unnarrowed={reason}", err=True)
     if validate_only:
         for path in sorted(selected_unit_files):
             typer.echo(f"selected_unit={path.relative_to(REPO_ROOT).as_posix()}")
@@ -5690,27 +4953,15 @@ def _signetum_member_integration(
     owners = _integration_file_owners(
         _test_files(paths, excludes, inventory), registered, mode
     )
-    head = git_output(REPO_ROOT, "rev-parse", "HEAD").strip()
-    combined = select_member_integration_by_lines(
-        REPO_ROOT, manifest, changed_paths, registered, owners, base, head
+    selection = select_member_integration(
+        REPO_ROOT, manifest, changed_paths, registered, owners
     )
-    selection = combined.imports
-    lines = combined.lines
     typer.echo(
         f"mode={phase} changed_paths={len(changed_paths)} "
-        f"execution_record={lines.record or 'none'} "
-        f"line_selected_paths={len(lines.selected)} "
-        f"line_fallback_paths={len(lines.fallbacks)} "
-        f"opaque_files={len(lines.opaque) if lines.selected else 0} "
-        f"unrecorded_files={len(combined.unrecorded)} "
         f"integration_selected_families={len(selection.family_paths)} "
         f"integration_reaching_paths={len(selection.reached)} "
-        f"integration_selected_files={len(combined.files)}"
+        f"integration_selected_files={len(selection.files)}"
     )
-    for path, files in lines.selected.items():
-        typer.echo(f"line_selected_path={json.dumps(path)} files={len(files)}")
-    for path, reason in lines.fallbacks.items():
-        typer.echo(f"line_fallback=imports path={json.dumps(path)} reason={reason}")
     for family, reasons in selection.family_paths.items():
         typer.echo(f"affected_integration_family={family} paths={json.dumps(reasons)}")
     for path, files in selection.reached.items():
@@ -5722,13 +4973,13 @@ def _signetum_member_integration(
         )
     for path in selection.changed_tests:
         typer.echo(f"changed_integration_test={path} family={owners[path]}")
-    if not combined.files:
+    if not selection.files:
         if base and not validate_only:
             record_pass(REPO_ROOT, _MEMBER_INTEGRATION_RECORD, base)
         typer.echo(f"mode={phase} result=nothing-to-judge pytest_started=false")
         return
     if validate_only:
-        for path in combined.files:
+        for path in selection.files:
             typer.echo(f"selected_integration={path}")
         typer.echo(f"mode={phase} pytest_started=false")
         return
@@ -5737,7 +4988,7 @@ def _signetum_member_integration(
             ShardPlan(
                 mode=mode,
                 integration=_slice_shard(
-                    spec, {REPO_ROOT / path for path in combined.files}
+                    spec, {REPO_ROOT / path for path in selection.files}
                 ),
                 accept_empty_integration=True,
             ),
@@ -5748,81 +4999,6 @@ def _signetum_member_integration(
     if base:
         record_pass(REPO_ROOT, _MEMBER_INTEGRATION_RECORD, base)
     _echo_phases(phase, result)
-
-
-def _node_file(node: str) -> str | None:
-    path = Path(node.split("::", 1)[0])
-    if path.is_absolute():
-        try:
-            path = path.relative_to(REPO_ROOT)
-        except ValueError:
-            return None
-    return path.as_posix() if path.suffix == ".py" else None
-
-
-@contextmanager
-def _line_recording(temporary_root: Path) -> Iterator[None]:
-    """Record the lines the integration partition executes, for this tree.
-
-    The prepared environment's start hook observes the product processes the
-    tests start while the run lasts; the sandbox, started `-I -S`, loads no
-    hook and is never observed. The record is published whether or not tests
-    failed: a file with a failed or unreached node is opaque, and a file that
-    never ran is absent, so either always runs in member selection. Nothing
-    is recorded for a dirty tree or an environment outside the checkout.
-    """
-    site = environment_site()
-    if not site.resolve().is_relative_to(REPO_ROOT.resolve()):
-        typer.echo(
-            f"mode=final-integration execution_record=none reason=shared_environment site={site}",
-            err=True,
-        )
-        yield
-        return
-    observations = temporary_root / "test-lines"
-    children = temporary_root / "test-lines-children"
-    install_child_hook(site, children)
-    os.environ[LINES_DIR_ENV] = str(observations)
-    try:
-        yield
-    finally:
-        os.environ.pop(LINES_DIR_ENV, None)
-        remove_child_hook(site)
-        started = time.monotonic()
-        unfinished = {
-            file
-            for node in (*_first_attempt_failed, *_unreached_nodes())
-            if (file := _node_file(node)) is not None
-        }
-        try:
-            commit = git_output(REPO_ROOT, "rev-parse", "HEAD").strip()
-            published = publish_line_record(
-                REPO_ROOT,
-                observations,
-                children,
-                line_record_path(REPO_ROOT, commit),
-                session_pids=frozenset({os.getpid()}),
-                opaque=frozenset(unfinished),
-            )
-        except (OSError, ValueError, GitCommandError) as error:
-            typer.echo(
-                f"mode=final-integration execution_record=none reason={type(error).__name__}",
-                err=True,
-            )
-        else:
-            typer.echo(
-                "mode=final-integration execution_record="
-                + (
-                    f"{published.path} tests={published.tests} "
-                    f"opaque={published.opaque} "
-                    f"product_processes={published.children} "
-                    f"unattributed_processes={published.unattributed} "
-                    f"publish_seconds={time.monotonic() - started:.1f}"
-                    if published is not None
-                    else "none reason=dirty_tree_or_unobserved"
-                ),
-                err=True,
-            )
 
 
 def _signetum_final_part(phase: SignetumPhase, validate_only: bool) -> None:
@@ -5880,34 +5056,13 @@ def _signetum_final_part(phase: SignetumPhase, validate_only: bool) -> None:
         else None
     )
     with _temporary_root(mode) as temporary_root:
-        # The complete unit partition also observes what each test file
-        # executed; a passing run publishes that as its commit's execution map.
-        observations = (
-            temporary_root / "test-impact"
-            if phase is SignetumPhase.FINAL_UNIT
-            else None
+        result = _run_shard_plan(
+            plan,
+            _dedicated_marker_expression(manifest),
+            temporary_root,
+            observation,
         )
-        if observations is not None:
-            os.environ[IMPACT_DIR_ENV] = str(observations)
-        recording = (
-            _line_recording(temporary_root)
-            if phase is SignetumPhase.FINAL_INTEGRATION
-            else nullcontext()
-        )
-        try:
-            with recording:
-                result = _run_shard_plan(
-                    plan,
-                    _dedicated_marker_expression(manifest),
-                    temporary_root,
-                    observation,
-                )
-        finally:
-            os.environ.pop(IMPACT_DIR_ENV, None)
-        _check_first_failures(result)
-        if observations is not None:
-            published = publish_map(REPO_ROOT, observations)
-            typer.echo(f"mode=final-unit execution_map={published or 'none'}", err=True)
+    _check_first_failures(result)
     _echo_phases(phase.value, result)
 
 
@@ -5948,7 +5103,7 @@ def signetum_check(
                 if validate_only:
                     typer.echo("mode=declarations pytest_started=false")
                 else:
-                    _member_declarations(secret_scan=False)
+                    _member_declarations()
             elif phase is SignetumPhase.MEMBER_UNIT:
                 _signetum_member_unit(
                     _engine_commit(base, "--base", phase),
@@ -6020,36 +5175,6 @@ def slice_matrix(
 
 
 @app.command()
-def combine_slices(
-    shard: Annotated[FinalShard, typer.Option("--shard")],
-    slices: Annotated[int, typer.Option("--slices", min=2)],
-    receipts: Annotated[Path, typer.Option("--receipts")],
-    output: Annotated[Path, typer.Option("--output")],
-    metrics: Annotated[Path, typer.Option("--metrics")],
-    config: Annotated[Path, typer.Option("--config")] = DEFAULT_CONFIG,
-) -> None:
-    """Verify exact coverage and combine successful slices of one final shard."""
-    manifest = _load_manifest(config, GateMode.FINAL)
-    selections = _final_file_slices(manifest, shard, slices)
-    paths = tuple(sorted(receipts.glob("**/*-receipt.json")))
-    combine_slice_receipts(paths, FinalReceiptShard(shard.value), selections, output)
-    combined = ValidationReceipt.model_validate_json(output.read_text())
-    measurements = tuple(
-        GateMeasurement(
-            metric=_final_shard(manifest, shard).metric,
-            seconds=timing.seconds,
-            workers=timing.workers or 0,
-        )
-        for timing in combined.phase_timings
-    )
-    _write_metrics(
-        metrics,
-        (max(measurements, key=lambda item: item.seconds),),
-        {"final_gate_seconds": max(item.seconds for item in measurements)},
-    )
-
-
-@app.command()
 def diagnostics(
     source: Annotated[Path, typer.Option("--source")],
     output: Annotated[Path, typer.Option("--output")],
@@ -6091,25 +5216,15 @@ def diagnostics(
 
 @app.command()
 def final(
-    checks_only: Annotated[bool, typer.Option("--checks-only")] = False,
     validate_only: Annotated[bool, typer.Option("--validate-only")] = False,
     metrics: Annotated[Path | None, typer.Option("--metrics")] = None,
     config: Annotated[Path, typer.Option("--config")] = DEFAULT_CONFIG,
     shard: Annotated[FinalShard | None, typer.Option("--shard")] = None,
     coverage_dir: Annotated[Path | None, typer.Option("--coverage-dir")] = None,
-    receipt_output: Annotated[Path | None, typer.Option("--receipt-output")] = None,
     slice_index: Annotated[int | None, typer.Option("--slice-index", min=0)] = None,
     slices: Annotated[int | None, typer.Option("--slices", min=2)] = None,
 ) -> None:
     """Run the complete non-live suite; CI shards collect explicit coverage."""
-    if checks_only and any(
-        value is not None
-        for value in (shard, receipt_output, coverage_dir, slice_index, slices)
-    ):
-        raise UsageError(
-            "check-only final is complete and publishes no native receipt or coverage fragment"
-        )
-    started_at = datetime.now(UTC).isoformat()
     manifest = _load_manifest(config, GateMode.FINAL)
     test_roots = _resolve_test_roots(manifest.test_roots, GateMode.FINAL)
     inventory = _repository_inventory(GateMode.FINAL)
@@ -6119,13 +5234,6 @@ def final(
         inventory,
     )
     if validate_only:
-        if receipt_output is not None:
-            _fail(
-                GateMode.FINAL,
-                str(receipt_output),
-                "validate-only cannot publish validation evidence",
-                "pytest_started=false",
-            )
         typer.echo(
             f"mode=final ownership=complete ownership=disjoint "
             f"test_roots={len(test_roots)} "
@@ -6135,7 +5243,7 @@ def final(
         )
         return
     marker_expression = _dedicated_marker_expression(manifest)
-    selected_slice: FinalSliceEvidence | None = None
+    selected_files: tuple[str, ...] | None = None
     if slice_index is not None or slices is not None:
         if (
             shard is None
@@ -6146,15 +5254,12 @@ def final(
             raise UsageError(
                 "--slice-index and --slices require one shard and an index within range"
             )
-        selections = _final_file_slices(manifest, shard, slices)
-        selected_slice = FinalSliceEvidence(
-            index=slice_index, count=slices, files=selections[slice_index]
-        )
+        selected_files = _final_file_slices(manifest, shard, slices)[slice_index]
     if shard is not None:
         shard_spec = _final_shard(manifest, shard)
-        if selected_slice is not None:
+        if selected_files is not None:
             shard_spec = _slice_shard(
-                shard_spec, {REPO_ROOT / path for path in selected_slice.files}
+                shard_spec, {REPO_ROOT / path for path in selected_files}
             )
         ram_observation = (
             RamVolumeObservation(_RAMDISK_SIZE_MB * 1024 * 1024)
@@ -6162,7 +5267,7 @@ def final(
             else None
         )
         owns_frontend = shard is FinalShard.INTEGRATION and (
-            selected_slice is None or selected_slice.index == 0
+            slice_index is None or slice_index == 0
         )
         frontend_required = _final_frontend_required() if owns_frontend else False
         if owns_frontend:
@@ -6188,65 +5293,18 @@ def final(
                 else ("--no-cov",),
             )
         shard_measurement = result.shards[0].measurement
-        flaky_recovered_failures = result.recovered
-        terminal_test_count = result.integration_terminal_test_count
-        _write_metrics(
-            metrics,
-            (shard_measurement,),
-            {
-                **_ram_volume_metrics(ram_observation),
-                f"{shard.value}_final_flaky_recovered_count": float(
-                    len(flaky_recovered_failures)
-                ),
-                f"{shard.value}_final_terminal_test_count": float(terminal_test_count),
-            },
-        )
-        _report_repeated_flakes(manifest.flakes, flaky_recovered_failures)
-        if receipt_output is not None:
-            publish_validation_receipt(
-                gate=ReceiptGate.FINAL,
-                final_slice=selected_slice,
-                completed_shards=(FinalReceiptShard(shard.value),),
-                output=receipt_output,
-                flaky_recovered_first_failures=flaky_recovered_failures,
-                integration_terminal_test_count=terminal_test_count,
-                integration_ram_volume_attached=(
-                    ram_observation is not None and ram_observation.attached
-                ),
-                integration_ram_volume_peak_bytes=(
-                    ram_observation.peak_bytes
-                    if ram_observation is not None and ram_observation.attached
-                    else 0
-                ),
-                executed_shards=tuple(_executed_shards),
-                started_at=started_at,
-                phase_timings=result.timings,
-            )
+        composites = {
+            **_ram_volume_metrics(ram_observation),
+            f"{shard.value}_final_flaky_recovered_count": float(len(result.recovered)),
+            f"{shard.value}_final_passed_test_count": float(len(_first_attempt_passed)),
+        }
+        if shard is FinalShard.INTEGRATION:
+            # The complete gate's budget bounds each integration slice: the
+            # slowest one is the wall clock hosted CI waits for.
+            composites["final_gate_seconds"] = shard_measurement.seconds
+        _write_metrics(metrics, (shard_measurement,), composites)
         return
 
-    if receipt_output is None and not checks_only:
-        # Only the complete, unshardred sweep reaches here (a `--shard`
-        # narrowing already returned above, and `--validate-only` already
-        # returned before this point too). A full `unit`+`integration`+
-        # `compatibility` run that passes with exit code 0 and no
-        # `--receipt-output` used to publish nothing at all -- no error, no
-        # warning -- so `batch-deliver`'s own `_require_final_receipt`
-        # preflight later refused with `cause=final receipt missing` on a
-        # tree that had, in fact, already passed the full gate once. A
-        # `--shard`-scoped partial run keeps `--receipt-output` optional
-        # deliberately: `docs/architecture/validation-and-receipts.md` states
-        # "A single shard is explicitly partial and carries neither [static
-        # analysis nor completeness]", so a lone shard has no completeness
-        # claim to publish evidence for in the first place.
-        _fail(
-            GateMode.FINAL,
-            "--receipt-output",
-            "the complete final gate must publish a receipt or its passing "
-            "result is unrecoverable evidence",
-            "shards=('unit', 'integration', 'compatibility'); pass "
-            "--receipt-output <path> to publish, or --shard to run a "
-            "partial sweep that legitimately has none",
-        )
     started = time.perf_counter()
     integration_observation = RamVolumeObservation(_RAMDISK_SIZE_MB * 1024 * 1024)
     frontend_required = _final_frontend_required()
@@ -6259,7 +5317,7 @@ def final(
         compatibility=manifest.compatibility_final,
         integration=manifest.integration_final,
         frontend=frontend_required,
-        desktop=checks_only,
+        desktop=True,
     )
     with _temporary_root(GateMode.FINAL) as temporary_root:
         result = _run_shard_plan(
@@ -6268,10 +5326,7 @@ def final(
             temporary_root,
             integration_observation,
         )
-    if checks_only:
-        _check_first_failures(result)
-        typer.echo("mode=final checks_only=true result=passed receipt=none")
-        return
+    _check_first_failures(result)
     final_elapsed = time.perf_counter() - started
     _write_metrics(
         metrics,
@@ -6284,35 +5339,8 @@ def final(
                 )
                 for shard in result.shards
             },
-            "integration_final_terminal_test_count": float(
-                result.integration_terminal_test_count
-            ),
             **_ram_volume_metrics(integration_observation),
         },
-    )
-    _report_repeated_flakes(manifest.flakes, result.recovered)
-    if receipt_output is None:
-        raise ValueError("native final requires a receipt output")
-    publish_validation_receipt(
-        gate=ReceiptGate.FINAL,
-        completed_shards=(
-            FinalReceiptShard.UNIT,
-            FinalReceiptShard.INTEGRATION,
-            FinalReceiptShard.COMPATIBILITY,
-        ),
-        static_analysis=True,
-        output=receipt_output,
-        flaky_recovered_first_failures=result.recovered,
-        integration_terminal_test_count=result.integration_terminal_test_count,
-        integration_ram_volume_attached=integration_observation.attached,
-        integration_ram_volume_peak_bytes=(
-            integration_observation.peak_bytes
-            if integration_observation.attached
-            else 0
-        ),
-        executed_shards=tuple(_executed_shards),
-        started_at=started_at,
-        phase_timings=result.timings,
     )
     typer.echo(
         f"mode=final unit_files={unit_count} integration_files={integration_count} "
@@ -6320,9 +5348,6 @@ def final(
         f"test_roots={len(test_roots)} "
         f"coverage=false elapsed_seconds={final_elapsed:.3f} concurrency=sequential "
         f"phases={','.join(f'{item.phase}:{item.seconds:.3f}' for item in result.timings)} "
-        f"flaky_recovered={len(result.recovered)} "
-        f"flaky_recovered_details={receipt_output}:flaky_recovered_first_failures "
-        f"integration_terminal_tests={result.integration_terminal_test_count} "
         "result=passed"
     )
 
@@ -6551,7 +5576,6 @@ def _recover_flaky_failures(
             err=True,
         )
     combined_elapsed = first_elapsed + retry_elapsed
-    details = "details=receipt:flaky_recovered_first_failures"
     if still_failed_ids:
         for node_id in still_failed_ids:
             solo = (
@@ -6567,14 +5591,13 @@ def _recover_flaky_failures(
             )
         typer.echo(
             f"{label} solo retry recovered={len(recovered)} "
-            f"still_failed={len(still_failed_ids)} combined_result=failed "
-            f"{details}",
+            f"still_failed={len(still_failed_ids)} combined_result=failed",
             err=True,
         )
         return combined_elapsed, first_status, recovered
     typer.echo(
         f"{label} solo retry recovered={len(recovered)} "
-        f"still_failed=0 combined_result=failed-first-attempt {details}",
+        "still_failed=0 combined_result=failed-first-attempt",
         err=True,
     )
     return combined_elapsed, first_status, recovered
@@ -6630,12 +5653,10 @@ def _execute_integration_shard_pytest(
     environment: dict[str, str],
     *,
     accept_empty: bool,
-) -> tuple[float, int, tuple[FirstFailure, ...], int]:
+) -> tuple[float, int, tuple[FirstFailure, ...]]:
     """Run the integration shard with its published Task environment.
 
-    Returns `(elapsed, status, recovered_first_failures, terminal_test_count)`.
-    `terminal_test_count` is how many node ids the report log settled to a
-    pass, fail or skip verdict.
+    Returns `(elapsed, status, recovered_first_failures)`.
     """
     with _prepared_integration_environment(environment) as prepared:
         return _execute_solo_retry_shard_pytest(
@@ -6711,11 +5732,10 @@ def _execute_shard_pytest(
     *,
     job: str,
     accept_empty: bool,
-) -> tuple[float, int, tuple[FirstFailure, ...], int]:
+) -> tuple[float, int, tuple[FirstFailure, ...]]:
     """Run one final shard using the explicitly prepared Task environment.
 
-    Returns `(elapsed, status, recovered_first_failures, terminal_test_count)`,
-    with `terminal_test_count` reported for the integration shard alone.
+    Returns `(elapsed, status, recovered_first_failures)`.
     """
     if shard is FinalShard.INTEGRATION:
         return _execute_integration_shard_pytest(
@@ -6727,7 +5747,7 @@ def _execute_shard_pytest(
             environment,
             accept_empty=accept_empty,
         )
-    elapsed, status, recovered, _terminal_test_count = _execute_solo_retry_shard_pytest(
+    return _execute_solo_retry_shard_pytest(
         shard,
         shard_spec,
         marker_expression,
@@ -6737,7 +5757,6 @@ def _execute_shard_pytest(
         environment,
         job=job,
     )
-    return elapsed, status, recovered, 0
 
 
 def _execute_solo_retry_shard_pytest(
@@ -6751,14 +5770,13 @@ def _execute_solo_retry_shard_pytest(
     *,
     job: str,
     accept_empty: bool = False,
-) -> tuple[float, int, tuple[FirstFailure, ...], int]:
+) -> tuple[float, int, tuple[FirstFailure, ...]]:
     """Run one shard's pytest job, then give every node id that reached a
     genuine `FAILED` verdict exactly one solo retry before the shard's
     pass/fail verdict is final.
 
     Every shard runs through here; `job` is the name the run is bounded and
-    recorded under. Returns `(elapsed, status, recovered_first_failures,
-    terminal_test_count)`.
+    recorded under. Returns `(elapsed, status, recovered_first_failures)`.
     """
     report_log_path = _shard_report_log_path(shard)
     _unlink_if_exists(report_log_path)
@@ -6784,21 +5802,16 @@ def _execute_solo_retry_shard_pytest(
         settled = outcomes.terminal
         _observe_first_attempt(outcomes)
         if status == 0:
-            # Only the integration receipt records how many nodes reached a
-            # verdict.
-            terminal = len(outcomes.terminal) if shard is FinalShard.INTEGRATION else 0
-            return elapsed, status, (), terminal
-        terminal_ids, failures = outcomes.terminal, outcomes.failures
-        finished_elapsed, finished_status, recovered = _finish_shard_pytest(
+            return elapsed, status, ()
+        return _finish_shard_pytest(
             shard,
             coverage_arguments,
-            failures,
+            outcomes.failures,
             basetemp,
             environment,
             elapsed,
             status,
         )
-        return finished_elapsed, finished_status, recovered, len(terminal_ids)
     finally:
         if settled is None:
             # Interrupted before its verdicts were read: what it did settle
@@ -6863,16 +5876,7 @@ def _run_shard_plan_held(
     ):
         _require_prepared_test_inputs(plan.mode)
     if plan.static_command:
-        elapsed = _execute(
-            list(plan.static_command),
-            environment,
-            shard="static",
-            evidence=(
-                ShardEvidenceClass.WORLD
-                if plan.mode is GateMode.FINAL
-                else ShardEvidenceClass.TREE
-            ),
-        )
+        elapsed = _execute(list(plan.static_command), environment, shard="static")
         timings.append(PhaseTiming(phase="static", seconds=round(elapsed, 3)))
     if plan.collection_roots or plan.integration is not None or plan.frontend:
         started = time.perf_counter()
@@ -6906,7 +5910,7 @@ def _run_shard_plan_held(
             else nullcontext(temporary_root)
         )
         with storage as shard_root:
-            measurement, recovered, terminal = _run_final_shard(
+            measurement, recovered = _run_final_shard(
                 shard,
                 spec,
                 coverage_dir if coverage_dir is not None else shard_root,
@@ -6922,7 +5926,6 @@ def _run_shard_plan_held(
                 shard=shard,
                 measurement=measurement,
                 recovered=recovered,
-                terminal_test_count=terminal,
             )
         )
         timings.append(
@@ -6956,13 +5959,12 @@ def _run_final_shard(
     coverage_arguments: tuple[str, ...] = ("--no-cov",),
     *,
     accept_empty: bool,
-) -> tuple[GateMeasurement, tuple[FirstFailure, ...], int]:
+) -> tuple[GateMeasurement, tuple[FirstFailure, ...]]:
     """Run one final shard to completion, raising on failure.
 
-    Returns `(measurement, recovered_first_failures, terminal_test_count)`.
-    `terminal_test_count` is the integration shard's alone and 0 for the
-    others. A node that failed its solo retry too raises before returning, so
-    a caller only receives these values for a shard that passed.
+    Returns `(measurement, recovered_first_failures)`. A node that failed its
+    solo retry too raises before returning, so a caller only receives these
+    values for a shard that passed.
     """
     environment = _shard_environment(coverage_dir, shard.value, temporary_root)
     started = time.perf_counter()
@@ -6977,18 +5979,16 @@ def _run_final_shard(
         asset_report_root.mkdir(parents=True, exist_ok=True)
         environment[INTEGRATION_ASSET_REPORT_ENV] = str(asset_report_root)
     pytest_basetemp = _scoped_pytest_basetemp(temporary_root, shard)
-    _test_elapsed, test_status, flaky_recovered_failures, terminal_test_count = (
-        _execute_shard_pytest(
-            shard,
-            shard_spec,
-            marker_expression,
-            coverage_arguments,
-            allocation.count,
-            pytest_basetemp,
-            environment,
-            job=shard.value,
-            accept_empty=accept_empty,
-        )
+    _test_elapsed, test_status, flaky_recovered_failures = _execute_shard_pytest(
+        shard,
+        shard_spec,
+        marker_expression,
+        coverage_arguments,
+        allocation.count,
+        pytest_basetemp,
+        environment,
+        job=shard.value,
+        accept_empty=accept_empty,
     )
     if asset_report_root is not None:
         _report_integration_assets(asset_report_root)
@@ -7006,7 +6006,7 @@ def _run_final_shard(
         f"coverage={str(coverage_arguments != ('--no-cov',)).lower()} elapsed_seconds={elapsed:.3f} "
         f"flaky_recovered={len(flaky_recovered_failures)} result=passed"
     )
-    return measurement, flaky_recovered_failures, terminal_test_count
+    return measurement, flaky_recovered_failures
 
 
 def _front_end_suite_status(

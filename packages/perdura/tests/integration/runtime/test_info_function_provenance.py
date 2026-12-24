@@ -14,7 +14,7 @@ from helpers.run_canonical_code import CanonicalSourcePorts, canonical_source_ex
 from perdura.abi.execution.run_owned_operations import RunOperation
 from perdura.abi.json import JsonObject
 from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
+from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
@@ -64,7 +64,6 @@ def _namespace_with_function(
         context_id=_CONTEXT_ID,
         run_id=_RUN_ID,
         runtime_identity="provenance-test",
-        pub_socket=None,
     )
     context.begin_step_identity(
         step_id=_CREATED_STEP_ID,

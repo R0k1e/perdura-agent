@@ -1,14 +1,13 @@
 """Built-in primitives plugin: the host-authoritative runtime primitive surface.
 
 This plugin owns top-level Python primitives, ``me.packages`` and its package
-operations, communication kernel operations and deterministic clock/entropy
+operations, communication kernel operations and deterministic clock
 boundaries.
 Context tools own configuration statements.
 """
 
 from __future__ import annotations
 
-from perdura.abi.execution.verification import VERIFY_WORK_ITEM_SENTENCE
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_transform import MessagePresentationRegistration
 from perdura.abi.plugin.context import PluginContext
@@ -22,15 +21,11 @@ from perdura.abi.plugin.tool_result import (
 )
 from perdura.abi.tool.communication_message import CommunicationMessageHandle
 from perdura.abi.tool.specification import ModuleTier
-from perdura.abi.tool.taught_passage import TaughtPassage
 from perdura.abi.tool.visible_handles import (
     ApprovalRequestHandle as ApprovalRequestHandle,
 )
 from perdura.abi.tool.visible_handles import (
     ChannelHandle,
-    ChannelReplyHandle,
-    UserChannelHandle,
-    UserChannelReplyHandle,
     channel_message_shape_docs,
     interaction_request_handle_classes,
     interaction_request_state_shape_doc,
@@ -51,7 +46,6 @@ from perdura.abi.tool.visible_handles import (
 from perdura.abi.tool.visible_handles import (
     SecretRequestHandle as SecretRequestHandle,
 )
-from perdura.plugins.builtin.primitives.determinism import DeterminismKernelOps
 from perdura.plugins.builtin.primitives.execution_provider import (
     PrimitiveExecutionProvider,
 )
@@ -64,11 +58,8 @@ from perdura.plugins.builtin.primitives.package import (
 )
 from perdura.plugins.builtin.primitives.package_provider import PackageExecutionProvider
 from perdura.plugins.builtin.primitives.primitives import (
-    SUSPEND_WORK_ITEM_CLAUSE,
     InfoTool,
-    SuspendTool,
 )
-from perdura.plugins.builtin.primitives.verify_tools import VerifyTool
 from perdura.plugins.tool._module_plugin import (
     register_builtin_tool_module,
     register_builtin_top_level_tools,
@@ -83,22 +74,15 @@ def register(ctx: PluginContext) -> None:
     """Register bundled top-level primitive tool contracts."""
     register_builtin_top_level_tools(
         ctx,
-        tools=(
-            InfoTool,
-            SuspendTool,
-        ),
+        tools=(InfoTool,),
         handles=(
-            ChannelReplyHandle,
             ChannelHandle,
             CommunicationMessageHandle,
-            UserChannelReplyHandle,
-            UserChannelHandle,
         ),
         # ChannelMessageRow/MessagesPage/ThreadPage (CAP-007) are named once
-        # here rather than once per channel-bearing Handle: every one of
-        # ChannelHandle, ChannelReplyHandle, UserChannelHandle and
-        # UserChannelReplyHandle names them by reference in its
-        # messages()/thread() return.
+        # here rather than once per channel-bearing Handle: ChannelHandle and
+        # IMSessionHandle name them by reference in their messages()/thread()
+        # return.
         top_level_shape_docs=(("channel", channel_message_shape_docs()),),
         kernel_op_registrars=(
             kernel_registrar_document(
@@ -113,15 +97,6 @@ def register(ctx: PluginContext) -> None:
                 ),
                 OperationExecutionProvider.operation_declarations(),
             ),
-            kernel_registrar_document(
-                PluginCallableReference(
-                    module="factories", attribute="build_determinism_kernel_ops"
-                ),
-                DeterminismKernelOps.operation_declarations(),
-            ),
-        ),
-        taught_passages=(
-            TaughtPassage(module="work", passage=SUSPEND_WORK_ITEM_CLAUSE),
         ),
     )
     register_builtin_tool_module(
@@ -146,13 +121,6 @@ def register(ctx: PluginContext) -> None:
                 ),
                 PackageExecutionProvider.operation_declarations(),
             ),
-        ),
-    )
-    register_builtin_top_level_tools(
-        ctx,
-        tools=(VerifyTool,),
-        taught_passages=(
-            TaughtPassage(module="work", passage=VERIFY_WORK_ITEM_SENTENCE),
         ),
     )
 

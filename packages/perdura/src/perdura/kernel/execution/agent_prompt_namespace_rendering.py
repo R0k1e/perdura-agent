@@ -10,16 +10,18 @@ module imports it back -- one direction, no cycle.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneBufferOverLimitOmission,
     AgentDataPlaneCheckpointOmission,
-    AgentDataPlaneFilesystem,
     AgentDataPlaneFunction,
     AgentDataPlaneHandleObservation,
     AgentDataPlaneHandleOperation,
     AgentDataPlaneNamespaceObservation,
 )
+from perdura.abi.tool.handle_status import ReferenceState
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.execution.observation_render import to_single_line
 from perdura.kernel.execution.variable_memory import is_oversized_resident_variable
@@ -28,6 +30,10 @@ from perdura.primitive.text import keep_rows, omission_comment, whole_at
 from pydantic import BaseModel, ConfigDict, JsonValue
 
 _VARIABLES_SECTION_CHAR_LIMIT = 8_000
+
+# A trailing comment for one name, from its public path and the identity of
+# the execution that last wrote it.
+type NameAnnotation = Callable[[str, str | None], str]
 
 
 class AgentDataPlaneNamespaceRenderedSections(BaseModel):
@@ -38,33 +44,10 @@ class AgentDataPlaneNamespaceRenderedSections(BaseModel):
     variables: str
 
 
-def agent_namespace_paths(
-    namespace: AgentDataPlaneNamespaceObservation, filesystem: AgentDataPlaneFilesystem
-) -> AgentDataPlaneNamespaceObservation:
-    """Render ordinary values with the same roots that Me names."""
-    roots = (
-        (filesystem.workdir, "<workspace directory>"),
-        (filesystem.shared, "<Agent scratch directory>"),
-        (filesystem.user_root, "<Personal user directory>"),
-    )
-    variables = []
-    for variable in namespace.variables:
-        excerpt = variable.bounded_value_excerpt
-        if variable.value_type == "module":
-            module = excerpt.split("'", 2)
-            excerpt = f"module {module[1] if len(module) > 1 else variable.public_path}"
-        else:
-            for path, symbolic in sorted(
-                roots, key=lambda entry: len(entry[0]), reverse=True
-            ):
-                if path:
-                    excerpt = excerpt.replace(path, symbolic)
-        variables.append(variable.model_copy(update={"bounded_value_excerpt": excerpt}))
-    return namespace.model_copy(update={"variables": tuple(variables)})
-
-
 def render_variables_section(
     namespace: AgentDataPlaneNamespaceObservation,
+    *,
+    annotate: NameAnnotation | None = None,
 ) -> str:
     """Render bounded ordinary namespace variables with memory guidance.
 
@@ -86,6 +69,16 @@ def render_variables_section(
             ""
             if variable.checkpoint_omission is None
             else _checkpoint_omission_comment(variable.checkpoint_omission)
+        )
+        + (
+            ""
+            if annotate is None
+            else annotate(
+                variable.public_path,
+                None
+                if variable.last_changed_step_id is None
+                else str(variable.last_changed_step_id),
+            )
         )
         for variable in namespace.variables
     ]
@@ -192,6 +185,8 @@ def render_agent_data_plane_namespace_sections(
 
 def render_functions_section(
     functions: tuple[AgentDataPlaneFunction, ...],
+    *,
+    annotate: NameAnnotation | None = None,
 ) -> str:
     # Bare Agent-defined names; Functions is the only doc-commented section.
     lines: list[str] = []
@@ -203,7 +198,10 @@ def render_functions_section(
         if function.is_coroutine:
             call_form = f"await {call_form}"
         summary = to_single_line(function.documentation_summary.strip())
-        lines.append(f"{call_form}  # {summary}" if summary else call_form)
+        line = f"{call_form}  # {summary}" if summary else call_form
+        if annotate is not None:
+            line += annotate(function.public_path, str(function.last_modified_step_id))
+        lines.append(line)
     return "\n".join(lines)
 
 
@@ -236,15 +234,12 @@ def _handle_row_pairs(handle: AgentDataPlaneHandleObservation) -> list[str]:
     pairs: list[str] = []
     operation = handle.operation
     if operation is not None:
-        pairs.extend(
-            (
-                f"status={_operation_status(operation)}",
-                f"elapsed={operation.elapsed_seconds}s",
-            )
-        )
+        pairs.append(f"status={_operation_status(operation)}")
+        # Only a settled result nobody awaited yet is worth a word.
+        if operation.outcome is not None and not operation.read:
+            pairs.append("result=unread")
         if operation.deadline_seconds is not None:
             pairs.append(f"deadline={operation.deadline_seconds}s")
-        pairs.append(f"read={str(operation.read).lower()}")
     details = handle.state.details
     phase = details.get("phase")
     if handle.handle_type == WORK_ITEM_HANDLE_TYPE and phase in (
@@ -258,7 +253,9 @@ def _handle_row_pairs(handle: AgentDataPlaneHandleObservation) -> list[str]:
         if key != "paused" or value is True
     )
     states = handle.state.states()
-    pairs.append(f"reference={states.reference.value}")
+    # A present reference is the usual case; only gone or unknown is stated.
+    if states.reference is not ReferenceState.PRESENT:
+        pairs.append(f"reference={states.reference.value}")
     if states.session is not None:
         pairs.append(f"session={states.session.value}")
     return pairs
@@ -334,28 +331,6 @@ def handle_container_tallies(
     )
 
 
-def changed_handle_container_tallies(
-    previous: AgentDataPlaneNamespaceObservation,
-    current: AgentDataPlaneNamespaceObservation,
-) -> tuple[HandleContainerTally, ...]:
-    """The tallies of *current* that *previous* does not state.
-
-    A flat container is restated when the count of its elements per status
-    moved, not when a running element's elapsed time did.
-    """
-
-    stated = handle_container_tallies(
-        previous.handles, previous.flat_handle_container_public_paths
-    )
-    return tuple(
-        tally
-        for tally in handle_container_tallies(
-            current.handles, current.flat_handle_container_public_paths
-        )
-        if tally not in stated
-    )
-
-
 def render_handles_section(
     handles: tuple[AgentDataPlaneHandleObservation, ...],
     *,
@@ -416,7 +391,6 @@ def render_handles_section(
 __all__ = [
     "AgentDataPlaneNamespaceRenderedSections",
     "HandleContainerTally",
-    "changed_handle_container_tallies",
     "handle_container_tallies",
     "python_literal",
     "render_agent_data_plane_namespace_sections",

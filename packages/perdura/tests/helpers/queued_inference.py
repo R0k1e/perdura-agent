@@ -30,6 +30,7 @@ starts each test's script with `load`.
 
 from __future__ import annotations
 
+import ast
 import json
 import socket
 import threading
@@ -37,7 +38,7 @@ import time
 from collections import deque
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import uuid4
@@ -50,12 +51,18 @@ from perdura.app.application_boundary import (
     BoundaryTraceContext,
     MutationCallContext,
 )
+from perdura.app.code_run_submission import MAX_CODE_WAIT_SECONDS
 from perdura.app.provider_configuration import ProviderSetRequest
 from perdura.bootstrap.settings_command import open_settings_command
 from perdura.contracts.config.models import ModelEntryPatch
-from perdura.infra.setup.constants import SETUP_PROVIDER_TEST_INSTRUCTIONS
+from perdura.infra.setup.constants import (
+    SETUP_PROVIDER_TEST_INSTRUCTIONS,
+)
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.inbox.inputs import is_opening_input
+from perdura.kernel.legacy.runs import original_invocation
 from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import PrincipalId, RequestId
+from perdura.primitive.identities import MessageId, PrincipalId, RequestId
 from returns.result import Failure
 
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -84,12 +91,15 @@ class ExecutePythonTurn:
     summary: str
     code: str
     raw_arguments: str | None = None
+    opening_reference: bool = False
 
     def replace(self, old: str, new: str, count: int = -1) -> ExecutePythonTurn:
         """Return a copy whose code has one substring replaced."""
 
         return ExecutePythonTurn(
-            summary=self.summary, code=self.code.replace(old, new, count)
+            summary=self.summary,
+            code=self.code.replace(old, new, count),
+            opening_reference=self.opening_reference,
         )
 
     def replacing(self, old: str, new: str) -> ExecutePythonTurn:
@@ -98,21 +108,114 @@ class ExecutePythonTurn:
         return self.replace(old, new)
 
 
-def execute_python_turn(summary: str, code: str) -> ExecutePythonTurn:
-    """Build one native execute_python turn from summary text and code."""
+_OPENING_REFERENCE_SLOT = "refs=[opening_request]"
+
+
+def execute_python_turn(
+    summary: str, code: str, *, opening_reference: bool = False
+) -> ExecutePythonTurn:
+    """Build one scripted turn; optionally cite the actual opening Message.
+
+    Tests explicitly mark that citation as `refs=[opening_request]`; native
+    code receives the Message identity in the model's opening input.
+    """
 
     if not summary.strip():
         raise ValueError("execute_python_turn: summary must be non-empty")
     if not code.strip():
         raise ValueError("execute_python_turn: code must be non-empty")
-    return ExecutePythonTurn(summary=summary, code=code)
+    if opening_reference:
+        if _OPENING_REFERENCE_SLOT not in code:
+            raise ValueError("opening_reference requires an opening_request citation")
+    return ExecutePythonTurn(
+        summary=summary, code=code, opening_reference=opening_reference
+    )
 
+
+def opening_work_reference(state: ContextState) -> MessageId:
+    """The exact opening citation used in the Context's first execution.
+
+    A native inference cites its actual input, which may be the creation
+    Message; a retained Context cites its first Run's.
+    """
+
+    if state.code_runs.admissions:
+        message_id = state.code_runs.admissions[0].origin.input_message_id
+    else:
+        message_id = original_invocation(state, state.runs[0]).input_message_id
+    assert message_id is not None and is_opening_input(state, message_id)
+    return message_id
+
+
+def code_tool_turn(
+    summary: str,
+    code: str,
+    *,
+    background: bool = False,
+    wait: float | None = None,
+    notify: str | None = None,
+    title: str | None = None,
+    cancel: tuple[str, ...] = (),
+) -> ExecutePythonTurn:
+    """One native code call that also states the code tool's window options.
+
+    ``cancel`` names the CodeRuns the call cancels before its code runs.
+    """
+
+    turn = execute_python_turn(summary, code)
+    arguments: dict[str, object] = {"code": code}
+    if background:
+        arguments["wait"] = 0
+    elif wait is not None:
+        arguments["wait"] = wait
+    if notify is not None:
+        arguments["notify"] = notify
+    if title is not None:
+        arguments["title"] = title
+    if cancel:
+        arguments["cancel"] = list(cancel)
+    return ExecutePythonTurn(
+        summary=turn.summary, code=turn.code, raw_arguments=json.dumps(arguments)
+    )
+
+
+# The wait of a code call whose next scripted turn reads its result. After a
+# shorter window the inference goes on, and that turn's code runs beside code
+# it was written to follow. The product admits no longer wait than this one.
+WAIT_FOR_RESULT_SECONDS = MAX_CODE_WAIT_SECONDS
 
 STEP_REPORT_FILE_PREFIX = "step-report-"
+# The native report file: a CodeRun knows no number of its own to name it by.
+NATIVE_REPORT_FILE_NAME = f"{STEP_REPORT_FILE_PREFIX}latest.json"
+# Marks the end of a native script that reports or reads its final value.
+# The scripted server answers this code's result with a reply that calls no
+# tool, which ends the inference where a Step's `return` ended its Run.
+NATIVE_REPORT_RETURN_MARKER = "perdura-test: report returned"
+NATIVE_REPORT_RETURN_REPLY = "The report is written."
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The emitted result expression is restricted to a Python name or a literal value and contains no process or dependency acquisition.",
+)
+def return_expression(expression: str | None = None) -> str:
+    """Read a bound name or literal as the final value of a scripted execution.
+
+    A CodeRun records its final expression, and the script ends the inference
+    when that result arrives.
+    """
+
+    if expression is not None:
+        expression = expression.strip()
+        parsed = ast.parse(expression, mode="eval").body
+        if not isinstance(parsed, ast.Name):
+            ast.literal_eval(parsed)
+    value = "None" if expression is None else expression
+    return f"{value}  # {NATIVE_REPORT_RETURN_MARKER}"
 
 
 def step_report_file_name(step_index: int) -> str:
-    """The file, under the Run's own directory, one Step's report is written to."""
+    """The name of a report in a retained Step-format fixture."""
 
     return f"{STEP_REPORT_FILE_PREFIX}{step_index}.json"
 
@@ -124,14 +227,10 @@ def step_report_file_name(step_index: int) -> str:
 def written_report_return(
     name: str = "report", *, return_value: bool | None = True
 ) -> str:
-    """Write `name` as JSON, then end with the selected constant return value.
+    """Write `name` as JSON and record the selected constant as the final value.
 
-    A Store'd name is not taken in the same block, and neither is a
-    return in a Step that printed or showed anything. A constant return after
-    a file write is. The report goes under `me.agentdir`, which is not the
-    workspace, in a file named for the Step, so a Run that reports from
-    several Steps keeps each one; assertions read it back through
-    `read_written_json_object`.
+    The latest report replaces the previous file under `me.agentdir`, and the
+    scripted server ends the inference once it reads the CodeRun's result.
     """
 
     if not name.isidentifier():
@@ -139,12 +238,14 @@ def written_report_return(
     if return_value is not None and not isinstance(return_value, bool):
         raise ValueError("written_report_return: return_value must be bool or None")
 
+    # One return statement, so the launch check reads the program as one string
+    # that callers can prepend their own literal to.
     return (
         "import json\n"
         "from pathlib import Path\n"
-        f'(Path(me.agentdir) / f"{STEP_REPORT_FILE_PREFIX}{{me.step}}.json")'
+        f'(Path(me.agentdir) / "{NATIVE_REPORT_FILE_NAME}")'
         f'.write_text(json.dumps({name}), encoding="utf-8")\n'
-        f"return{'' if return_value is None else ' ' + repr(return_value)}\n"
+        f"{return_value!r}  # {NATIVE_REPORT_RETURN_MARKER}\n"
     )
 
 
@@ -190,25 +291,18 @@ class ProviderRefusal:
 
     status: int
     body: dict[str, object]
+    location: str = ""  # Where a redirect status sends the client.
 
 
 @dataclass(frozen=True)
-class NamingAnswer:
-    """The answer to one tool-less naming request: a Run name, and maybe a title.
+class CutAfterUsageTurn:
+    """One streamed Chat reply whose connection breaks after it stated its usage.
 
-    A naming request never takes a scripted turn: the server keeps those for
-    the Steps it is asked to drive, and answers a request that offers no tool
-    from its own naming queue.
+    The provider has measured the call, and the client has no answer from it.
     """
 
-    run_name: str
-    context_title: str | None = None
-
-    def content(self) -> str:
-        answer: dict[str, str] = {"name": self.run_name}
-        if self.context_title is not None:
-            answer["title"] = self.context_title
-        return json.dumps(answer)
+    input_tokens: int
+    output_tokens: int
 
 
 @dataclass(frozen=True)
@@ -258,12 +352,15 @@ type ScriptedTurn = (
     | int
     | ProviderRefusal
     | OutputLimitTurn
+    | CutAfterUsageTurn
     | ItemCeilingTurn
     | SeveralCallsTurn
 )
 
 
-def _several_calls_event_stream(turn: SeveralCallsTurn, *, request_count: int) -> bytes:
+def _several_calls_event_stream(
+    turn: SeveralCallsTurn, *, request_count: int, tool: str
+) -> bytes:
     """SSE for one completed Responses reply carrying several function calls."""
 
     items = [
@@ -271,7 +368,7 @@ def _several_calls_event_stream(turn: SeveralCallsTurn, *, request_count: int) -
             "type": "function_call",
             "id": f"fc-{request_count}-{index}",
             "call_id": several_calls_call_id(request_count, index),
-            "name": "execute_python",
+            "name": tool,
             "arguments": json.dumps({"code": code}),
             "status": "completed",
         }
@@ -328,7 +425,7 @@ def _several_calls_event_stream(turn: SeveralCallsTurn, *, request_count: int) -
 
 
 def _chat_output_limit_reply(
-    turn: OutputLimitTurn, *, request_count: int, streamed: bool
+    turn: OutputLimitTurn, *, request_count: int, streamed: bool, tool: str
 ) -> tuple[bytes, str]:
     calls = (
         []
@@ -338,7 +435,7 @@ def _chat_output_limit_reply(
                 "index": 0,
                 "id": f"call-{request_count}",
                 "type": "function",
-                "function": {"name": "execute_python", "arguments": turn.arguments},
+                "function": {"name": tool, "arguments": turn.arguments},
             }
         ]
     )
@@ -362,7 +459,9 @@ def _chat_output_limit_reply(
     )
 
 
-def _output_limit_event_stream(turn: OutputLimitTurn, *, request_count: int) -> bytes:
+def _output_limit_event_stream(
+    turn: OutputLimitTurn, *, request_count: int, tool: str
+) -> bytes:
     """SSE for one incomplete Responses reply, including a cut-off call."""
 
     item = None
@@ -371,7 +470,7 @@ def _output_limit_event_stream(turn: OutputLimitTurn, *, request_count: int) -> 
             "type": "function_call",
             "id": f"fc-{request_count}",
             "call_id": f"call-{request_count}",
-            "name": "execute_python",
+            "name": tool,
             "arguments": turn.arguments,
         }
     response: dict[str, object] = {
@@ -529,6 +628,9 @@ def _describe_last_message(payload: object) -> str:
     needed one more than the script allows. That last message is the error it
     raised, and it is the one place the reason survives -- the runtime's own log
     renders the conversation as `<N messages>`.
+
+    The message of a new inference opens with its history and ends with the
+    `[Input]` that woke it, so both ends are kept.
     """
     if not isinstance(payload, dict):
         return "<a request body that is not an object>"
@@ -540,97 +642,126 @@ def _describe_last_message(payload: object) -> str:
         return "<a final message that is not an object>"
     content = last.get("content")
     text = content if isinstance(content, str) else json.dumps(content)
-    head = text[:_LAST_OBSERVATION_CHARACTERS]
-    elision = "..." if len(text) > _LAST_OBSERVATION_CHARACTERS else ""
-    return f"[{last.get('role')}] {head}{elision}"
+    if len(text) <= _LAST_OBSERVATION_CHARACTERS:
+        return f"[{last.get('role')}] {text}"
+    _, marker, woken_by = text.rpartition("[Input]")
+    reason = f" {marker}{woken_by[:_LAST_OBSERVATION_CHARACTERS]}" if marker else ""
+    return f"[{last.get('role')}] {text[:_LAST_OBSERVATION_CHARACTERS]}...{reason}"
 
 
-_NO_NAMING_ANSWER = ProviderRefusal(
-    status=400,
-    body={
-        "error": {
-            "message": "no naming answer is enqueued for this request",
-            "type": "invalid_request_error",
-            "code": "naming_not_scripted",
-        }
-    },
-)
+def _input_text(payload: object) -> str:
+    """The `[Input]` a new inference's request works on, as JSON text."""
+
+    messages = payload.get("messages") if isinstance(payload, dict) else None
+    last = messages[-1] if isinstance(messages, list) and messages else None
+    if not isinstance(last, dict) or last.get("role") != "user":
+        return ""
+    text = json.dumps(last.get("content"), ensure_ascii=False)
+    return text.rpartition("[Input]")[2]
 
 
-def _text_completion(text: str, *, streamed: bool) -> tuple[bytes, str]:
-    """One Chat completion that answers with `text` and calls no tool."""
-
-    usage = {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}
-    if not streamed:
-        return (
-            json.dumps(
-                {
-                    "id": "chatcmpl-naming",
-                    "object": "chat.completion",
-                    "created": 1,
-                    "model": SCRIPTED_MODEL_ID,
-                    "choices": [
-                        {
-                            "index": 0,
-                            "message": {"role": "assistant", "content": text},
-                            "finish_reason": "stop",
-                        }
-                    ],
-                    "usage": usage,
-                }
-            ).encode(),
-            "application/json",
-        )
-    chunk = {
-        "id": "chatcmpl-naming",
-        "object": "chat.completion.chunk",
-        "created": 1,
-        "model": SCRIPTED_MODEL_ID,
-        "choices": [
-            {
-                "index": 0,
-                "delta": {"role": "assistant", "content": text},
-                "finish_reason": None,
-            }
-        ],
-    }
-    terminal = {
-        "id": "chatcmpl-naming",
-        "object": "chat.completion.chunk",
-        "created": 1,
-        "model": SCRIPTED_MODEL_ID,
-        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-        "usage": usage,
-    }
-    return (
-        (
-            f"data: {json.dumps(chunk)}\n\n"
-            f"data: {json.dumps(terminal)}\n\n"
-            "data: [DONE]\n\n"
-        ).encode(),
-        "text/event-stream",
-    )
-
-
-def _is_naming_request(payload: object) -> bool:
-    """A request that offers no tool and is not the setup inference check."""
-
-    if requested_execute_python_tool(payload) or not isinstance(payload, dict):
+def is_setup_provider_test_request(payload: object) -> bool:
+    if not isinstance(payload, dict):
         return False
     messages = payload.get("messages")
     first = messages[0] if isinstance(messages, list) and messages else None
-    return not (
-        isinstance(first, dict)
-        and first.get("content") == SETUP_PROVIDER_TEST_INSTRUCTIONS
+    return isinstance(first, dict) and (
+        first.get("content") == SETUP_PROVIDER_TEST_INSTRUCTIONS
     )
 
 
-def requested_execute_python_tool(payload: object) -> bool:
+def _opening_reference_from_request(payload: object) -> str | None:
+    """Read the opening Message id from the current native Provider input."""
+
+    if not isinstance(payload, dict):
+        return None
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        messages = payload.get("input")
+    if not isinstance(messages, list):
+        return None
+
+    for message in reversed(messages):
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            texts = [content]
+        elif isinstance(content, list):
+            texts = [
+                part["text"]
+                for part in content
+                if isinstance(part, dict) and isinstance(part.get("text"), str)
+            ]
+        else:
+            continue
+        for text in reversed(texts):
+            _, marker, body = text.rpartition("[Input]\n")
+            if not marker:
+                continue
+            try:
+                current, _ = json.JSONDecoder().raw_decode(body.lstrip())
+            except ValueError:
+                return None
+            if not isinstance(current, dict):
+                return None
+            opening = current.get("opening")
+            if not isinstance(opening, dict):
+                return None
+            identity = opening.get("message_id")
+            return identity if isinstance(identity, str) and identity else None
+    return None
+
+
+def _answers_a_report_return(payload: object) -> bool:
+    """Whether a request's last message is the result of a native report call."""
+
     if not isinstance(payload, dict):
         return False
+    chat = payload.get("messages")
+    if isinstance(chat, list) and chat and isinstance(chat[-1], dict):
+        answered = (
+            chat[-1].get("tool_call_id") if chat[-1].get("role") == "tool" else None
+        )
+        calls = [
+            (call.get("id"), call.get("function"))
+            for message in chat
+            if isinstance(message, dict)
+            and isinstance(tool_calls := message.get("tool_calls"), list)
+            for call in tool_calls
+            if isinstance(call, dict)
+        ]
+        return answered is not None and any(
+            call_id == answered
+            and isinstance(function, dict)
+            and NATIVE_REPORT_RETURN_MARKER in str(function.get("arguments"))
+            for call_id, function in calls
+        )
+    items = payload.get("input")
+    if isinstance(items, list) and items and isinstance(items[-1], dict):
+        last = items[-1]
+        if last.get("type") != "function_call_output":
+            return False
+        return any(
+            isinstance(item, dict)
+            and item.get("type") == "function_call"
+            and item.get("call_id") == last.get("call_id")
+            and NATIVE_REPORT_RETURN_MARKER in str(item.get("arguments"))
+            for item in items
+        )
+    return False
+
+
+def requested_execute_python_tool(payload: object) -> bool:
+    return _requested_python_tool(payload) == "execute_python"
+
+
+def _requested_python_tool(payload: object) -> str | None:
+    if not isinstance(payload, dict):
+        return None
     raw_tools = payload.get("tools")
     if not isinstance(raw_tools, list):
-        return False
+        return None
     for raw_tool in raw_tools:
         if not isinstance(raw_tool, dict):
             continue
@@ -638,9 +769,9 @@ def requested_execute_python_tool(payload: object) -> bool:
         name = (
             function.get("name") if isinstance(function, dict) else raw_tool.get("name")
         )
-        if name == "execute_python":
-            return True
-    return False
+        if isinstance(name, str) and name in {"execute_python", "code"}:
+            return name
+    return None
 
 
 class QueuedInferenceServer:
@@ -654,6 +785,7 @@ class QueuedInferenceServer:
         # per four request characters, so the context budget sees a prompt
         # that grows as its conversation grows.
         self.measures_request_size = measures_request_size
+        self.cached_input_tokens: int | None = None
         self.request_count = 0
         self._request_observation_lock = threading.Lock()
         # Not `requests`: image and recording subclasses already own that name
@@ -692,15 +824,9 @@ class QueuedInferenceServer:
         # The conversation identity each scripted request named, in the order
         # of `received_payloads`; None when a request named none.
         self.received_session_ids: list[str | None] = []
-        # Tool-less naming requests, answered from `naming_answers` while
-        # `naming_released` is set. An empty queue refuses the request the way
-        # a provider refuses one, which a caller records nothing for.
-        self.naming_payloads: list[object] = []
-        self.naming_answers: deque[NamingAnswer | ProviderRefusal] = deque()
-        self.naming_released = threading.Event()
-        self.naming_released.set()
-        self.naming_requested = threading.Event()
         self._responses: deque[ScriptedTurn] = deque(responses)
+        self._marked_answers: list[tuple[str, ScriptedTurn, bool]] = []
+        self._marked_answers_lock = threading.Lock()
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -763,30 +889,6 @@ class QueuedInferenceServer:
                     ).encode()
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
-                    return
-                if _is_naming_request(request_payload):
-                    outer.naming_payloads.append(request_payload)
-                    outer.naming_requested.set()
-                    outer.naming_released.wait(_SCRIPT_CONSUMED_TIMEOUT_SECONDS)
-                    answer = (
-                        outer.naming_answers.popleft()
-                        if outer.naming_answers
-                        else _NO_NAMING_ANSWER
-                    )
-                    if isinstance(answer, ProviderRefusal):
-                        body = json.dumps(answer.body).encode()
-                        content_type = "application/json"
-                        self.send_response(answer.status)
-                    else:
-                        body, content_type = _text_completion(
-                            answer.content(),
-                            streamed=not self.path.startswith(f"{UNSTREAMED_ROUTE}/"),
-                        )
-                        self.send_response(200)
-                    self.send_header("Content-Type", content_type)
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
@@ -854,19 +956,53 @@ class QueuedInferenceServer:
                 )
                 if isinstance(content, int):
                     self.send_error(content, "test provider failure")
+                    if not outer._responses:
+                        outer.all_scripted_responses_sent.set()
                     return
                 if isinstance(content, ProviderRefusal):
                     body = json.dumps(content.body).encode()
                     self.send_response(content.status)
+                    if content.location:
+                        self.send_header("Location", content.location)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
+                    if not outer._responses:
+                        outer.all_scripted_responses_sent.set()
+                    return
+                if isinstance(content, CutAfterUsageTurn):
+                    chunk = {
+                        "id": f"chatcmpl-{outer.request_count}",
+                        "object": "chat.completion.chunk",
+                        "created": 1,
+                        "model": SCRIPTED_MODEL_ID,
+                        "choices": [],
+                        "usage": {
+                            "prompt_tokens": content.input_tokens,
+                            "completion_tokens": content.output_tokens,
+                            "total_tokens": content.input_tokens
+                            + content.output_tokens,
+                        },
+                    }
+                    body = f"data: {json.dumps(chunk)}\n\n".encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    # More than is sent, so the client sees the reply break off.
+                    self.send_header("Content-Length", str(len(body) + 1))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    self.close_connection = True
+                    if not outer._responses:
+                        outer.all_scripted_responses_sent.set()
                     return
                 if isinstance(content, OutputLimitTurn):
                     if self.path.rstrip("/").endswith("/responses"):
                         body = _output_limit_event_stream(
-                            content, request_count=outer.request_count
+                            content,
+                            request_count=outer.request_count,
+                            tool=_requested_python_tool(request_payload)
+                            or "execute_python",
                         )
                         content_type = "text/event-stream"
                     else:
@@ -874,6 +1010,8 @@ class QueuedInferenceServer:
                             content,
                             request_count=outer.request_count,
                             streamed=not self.path.startswith(f"{UNSTREAMED_ROUTE}/"),
+                            tool=_requested_python_tool(request_payload)
+                            or "execute_python",
                         )
                     self.send_response(200)
                     self.send_header("Content-Type", content_type)
@@ -901,6 +1039,24 @@ class QueuedInferenceServer:
                     if not outer._responses:
                         outer.all_scripted_responses_sent.set()
                     return
+                if isinstance(content, ExecutePythonTurn) and content.opening_reference:
+                    reference = _opening_reference_from_request(request_payload)
+                    if reference is None:
+                        outer.exhausted_requests += 1
+                        outer.refused_observations.append(
+                            "the opening Message was absent from the Provider input"
+                        )
+                        self.send_error(
+                            400, "script requires an opening Message citation"
+                        )
+                        return
+                    content = replace(
+                        content,
+                        code=content.code.replace(
+                            _OPENING_REFERENCE_SLOT, f"refs=[{reference!r}]"
+                        ),
+                        opening_reference=False,
+                    )
                 raw_arguments = (
                     content.raw_arguments
                     if isinstance(content, ExecutePythonTurn)
@@ -910,7 +1066,10 @@ class QueuedInferenceServer:
                     "/"
                 ).endswith("/responses"):
                     body = _several_calls_event_stream(
-                        content, request_count=outer.request_count
+                        content,
+                        request_count=outer.request_count,
+                        tool=_requested_python_tool(request_payload)
+                        or "execute_python",
                     )
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")
@@ -944,6 +1103,9 @@ class QueuedInferenceServer:
                         if native_parts is not None
                         else []
                     )
+                python_tool = (
+                    _requested_python_tool(request_payload) or "execute_python"
+                )
                 if self.path.rstrip("/").endswith("/responses"):
                     if native_parts is not None:
                         summary, code = native_parts
@@ -957,7 +1119,7 @@ class QueuedInferenceServer:
                                     "type": "function_call",
                                     "id": f"call-{outer.request_count}",
                                     "call_id": f"call-{outer.request_count}",
-                                    "name": "execute_python",
+                                    "name": python_tool,
                                     "arguments": raw_arguments
                                     if raw_arguments is not None
                                     else json.dumps({"code": code}),
@@ -1064,7 +1226,7 @@ class QueuedInferenceServer:
                         "id": call_id,
                         "type": "function",
                         "function": {
-                            "name": "execute_python",
+                            "name": python_tool,
                             "arguments": raw_arguments
                             if raw_arguments is not None
                             else json.dumps({"code": code}),
@@ -1101,11 +1263,7 @@ class QueuedInferenceServer:
                                     ),
                                 }
                             ],
-                            "usage": {
-                                "prompt_tokens": outer.input_tokens(request_payload),
-                                "completion_tokens": 5,
-                                "total_tokens": 15,
-                            },
+                            "usage": outer.chat_usage(request_payload),
                         }
                     ).encode()
                     self.send_response(200)
@@ -1150,11 +1308,7 @@ class QueuedInferenceServer:
                             ),
                         }
                     ],
-                    "usage": {
-                        "prompt_tokens": outer.input_tokens(request_payload),
-                        "completion_tokens": 5,
-                        "total_tokens": 15,
-                    },
+                    "usage": outer.chat_usage(request_payload),
                 }
                 body = (
                     f"data: {json.dumps(payload)}\n\n"
@@ -1189,8 +1343,43 @@ class QueuedInferenceServer:
         the client leaving, and answer whichever request it recognises. `None`
         leaves the request to the script, which is every request by default.
         """
-        del request
+        if _answers_a_report_return(request.payload):
+            return NATIVE_REPORT_RETURN_REPLY
+        return self._marked_answer(request.payload)
+
+    def _marked_answer(self, payload: object) -> ScriptedTurn | None:
+        """Spend the first `answer_when` turn whose marker this payload shows."""
+
+        if not self._marked_answers:
+            return None
+        # A marker in any language matches the text the request carries.
+        text = json.dumps(payload, ensure_ascii=False)
+        woken_by = _input_text(payload)
+        with self._marked_answers_lock:
+            for index, (marker, turn, by_input) in enumerate(self._marked_answers):
+                if marker in (woken_by if by_input else text):
+                    del self._marked_answers[index]
+                    return turn
         return None
+
+    def answer_when(
+        self, marker: str, turn: ScriptedTurn, *, by_input: bool = False
+    ) -> QueuedInferenceServer:
+        """Answer the first request whose payload contains `marker` with `turn`.
+
+        Two Contexts ask concurrently once a CodeRun hands work to another, so
+        their turns have no order a script can name; the marker names whose
+        request a turn answers. A marked answer is spent once and outside the
+        script. `load` drops any not yet spent.
+
+        A prompt also shows what arrived since its inference was admitted, so
+        another inference's request can carry the marker first. With
+        `by_input` only the `[Input]` a new inference works on is searched.
+        """
+
+        with self._marked_answers_lock:
+            self._marked_answers.append((marker, turn, by_input))
+        return self
 
     def input_tokens(self, request_payload: object) -> int:
         """The input tokens this server reports for one request."""
@@ -1198,6 +1387,17 @@ class QueuedInferenceServer:
         if not self.measures_request_size:
             return 10
         return max(10, len(json.dumps(request_payload)) // 4)
+
+    def chat_usage(self, request_payload: object) -> dict[str, object]:
+        inputs = self.input_tokens(request_payload)
+        usage: dict[str, object] = {
+            "prompt_tokens": inputs,
+            "completion_tokens": 5,
+            "total_tokens": inputs + 5,
+        }
+        if self.cached_input_tokens is not None:
+            usage["prompt_tokens_details"] = {"cached_tokens": self.cached_input_tokens}
+        return usage
 
     def _select_response(self) -> ScriptedTurn:
         """Take the next scripted turn. Called only with the queue non-empty.
@@ -1237,10 +1437,6 @@ class QueuedInferenceServer:
         self.received_payloads.clear()
         self.received_request_times.clear()
         self.received_session_ids.clear()
-        self.naming_payloads.clear()
-        self.naming_answers.clear()
-        self.naming_released.set()
-        self.naming_requested.clear()
         self.search_request_count = 0
         self.search_requests.clear()
         self.search_authorizations.clear()
@@ -1253,6 +1449,8 @@ class QueuedInferenceServer:
         self._first_scripted_response_claimed = False
         self.all_scripted_responses_sent.clear()
         self._responses = deque(responses)
+        with self._marked_answers_lock:
+            self._marked_answers.clear()
         self.loaded_turns = len(self._responses)
         return self
 
@@ -1539,9 +1737,9 @@ __all__ = [
     "SCRIPTED_MODEL_ID",
     "SCRIPTED_PROVIDER_API_KEY",
     "UNSTREAMED_ROUTE",
+    "CutAfterUsageTurn",
     "ExecutePythonTurn",
     "ItemCeilingTurn",
-    "NamingAnswer",
     "OutputLimitTurn",
     "ProviderRefusal",
     "ProviderRequest",
@@ -1552,7 +1750,9 @@ __all__ = [
     "StalledInferenceServer",
     "configure_local_provider",
     "execute_python_turn",
+    "opening_work_reference",
     "reserve_local_port",
+    "return_expression",
     "scripted_inference",
     "several_calls_call_id",
     "step_report_file_name",

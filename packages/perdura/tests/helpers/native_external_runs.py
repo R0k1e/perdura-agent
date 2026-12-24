@@ -11,13 +11,13 @@ from httpx import ASGITransport, AsyncClient
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.context import PluginShellRuntime
+from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.tool.availability import AgentRole
 from perdura.api.http.deps import get_application_services
 from perdura.api.http.public.context_lifecycle import router
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_command_admission import ContextCommandAdmission
-from perdura.app.context_completion import ContextCompletionUseCases
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_plugin_use_cases import ContextPluginUseCases
@@ -27,9 +27,11 @@ from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.context_transport_preparation import ContextTransportPreparation
 from perdura.app.context_use_cases import ContextUseCases
 from perdura.app.file_use_cases import FileUseCases
+from perdura.app.inbound_workspace_delivery import InboundWorkspaces
 from perdura.app.plugin.activation import PluginRuntimeLifecycle
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_asset_access import PluginAssetGrantAuthority
+from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.context_secrets import (
     ConfiguredContextSecretResolvers,
     SameRunSecretWrites,
@@ -48,6 +50,7 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 )
 from perdura.infra.plugin.context_package_materialization import ContextPluginRuntime
 from perdura.infra.plugin.install import PluginContextFactory
+from perdura.infra.plugin.manager import PluginPackage
 from perdura.infra.plugin.message_definition_package import (
     ResourcePluginPackageReader,
     StoredPluginMessageDeclarationReader,
@@ -55,7 +58,12 @@ from perdura.infra.plugin.message_definition_package import (
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.actor_state_recovery import recover_instance_state
+from perdura.infra.runtime.builtin_plugin_packages import (
+    builtin_plugin_package_identities,
+    load_builtin_plugin_message_artifacts,
+)
 from perdura.infra.runtime.context_artifacts import NativeContextArtifactsFactory
+from perdura.infra.runtime.context_delivery_targets import ContextDeliveryTargets
 from perdura.infra.runtime.context_external_bootstrap import ExternalContextBootstrap
 from perdura.infra.runtime.context_external_creation import LocalExternalContextCreation
 from perdura.infra.runtime.context_files import LocalContextFileRuntime
@@ -64,17 +72,19 @@ from perdura.infra.runtime.context_reads import LocalOperatorContextReads
 from perdura.infra.runtime.context_resources import ContextResourceServices
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.infra.telemetry.runtime_diagnostics import SQLiteRuntimeDiagnosticStore
+from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticFileStore
 from perdura.kernel.actor.instance import InstanceActor
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.creation import ACTIVATE_CONTEXT_CREATION
 from perdura.kernel.context.definitions import (
     select_context_resources,
 )
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
+from perdura.kernel.instance.context_provisioning_definitions import PROVISION_CONTEXT
 from perdura.kernel.instance.definition_state import select_resources
 from perdura.kernel.instance.definitions import (
     build_instance_command_definitions,
@@ -84,20 +94,29 @@ from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
     compose_effective_message_definition_registry,
 )
+from perdura.kernel.messaging.idempotency import (
+    derive_ingress_command_id,
+    derive_message_id,
+)
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.resource.definitions import ResourceCommandDependencies
 from perdura.kernel.resource.models import ResourceScope
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
+from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId, OccurredAt, OperationId
 from returns.result import Success
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from helpers.actor_deadline import ACTOR_TEST_TIMEOUT_SECONDS
-from helpers.builtin_plugins import builtin_plugin_package_snapshot
+from helpers.builtin_plugins import (
+    builtin_plugin_package_snapshot,
+    register_builtin_plugin,
+)
 from helpers.config_service import build_test_config_service
 from helpers.context_definitions import fixture_delivery_policy
 from helpers.context_execution import responsible_descriptor
 from helpers.external_context_bootstrap import _refuse_egress, _RejectAgent
+from helpers.historical_step_commands import historical_step_writes
 from helpers.host_environment import TEST_HOST_DEFAULTS
 from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.instance_state import build_empty_instance_state
@@ -182,7 +201,6 @@ class _OperatorMiddleware(BaseHTTPMiddleware):
 @dataclass(frozen=True)
 class ExternalRunServices:
     context_creation: LocalExternalContextCreation
-    context_completion: ContextCompletionUseCases
     contexts: ContextUseCases
 
 
@@ -204,6 +222,24 @@ class NativeExternalRuns:
     conversation: ContextConversationDispatcher
 
 
+def _core_bindings(packages: tuple[PluginPackage, ...]) -> tuple[PluginBinding, ...]:
+    """The bindings a Host seeds Personal with, under its provisioning Message."""
+
+    message_id = derive_message_id(
+        derive_ingress_command_id(IdempotencyKey("create-personal"), PROVISION_CONTEXT),
+        0,
+    )
+    return tuple(
+        PluginBinding(
+            name=name,
+            version=version,
+            content_digest=digest,
+            binding_message_id=message_id,
+        )
+        for name, version, digest in sorted(builtin_plugin_package_identities(packages))
+    )
+
+
 def _verify_context_resource(root, record, state):
     if not isinstance(state, ContextState):
         raise ValueError("Context resource integrity requires Context state")
@@ -219,24 +255,40 @@ async def native_external_runs(
     recover=False,
     interrupt_before_activation=False,
     delivery_policies=fixture_delivery_policy,
-    execution_config: StepExecutionConfig | None = None,
+    execution_config: ExecutionConfig | None = None,
     capabilities=(),
     builtin_plugins: tuple[str, ...] = (),
 ):
-    selected_plugins = {}
-    if builtin_plugins:
-        selected_plugins = {
-            str(package.manifest.name): str(package.root)
-            for package in builtin_plugin_package_snapshot()
-            if str(package.manifest.name) in builtin_plugins
-        }
-        missing = set(builtin_plugins) - selected_plugins.keys()
-        if missing:
-            raise LookupError(
-                f"Canonical builtin fixture packages are absent: {missing}"
-            )
-    builtin_plugin_sources = tuple(selected_plugins[name] for name in builtin_plugins)
+    selected = {
+        str(package.manifest.name): package
+        for package in (builtin_plugin_package_snapshot() if builtin_plugins else ())
+        if str(package.manifest.name) in builtin_plugins
+    }
+    missing = set(builtin_plugins) - selected.keys()
+    if missing:
+        raise LookupError(f"Canonical builtin fixture packages are absent: {missing}")
+    # A core plugin is Host code: the registry holds it and Personal is seeded
+    # with its binding. The others are admitted as packages with the Context.
+    core = tuple(package for name, package in selected.items() if name in CORE_PLUGINS)
+    builtin_plugin_sources = tuple(
+        str(selected[name].root) for name in builtin_plugins if name not in CORE_PLUGINS
+    )
     registry = PluginRegistry(withdrawn_tool_modules=frozenset())
+    for package in core:
+        register_builtin_plugin(
+            PluginContext(
+                plugin_name="builtin",
+                egress=_refuse_egress,
+                registry=registry,
+                driver_registry=RuntimeDriverRegistry(
+                    VFSDispatcher(), browser_driver=None
+                ),
+            ),
+            str(package.manifest.name),
+        )
+    core_artifacts = load_builtin_plugin_message_artifacts(
+        core, scope=MessageScope.CONTEXT
+    )
     store = ContentAddressedResourceStore(instance_resources_root(root))
     definitions, installer = compose_effective_message_definition_registry(
         build_instance_message_definitions()
@@ -252,8 +304,8 @@ async def native_external_runs(
         if recover
         else build_empty_instance_state()
     )
-    diagnostics = SQLiteRuntimeDiagnosticStore(
-        root / "traces.db", retention_max_records=100
+    diagnostics = RuntimeDiagnosticFileStore(
+        root / "diagnostics.jsonl", retention_max_records=100
     )
     try:
         async with InstanceActor.running(
@@ -271,7 +323,6 @@ async def native_external_runs(
         ) as actor:
             control = _CatalogActorControl(actor, store, log)
             backend = SecretOperationBackend(
-                root / "secret-operations.json",
                 LocalSecretBackend(root / "secrets.json"),
             )
             config = build_test_config_service(
@@ -320,7 +371,7 @@ async def native_external_runs(
                 resolved_execution_config = (
                     execution_config
                     if execution_config is not None
-                    else StepExecutionConfig(runtime_operation_timeout_seconds=5)
+                    else ExecutionConfig(runtime_operation_timeout_seconds=5)
                 )
                 artifacts = NativeContextArtifactsFactory(
                     message_declarations=StoredPluginMessageDeclarationReader(
@@ -332,18 +383,18 @@ async def native_external_runs(
                         store=store,
                         scope=ResourceScope.INSTANCE,
                     ),
-                    builtin_package_identities=frozenset(),
-                    builtin_definitions=(),
-                    builtin_presentations=(),
+                    builtin_package_identities=builtin_plugin_package_identities(core),
+                    builtin_definitions=core_artifacts.definitions,
+                    builtin_presentations=core_artifacts.presentations,
                     resource_dependencies=ResourceCommandDependencies(
                         state_selector=select_context_resources,
                         integrity_validator=partial(_verify_context_resource, root),
                     ),
                     execution_config=resolved_execution_config,
-                    skill_is_effective=lambda run, plugin, name: any(
+                    skill_is_effective=lambda configuration, plugin, name: any(
                         item.plugin_name == plugin and item.declaration.name == name
                         for item in plugins.effective_skills(
-                            control, configuration=run.configuration
+                            control, configuration=configuration
                         )
                     ),
                     delivery_policies=delivery_policies,
@@ -377,7 +428,7 @@ async def native_external_runs(
                     transports = ContextTransportPreparation(
                         instance_state=lambda: actor.state,
                         instance_policies=registry.resolve_delivery_policy,
-                        contexts=contexts,
+                        targets=ContextDeliveryTargets(contexts),
                         configurations=configurations,
                         coordinator=coordinator,
                     )
@@ -448,12 +499,14 @@ async def native_external_runs(
                                 layer=AgentRole.PERSONAL,
                                 operation_id=OperationId("create-personal"),
                                 title="Personal",
-                                goal="Coordinate",
+                                instructions="Coordinate",
                                 parent_endpoint=None,
                                 initial_responsible=responsible_descriptor(
                                     ContextId("personal")
                                 ),
-                                initial_declarations=ContextDeclarations(),
+                                initial_declarations=ContextDeclarations(
+                                    plugin_bindings=_core_bindings(core)
+                                ),
                             )
                         )
                     creation = LocalExternalContextCreation(
@@ -473,9 +526,6 @@ async def native_external_runs(
                     )
                     services = ExternalRunServices(
                         context_creation=creation,
-                        context_completion=ContextCompletionUseCases(
-                            runtime=file_runtime, diagnostics=diagnostics
-                        ),
                         contexts=ContextUseCases(
                             ContextDashboardQueries(
                                 reads,
@@ -502,6 +552,15 @@ async def native_external_runs(
                         deadline=lambda: create_local_deadline(5),
                         execution_config=resolved_execution_config,
                         resources=resources,
+                        reopening=InboundWorkspaces(
+                            coordinator=coordinator,
+                            contexts=contexts,
+                            commands=commands,
+                            lineage_for_held=configurations.lineage_for_held,
+                            directory=lambda: actor.state.contexts,
+                            clock=control.command_time,
+                            deadline=lambda: create_local_deadline(5),
+                        ),
                     )
                     if recover:
                         await creation.reconcile()
@@ -534,3 +593,11 @@ async def native_external_runs(
                         )
     finally:
         diagnostics.close()
+
+
+@asynccontextmanager
+async def historical_external_runs(root: Path, **kwargs):
+    """Open a writer for old seed facts; reopen its store with normal definitions."""
+    with historical_step_writes():
+        async with native_external_runs(root, **kwargs) as opened:
+            yield opened

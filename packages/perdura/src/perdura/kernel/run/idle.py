@@ -9,11 +9,11 @@ from perdura.abi.notice.message import (
 from perdura.kernel.context.reduced_message import finish_context_message
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.execution_identity import derive_run_idle_message_id
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.run.commands import RecordStepExit
-from perdura.kernel.run.inbox_lane import next_step_wake_message_ids, pending_lane_from
 from perdura.kernel.run.messages import RUN_IDLE, RunIdle, StepExitRecorded
 from perdura.primitive.identities import LogPosition
 from pydantic import BaseModel
@@ -38,14 +38,13 @@ def step_idle_reason(
     projected = require_closed_frozen_model_instance(
         current, model_type=ContextState, location="run.idle.projected"
     )
-    run = projected.run(command.run_id)
+    run = run_by_id(projected, command.run_id)
     if run.phase is RunPhase.SUCCEEDED:
         return RunIdleReason.COMPLETED
     if run.phase is RunPhase.PAUSED:
         return RunIdleReason.PAUSED
-    if run.phase is RunPhase.WAITING and not next_step_wake_message_ids(
-        projected, run, pending_lane_from(definitions), definitions
-    ):
+    # A Run recorded before native execution is given no input to wake for.
+    if run.phase is RunPhase.WAITING:
         return RunIdleReason.WAITING
     return None
 

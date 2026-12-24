@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Protocol
 
-from perdura.abi.execution.syscall import OperationPhase, OperationRecord
+from perdura.abi.execution.syscall import OperationPhase
 from perdura.app.im_activation_completion import has_im_activation_delivery
+from perdura.app.im_setup_restart import SetupAccountExists, lost_setup_evidence
 from perdura.app.syscall_reconciliation import (
     LostOutcomeSettlement,
     SyscallReconciliationEvidence,
@@ -16,22 +16,17 @@ from perdura.app.syscall_reconciliation import (
     SyscallReconciliationUseCases,
     settle_lost_outcome_as_unknown,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, OperationId
-
-
-class DurablePendingOperationProof(Protocol):
-    async def __call__(
-        self, state: ContextState, operation: OperationRecord
-    ) -> bool: ...
 
 
 @dataclass(frozen=True)
 class RecordedOperationRecovery:
     runtime: SyscallReconciliationRuntime
-    durable_pending: DurablePendingOperationProof
     lost_outcome: LostOutcomeSettlement = field(default=settle_lost_outcome_as_unknown)
     owns_live_operation: Callable[[OperationId], bool] = lambda _: False
+    setup_account_exists: SetupAccountExists = lambda _context, _platform, _name: (
+        False
+    )
 
     async def catch_up(self, context_id: ContextId) -> None:
         # Every unsettled Operation is current state, and so are the records
@@ -57,14 +52,21 @@ class RecordedOperationRecovery:
             operation = operations.require(operation_id)
             if operation.phase is OperationPhase.EXECUTING and (
                 has_im_activation_delivery(state, operation)
-                or await self.durable_pending(state, operation)
             ):
                 continue
+            evidence = (
+                lost_setup_evidence(
+                    context_id, operation, account_exists=self.setup_account_exists
+                )
+                if operation.phase is OperationPhase.EXECUTING
+                else None
+            )
             await use_cases.reconcile(
                 self.runtime,
                 context_id=context_id,
                 operation_id=operation_id,
-                evidence=SyscallReconciliationEvidence(
+                evidence=evidence
+                or SyscallReconciliationEvidence(
                     kind=SyscallReconciliationEvidenceKind.INSUFFICIENT,
                 ),
             )

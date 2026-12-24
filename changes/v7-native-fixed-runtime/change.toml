@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-fixed-runtime"
+
+[change.source]
+kind = "human_direction"
+summary = "Complete the approved v7 Runtime convergence and retirement plan, P7-6. The Host must have one native execution path, including inference, Maintenance, instruction observation and reclaim. Retained Step and Run evidence stays readable; deleting unreachable execution implementation is P7-7."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized completion of v7 code refactoring, deletion of retired implementation and corresponding tests, and delivery to the temporary test branch, including the native execution switch as one coordinated member."
+
+[change.contract]
+version = 1
+approved_base = "a077555ba1cc01080b726dd072b4e4681306e8ad" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Every composed Host uses the native Inference and CodeRun path independently of the previous experimental environment value."
+acceptance = ["Host composition unconditionally installs the native executor, uses native idle Maintenance, reads instructions without Step-specific default watches, and reclaims only eligible child Agent residency as specified by the native lifecycle.", "An absent former environment setting and its historical values produce the same native behavior; no benchmark or live test helper selects a second execution path.", "Retained Step or Run evidence stays readable and historical stores upgrade through the existing recovery authority rather than being replayed as Step execution. Native execution, Maintenance, observers, reclaim, CLI and benchmark behavior retain their verified boundaries.", "The full gate must run on the integrated dependency set and the coordinated later retirements; no live feature is removed as a substitute for migrated coverage."]
+
+[change.contract.autonomy]
+allowed = ["Remove experimental execution selection from Host composition and obsolete mode parameters at the native call boundary", "Fix the benchmark and live fixture mode, preserve independent retained-history evidence, and convert tests of the switch and direct Maintenance call boundary", "Reconcile current architecture and identify remaining legacy execution tests for P7-7"]
+requires_confirmation = ["Removing retained historical decoders or changing native authority, public contracts or storage semantics beyond the approved v7 plan", "Reopening a listed decision constraint"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Fix all production composition choices to native, remove the benchmark/test selector, preserve exact retained-history readers and direct native tests, and exercise the fixed switch under prior environment values before integrating full dependency gates."

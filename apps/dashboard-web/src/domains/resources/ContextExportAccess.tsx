@@ -12,9 +12,9 @@ import { ResourceAccess } from "./ResourceAccess";
 
 export function ContextExportAccess({ target, resourceId }: { target: ContextTarget; resourceId: string }) {
   const { api } = useConnectionApi(target.connectionId);
-  const query = useQuery({ queryKey: [...queryKeys.contextScope(target.connectionId, target.contextId), "exports"], queryFn: ({ signal }) => dashboardContextExports(target.contextId, { signal }, requireApiClient(api, "Context exports").fetch), enabled: api !== null && target.runId === null });
+  const query = useQuery({ queryKey: [...queryKeys.contextScope(target.connectionId, target.contextId), "exports"], queryFn: ({ signal }) => dashboardContextExports(target.contextId, { signal }, requireApiClient(api, "Context exports").fetch), enabled: api !== null && target.inferenceId === null });
   if (api === null) return <SourceUnavailable />;
-  if (target.runId !== null) return <SectionEmptyNote statement={t("personal.materials.liveExports")} />;
+  if (target.inferenceId !== null) return <SectionEmptyNote statement={t("personal.materials.liveExports")} />;
   return <ContextQueryView connectionId={target.connectionId} query={query}>{(document) => {
     const publication = document.exports.find((entry) => entry.context_id === target.contextId && entry.resource_id === resourceId);
     return publication === undefined ? null : <DisclosurePanel summary={t("personal.publicationAccess")}><ResourceAccess key={publication.export_id} target={target} resource={{ kind: "export", export: publication }} /></DisclosurePanel>;

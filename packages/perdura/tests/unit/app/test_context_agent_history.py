@@ -95,7 +95,6 @@ def _boundary(state: ContextState, monkeypatch: pytest.MonkeyPatch):
         secrets=MagicMock(),
         plugins=MagicMock(),
         capabilities=MagicMock(),
-        references=MagicMock(),
         run_control=MagicMock(),
         lifecycle=MagicMock(),
         messages=MagicMock(),
@@ -133,7 +132,6 @@ def _boundary(state: ContextState, monkeypatch: pytest.MonkeyPatch):
             prepared = await host.prepare(
                 operation,
                 parse_context_request(operation, arguments),
-                caller=caller,
                 ctx=context,
             )
             try:
@@ -159,6 +157,7 @@ async def test_context_history_reads_continuous_steps_across_executions(monkeypa
     assert result["n"] == 4
     assert result["items"] == [
         {
+            "code_run_id": str(step.step_id),
             "step": int(step.seq),
             "code": None if step.execution is None else step.execution.canonical_code,
             "status": None if step.terminal is None else step.terminal.kind.value,
@@ -182,21 +181,6 @@ async def test_context_history_bounds_the_number_of_recorded_steps(monkeypatch):
     result = await handle.history(limit=2)
     assert result["n"] == 2
     assert [item["step"] for item in result["items"]] == [2, 3]
-
-
-@pytest.mark.anyio
-async def test_context_history_selects_a_continuous_step_number(monkeypatch):
-    handle, _access = _boundary(_state(), monkeypatch)
-    result = await handle.history(step_seq=2)
-    assert result["n"] == 1
-    assert result["items"][0]["step"] == 2
-
-
-@pytest.mark.anyio
-async def test_context_history_at_an_unknown_step_is_refused(monkeypatch):
-    handle, _access = _boundary(_state(), monkeypatch)
-    with pytest.raises(LookupError):
-        await handle.history(step_seq=99)
 
 
 @pytest.mark.anyio

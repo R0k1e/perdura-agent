@@ -36,7 +36,7 @@ restricted to the private `plugins/` namespace.
 A run may also provision a package without any Agent action, by naming an
 absolute host path (a source directory or canonical ZIP) in `ContextCreateSpec.plugins`
 (CLI: repeatable `--plugin /abs/path`); it is admitted and bound to the explicit Context
-before the run's first Step, so its Skills are already effective and
+before the Context's first inference, so its Skills are already effective and
 `skill.activate(name)` needs no prior install.
 
 `pack`, `install`, and `remove` never accept scope.
@@ -214,5 +214,5 @@ ids, and runtime databases never belong in the package.
 `workspace.plugins.list/search/install/install_remote/remove` manage the shared
 Plugin Catalog; `workspace.plugins.dev.new/pack/checkout` manage authoring inputs.
 `me.packages.install/list/remove` manage Python environment packages.
-Read `await me.context.capabilities()` for effective Plugin bindings,
+Read `await me.capabilities()` for effective Plugin bindings,
 configuration origins, and each Plugin’s optional `ui` descriptor.

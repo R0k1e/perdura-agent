@@ -17,12 +17,8 @@ from functools import partial
 from pathlib import Path
 
 import httpx
-from loguru import logger
-from perdura.abi.json import is_string_object_mapping
 from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
 from perdura.abi.plugin.provider import (
-    CREDENTIAL_REJECTED_STATUS_CODES,
-    ModelListSource,
     ProviderErrorCode,
     ProviderModelListRequest,
     ProviderModelListResult,
@@ -36,10 +32,11 @@ from perdura.plugins.builtin.openai_codex_provider.credentials import (
     resolve_codex_api_base,
     resolve_codex_credentials,
 )
-from perdura.plugins.network_httpx import (
-    host_configured_blocking_client,
+from perdura.plugins.provider_http import (
+    list_subscription_models,
+    models_unavailable,
+    require_object_list,
 )
-from perdura.plugins.provider_http import get_with_reloaded_credentials
 
 # Upper-bound sentinel: the endpoint gates models by the client's declared
 # version, returning every generally-available model when the version is high
@@ -50,22 +47,6 @@ _CODEX_CLIENT_VERSION = "999.0.0"
 _EFFORT_BY_VALUE: dict[str, ReasoningEffort] = {
     effort.value: effort for effort in ReasoningEffort
 }
-
-
-def _require_object_list(value: object, *, location: str) -> list[dict[str, object]]:
-    if not isinstance(value, list):
-        raise ValueError(
-            f"{location}: expected a list; actual_type={type(value).__name__!r}"
-        )
-    normalized: list[dict[str, object]] = []
-    for index, item in enumerate(value):
-        if not is_string_object_mapping(item):
-            raise ValueError(
-                f"{location}[{index}]: expected a string-keyed object; "
-                f"actual_type={type(item).__name__!r} value={item!r}"
-            )
-        normalized.append(dict(item))
-    return normalized
 
 
 def _codex_models_url(base_url: str) -> str:
@@ -83,7 +64,7 @@ def _parse_efforts(entry: dict[str, object]) -> tuple[ReasoningEffort, ...]:
         return ()
     levels = [
         _EFFORT_BY_VALUE[value]
-        for level in _require_object_list(
+        for level in require_object_list(
             raw_levels,
             location="parse_codex_models_payload.supported_reasoning_levels",
         )
@@ -103,7 +84,7 @@ def parse_codex_models_payload(
     priority follows in listed order.
     """
     options: list[tuple[float, ProviderModelOption]] = []
-    for entry in _require_object_list(
+    for entry in require_object_list(
         payload.get("models"),
         location="parse_codex_models_payload.models",
     ):
@@ -136,15 +117,6 @@ def parse_codex_models_payload(
     return tuple(option for _, option in sorted(options, key=lambda item: item[0]))
 
 
-def _unavailable(error: str, error_code: ProviderErrorCode) -> ProviderModelListResult:
-    return ProviderModelListResult(
-        models=(),
-        source=ModelListSource.UNAVAILABLE,
-        error=error,
-        error_code=error_code,
-    )
-
-
 def list_codex_models(
     egress: HostConfiguredEgressFactory,
     request: ProviderModelListRequest,
@@ -162,78 +134,37 @@ def list_codex_models(
         if not access_token:
             raise RuntimeError("Codex subscription auth file has no access token")
     except (OSError, RuntimeError, json.JSONDecodeError) as exc:
-        return _unavailable(
+        return models_unavailable(
             "Codex subscription credentials unavailable. Log in via "
             f"`codex login`, then refresh. ({exc})",
             ProviderErrorCode.INVALID_CONFIGURATION,
         )
-    headers = {
-        "Accept": "application/json",
-        "User-Agent": "Perdura",
-    }
     models_url = _codex_models_url(resolve_codex_api_base(None))
-    try:
-        with host_configured_blocking_client(
-            egress, models_url, headers=headers
-        ) as client:
 
-            def send(login: CodexCredentials) -> httpx.Response:
-                auth = {"Authorization": f"Bearer {login.access_token}"}
-                if login.account_id:
-                    auth["ChatGPT-Account-Id"] = login.account_id
-                return client.get(
-                    models_url,
-                    params={"client_version": _CODEX_CLIENT_VERSION},
-                    headers=auth,
-                )
+    def send(client: httpx.Client, login: CodexCredentials) -> httpx.Response:
+        auth = {"Authorization": f"Bearer {login.access_token}"}
+        if login.account_id:
+            auth["ChatGPT-Account-Id"] = login.account_id
+        return client.get(
+            models_url,
+            params={"client_version": _CODEX_CLIENT_VERSION},
+            headers=auth,
+        )
 
-            response, _ = get_with_reloaded_credentials(
-                send,
-                credentials,
-                lambda _: read_replacement_codex_credentials(resolve, access_token),
-            )
-    except httpx.HTTPError as exc:
-        logger.warning("Codex model discovery request failed: {}", exc)
-        return _unavailable(
-            f"Model discovery request failed: {exc}",
-            ProviderErrorCode.TRANSPORT_FAILED,
-        )
-    if response.status_code >= 400:
-        if response.status_code in CREDENTIAL_REJECTED_STATUS_CODES:
-            return _unavailable(
-                "Codex subscription login is not authorized for model discovery. "
-                "Refresh the local Codex login, then retry.",
-                ProviderErrorCode.AUTHENTICATION_FAILED,
-            )
-        return _unavailable(
-            f"Model discovery failed: HTTP {response.status_code}",
-            ProviderErrorCode.UNAVAILABLE,
-        )
-    try:
-        payload_raw = json.loads(response.text)
-    except json.JSONDecodeError as exc:
-        return _unavailable(
-            f"Model discovery returned invalid JSON: {exc}",
-            ProviderErrorCode.INVALID_RESPONSE,
-        )
-    if not is_string_object_mapping(payload_raw):
-        return _unavailable(
-            "Model discovery returned an unexpected payload shape.",
-            ProviderErrorCode.INVALID_RESPONSE,
-        )
-    try:
-        models = parse_codex_models_payload(dict(payload_raw))
-    except ValueError as exc:
-        return _unavailable(
-            f"Model discovery returned an invalid payload: {exc}",
-            ProviderErrorCode.INVALID_RESPONSE,
-        )
-    if not models:
-        return _unavailable(
-            "Model discovery returned no models.",
-            ProviderErrorCode.UNAVAILABLE,
-        )
-    return ProviderModelListResult(models=models, source=ModelListSource.DYNAMIC)
+    return list_subscription_models(
+        egress,
+        models_url,
+        provider="Codex",
+        headers={"Accept": "application/json", "User-Agent": "Perdura"},
+        send=send,
+        credentials=credentials,
+        replacement=lambda _: read_replacement_codex_credentials(resolve, access_token),
+        parse=parse_codex_models_payload,
+        unauthorized=(
+            "Codex subscription login is not authorized for model discovery. "
+            "Refresh the local Codex login, then retry."
+        ),
+    )
 
 
 __all__ = ["list_codex_models", "parse_codex_models_payload"]

@@ -141,10 +141,8 @@ def _authenticator(root, *, mode="valid"):
         owner=owner,
         binding_identity=SecretBindingId("webhook-signing-lifetime"),
     )
-    backend = SecretOperationBackend(
-        root / "operations.json", LocalSecretBackend(root / "values.json")
-    )
-    receipt = backend.set(
+    backend = SecretOperationBackend(LocalSecretBackend(root / "values.json"))
+    revision = backend.set(
         CommandId("seed-signing-material"),
         SecretBindingKey(
             owner_kind=SecretBindingOwnerKind.INSTANCE,
@@ -153,8 +151,6 @@ def _authenticator(root, *, mode="valid"):
         ),
         _SECRET,
     )
-    assert receipt.revision is not None
-    backend.mark_committed(CommandId("seed-signing-material"))
     endpoint = WebhookEndpointConfig(
         endpoint_id=WebhookEndpointId("im-telegram"),
         public_base_url="https://perdura.example",
@@ -175,7 +171,7 @@ def _authenticator(root, *, mode="valid"):
                         InstanceSecretBinding(
                             name=binding.name,
                             binding_identity=binding.binding_identity,
-                            revision=receipt.revision,
+                            revision=revision,
                         ),
                     )
                 }

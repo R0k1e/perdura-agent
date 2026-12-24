@@ -5,7 +5,12 @@ from collections import deque
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
+from helpers.conversation_runs import post_directed_message
+from helpers.execution_path import native_execution
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.im_activation import (
@@ -14,8 +19,13 @@ from helpers.im_activation import (
     FeishuDouble,
     install_feishu_doubles,
 )
+from helpers.native_communication_inference import (
+    NativeCommunicationInference,
+    wait_for_communication_code,
+)
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
+    ExecutePythonTurn,
     QueuedInferenceServer,
     configure_local_provider,
     execute_python_turn,
@@ -29,47 +39,51 @@ from perdura.abi.plugin.permission import (
 from perdura.abi.plugin.resource import MediaType
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.primitive.identities import ContextId
-from perdura.sdk import (
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
 
 pytestmark = pytest.mark.contract_family("runtime.gateway")
 
 _REPLACE = execute_python_turn(
     "Replace the account through the same profile's public setup.",
-    """assert (await setup.get())["status"] == "completed"
-replacement = await comms.feishu.setup.begin(name="work", scope="context", app_id="cli_replacement", app_secret="test-only")
-await item.wait(replacement)
+    """assert (await setup)["status"] == "completed"
+replacement = comms.feishu.setup.begin(name="work", scope="context", app_id="cli_replacement", app_secret="test-only")
 await suspend()
 """,
 )
 _RECONNECT = execute_python_turn(
     "Reconnect the profile after replacing its authenticated account.",
-    "\n".join(
-        (
-            'assert (await replacement.get())["status"] == "completed"',
-            'profile = next(p for p in await comms.list_configured() if p.name == "work")',
-            "await profile.disconnect()",
-        )
-    ),
+    """assert (await replacement)["status"] == "completed"
+profile = next(p for p in await comms.list_configured() if p.name == "work")
+await profile.disconnect()""",
 )
 _ACTIVATE = execute_python_turn(
     "Bind only the replacement account's explicitly authorized conversation.",
-    """assert (await replacement.get())["status"] == "completed"
+    """assert (await replacement)["status"] == "completed"
 profile = next(p for p in await comms.list_configured() if p.name == "work")
-activation = await profile.activate_for_context(chat_id="oc_direct", greeting="Connected.")
-await item.wait(activation)
+activation = profile.activate_for_context(chat_id="oc_direct", greeting="Connected.")
 await suspend()
 """,
 )
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Joins this module's fixed Feishu replacement scripts into one native turn; no process or installer is generated.",
+)
+def _native_turn(summary: str, *codes: str) -> ExecutePythonTurn:
+    return execute_python_turn(summary, "".join(codes))
+
+
 _FINISH = execute_python_turn(
     "Finish after the replacement acknowledgement.",
-    """assert (await activation.get())["status"] == "connected"
+    """assert (await activation)["status"] == "connected"
 await item.complete()
 return True
 """,
@@ -143,13 +157,41 @@ async def test_replacement_account_cannot_replay_the_previous_accounts_discovery
     monkeypatch.setattr(FeishuDouble, "connect", connected)
     monkeypatch.setattr(FeishuDouble, "disconnect", disconnected)
     doubles = install_feishu_doubles(monkeypatch, threading.Event())
-    with _ReplacementInference() as inference:
+    setup_request = "Connect the replacement IM account"
+    replace_request = "Replace the configured IM account."
+    activate_request = "Activate the replacement account."
+    selected: NativeCommunicationInference | _ReplacementInference
+    if native_execution():
+        native = NativeCommunicationInference()
+        native.answer_when(
+            setup_request, TYPED_SETUP_TURN.replace("await suspend()", "await setup")
+        )
+        native.answer_when(
+            replace_request,
+            _native_turn(
+                _REPLACE.summary,
+                _REPLACE.code.removesuffix("await suspend()\n"),
+                _RECONNECT.code,
+            ),
+        )
+        native.answer_when(
+            activate_request,
+            _native_turn(
+                _ACTIVATE.summary,
+                _ACTIVATE.code.removesuffix("await suspend()\n"),
+                _FINISH.code.replace("return True", "True"),
+            ),
+        )
+        selected = native
+    else:
+        selected = _ReplacementInference()
+    with selected as inference:
         await configure_local_provider(root, inference.port, monkeypatch)
         async with open_lane_host(root) as host:
             try:
                 created = await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="Connect the replacement IM account",
+                        instructions=setup_request,
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID,
                             mcp_servers=[],
@@ -160,7 +202,12 @@ async def test_replacement_account_cannot_replay_the_previous_accounts_discovery
                 assert isinstance(created, Success), created
                 context_id = ContextId(str(created.unwrap().context_id))
                 runtime = host_server_state(host.app).services.runtime
-                await _wait(inference.replace_requested)
+                if isinstance(inference, NativeCommunicationInference):
+                    await wait_for_communication_code(
+                        host_server_state(host.app), str(context_id), 1
+                    )
+                else:
+                    await _wait(inference.replace_requested)
                 original = _account(runtime.resident_state(context_id))
                 transport_a = next(
                     d for d in doubles if d.app_id == original.account_identity
@@ -183,8 +230,14 @@ async def test_replacement_account_cannot_replay_the_previous_accounts_discovery
                 [retained] = runtime.state.gateways.im_discoveries
                 assert retained.header.account == original
                 assert retained.packet_resource_id is not None
-                inference.replace_released.set()
-                await _wait(inference.activate_requested)
+                if isinstance(inference, NativeCommunicationInference):
+                    await post_directed_message(host, str(context_id), replace_request)
+                    await wait_for_communication_code(
+                        host_server_state(host.app), str(context_id), 2
+                    )
+                else:
+                    inference.replace_released.set()
+                    await _wait(inference.activate_requested)
                 replacement = _account(runtime.resident_state(context_id))
                 assert replacement.account_identity != original.account_identity
                 assert replacement.profile_name == original.profile_name
@@ -234,23 +287,29 @@ async def test_replacement_account_cannot_replay_the_previous_accounts_discovery
                     },
                 )
                 assert granted.status_code == 200, granted.text
-                inference.activate_released.set()
-                completed = await wait_for_context_result(
-                    host.sdk, SdkContextId(str(context_id))
-                )
-                assert isinstance(completed, Success), completed
-                assert completed.unwrap().status is ContextGoalStatus.RETURNED, (
-                    completed
-                )
+                if isinstance(inference, NativeCommunicationInference):
+                    await post_directed_message(host, str(context_id), activate_request)
+                    await wait_for_communication_code(
+                        host_server_state(host.app), str(context_id), 3
+                    )
+                else:
+                    inference.activate_released.set()
+                    completed = await wait_for_store_completion(
+                        host.store_root, SdkContextId(str(context_id))
+                    )
+                    assert isinstance(completed, Success), completed
+                    assert completed.unwrap().status is RunOutcomeStatus.RETURNED, (
+                        completed
+                    )
                 state = runtime.resident_state(context_id)
                 assert not any(
                     isinstance(message.content, TextMessageContent)
                     and message.content.text == secret_input.text
-                    for message in state.communication.messages
+                    for message in state.communication.all_messages()
                 )
                 assert not any(
                     attachment.name == "original.txt"
-                    for message in state.communication.messages
+                    for message in state.communication.all_messages()
                     for attachment in message.attachments
                 )
                 remaining = runtime.state.gateways.im_discoveries
@@ -258,5 +317,6 @@ async def test_replacement_account_cannot_replay_the_previous_accounts_discovery
                 assert transport_a.sent == []
                 assert len(transport_b.sent) == 1
             finally:
-                inference.replace_released.set()
-                inference.activate_released.set()
+                if isinstance(inference, _ReplacementInference):
+                    inference.replace_released.set()
+                    inference.activate_released.set()

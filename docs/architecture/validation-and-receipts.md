@@ -1,9 +1,9 @@
-# Validation and receipts
+# Validation
 
 ## Responsibility boundary
 
-This boundary owns test selection, partitioning, evidence identity, static
-checks and CI validation authority. Product behavior remains with the owning
+This boundary owns test selection, partitioning, static checks and CI
+validation authority. Product behavior remains with the owning
 runtime boundary. [Contribution workflow](delivery-protocol.md) describes how
 fork contributors propose changes against `main`.
 
@@ -22,8 +22,8 @@ mise exec -- just static
 Choose the specific files or pytest nodes relevant to the change. `targeted`
 executes the existing selector's explicit-path route; `static` runs the
 repository's static authorities. The recipes preserve the selector's exit
-status. Targeted runs create diagnostic feedback and do not publish delivery
-receipts. Report exact commands, outcomes and unavailable evidence in the
+status. Targeted runs create diagnostic feedback; delivery evidence belongs to
+the installed Signetum Skill. Report exact commands, outcomes and unavailable evidence in the
 pull request. Hosted CI validates the complete proposed tree.
 
 The repository disables Mise automatic installation for execution and tasks,
@@ -77,25 +77,17 @@ owns test sections, contract families, changed impacts, the shared worker
 budget and final shards. The member
 integration shard runs the families declared for the member's own changed
 paths, plus its changed files in the integration partition. Declared family
-impacts keep their families, and the line record adds to them. Other governed
-source paths, and test helpers, conftest modules and fixtures, are first
-decided by the line record of the newest ancestor of the member's base: the test files that executed a changed
-line or its neighbours, or opened a changed data file, run, with every
-integration file the record does not name and every file it could not
-observe. A module the sandbox Task interpreter can load, computed statically
-from the declared sandbox entries, and a change the record cannot map follow
-imports instead, as does every path when no current record exists: such a
-path selects the integration test files that reach it through the committed
-import graph, not those files' whole families. The final gate's integration
-partition records and publishes the record for the tree it ran on, whether or
-not its tests passed; recording changes no product or sandbox code.
+impacts keep their families. Other governed source paths, and test helpers,
+conftest modules and fixtures, select the integration test files that reach them
+through the committed import graph, not those files' whole families.
 Dashboard web changes select the public API and the family that exercises
 the Dashboard's Plugin Frame in a browser. A global input or a governed
 source path with no reliable family evidence selects every family. The shard
 prints the path and reason for each fallback and skips pytest when it selects
 no files. After a passing ready, a follow-up selects only from the paths
 changed since that pass, and the rest of the earlier evidence is inherited; a
-failed run leaves its paths owed. The member front-end shard runs the
+failed run leaves its paths owed. The pass records live under the Git common
+directory, per shard and keyed by the selection inputs. The member front-end shard runs the
 Dashboard tests `vitest related` reaches from the member's Dashboard files and
 generated clients, inherits the same way, and skips without a Dashboard or
 client schema path. Final runs the complete integration partition and the
@@ -151,14 +143,14 @@ shards stay in sequence.
 The prompt reference check judges the current tree without a baseline allowance.
 Its in-process matrix runs the production prompt renderer, sandbox namespace
 builders and structured manual renderer for root, child and Personal at the
-first, ordinary and woken Steps under full, `-N`, `-L`, `-W` and `-PI`.
+first, ordinary and woken inferences under full, `-N`, `-L`, `-W` and `-PI`.
 Identical manual inputs share one traversal. The check scans each distinct
 rendered text once and resolves its references in each case's own inventory
 and observed section headings.
 
 Three isolated Host samples run concurrently from copies of a prepared instance:
-full workspace at its first Step, `-W` child at an ordinary Step and `-PI`
-Personal after a wake. The samples check the lifecycle and manual index and
+full workspace at its first inference, `-W` child at an ordinary inference and
+`-PI` Personal after a wake. The samples check the lifecycle and manual index and
 include the actual provider frames in the same reference judgment. A Host
 withdraws the browser module when the Chromium its Playwright release pins is
 absent, so the check refuses before rendering until that Chromium is installed.
@@ -202,7 +194,10 @@ Dashboard sources. The final aggregation requires both jobs, and
 `check_validation_authority.py` refuses a check left out of the static job that
 no required job runs. Local `static` runs every check. The macOS Homebrew package-manager contract, live
 mail and concurrency stress replay run only when CI is dispatched by hand, as
-does the Performance workflow. No workflow runs on a schedule or on pushes to
+does the Performance workflow. A dispatch with `linux_only` starts neither the
+macOS jobs nor live mail, and only then does the final aggregation accept the
+skipped macOS installation job; a release counts only the CI run of its push,
+never a dispatch. No workflow runs on a schedule or on pushes to
 other branches.
 
 The persisted compatibility partition runs store admission, upgrade and JSON
@@ -216,10 +211,9 @@ bounded ZIP bundle; credentials and generated evidence are never source files.
 
 The unit and integration matrix derives from `test_gate.py slice-matrix`.
 `final --shard <name> --slice-index <index> --slices <count>` selects exact files
-before pytest imports them. Slice aggregation refuses missing, overlapping,
-duplicate or mismatched evidence. Final aggregation requires every expected
-partition to succeed. Failed, cancelled or missing jobs cannot produce a
-successful combined result.
+before pytest imports them. Each integration slice checks its own budgets.
+Final aggregation requires every expected job to succeed, a metrics file from
+every slice, and at least one passing test per shard, then combines coverage.
 
 The manifest also owns dedicated markers and their hosting jobs. Every local
 gate selection, including explicit targeted nodes, enforces that boundary. Required
@@ -230,32 +224,9 @@ evidence only. The required dependency-audit job owns online vulnerability
 queries; neither advisory nor blocking audit queries run in local gates.
 
 The manifest's `ci_obligations` table names the required hosted jobs and the
-aggregation job. Local native final receipts describe the local partition:
-`extensions.perdura.validation_scope` records excluded markers, required CI
-jobs and pending CI jobs. Completing static, unit, integration and compatibility
-partitions does not make `completeness.final` true while any hosted obligation
-is pending. `execution.external_obligations` lists completed obligations only.
-A legacy completion boolean cannot replace this scope for a manifest that
-declares hosted obligations. Historical receipts retain their own exact
-historical manifest scope; they do not acquire completion of later obligations.
-
-`combine-final --ci-run-id` is used only by the manifest's hosted aggregation
-job. That step receives a read-only Actions token and queries the fixed GitHub
-API host for the actual run attempt and required job results. It derives the
-required execution step names from the checked-out workflow and requires each
-such step to have completed successfully. The installation selector separately
-rejects empty and entirely skipped execution. No local environment variable or
-caller-supplied success list substitutes for provider observations.
-
-The typed CI completion proof records repository, workflow, run ID and attempt,
-provider head SHA, actual checkout SHA/tree, observed job IDs and successful
-execution steps. A pull request merge checkout is bound to its exact base/head
-parents and GitHub's commit/tree response. Fork runs whose provider run record
-omits pull-request associations use the runner's pull-request event payload for
-that same base/head pair, with the same remote commit/tree verification. This
-uses the run's event rather than a later, mutable pull-request merge reference.
-Missing, failed, skipped, ambiguous or mismatched proof fails aggregation; it
-cannot publish complete final evidence.
+aggregation job. `check_validation_authority.py` refuses a workflow whose
+aggregation job does not require each of them to succeed. The installation
+selector separately rejects empty and entirely skipped execution.
 
 ### Performance
 
@@ -266,11 +237,12 @@ the backend and Dashboard serially after preparation. Repository maintainers
 read the measured values and budget failures in the Actions job log.
 The workflow is independent of member, batch, and required hosted validation.
 
-`tools/perdura_development/config/test-gates.toml` assigns four Python
+`tools/perdura_development/config/test-gates.toml` assigns five Python
 workloads to the `performance` marker:
 download start latency during concurrent transfers, start and shared settle
-latency for many downloads, a populated Actor's loop-thread CPU cost, and
-Host event-loop lag during shell sessions.
+latency for many downloads, a populated Actor's loop-thread CPU cost,
+Host event-loop lag during shell sessions, and a Message commit into a
+10,000-Message history against one into a short history.
 The Dashboard's 5,000-Step search benchmark runs in the same workflow. Each
 workload compares its measurement with
 [`tools/perdura_development/config/budgets.toml`](../../tools/perdura_development/config/budgets.toml).
@@ -280,15 +252,7 @@ Shutdown and deadline tests exercise lifecycle outcomes, ordering or a
 controlled clock. To run the performance inventory locally, use
 `mise exec -- just prepare` followed by `mise exec -- just performance`.
 
-## Evidence identity and execution
-
-[`validation_receipt.py`](../../tools/perdura_development/scripts/validation/validation_receipt.py)
-binds evidence to the exact repository tree, lockfiles, toolchain, manifest,
-commands and completed shards. A receipt from another identity cannot replace
-current execution. The vendored schema under
-`tools/perdura_development/schemas/reposeal/` identifies the interoperable
-evidence document. Receipt artifacts are generated outputs
-and stay out of Git.
+## Execution
 
 [`repository_inventory.py`](../../tools/perdura_development/scripts/validation/repository_inventory.py)
 owns tracked and non-ignored repository inventory. Selection, hashing and source
@@ -320,7 +284,7 @@ operator parent another gate shares. A process whose cmdline, cwd or exe
 cannot be read is skipped; the sweep continues. A RAM guardian whose volume
 will not release names each process it sees running from the volume. Integration scratch may use
 a supported RAM-backed volume, with ordinary temporary storage as its declared
-fallback; scratch storage never becomes source or receipt authority.
+fallback; scratch storage never becomes source authority.
 Owned scratch cleanup restores owner access on restrictive directories before
 retrying removal, without following symlinks or suppressing unrelated failures.
 An unlocked RAM ownership record with an unsupported or malformed payload is
@@ -334,7 +298,6 @@ tests remain opt-in and cannot become hidden CI prerequisites.
 - `uv run --no-sync python .github/ci/checks/check_doc_links.py`
 - `uv run --no-sync python .github/ci/checks/check_validation_authority.py`
 - `uv run --no-sync python .github/ci/checks/check_architecture_boundaries.py`
-- `uv run --no-sync python .github/ci/checks/check_local_gate_environment.py`
 - `uv run --no-sync python .github/ci/checks/check_persisted_declarations.py`
 - `uv run --no-sync python tools/perdura_development/scripts/validation/prepared_hooks.py --hook-id <configured-id> --all-files`
 

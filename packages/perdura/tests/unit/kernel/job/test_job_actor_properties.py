@@ -40,7 +40,7 @@ def _state(title: str, goal: str) -> ContextState:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title=title,
-            goal=goal,
+            instructions=goal,
             opened_message_id=MessageId("context-opened"),
             provisioning_message_id=MessageId("context-provisioned"),
         ),

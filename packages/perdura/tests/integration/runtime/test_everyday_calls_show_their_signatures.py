@@ -1,4 +1,4 @@
-"""Root and child first Steps receive directly usable everyday call contracts."""
+"""The first requests of an Agent receive directly usable everyday call contracts."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from helpers.queued_inference import execute_python_turn
+from helpers.queued_inference import execute_python_turn, return_expression
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     scripted_agent_host,
@@ -44,23 +44,15 @@ def _owner_rows(capabilities: str, owner: str) -> list[str]:
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_root_and_child_first_steps_show_everyday_signatures(
+async def test_the_first_requests_show_everyday_signatures(
     module_temp_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     turns = (
         execute_python_turn(
             "Delegate the value.",
-            'item = await work.create("Receive the child value.", done_when="The child value was read.")\n'
-            "await item.start()\n"
-            'child = await agents.create("Return 7.", returns=int)\n'
-            "await item.wait(child)\nawait suspend()",
+            'child = await agents.create("Tell the parent 7.")\n'
+            + return_expression("7"),
         ),
-        execute_python_turn("Return the value.", "return 7"),
-        execute_python_turn(
-            "Read the child value.",
-            "value = await child.result()\nawait item.complete()",
-        ),
-        execute_python_turn("Return the child value.", "return value"),
     )
     async with scripted_agent_host(
         store_root=module_temp_root / "instance",
@@ -69,7 +61,9 @@ async def test_root_and_child_first_steps_show_everyday_signatures(
     ) as (client, inference):
         report = await execute_agent_program(client, "Delegate and return 7.")
         assert report.output == 7
-        first_steps = inference.received_payloads[:2]
+        # The first request and the one after the code; a child given no
+        # work asks the model nothing.
+        first_steps = inference.received_payloads
         assert len(first_steps) == 2
         for payload in first_steps:
             (system,) = (
@@ -80,18 +74,18 @@ async def test_root_and_child_first_steps_show_everyday_signatures(
                 ("web", "web.request", ("method", "url")),
                 ("web", "web.search", ("query",)),
                 ("web", "web.download", ("url",)),
+                ("shell", "shell.spawn", ("command",)),
                 ("shell", "shell.new_session", ()),
-                ("ShellSessionHandle", "spawn", ("command",)),
-                ("ShellInvocationHandle", "get", ()),
-                ("agents", "agents.create", ("goal",)),
-                ("AgentHandle", "result", ()),
+                ("agents", "agents.create", ("instructions",)),
                 ("AgentHandle", "send", ("text",)),
             ):
                 rows = _owner_rows(capabilities, owner)
                 index = next(
                     index
                     for index, row in enumerate(rows)
-                    if re.match(rf"\s*(?:await |async def ){re.escape(call)}\(", row)
+                    if re.match(
+                        rf"\s*(?:await |async def |def )?{re.escape(call)}\(", row
+                    )
                 )
                 signature = rows[index]
                 assert re.search(r"\) -> \S", signature), (owner, call)

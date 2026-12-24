@@ -4,14 +4,15 @@
     "open": 6,
     "closed": 0
   },
-  "runs": {
+  "inferences": {
     "running": 1,
     "suspended": 13,
     "total": 28
   },
-  "steps": {
+  "code_runs": {
     "total": 55,
-    "active_today": 54
+    "running": 1,
+    "settled_today": 54
   },
   "process": {
     "pid": 11585,
@@ -29,7 +30,7 @@
       "process_lifecycle",
       "python_confinement",
       "resource_limits",
-      "zmq_handshake_timeout",
+      "handshake_timeout",
       "filesystem_isolation",
       "syscall_restrictions",
       "network_isolation"

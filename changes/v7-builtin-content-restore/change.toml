@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-builtin-content-restore"
+
+[change.source]
+kind = "human_direction"
+summary = "Restore missing Builtin Plugin content from the installed Perdura package at Host start, so missing Builtin bytes do not stop the Host."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-23
+statement = "Approved restoring missing Builtin Plugin content from the shipped package."
+
+[change.contract]
+version = 1
+approved_base = "051c39a401a9ffbc5fce50d3336d9d747c06a207" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "When the registered content of a Builtin Plugin package is missing from the Instance resources, Host start rewrites it from the package this Host ships when the digest matches, and starts; third-party Plugin content that is missing still makes that Plugin unavailable with its cause and never stops the Host."
+acceptance = ["A real-Host test removes Builtin resource content and the Host starts with the content restored; a test with missing third-party content shows that Plugin unavailable and the Host running."]
+
+[change.contract.autonomy]
+allowed = ["Change Builtin reconciliation and resource storage code, docs and tests"]
+requires_confirmation = ["Changing a decision listed in decision-constraints"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Prove the Host start failure, then restore matching Builtin content in reconcile_builtin_bindings."

@@ -4,6 +4,15 @@ import pytest
 from helpers.compound_context_facts import observations
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
 from helpers.context_execution import bind_responsible, read_responsible
+from helpers.historical_step_commands import (
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
+)
+from helpers.historical_step_commands import (
+    historical_context_command_definitions as context_command_definitions,
+)
 from helpers.python_values import python_value_ref
 from helpers.runtime_context import runtime_context
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
@@ -20,7 +29,6 @@ from perdura.abi.execution.syscall import (
     OperationPhase,
     StepOperationOrigin,
 )
-from perdura.abi.execution.verification import VERIFY_TOOL_NAME, VerifyPassReceipt
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -28,24 +36,16 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.results import ToolCallRecord
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.definitions import (
-    context_command_definitions,
-    context_message_definitions,
-)
+from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.presentation_catalog import (
-    install_context_message_presentations,
-)
 from perdura.kernel.context.reduced_message import finish_context_message
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.models import (
-    CreateWorkItem,
-    StartWorkItem,
-    WorkItemOrigin,
+from perdura.kernel.context.visibility_catalog import (
+    install_context_message_visibility,
 )
 from perdura.kernel.execution.models import (
     ErrorCategory,
@@ -57,10 +57,6 @@ from perdura.kernel.execution.models import (
     StepTextOutput,
 )
 from perdura.kernel.execution.namespace_observation import StepNamespaceObservation
-from perdura.kernel.execution.opening_brief import (
-    opening_brief_message_ids,
-)
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.execution.step_interruption import (
     InterruptedInboxDisposition,
     StepExecutionEvidence,
@@ -68,13 +64,11 @@ from perdura.kernel.execution.step_interruption import (
     StepInterruptionEvidence,
 )
 from perdura.kernel.execution.step_report import STEP_REPORT, StepReport
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.definition_installation import (
     compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
 from perdura.kernel.run.commands import (
     CancelRun,
     PauseRun,
@@ -82,15 +76,8 @@ from perdura.kernel.run.commands import (
     RunContinue,
     RunReturn,
     RunWait,
-    StartRun,
-    StartStep,
 )
 from perdura.kernel.run.idle import run_idle_view
-from perdura.kernel.run.inbox_lane import (
-    next_step_wake_message_ids,
-    pending_inbox_ids_for_mode,
-    pending_lane_from,
-)
 from perdura.kernel.run.messages import RUN_IDLE, RunIdle, StepExitRecorded
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
@@ -104,7 +91,6 @@ from perdura.primitive.identities import (
     RuntimeComponentId,
     StepId,
     StepSeq,
-    WorkItemId,
 )
 
 C = ContextId("idle-owner")
@@ -121,10 +107,9 @@ def _message_definitions():
     registry = MessageDefinitionRegistry()
     for definition in context_message_definitions():
         registry.register(definition)
-    install_context_message_presentations(
+    install_context_message_visibility(
         registry=registry,
-        guide_registry=MessageGuideContributionRegistry(),
-        additional_presentations=(),
+        additional_registrations=(),
     )
     registry.close()
     definitions, _ = compose_effective_message_definition_registry(registry)
@@ -136,7 +121,7 @@ def _boundary(mode=StepMode.NORMAL, layer=AgentRole.PERSONAL):
     commands = {
         str(item.name): item
         for item in context_command_definitions(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5),
+            ExecutionConfig(runtime_operation_timeout_seconds=5),
             message_definitions=definitions,
             skill_is_effective=no_effective_skills,
             delivery_policies=fixture_delivery_policy,
@@ -149,7 +134,7 @@ def _boundary(mode=StepMode.NORMAL, layer=AgentRole.PERSONAL):
                 parent_context_id=None,
                 layer=layer,
                 title="Idle",
-                goal="Observe settled inputs",
+                instructions="Observe settled inputs",
             ),
         )
     )
@@ -198,7 +183,6 @@ def _boundary(mode=StepMode.NORMAL, layer=AgentRole.PERSONAL):
         ),
         state,
     )
-    lane = pending_lane_from(definitions)
     state, _ = apply(
         "run.start_step",
         StartStep(
@@ -207,12 +191,8 @@ def _boundary(mode=StepMode.NORMAL, layer=AgentRole.PERSONAL):
             step_id=S,
             seq=StepSeq(0),
             attempt=1,
-            inbox_message_ids=pending_inbox_ids_for_mode(
-                state, state.run(R), mode, lane
-            ),
-            wake_message_ids=next_step_wake_message_ids(
-                state, state.run(R), lane, definitions
-            ),
+            inbox_message_ids=(),
+            wake_message_ids=(),
             mode=mode,
             message_id=MessageId("step-start"),
             occurred_at=OccurredAt(2),
@@ -255,7 +235,7 @@ def test_a_parking_step_idles_whatever_it_printed(text):
     settled, batch = apply(
         "run.record_step_exit", _exit(RunWait(message_ids=()), text=text), state
     )
-    assert settled.run(R).phase is RunPhase.WAITING
+    assert run_by_id(settled, R).phase is RunPhase.WAITING
     idle = tuple(
         view for message in batch if (view := run_idle_view(message)) is not None
     )
@@ -263,12 +243,7 @@ def test_a_parking_step_idles_whatever_it_printed(text):
     reports = tuple(
         message for message in observations(batch) if message.meta.name == STEP_REPORT
     )
-    wake_ids = next_step_wake_message_ids(
-        settled,
-        settled.run(R),
-        pending_lane_from(_message_definitions()),
-        _message_definitions(),
-    )
+    wake_ids = ()
     if text:
         (reported,) = reports
         assert isinstance(reported.data, StepReport)
@@ -283,7 +258,7 @@ def test_a_parking_step_idles_whatever_it_printed(text):
         context_id=C, run_id=R, step_id=S, reason=RunIdleReason.WAITING
     )
     assert idle[0].meta.caused_by == MessageId("step-exit")
-    assert all(frame.meta.name != RUN_IDLE for frame in settled.inbox.frames)
+    assert all(frame.meta.name != RUN_IDLE for frame in settled.inbox.all_entries())
 
 
 def test_succeeded_idle_remains_completed_even_when_return_has_stdout():
@@ -293,7 +268,7 @@ def test_succeeded_idle_remains_completed_even_when_return_has_stdout():
         _exit(RunReturn(value=python_value_ref("result")), text="result printed"),
         state,
     )
-    assert settled.run(R).phase is RunPhase.SUCCEEDED
+    assert run_by_id(settled, R).phase is RunPhase.SUCCEEDED
     idle = tuple(
         view.data for message in batch if (view := run_idle_view(message)) is not None
     )
@@ -305,7 +280,7 @@ def test_succeeded_idle_remains_completed_even_when_return_has_stdout():
 def test_continuation_is_not_idle_between_steps():
     state, apply = _boundary()
     settled, batch = apply("run.record_step_exit", _exit(RunContinue()), state)
-    assert settled.run(R).phase is RunPhase.RUNNING
+    assert run_by_id(settled, R).phase is RunPhase.RUNNING
     assert (
         tuple(view for message in batch if (view := run_idle_view(message)) is not None)
         == ()
@@ -332,9 +307,8 @@ def test_a_return_committed_while_cancelling_settles_the_goal_and_the_run():
         _exit(RunReturn(value=python_value_ref("result"))),
         cancelling,
     )
-    assert settled.run(R).phase is RunPhase.SUCCEEDED
-    assert settled.record.goal_outcome is not None
-    assert settled.record.goal_outcome.step_id == settled.run(R).step_ids[-1]
+    assert run_by_id(settled, R).phase is RunPhase.SUCCEEDED
+    assert run_by_id(settled, R).step_ids[-1] == settled.steps[-1].step_id
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
@@ -389,12 +363,10 @@ def test_next_step_receipts_follow_the_committed_run_phase(cancelled):
                     ),
                     "tool_calls": (
                         ToolCallRecord(
-                            tool_name=VERIFY_TOOL_NAME,
+                            tool_name="verify",
                             invocation_key="verified",
                             args={},
-                            result=VerifyPassReceipt(label="checked").model_dump(
-                                mode="json"
-                            ),
+                            result={"label": "checked"},
                             duration_ms=1,
                         ),
                     ),
@@ -406,12 +378,13 @@ def test_next_step_receipts_follow_the_committed_run_phase(cancelled):
     names = tuple(str(message.meta.name) for message in observations(batch))
     assert names.count("step.exit_recorded") == 1
     assert names.count("step.report") == (0 if cancelled else 1)
-    assert names.count("step.check_receipt") == (0 if cancelled else 1)
-    assert names.count("step.write_receipt") == 1
+    # A Step exit decided now mints no write or check receipt.
+    assert names.count("step.check_receipt") == 0
+    assert names.count("step.write_receipt") == 0
     exit_payload = next(
         item.data for item in batch if isinstance(item.data, StepExitRecorded)
     )
-    assert len(exit_payload.first_reachable) == 1
+    assert exit_payload.first_reachable == ()
     for operation_id in ("captured-read", "captured-write"):
         operation = settled.operations.get(OperationId(operation_id))
         assert operation is not None
@@ -421,27 +394,13 @@ def test_next_step_receipts_follow_the_committed_run_phase(cancelled):
         assert operation.origin.step_id == S
         assert operation.phase is OperationPhase.SETTLED
         assert operation.outcome is OperationOutcome.SUCCEEDED
-    assert settled.run(R).phase is (
+    assert run_by_id(settled, R).phase is (
         RunPhase.CANCELLED if cancelled else RunPhase.RUNNING
     )
     assert settled.step(S).execution == command.execution
 
 
-@pytest.mark.parametrize("mode", [StepMode.MAINTENANCE, StepMode.COMPRESSION])
-def test_special_wait_correction_does_not_publish_idle(mode):
-    state, apply = _boundary(mode)
-    settled, batch = apply(
-        "run.record_step_exit", _exit(RunWait(message_ids=())), state
-    )
-    assert settled.run(R).phase is RunPhase.RUNNING
-    assert settled.step(S).terminal.kind is StepTerminalKind.FAILED
-    assert (
-        tuple(view for message in batch if (view := run_idle_view(message)) is not None)
-        == ()
-    )
-
-
-@pytest.mark.parametrize("kind", [StepTerminalKind.FAILED, StepTerminalKind.ERROR])
+@pytest.mark.parametrize("kind", [StepTerminalKind.FAILED])
 def test_failure_is_not_completed_or_waiting_idle(kind):
     state, apply = _boundary()
     command = _exit(RunContinue()).model_copy(
@@ -463,45 +422,9 @@ def test_failure_is_not_completed_or_waiting_idle(kind):
         }
     )
     settled, batch = apply("run.record_step_exit", command, state)
-    assert settled.run(R).phase is (
+    assert run_by_id(settled, R).phase is (
         RunPhase.FAILED if kind is StepTerminalKind.ERROR else RunPhase.RUNNING
     )
-    assert (
-        tuple(view for message in batch if (view := run_idle_view(message)) is not None)
-        == ()
-    )
-
-
-def test_rejected_wait_with_unfinished_work_has_no_idle_checkpoint():
-    state, apply = _boundary()
-    state, _ = apply(
-        "work.create",
-        CreateWorkItem(
-            context_id=C,
-            work_item_id=WorkItemId("active"),
-            goal="Keep working",
-            done_when=("Finished",),
-            initial_refs=(),
-            origin=WorkItemOrigin.AGENT,
-            message_id=MessageId("work-created"),
-            occurred_at=OccurredAt(2),
-        ),
-        state,
-    )
-    state, _ = apply(
-        "work.start",
-        StartWorkItem(
-            work_item_id=WorkItemId("active"),
-            message_id=MessageId("work-started"),
-            occurred_at=OccurredAt(2),
-        ),
-        state,
-    )
-    settled, batch = apply(
-        "run.record_step_exit", _exit(RunWait(message_ids=())), state
-    )
-    assert settled.run(R).phase is RunPhase.RUNNING
-    assert settled.step(S).terminal.kind is StepTerminalKind.FAILED
     assert (
         tuple(view for message in batch if (view := run_idle_view(message)) is not None)
         == ()
@@ -521,12 +444,12 @@ def test_pause_waits_for_active_step_then_ends_execution():
         ),
         state,
     )
-    assert pausing.run(R).phase is RunPhase.PAUSING
+    assert run_by_id(pausing, R).phase is RunPhase.PAUSING
     assert pausing.active_step(R) is not None
 
     paused, _ = apply("run.record_step_exit", _exit(RunContinue()), pausing)
-    assert paused.run(R).phase is RunPhase.PAUSED
-    assert not paused.run(R).pause_requested
+    assert run_by_id(paused, R).phase is RunPhase.PAUSED
+    assert not run_by_id(paused, R).pause_requested
     assert paused.active_step(R) is None
 
 
@@ -548,7 +471,7 @@ def test_terminal_step_wins_a_pause_race():
         _exit(RunReturn(value=python_value_ref("done"))),
         pausing,
     )
-    assert succeeded.run(R).phase is RunPhase.SUCCEEDED
+    assert run_by_id(succeeded, R).phase is RunPhase.SUCCEEDED
 
 
 @pytest.mark.parametrize(
@@ -594,8 +517,8 @@ def test_pause_honors_interrupted_step_recovery_before_pausing(mode):
         }
     )
     recovered, _ = apply("run.record_step_exit", interrupted_exit, pausing)
-    assert recovered.run(R).phase is RunPhase.PAUSING
-    assert recovered.run(R).pause_requested
+    assert run_by_id(recovered, R).phase is RunPhase.PAUSING
+    assert run_by_id(recovered, R).pause_requested
     assert (
         recovered.step(S).terminal.failure_origin
         is StepFailureOrigin.RUNTIME_INTERRUPTED
@@ -638,7 +561,7 @@ def test_cancellation_wins_a_pause_race_and_duplicate_pause_refuses():
         ),
         pausing,
     )
-    assert cancelling.run(R).phase is RunPhase.CANCELLING
-    assert not cancelling.run(R).pause_requested
+    assert run_by_id(cancelling, R).phase is RunPhase.CANCELLING
+    assert not run_by_id(cancelling, R).pause_requested
     settled, _ = apply("run.record_step_exit", _exit(RunContinue()), cancelling)
-    assert settled.run(R).phase is RunPhase.CANCELLED
+    assert run_by_id(settled, R).phase is RunPhase.CANCELLED

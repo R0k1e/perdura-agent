@@ -6,7 +6,7 @@ read operation named in `_FILE_READ_OPS`. These are behavior tests over the
 real, installed patches (not the private builder functions): each test
 drives the actual patched `open`/`os.open` call an Agent's Python code would
 make, then reads `SandboxProcessContext.resolved_step_file_reads()` -- the
-same accessor `exec_flow.py` calls once per Step, at exec_result time.
+same accessor `code_run_flow.py` calls once per CodeRun, when it reports.
 
 Mirrors `test_write_capture_interceptors.py`'s harness exactly, over the read
 direction.
@@ -22,7 +22,6 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from helpers.entropy_surface import preserved_entropy_surface
 from helpers.file_surface import restore_file_surface, snapshot_file_surface
 from perdura.abi.execution.file_read_capture import (
     CAPTURED_FILE_READ_OPS,
@@ -60,7 +59,6 @@ def _patch_config(workdir: Path, task_id: str) -> dict[str, object]:
             rlimit_as_mb=security_config.rlimit_as_mb,
             rlimit_cpu_seconds=security_config.rlimit_cpu_seconds,
         ),
-        high_water_mark=1000,
         builtin_module_specs=(),
         top_level_tool_specs=(),
         sandbox_ctx_setter_spec=None,
@@ -90,20 +88,19 @@ def agent_ctx(tmp_path: Path) -> Iterator[SandboxProcessContext]:
         run_id=RunId("read-capture"),
         runtime_identity="sandbox-lease",
     )
-    with preserved_entropy_surface():
-        originals = snapshot_file_surface()
-        # MANAGED_PROCESS-shaped config (no FILESYSTEM_ISOLATION guarantee) so
-        # the Python confinement -- and therefore read capture -- installs.
-        install_patches(_patch_config(tmp_path, "read-capture"), ctx)
-        ctx.begin_step_identity(
-            step_id=StepId("step-1"),
-            step_index=StepSeq(0),
-            first_operation_ordinal=2,
-        )
-        try:
-            yield ctx
-        finally:
-            restore_file_surface(originals)
+    originals = snapshot_file_surface()
+    # MANAGED_PROCESS-shaped config (no FILESYSTEM_ISOLATION guarantee) so
+    # the Python confinement -- and therefore read capture -- installs.
+    install_patches(_patch_config(tmp_path, "read-capture"), ctx)
+    ctx.begin_step_identity(
+        step_id=StepId("step-1"),
+        step_index=StepSeq(0),
+        first_operation_ordinal=2,
+    )
+    try:
+        yield ctx
+    finally:
+        restore_file_surface(originals)
 
 
 def _one_read(ctx: SandboxProcessContext) -> dict[str, object]:

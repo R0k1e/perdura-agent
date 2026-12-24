@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from perdura.abi.json import JsonValue
 from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.abi.tool.specification import HandleSpec, ToolSpec
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class CallableBindingSpec(BaseModel):
@@ -54,6 +54,41 @@ class PluginHandleClassSpec(BaseModel):
     binding: ClassBindingSpec
     contract: HandleSpec
     abi_identity: str | None = None
+    native_method_signatures: dict[str, str] = Field(
+        default_factory=dict, exclude_if=lambda signatures: not signatures
+    )
+    """A native CodeRun's call signatures when its admitted methods differ from a Step."""
+
+    @model_validator(mode="after")
+    def _validate_native_signatures(self) -> PluginHandleClassSpec:
+        methods = {method.name: method for method in self.contract.custom_methods}
+        for name, signature in self.native_method_signatures.items():
+            if name not in methods:
+                raise ValueError(
+                    f"Native signature names an undeclared custom method: {name}"
+                )
+            # Run the usual method contract validation on the projected signature.
+            type(methods[name]).model_validate(
+                {**methods[name].model_dump(), "signature": signature}
+            )
+        return self
+
+    def native_contract(self, spec: HandleSpec) -> HandleSpec:
+        """Project native signatures without changing the selected Handle membership."""
+        if not self.native_method_signatures:
+            return spec
+        return spec.model_copy(
+            update={
+                "custom_methods": tuple(
+                    method.model_copy(
+                        update={"signature": self.native_method_signatures[method.name]}
+                    )
+                    if method.name in self.native_method_signatures
+                    else method
+                    for method in spec.custom_methods
+                )
+            }
+        )
 
 
 class BuiltinModuleSpec(BaseModel):

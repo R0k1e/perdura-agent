@@ -1,26 +1,13 @@
 """One Step's receipt: what it did, minted once at its exit.
 
 The pipeline is one canonical Message to zero or one mailbox item and there is
-no grouping stage, so a Step's receipt can
-only become one item by being minted as one fact. `decide_record_step_exit`
-already mints this Step's terminal fact, its execution record and its newly
-reachable Handle types from one already-committed state, so it is where the
-merge belongs.
+no grouping stage, so a Step's receipt can only become one item by being minted
+as one fact. `decide_record_step_exit` mints this Step's terminal fact from one
+already-committed state, so it is where the merge belongs.
 
-Nothing here recomputes a sibling rule: the Handle-type set is read off the
-Messages this same batch commits, so `perdura.kernel.execution.handle_reachability`
-keeps its one authority.
-
-What this Step wrote is deliberately not merged here either. It is its own
-item, `step.write_receipt`, minted by
-`perdura.kernel.execution.step_write_receipt_budget` in this same batch: the
-receipt superseded the per-write `step.write_diff_projected` this report used
-to read, and it carries a bounded, budgeted observation of every changed path
--- created files and shell writes included -- which is a whole rendering of
-its own rather than a field
-(a-written-effect-comes-back-as-a-receipt, RECEIPT-001/002). Restating it here
-would state the same consequence twice and put a budgeted rendering inside an
-unbudgeted one.
+What a Step wrote or checked is not merged here. A Step-era store keeps those
+as their own recorded items, `step.write_receipt` and `step.check_receipt`; no
+exit decided now mints either.
 
 A tool outcome is deliberately not one of the facts merged here. Every
 `SyscallResult.value` has a shape of its own -- its "keys vary by syscall", as
@@ -53,11 +40,13 @@ from perdura.abi.notice.message_visibility import (
     MessageVisibility,
     MessageVisibilityCondition,
     MessageVisibilityContext,
-    OwnRunAudience,
-    ProducingStepLane,
     WakeWhen,
 )
 from perdura.abi.plugin.provider import ModelCompletion
+from perdura.kernel.context.message_migrations import (
+    CONTEXT_MESSAGE_MIGRATIONS,
+    context_message_version,
+)
 from perdura.kernel.execution.models import StepTerminalKind
 from perdura.kernel.execution.observation_render import failure_boundary_statement
 from perdura.kernel.execution.run_operation_facts import run_operation_facts
@@ -70,6 +59,7 @@ from perdura.kernel.execution.step_report_body import (
     StepReportBody,
     StepReportOutcome,
 )
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.run.commands import (
     RecordStepExit,
     RunContinue,
@@ -78,7 +68,6 @@ from perdura.kernel.run.commands import (
     RunWait,
 )
 from perdura.primitive.identities import (
-    SchemaVersion,
     StepSeq,
 )
 
@@ -125,7 +114,7 @@ def _report_is_not_a_completion(
 
 
 STEP_REPORT_VISIBILITY = MessageVisibility(
-    audience=OwnRunAudience(field="run_id"),
+    inbox=False,
     wake=WakeWhen(
         condition=MessageVisibilityCondition(
             predicate=_report_is_not_a_completion,
@@ -142,7 +131,6 @@ STEP_REPORT_VISIBILITY = MessageVisibility(
     # The report belongs to the lane of the Step that produced it, which keeps
     # a special Step's report out of the NORMAL lane; that special Step's exit
     # settles it there (task_inbox_lane.settle_special_step_output).
-    lane=ProducingStepLane(step_field="step_id"),
 )
 
 
@@ -151,7 +139,8 @@ def step_report_message_definition(reducer: MessageReducer) -> MessageDefinition
         name=STEP_REPORT,
         scope=MessageScope.CONTEXT,
         payload=StepReport,
-        schema_version=SchemaVersion(1),
+        schema_version=context_message_version(STEP_REPORT),
+        migration_chain=CONTEXT_MESSAGE_MIGRATIONS.get(STEP_REPORT),
         reducer=reducer,
     )
 
@@ -167,7 +156,7 @@ def build_step_report(
     """Mint a bounded report from the actual Step and its execution evidence."""
     if isinstance(command.transition, (RunFail, RunReturn)):
         return None
-    step = state.step(command.step_id)
+    step = legacy_steps.step_by_id(state, command.step_id)
     operations = state.operations
     unshown_structured_inputs = _unshown_structured_inputs(command, operations)
     outcome = (

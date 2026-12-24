@@ -4,12 +4,12 @@ Usage::
 
     brave_mcp = await mcp.connect('brave')
     brave_search_call = await brave_mcp.call('brave_web_search', query='perdura asyncio')
-    brave_search_blocks = await brave_search_call.get()
+    brave_search_blocks = await brave_search_call
     await brave_mcp.close()
 
     async with await mcp.connect('github') as github_mcp:
         github_issue_call = await github_mcp.call('create_issue', title='Bug', body='Issue body')
-        github_issue_blocks = await github_issue_call.get()
+        github_issue_blocks = await github_issue_call
 
 Handle contract: MCPHandle represents an open stateful session with named
 operations exposed as HandleTool inner classes. The MCP runtime owns the live
@@ -32,7 +32,7 @@ from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.mcp_tool_row import mcp_call_arguments
 from perdura.abi.plugin.runtime_settings import McpServerRegistration, McpUrlUserinfo
 from perdura.abi.plugin.security import OpaqueSecretRef, SensitiveText
-from perdura.abi.tool.async_result import read_async_result
+from perdura.abi.tool.async_result import AsyncResultMixin
 from perdura.abi.tool.availability import OWN_SPACE
 from perdura.abi.tool.definition import (
     Tool,
@@ -43,7 +43,6 @@ from perdura.abi.tool.definition import (
 from perdura.abi.tool.handle import (
     BaseHandle,
     HandleTool,
-    ResultCapability,
     SessionHandle,
 )
 from perdura.abi.tool.handle_ready import HandleIdentityKind
@@ -304,7 +303,7 @@ def _named_tool_rows(
         {
             **row,
             "signature": str(row.get("signature", "")).replace(
-                "await server.call(", f"await {name}.call(", 1
+                "server.call(", f"{name}.call(", 1
             ),
         }
         for row in rows
@@ -373,11 +372,11 @@ def _bind_mcp_call_arguments(
 
 
 @builtin_handle
-class MCPCallHandle(ResultCapability, BaseHandle):
+class MCPCallHandle(AsyncResultMixin, BaseHandle):
     """Handle for one submitted MCP tool call.
 
     The server session owns execution.  The call handle is the explicit result
-    boundary: server.call(tool_name, **arguments) submits work, and call.get() retrieves the result.
+    boundary: server.call(tool_name, **arguments) submits work, and awaiting the call retrieves the result.
     """
 
     operation_id: OperationId = Field(frozen=True)
@@ -389,46 +388,25 @@ class MCPCallHandle(ResultCapability, BaseHandle):
         native_identity_kind=HandleIdentityKind.MCP_CALL,
         handle_type="MCPCallHandle",
         tier=HandleDisclosureTier.RESIDENT,
-        catalog_signed_methods=("get",),
-        description="Await the result of one asynchronous MCP tool call.",
+        description=(
+            "Await the result of one asynchronous MCP tool call. The result "
+            "holds content blocks under 'content'; branch on block['type']. "
+            "A JSON object or array result is one 'structured' block, first; "
+            "other text is 'text' blocks. Images, audio and embedded blobs are "
+            "saved under me.agentdir/mcp/<server_name>/ and named by a "
+            "'resource_link' block; a file is seen only through show(path=...). "
+            "blocks_not_listed counts blocks of an unknown type or media with "
+            "no data. A tool error raises. A call not answered within "
+            f"{MCP_CALL_TIMEOUT_SECONDS:.0f} seconds of being submitted raises "
+            "OperationTimedOut; calls on one connection run one at a time, "
+            "and its tool may still run on the server."
+        ),
         visible_prefix=f"{MCP_TOOL_MODULE}.call",
         resource_type="mcp",
         identity_fields=("operation_id", "server_name", "session_id", "call_id"),
         protocols=(
             AsyncResultProtocol(
-                method=handle_method_contract(
-                    "get",
-                    description=(
-                        "The call's result as content blocks under 'content'; "
-                        "branch on block['type']. A JSON "
-                        "object or array result, as structuredContent or JSON "
-                        "text, is one 'structured' block, first, and its "
-                        "JSON text is not repeated; other text, a JSON scalar "
-                        "and invalid JSON are 'text' blocks. Images, audio and "
-                        "embedded blobs are saved under "
-                        "me.agentdir/mcp/<server_name>/ and named by a "
-                        "'resource_link' block (a server's own link keeps its "
-                        "uri); no block carries base64, and a file is seen "
-                        "only through show(path=...). blocks_not_listed counts "
-                        "blocks of an unknown type or media with no data. "
-                        "An unready result raises HandleNotReady. "
-                        "A tool error raises. A call "
-                        "not answered "
-                        f"within {MCP_CALL_TIMEOUT_SECONDS:.0f} seconds of being "
-                        "submitted raises OperationTimedOut: calls on one "
-                        "connection run one at a time, so that time includes "
-                        "waiting behind an earlier call; its tool may still "
-                        "run on the server, and the connection stays open for "
-                        "later calls."
-                    ),
-                    signature="async def get() -> MCPCallResultDict",
-                    executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
-                    return_kind=ToolReturnKind.VALUE,
-                    gist=ToolGist.VALUE,
-                    kernel_ops=frozenset({"operation.result.read"}),
-                    effect=ToolEffect.OBSERVE,
-                    result_authority=MessageAuthority.EXTERNAL,
-                ),
+                gist=ToolGist.VALUE,
                 result_authority=MessageAuthority.EXTERNAL,
             ),
         ),
@@ -467,15 +445,6 @@ class MCPCallHandle(ResultCapability, BaseHandle):
         if not_listed:
             payload["blocks_not_listed"] = not_listed
         return payload
-
-    class get(HandleTool):
-        async def __call__(self) -> dict[str, object]:
-            handle = self._handle
-            if not isinstance(handle, MCPCallHandle):
-                raise TypeError("MCPCallHandle.get called on wrong handle type")
-            return MCPCallHandle.result_value(
-                await read_async_result(handle, operation_id=str(handle.operation_id))
-            )
 
 
 @builtin_handle
@@ -519,17 +488,12 @@ class MCPHandle(SessionHandle):
         custom_methods=(
             handle_method_contract(
                 "call",
-                description="Call a tool by the exact name in this Handle's list() "
-                "rows already in the window; positional args map to its "
-                "parameters in schema order, keyword args pass through. "
-                "A name the server does not list is not sent: the call method raises "
-                "TypeError naming the closest listed tools and their call "
-                "forms. Returns an MCPCallHandle at once; bind it as call_handle and call "
-                "await call_handle.get() in the same block, without checking handle.ready "
-                "first. The tool's output schema describes the get method's structured "
-                "block, not the call method's return.",
+                description="Call a tool by its listed name; "
+                "`await session.call('tool', **args)` returns its result. "
+                "Positional args follow the schema order. An unknown name "
+                "raises TypeError naming the closest tools.",
                 signature=(
-                    "async def call(tool: str, *args: object, **arguments: object) "
+                    "def call(tool: str, *args: object, **arguments: object) "
                     "-> MCPCallHandle"
                 ),
                 executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
@@ -554,7 +518,7 @@ class MCPHandle(SessionHandle):
                 "signature is the tool's JSON Schema as a Python signature "
                 '(objects as dicts, arrays as list[...], enums as "a"|"b", '
                 "defaults included); structured is its output schema in the "
-                "same form; annotations are advisory hints. The signature describes parameters, not executable values: call the Handle you hold with concrete arguments.",
+                "same form; annotations are advisory hints.",
                 signature="async def list() -> list[MCPToolDict]",
                 executor_kind=HandleMethodExecutorKind.KERNEL_CALL,
                 return_kind=ToolReturnKind.VALUE,
@@ -707,7 +671,7 @@ class MCPRegisterTool(Tool):
             "query_credentials={} declares all values public; map credential parameter "
             "names to stored OpaqueSecretRefs to substitute them only after approval. "
             "userinfo explicitly distinguishes public text from stored credential refs. "
-            "Keep passwords and tokens in those refs. For example query_credentials={'key': access_ref} replaces each occurrence of key; leave its URL value empty. Public userinfo is {'kind': 'text', 'value': 'public-name'}. To use the new server, end this execution with await suspend(timeout=1), then connect after continuing."
+            "Keep passwords and tokens in those refs. For example query_credentials={'key': access_ref} replaces each occurrence of key; leave its URL value empty. Public userinfo is {'kind': 'text', 'value': 'public-name'}. Connect it in your next execution, which starts when something wakes you after this one ends."
         ),
         signature=(
             "await mcp.register(name: str, url: str, *, query_credentials: dict[str, OpaqueSecretRef] | None = None, userinfo: MCPUrlUserinfoDict | None = None) -> "
@@ -721,6 +685,23 @@ class MCPRegisterTool(Tool):
         availability=OWN_SPACE,
         effect=ToolEffect.MUTATE,
         result_authority=MessageAuthority.RUNTIME,
+        secret_inputs=(
+            SecretInput(
+                path="query_credentials.*",
+                sink="mcp.register.query_credentials",
+                reference_only=True,
+            ),
+            SecretInput(
+                path="userinfo.username",
+                sink="mcp.register.userinfo",
+                reference_only=True,
+            ),
+            SecretInput(
+                path="userinfo.password",
+                sink="mcp.register.userinfo",
+                reference_only=True,
+            ),
+        ),
     )
 
     def setup(self, ctx: ISandboxCtx) -> None:
@@ -754,12 +735,12 @@ class MCPTool(Tool):
 
         brave_mcp = await mcp.connect('brave')
         brave_search_call = await brave_mcp.call('brave_web_search', query='perdura asyncio')
-        brave_search_blocks = await brave_search_call.get()
+        brave_search_blocks = await brave_search_call
         await brave_mcp.close()
 
         async with await mcp.connect('github') as github_mcp:
             github_issues_call = await github_mcp.call('list_issues', owner='octocat', repo='hello-world')
-            github_issue_blocks = await github_issues_call.get()
+            github_issue_blocks = await github_issues_call
     """
 
     contract = tool_contract(
@@ -768,11 +749,10 @@ class MCPTool(Tool):
             kind=CallableExecutionKind.KERNEL_CALL,
             kernel_ops=frozenset({"mcp.connect"}),
         ),
-        description="Open a session to a configured server; name is a connect_id "
-        "from mcp.list(). A live MCPHandle you already hold is that "
-        "session, so connecting again is not needed. The Handle is also an async context "
-        "manager that closes on exit.",
-        signature="await mcp.connect(name: str) -> MCPHandle",
+        description="Open a session to a configured server; connect_id comes "
+        "from mcp.list(). The Handle is also an async context manager that "
+        "closes on exit.",
+        signature="await mcp.connect(connect_id: str) -> MCPHandle",
         tier=ToolTier.SIGNED,
         call_kind=ToolCallKind.HANDLE_FACTORY,
         return_kind=ToolReturnKind.HANDLE,
@@ -787,17 +767,12 @@ class MCPTool(Tool):
 
     async def connect(
         self,
-        name: str,
+        connect_id: str,
     ) -> MCPHandle:
-        """Open one configured MCP server by name and return a handle.
-
-        Args:
-            name: label for this session (used in logs and debug output)
-
-        """
+        """Open one configured MCP server and return a handle."""
         result = await self._ctx.sys_call(
             "mcp.connect",
-            {"connect_id": name},
+            {"connect_id": connect_id},
         )
         if not isinstance(result, dict):
             raise RuntimeError("mcp.connect: expected dict result from mcp.connect")
@@ -806,7 +781,7 @@ class MCPTool(Tool):
             raise RuntimeError("mcp.connect: missing session_id from mcp.connect")
         session_id = MCPSessionId(session_id_raw)
         handle = MCPHandle(
-            server_name=name,
+            server_name=connect_id,
             session_id=session_id,
         )
         handle.mark_session_live()
@@ -814,9 +789,9 @@ class MCPTool(Tool):
 
     async def __call__(
         self,
-        name: str,
+        connect_id: str,
     ) -> MCPHandle:
-        return await self.connect(name=name)
+        return await self.connect(connect_id)
 
 
 _JSON_OBJECT_ADAPTER = TypeAdapter(JsonObject)

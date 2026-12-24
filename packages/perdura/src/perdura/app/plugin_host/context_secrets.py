@@ -13,12 +13,11 @@ from perdura.app.plugin_host.secret_resolver import SecretResolver
 from perdura.app.secret_operations import (
     SecretBindingKey,
     SecretBindingOwnerKind,
-    SecretOperationKind,
     SecretOperationPort,
-    SecretOperationState,
 )
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.primitive.identities import ContextId, RunId, SecretRevision
 
@@ -106,7 +105,7 @@ class SameRunSecretWrites:
         if state.record.context_id != context_id:
             return None
         try:
-            run = state.run(run_id)
+            run = run_by_id(state, run_id)
         except ValueError:
             return None
         if (
@@ -139,22 +138,11 @@ class SameRunSecretWrites:
                 ),
                 context_id,
             )
-            receipt = self.backend.receipt(command_id)
             binding = SecretBindingKey(
                 owner_kind=SecretBindingOwnerKind.CONTEXT,
                 owner_id=str(context_id),
                 name=name,
             )
-            if (
-                receipt is None
-                or receipt.command_id != command_id
-                or receipt.kind is not SecretOperationKind.SET
-                or receipt.state is not SecretOperationState.FINALIZED
-                or receipt.binding != binding
-                or receipt.revision is None
-                or not self.backend.verify_issued_receipt(receipt)
-            ):
-                return None
             current = next(
                 (
                     item
@@ -204,7 +192,7 @@ class ConfiguredContextSecretResolvers:
                     "Context credential has no committed execution configuration"
                 )
             try:
-                execution = state.run(run_id)
+                execution = run_by_id(state, run_id)
             except ValueError as error:
                 raise ValueError(
                     "Context credential has no committed execution configuration"

@@ -2,22 +2,22 @@
 
 from pathlib import Path
 
+import anyio
 import pytest
 from helpers.file_watch_authority import (
     file_watch_authority,
     prepared_host_watch_source,
 )
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.process_boundary import SandboxMode
-from perdura.abi.plugin.data_plane import DataPlaneContentRoot
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
     EventSubscription,
     EventSubscriptionOrigin,
     FileEventSource,
-    MsgActionSpec,
     SubscriptionId,
 )
 from perdura.abi.plugin.permission import (
@@ -36,7 +36,11 @@ from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.events.models import EventState
 from perdura.kernel.context.filesystem import ContextFilesystemRoots
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.resolution import (
+    ContextLineage,
+    ResolvedContext,
+    resolve_context,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import AttemptOrdinal
 from perdura.kernel.run.models import RunInvocation, RunRecord
@@ -75,6 +79,7 @@ class _Runtime:
 @pytest.mark.anyio
 async def test_all_rw_watch_keeps_private_metadata_out_and_published_siblings_visible(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     instance = tmp_path / "instance"
     secret = instance_secrets_dir(instance)
@@ -95,7 +100,7 @@ async def test_all_rw_watch_keeps_private_metadata_out_and_published_siblings_vi
         context_id=_OWNER,
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
-        goal="Watch published files",
+        instructions="Watch published files",
         declarations=ContextDeclarations(
             permissions=PermissionConfiguration(rules=(rule,))
         ),
@@ -123,7 +128,6 @@ async def test_all_rw_watch_keeps_private_metadata_out_and_published_siblings_vi
         source=FileEventSource(
             directory=str(tmp_path), paths=("**/*",), recursive=True
         ),
-        action=MsgActionSpec(text="Files changed"),
     )
     events = EventState().register(subscription, MessageId("registered"))
     state = ContextState(record=record, runs=(run,), events=events)
@@ -167,12 +171,48 @@ async def test_all_rw_watch_keeps_private_metadata_out_and_published_siblings_vi
                 entry.name
                 for entry in source.list_directory("workspace/inbox", limit=10)
             } == {"second.txt"}
+
+        # A fresh observer owns no prepared view. Cancel the watch during
+        # preparation; the original record must not authorize a later read.
+        authority.close_context(_OWNER)
+        authority = file_watch_authority(runtime, instance)
+        entered, release = anyio.Event(), anyio.Event()
+        prepare = authority.configurations.prepare_configuration
+
+        async def delayed_preparation(configuration: ResolvedContext) -> None:
+            assert not authority.coordinator.held_by_current_task()
+            entered.set()
+            await release.wait()
+            await prepare(configuration)
+
+        async def observe_cancelled_watch() -> None:
+            async with authority.hold(state, registered) as source:
+                assert source is None
+
+        monkeypatch.setattr(
+            authority.configurations, "prepare_configuration", delayed_preparation
+        )
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(observe_cancelled_watch)
+            try:
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    await entered.wait()
+                    async with authority.coordinator.hold():
+                        runtime.state = state.model_copy(
+                            update={
+                                "events": events.cancel(
+                                    frozenset({subscription.subscription_id})
+                                )
+                            }
+                        )
+            finally:
+                release.set()
     finally:
         authority.close_context(_OWNER)
 
 
 @pytest.mark.anyio
-async def test_a_stored_none_keeps_the_workdir_and_a_new_root_rebinds(
+async def test_registered_watch_sources_keep_their_approved_identity(
     tmp_path: Path,
 ) -> None:
     workspace = tmp_path / "workspace"
@@ -181,7 +221,7 @@ async def test_a_stored_none_keeps_the_workdir_and_a_new_root_rebinds(
         context_id=_OWNER,
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
-        goal="Observe",
+        instructions="Observe",
     )
     run = RunRecord(
         responsible_endpoint_id=context_endpoint_id(_OWNER),
@@ -199,10 +239,7 @@ async def test_a_stored_none_keeps_the_workdir_and_a_new_root_rebinds(
     )
     runtime = _Runtime(ContextState(record=record, runs=(run,)), workspace)
     authority = file_watch_authority(runtime, tmp_path / "instance")
-    roots = (DataPlaneContentRoot.RUN_WORKDIR, DataPlaneContentRoot.CONTEXT_SHARED)
     try:
-        first = await authority.runtime_sources(_OWNER, _RUN, roots)
-        assert first[DataPlaneContentRoot.RUN_WORKDIR].identity.path == str(workspace)
         refusal = ObjectPermissionRule(
             id="deny-current-workdir",
             object=FilesystemPermissionObject(
@@ -217,31 +254,9 @@ async def test_a_stored_none_keeps_the_workdir_and_a_new_root_rebinds(
             owner_context_id=_OWNER,
             provenance=PermissionRuleProvenance.OPERATOR_EDIT,
         )
-        runtime.state = runtime.state.model_copy(
-            update={
-                "record": record.model_copy(
-                    update={
-                        "declarations": ContextDeclarations(
-                            permissions=PermissionConfiguration(rules=(refusal,))
-                        )
-                    }
-                )
-            }
-        )
-        denied = await authority.runtime_sources(_OWNER, _RUN, roots)
-        assert denied[DataPlaneContentRoot.RUN_WORKDIR].identity.path == str(workspace)
-        runtime.state = runtime.state.model_copy(update={"record": record})
         replacement = tmp_path / "replacement"
         replacement.mkdir()
         runtime.workspace = replacement
-        rebound = await authority.runtime_sources(_OWNER, _RUN, roots)
-        assert rebound[DataPlaneContentRoot.RUN_WORKDIR].identity.path == str(
-            replacement
-        )
-        assert (
-            rebound[DataPlaneContentRoot.RUN_WORKDIR].identity
-            != first[DataPlaneContentRoot.RUN_WORKDIR].identity
-        )
         subscriptions = []
         for name in ("first", "second"):
             directory = replacement / name
@@ -255,7 +270,6 @@ async def test_a_stored_none_keeps_the_workdir_and_a_new_root_rebinds(
                     origin=EventSubscriptionOrigin.AGENT,
                     filesystem_source=prepared_host_watch_source(directory),
                     source=FileEventSource(directory=str(directory), paths=("**/*",)),
-                    action=MsgActionSpec(text="Changed"),
                 )
             )
         events = EventState()

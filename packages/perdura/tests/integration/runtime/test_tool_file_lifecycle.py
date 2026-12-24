@@ -22,6 +22,7 @@ one Host, each in its own Context, observed once; each test reads its facet.
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 
 import pytest
@@ -37,6 +38,7 @@ from helpers.queued_inference import (
     written_report_return,
 )
 from helpers.raster_fixtures import solid_png
+from helpers.recorded_step import RecordedStep, RecordedStepPrompt
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     json_field,
@@ -46,13 +48,7 @@ from helpers.tool_sandbox_lane_support import (
     scripted_agent_host,
 )
 from perdura.abi.json import JsonObject
-from perdura.abi.plugin.file_shown import FILE_SHOWN
-from perdura.contracts.dashboard.steps import (
-    DashboardMailboxItemView,
-    DashboardPromptRole,
-    DashboardRunStepView,
-    DashboardStepFullContextView,
-)
+from perdura.kernel.execution.agent_prompt import AgentProviderRole
 from perdura.primitive.identities import ContextId
 
 # One show() crossing: text, workdir image, json, explicit json mime, and raw
@@ -89,7 +85,7 @@ _photo_path.unlink()""",
 _CLOSE_THEN_RETURN_TRUE = execute_python_turn(
     "Closing the commitment this scenario opened.",
     """await scenario_work.cancel()
-return True""",
+True  # perdura-test: report returned""",
 )
 
 
@@ -119,7 +115,7 @@ def _non_assistant_text(step_context) -> str:
     return "\n".join(
         _turn_text(message.content)
         for message in step_context.full_context
-        if message.role is not DashboardPromptRole.ASSISTANT
+        if message.role is not AgentProviderRole.ASSISTANT
     )
 
 
@@ -373,7 +369,7 @@ report = {
     "media_type": shown["media_type"],
     "text": shown["text"],
 }
-(Path(me.agentdir) / f"step-report-{me.step}.json").write_text(
+(Path(me.agentdir) / "step-report-latest.json").write_text(
     json.dumps(report), encoding="utf-8"
 )""",
 )
@@ -407,56 +403,6 @@ with open(note, "w", encoding="utf-8") as stream:
 )
 
 
-def _shown_rows(
-    mailbox: tuple[DashboardMailboxItemView, ...],
-    *,
-    suffix: str,
-) -> list[JsonObject]:
-    """Shown-fact payloads whose path ends with ``suffix``."""
-
-    rows: list[JsonObject] = []
-    for item in mailbox:
-        if str(item.message.meta.name) != str(FILE_SHOWN):
-            continue
-        path = item.message.data.get("path")
-        if isinstance(path, str) and path.endswith(suffix):
-            rows.append(item.message.data)
-    return rows
-
-
-def _shown_paths(
-    mailbox: tuple[DashboardMailboxItemView, ...],
-    *,
-    suffix: str,
-) -> list[str]:
-    return [
-        path
-        for row in _shown_rows(mailbox, suffix=suffix)
-        if isinstance(path := row.get("path"), str)
-    ]
-
-
-def _shown_facts_for_show_call(
-    step: DashboardRunStepView,
-    mailbox: tuple[DashboardMailboxItemView, ...],
-) -> list[JsonObject]:
-    """FILE_SHOWN payloads committed by this step's one show call.
-
-    Every committed id must resolve in the mailbox. An unresolved id would
-    hide a shown fact that the join did not read.
-    """
-
-    by_id = {item.message.meta.message_id: item.message for item in mailbox}
-    show_calls = [call for call in step.tool_calls if call.name == "show"]
-    assert [call.name for call in show_calls] == ["show"]
-    resolved: list[JsonObject] = []
-    for message_id in show_calls[0].committed_message_ids:
-        message = by_id[message_id]
-        if message.meta.name == FILE_SHOWN:
-            resolved.append(message.data)
-    return resolved
-
-
 @pytest.mark.xdist_group("file-lifecycle")
 @pytest.mark.anyio
 async def test_a_directory_show_lists_one_level_and_does_not_ground_a_child(
@@ -483,11 +429,12 @@ async def test_a_directory_show_lists_one_level_and_does_not_ground_a_child(
     written = steps_by_index[setup + 3]
     assert written.status.lower() != "failed", written.error
 
+    # A directory listing is the show call's value, not a shown item: the
+    # inference after it received no shown page of the directory.
     denied_context = _step_context(observed, setup + 1)
-    denied_mailbox = denied_context.mailbox_items or ()
-    directory_facts = _shown_facts_for_show_call(listed, denied_mailbox)
-    assert directory_facts == []
-    assert _shown_paths(denied_mailbox, suffix="/laws") == []
+    assert (
+        re.search(r'"shown": "[^"]*laws', _non_assistant_text(denied_context)) is None
+    )
 
     # The page text of a file show is the next step's rendered observation,
     # the same delivery the other show tests in this file read. The mailbox
@@ -521,7 +468,7 @@ await show(path="paged.txt", limit=100)
 )
 
 _PAGED_FINISH_PROGRAM = execute_python_turn(
-    "Return after the observations.", "return 'done'"
+    "Return after the observations.", "'done'  # perdura-test: report returned"
 )
 
 # Each scenario's Steps and task, in the order its Run takes them on the
@@ -572,8 +519,8 @@ _READ_CONTEXTS: dict[str, tuple[int, ...]] = {
     "paged": (1,),
 }
 
-# The Step whose written report each scenario's test reads, by index.
-_READ_REPORTS: dict[str, int] = {"watch": 0, "directory": GROUNDED_WORK_PRELUDE_STEPS}
+# The scenarios whose tests read the report their CodeRuns wrote last.
+_READ_REPORTS = frozenset({"watch", "directory"})
 
 
 async def _file_lifecycle_observation(
@@ -615,7 +562,6 @@ async def _file_lifecycle_observation(
                     store_root,
                     context_id,
                     context=f"file lifecycle {scenario} report",
-                    step_index=_READ_REPORTS[scenario],
                 )
             observed[scenario] = facet
         return observed
@@ -632,17 +578,17 @@ async def _observed(
     return json_field(observed, scenario, context="file lifecycle scenarios")
 
 
-def _steps_by_index(facet: JsonObject) -> dict[int, DashboardRunStepView]:
+def _steps_by_index(facet: JsonObject) -> dict[int, RecordedStep]:
     steps = [
-        DashboardRunStepView.model_validate(step)
+        RecordedStep.model_validate(step)
         for step in as_list(facet["steps"], description="recorded steps")
     ]
     return {step.step_seq: step for step in steps}
 
 
-def _step_context(facet: JsonObject, index: int) -> DashboardStepFullContextView:
+def _step_context(facet: JsonObject, index: int) -> RecordedStepPrompt:
     contexts = json_field(facet, "contexts", context="recorded prompts")
-    return DashboardStepFullContextView.model_validate(contexts[str(index)])
+    return RecordedStepPrompt.model_validate(contexts[str(index)])
 
 
 @pytest.mark.xdist_group("file-lifecycle")
@@ -654,10 +600,11 @@ async def test_truncated_show_pages_continue_exactly_and_still_ground_a_write(
 
     steps_by_index = _steps_by_index(observed)
     assert [steps_by_index[index].status for index in sorted(steps_by_index)] == [
-        "completed",
-        "completed",
-        "completed",
+        "succeeded",
+        "succeeded",
+        "succeeded",
     ]
+    # The inference that submitted the second CodeRun read both first pages,
+    # each naming where its next page starts.
     first_text = _non_assistant_text(_step_context(observed, 1))
-    assert first_text.count("offset 0-4 of 13") == 2
-    assert first_text.count("one\n") >= 2
+    assert first_text.count('"text": "one\\n", "next_page_offset": 4') == 2

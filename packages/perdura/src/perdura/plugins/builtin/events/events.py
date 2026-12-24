@@ -2,31 +2,34 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 import re
-from collections.abc import Mapping
+import textwrap
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import ClassVar, Literal
 
-from perdura.abi.execution.current_context import get_sandbox_ctx
+from perdura.abi.execution.code_run_notify import CodeRunNotify
+from perdura.abi.execution.current_context import get_sandbox_ctx_optional
 from perdura.abi.execution.done_when import CelCondition
-from perdura.abi.execution.python_value import HandleResultRef
 from perdura.abi.execution.sandbox import ISandboxCtx
 from perdura.abi.json import JsonObject, project_boundary_models, validate_json_value
 from perdura.abi.notice.message import MessageAuthority
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
-    EventActionSpec,
+    EventFunctionAction,
     EventSubscriptionOrigin,
     EventSubscriptionStatus,
     FileEventSource,
-    MsgActionSpec,
+    MessageEventSource,
     RuntimeEventSourceSpec,
-    SpawnActionSpec,
     SubscriptionName,
     TimerAtSource,
     TimerCronSource,
     TimerEverySource,
     WebhookEventSource,
+    WorkItemEventSource,
     admit_subscription_name,
     watched_patterns,
 )
@@ -36,7 +39,11 @@ from perdura.abi.plugin.webhook import (
     first_delivery_scheme_names,
 )
 from perdura.abi.temporal import admit_instant_epoch_seconds
-from perdura.abi.tool.availability import WORKERS_ONLY
+from perdura.abi.tool.availability import (
+    AVAILABLE,
+    WORKERS_ONLY,
+    CallableAvailability,
+)
 from perdura.abi.tool.control_status import ControlState, control_status
 from perdura.abi.tool.definition import (
     Tool,
@@ -46,13 +53,12 @@ from perdura.abi.tool.definition import (
     tool_contract,
 )
 from perdura.abi.tool.handle import BaseHandle, HandleTool
-from perdura.abi.tool.registration import builtin_handle, builtin_tool
-from perdura.abi.tool.shell_arguments import (
-    DEFAULT_SHELL_TIMEOUT_SECONDS,
-    SHELL_SPAWN_PARAMETERS,
-    SHELL_SPAWN_SECRET_INPUTS,
-    bind_shell_spawn,
+from perdura.abi.tool.object_reference import (
+    OBJECT_GET,
+    ResolvedObject,
+    waited_identity,
 )
+from perdura.abi.tool.registration import builtin_handle, builtin_tool
 from perdura.abi.tool.specification import (
     CallableExecutionKind,
     CallableExecutionSpec,
@@ -79,7 +85,6 @@ _REGISTER_OP = "event.register_subscription"
 _CANCEL_OP = "event.cancel_subscription"
 _RESUME_OP = "event.resume_subscription"
 _LIST_OP = "event.list_subscriptions"
-_HISTORY_OP = "event.subscription_history"
 _WEBHOOK_REGISTER_OP = "webhook.register"
 _WEBHOOK_LIST_OP = "webhook.list"
 _WEBHOOK_REMOVE_OP = "webhook.remove"
@@ -93,7 +98,8 @@ class EventSubscriptionView(BaseModel):
 
     subscription_id: str
     source: RuntimeEventSourceSpec
-    action: EventActionSpec
+    action: EventFunctionAction | None
+    notify: CodeRunNotify
     status: str
     fire_count: int
     origin: EventSubscriptionOrigin
@@ -111,7 +117,7 @@ class SubscriptionResumedView(BaseModel):
 @builtin_handle
 class EventSubscriptionHandle(BaseHandle):
     contract: ClassVar[HandleSpec] = HandleSpec(
-        availability=WORKERS_ONLY,
+        availability=AVAILABLE,
         handle_type="EventSubscriptionHandle",
         tier=HandleDisclosureTier.CHAIN,
         description="Control one durable event subscription.",
@@ -160,24 +166,14 @@ class EventSubscriptionHandle(BaseHandle):
             handle_method_contract(
                 "resume",
                 description=(
-                    "Resume this paused subscription: it fires again from its next "
-                    "regular time, with its count of failed runs back at zero."
+                    "Resume this paused subscription: a timer fires again from "
+                    "its next regular time."
                 ),
                 signature="async def resume() -> SubscriptionResumedDict",
                 executor_kind=HandleMethodExecutorKind.KERNEL_CALL,
                 return_kind=ToolReturnKind.VALUE,
                 gist=ToolGist.VALUE,
                 kernel_ops=frozenset({_RESUME_OP}),
-                result_authority=MessageAuthority.RUNTIME,
-            ),
-            handle_method_contract(
-                "history",
-                description="Read the runs of this spawn subscription in firing order; a msg subscription has none.",
-                signature="async def history(*, limit: int = 50) -> list[ShellInvocationHandle]",
-                executor_kind=HandleMethodExecutorKind.KERNEL_CALL,
-                return_kind=ToolReturnKind.VALUE,
-                gist=ToolGist.VALUE,
-                kernel_ops=frozenset({_HISTORY_OP}),
                 result_authority=MessageAuthority.RUNTIME,
             ),
         ),
@@ -187,23 +183,23 @@ class EventSubscriptionHandle(BaseHandle):
     status: str = "active"
     fire_count: int = 0
     source: RuntimeEventSourceSpec
-    action: EventActionSpec
+    action: EventFunctionAction | None = None
+    notify: CodeRunNotify = CodeRunNotify.ON_FAILURE
 
-    class history(HandleTool):
-        async def __call__(self, *, limit: int = 50) -> list[BaseHandle]:
-            handle = self._handle
-            if not isinstance(handle, EventSubscriptionHandle):
-                raise TypeError("Event history requires its subscription Handle")
-            ctx = get_sandbox_ctx()
-            result = await ctx.sys_call(
-                _HISTORY_OP, {"subscription_id": handle.subscription_id, "limit": limit}
-            )
-            if not isinstance(result, list):
-                raise TypeError("Event history requires a list of committed Handles")
-            return [
-                ctx.restore_local_handle(HandleResultRef.model_validate(item))
-                for item in result
-            ]
+    class state(BaseHandle.state):
+        async def __call__(self) -> JsonObject:
+            ctx = get_sandbox_ctx_optional()
+            if ctx is not None and ctx.run_id is None:
+                handle = self._handle
+                if not isinstance(handle, EventSubscriptionHandle):
+                    raise TypeError("Subscription state requires a subscription Handle")
+                current = ResolvedObject.model_validate(
+                    await ctx.sys_call(
+                        OBJECT_GET, {"object_id": handle.subscription_id}
+                    )
+                )
+                self._handle = EventSubscriptionHandle.model_validate(current.fields)
+            return await super().__call__()
 
     class resume(HandleTool):
         async def __call__(self) -> JsonObject:
@@ -275,54 +271,18 @@ def _cancellation_status(result: object) -> JsonObject:
 
 
 @builtin_tool(module="events")
-class UnsubscribeTool(Tool):
-    contract = tool_contract(
-        name="unsubscribe",
-        availability=WORKERS_ONLY,
-        execution=CallableExecutionSpec(
-            kind=CallableExecutionKind.KERNEL_CALL,
-            kernel_ops=frozenset({_CANCEL_OP}),
-        ),
-        description=(
-            "Cancel one of this Context's subscriptions by the subscription_id of "
-            "its events.list_subscriptions() row, as "
-            "EventSubscriptionHandle.unsubscribe() does."
-        ),
-        signature=(
-            "await events.unsubscribe(subscription_id: str) -> ControlStatusDict"
-        ),
-        tier=ToolTier.NAMED,
-        call_kind=ToolCallKind.LOCAL,
-        return_kind=ToolReturnKind.VALUE,
-        gist=ToolGist.VALUE,
-        result_authority=MessageAuthority.RUNTIME,
-    )
-
-    def setup(self, ctx: ISandboxCtx) -> None:
-        self._ctx = ctx
-
-    async def __call__(self, subscription_id: str) -> JsonObject:
-        if not isinstance(subscription_id, str) or not subscription_id.strip():
-            raise ValueError(
-                "events.unsubscribe: subscription_id must be the non-empty str a "
-                "row of events.list_subscriptions() carries."
-            )
-        result = await self._ctx.sys_call(
-            _CANCEL_OP, {"subscription_id": subscription_id}
-        )
-        return _cancellation_status(result)
-
-
-@builtin_tool(module="events")
 class ListSubscriptionsTool(Tool):
     contract = tool_contract(
         name="list_subscriptions",
-        availability=WORKERS_ONLY,
+        availability=AVAILABLE,
         execution=CallableExecutionSpec(
             kind=CallableExecutionKind.KERNEL_CALL,
             kernel_ops=frozenset({_LIST_OP}),
         ),
-        description="List this Context's subscriptions as rows, not Handles.",
+        description=(
+            "List this Context's subscriptions as rows; "
+            "me.get(row['subscription_id']) returns a row's Handle."
+        ),
         signature=("await events.list_subscriptions() -> list[EventSubscriptionDict]"),
         # CAT-002: events and its sub-modules are a name-only catalog entry,
         # resolved via man('events') -- the tool's name stays visible.
@@ -346,36 +306,60 @@ class ListSubscriptionsTool(Tool):
         ]
 
 
-# The sentence of events.subscribe that parks on a WorkItem.
-SUBSCRIBE_WORK_ITEM_WAIT = (
-    " To wait for its next firing, or for an item saying its firings were "
-    "missed, pass the Handle to await item.wait(subscription) on a WorkItem you "
-    "hold, then await suspend()."
-)
+def event_function_action(action: object) -> EventFunctionAction:
+    """Read an action function's registered form: its name and definition.
+
+    Each firing calls the function by name in this namespace; the definition
+    defines it again when the namespace no longer holds it.
+    """
+
+    if not callable(action) or not inspect.iscoroutinefunction(action):
+        raise TypeError(
+            "events.subscribe: action must be an async def function taking the "
+            "event, or None to be woken at each firing."
+        )
+    name = getattr(action, "__name__", "")
+    if name == "<lambda>":
+        raise TypeError("events.subscribe: action must be an async def, not a lambda.")
+    if getattr(action, "__qualname__", name) != name:
+        raise TypeError(
+            "events.subscribe: action must be defined at the top level of your "
+            "code, not inside another function or class."
+        )
+    try:
+        code = textwrap.dedent(inspect.getsource(action))
+    except (OSError, TypeError) as error:
+        raise ValueError(
+            f"events.subscribe: the source of {name} cannot be read, so it "
+            "cannot run again later; define it with async def in your code."
+        ) from error
+    return EventFunctionAction(name=name, code=code)
 
 
 @builtin_tool(module="events")
 class SubscribeTool(Tool):
     contract = tool_contract(
         name="subscribe",
-        availability=WORKERS_ONLY,
+        availability=AVAILABLE,
         execution=CallableExecutionSpec(
             kind=CallableExecutionKind.KERNEL_CALL,
             kernel_ops=frozenset({_REGISTER_OP}),
         ),
         description=(
-            "Register one source and action, returning its EventSubscriptionHandle "
-            "at once. name is a short label in the person's language and changes "
-            "nothing else. A file source outside me.workspace and me.agentdir asks "
-            f"for approval here.{SUBSCRIBE_WORK_ITEM_WAIT}"
+            "Subscribe to source, returning its EventSubscriptionHandle at once. "
+            "Each firing runs action(event) as its own background run, and "
+            "notify says when its end wakes you: always, on_failure or never. "
+            "With action=None, each firing wakes you with the event instead. "
+            "name is a short label in the person's language. A file source "
+            "outside me.workspace and me.agentdir asks for approval here."
         ),
         signature=(
-            "await events.subscribe(*, source: TimerAtSource | "
-            "TimerCronSource | TimerEverySource | WebhookEventSource | "
-            "FileEventSource, "
-            "action: MsgActionSpec | SpawnActionSpec, "
-            "name: str | None = None) -> "
-            "EventSubscriptionHandle"
+            "await events.subscribe(source: TimerAtSource | TimerCronSource | "
+            "TimerEverySource | WebhookEventSource | FileEventSource | "
+            "WorkItemEventSource | MessageEventSource, action: Callable[[dict], Awaitable[object]] | "
+            "None = None, *, notify: Literal['always', 'on_failure', 'never'] = 'on_failure', "
+            "name: str | None = None) "
+            "-> EventSubscriptionHandle"
         ),
         # CAT-002: events is a name-only catalog entry, resolved via
         # man('events').
@@ -385,17 +369,6 @@ class SubscribeTool(Tool):
         gist=ToolGist.VALUE,
         handle_type="EventSubscriptionHandle",
         result_authority=MessageAuthority.RUNTIME,
-        secret_inputs=tuple(
-            spec.model_copy(
-                update={
-                    "path": "action.call.env.*.1"
-                    if spec.path == "env"
-                    else "action.call.input",
-                    "reference_only": True,
-                }
-            )
-            for spec in SHELL_SPAWN_SECRET_INPUTS
-        ),
     )
 
     def setup(self, ctx: ISandboxCtx) -> None:
@@ -403,16 +376,18 @@ class SubscribeTool(Tool):
 
     async def __call__(
         self,
-        *,
         source: RuntimeEventSourceSpec,
-        action: MsgActionSpec | SpawnActionSpec,
+        action: Callable[..., object] | None = None,
+        *,
+        notify: str = CodeRunNotify.ON_FAILURE.value,
         name: str | None = None,
     ) -> EventSubscriptionHandle:
         admitted_name = admit_subscription_name(name)
-        action_data = action.model_dump(mode="json")
+        function = None if action is None else event_function_action(action)
         payload: dict[str, object] = {
             "source": source.model_dump(mode="json"),
-            "action": action_data,
+            "action": None if function is None else function.model_dump(mode="json"),
+            "notify": CodeRunNotify(notify).value,
         }
         if admitted_name is not None:
             payload["name"] = admitted_name
@@ -422,16 +397,13 @@ class SubscribeTool(Tool):
         subscription_id = str(result.get("subscription_id") or "")
         if not subscription_id:
             raise ValueError("events.subscribe returned no subscription_id")
-        committed_source = TypeAdapter(RuntimeEventSourceSpec).validate_python(
-            result.get("source", source.model_dump(mode="json"))
-        )
-        committed_action = TypeAdapter(EventActionSpec).validate_python(
-            result.get("action", action_data)
-        )
         return EventSubscriptionHandle(
             subscription_id=subscription_id,
-            source=committed_source,
-            action=committed_action,
+            source=TypeAdapter(RuntimeEventSourceSpec).validate_python(
+                result.get("source", payload["source"])
+            ),
+            action=function,
+            notify=CodeRunNotify(result.get("notify", payload["notify"])),
         )
 
 
@@ -439,20 +411,22 @@ def _constructor_contract(
     name: str,
     signature: str,
     description: str,
+    *,
+    availability: CallableAvailability = WORKERS_ONLY,
 ) -> ToolSpec:
     # The only-describe fact (this returns a value that takes effect once
     # passed to events.subscribe) is stated once, on the events module
     # summary (events/docs.py), rather than on each constructor (CAP-011).
     return tool_contract(
         name=name,
-        availability=WORKERS_ONLY,
+        availability=availability,
         execution=CallableExecutionSpec(kind=CallableExecutionKind.PURE_CONSTRUCTOR),
         description=description,
         signature=signature,
         # DISCLOSURE-RULES-001 V1 (compound-call binding): every one of these
-        # eight constructors builds a required argument of events.subscribe, so
+        # constructors builds the source argument of events.subscribe, so
         # their own tier tracks events.subscribe's. events.subscribe is a
-        # name-only catalog entry (CAT-002), so all eight constructors are
+        # name-only catalog entry (CAT-002), so the constructors are
         # name-only too.
         tier=ToolTier.NAMED,
         call_kind=ToolCallKind.LOCAL,
@@ -466,46 +440,48 @@ class _ConstructorTool(Tool):
     contract: ClassVar[ToolSpec]
 
 
-@builtin_tool(module="events.action")
-class MsgActionBuilderTool(_ConstructorTool):
+@builtin_tool(module="events.source")
+class WorkItemSourceTool(_ConstructorTool):
     contract = _constructor_contract(
-        "msg",
-        "events.action.msg(text: str) -> MsgActionSpec",
-        "Build an action that delivers one event.fired item at each firing, with "
-        "text in its gist; await man('event.fired') describes the item.",
+        "work_item",
+        "events.source.work_item(work_item: WorkItemHandle | str) -> WorkItemEventSource",
+        "Fire once when this Context's WorkItem completes, fails or is cancelled.",
     )
 
-    def __call__(self, text: str) -> MsgActionSpec:
-        return MsgActionSpec(text=text)
+    def __call__(self, work_item: object) -> WorkItemEventSource:
+        work_item_id = getattr(work_item, "work_item_id", work_item)
+        return WorkItemEventSource.model_validate({"work_item_id": work_item_id})
 
 
-@builtin_tool(module="events.action")
-class SpawnActionBuilderTool(_ConstructorTool):
+@builtin_tool(module="events.source")
+class MessageSourceTool(_ConstructorTool):
     contract = _constructor_contract(
-        "spawn",
-        f"events.action.spawn({SHELL_SPAWN_PARAMETERS}) -> SpawnActionSpec",
-        "Run command at each timer firing in a fresh shell session in your "
-        "workspace, with the arguments ShellSessionHandle.spawn takes; only files "
-        "carry over between runs. A firing that comes while a run is in progress "
-        "waits for it, and further ones are skipped, though they count toward "
-        "max_fires. A run that delivers an item delivers its own shell result: "
-        "its gist has subscription_id, fired_at, pause_reason "
-        "(consecutive_failures, outcome_unknown or None), result {exit_code, "
-        "stdout, stderr} or error, and on the last run subscription_ended: True "
-        "with subscription, the Handle whose history() reads every run.",
+        "messages",
+        "events.source.messages(*, channel: ChannelHandle | str | None = None, sender: AgentHandle | str | None = None, reply_to: object | None = None) -> MessageEventSource",
+        "The messages this Agent receives on channel, from sender, or answering "
+        "reply_to (a card or message Handle or its id). A matching message runs "
+        "the action instead of waking you; raise NeedsDecision in the action to "
+        "hand it to you.",
+        availability=AVAILABLE,
     )
 
     def __call__(
         self,
-        command: list[str],
-        timeout: int | None = DEFAULT_SHELL_TIMEOUT_SECONDS,
-        env: dict[str, str | OpaqueSecretRef] | None = None,
-        input: str | OpaqueSecretRef | None = None,
-    ) -> SpawnActionSpec:
-        return SpawnActionSpec(
-            call=bind_shell_spawn(
-                {"command": command, "timeout": timeout, "env": env, "input": input}
-            )
+        *,
+        channel: object | None = None,
+        sender: object | None = None,
+        reply_to: object | None = None,
+    ) -> MessageEventSource:
+        channel_id = getattr(channel, "channel_id", channel)
+        agent_id = getattr(sender, "context_id", None)
+        return MessageEventSource(
+            channel=None if channel_id is None else str(channel_id),
+            sender=context_endpoint_id(str(agent_id))
+            if agent_id is not None
+            else None
+            if sender is None
+            else str(sender),
+            reply_to=None if reply_to is None else waited_identity(reply_to),
         )
 
 
@@ -525,11 +501,13 @@ class TimerAfterSourceTool(_ConstructorTool):
 class TimerEverySourceTool(_ConstructorTool):
     contract = _constructor_contract(
         "every",
-        "events.source.timer.every(seconds: float, *, max_fires: int) -> TimerEverySource",
-        "Fire each time seconds pass, at most max_fires times; max_fires is a positive int.",
+        "events.source.timer.every(seconds: float, *, max_fires: int | None = None) -> TimerEverySource",
+        "Fire each time seconds pass, until cancelled or max_fires times.",
     )
 
-    def __call__(self, seconds: float, *, max_fires: int) -> TimerEverySource:
+    def __call__(
+        self, seconds: float, *, max_fires: int | None = None
+    ) -> TimerEverySource:
         return TimerEverySource(seconds=seconds, max_fires=max_fires)
 
 
@@ -555,9 +533,10 @@ class TimerAtSourceTool(_ConstructorTool):
 class TimerCronSourceTool(_ConstructorTool):
     contract = _constructor_contract(
         "cron",
-        "events.source.timer.cron(cron_expr: str, *, timezone_name: str | None = None, max_fires: int) -> TimerCronSource",
-        "Fire at each time cron_expr names, in timezone_name (UTC when None), at "
-        "most max_fires times; max_fires is a positive int.",
+        "events.source.timer.cron(cron_expr: str, *, timezone_name: str | None = None, max_fires: int | None = None) -> TimerCronSource",
+        "Fire at each time cron_expr names in timezone_name (UTC when None; "
+        "the person's is me.settings.user_timezone), until cancelled or "
+        "max_fires times.",
     )
 
     def __call__(
@@ -565,7 +544,7 @@ class TimerCronSourceTool(_ConstructorTool):
         cron_expr: str,
         *,
         timezone_name: str | None = None,
-        max_fires: int,
+        max_fires: int | None = None,
     ) -> TimerCronSource:
         return TimerCronSource(
             cron_expr=cron_expr,
@@ -804,10 +783,11 @@ class RemoveWebhookEndpointTool(Tool):
 
 __all__ = [
     "EventSubscriptionHandle",
+    "EventSubscriptionView",
     "FileWatchSourceTool",
     "ListSubscriptionsTool",
     "ListWebhookEndpointsTool",
-    "MsgActionBuilderTool",
+    "MessageSourceTool",
     "RegisterWebhookEndpointTool",
     "RemoveWebhookEndpointTool",
     "SubscribeTool",
@@ -818,4 +798,6 @@ __all__ = [
     "TimerEverySourceTool",
     "WebhookEndpointView",
     "WebhookSourceTool",
+    "WorkItemSourceTool",
+    "event_function_action",
 ]

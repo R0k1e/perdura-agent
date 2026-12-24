@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import time
 from typing import Protocol
-from uuid import uuid4
 
 import anyio
 from anyio import to_thread
@@ -41,7 +40,6 @@ from perdura.infra.persistence.instance.store_layout import (
 from perdura.infra.persistence.instance.store_readiness import (
     hold_validated_instance_store,
 )
-from perdura.infra.persistence.message_log.projection import StoredProjection
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.actor_state_recovery import (
@@ -94,12 +92,11 @@ from perdura.kernel.resource.models import (
 )
 from perdura.primitive.identities import (
     CommandId,
-    ContextId,
     LogPosition,
     MessageId,
     OccurredAt,
-    RunId,
 )
+from perdura.primitive.object_identity import ObjectKind, new_object_id
 from perdura.primitive.setup_phase import SetupPhase
 
 
@@ -131,9 +128,9 @@ class _GuardedInstanceCommands:
         )
 
 
-class InstanceRuntimeCapabilityFactory[
-    CapabilitiesT: InstanceRuntimeCapabilities = InstanceRuntimeCapabilities
-](Protocol):
+class InstanceRuntimeCapabilityFactory[CapabilitiesT = InstanceRuntimeCapabilities](
+    Protocol
+):
     """Open the exact live capabilities after InstanceLifecycle exists."""
 
     def __call__(
@@ -143,15 +140,13 @@ class InstanceRuntimeCapabilityFactory[
 
 
 @dataclass(frozen=True)
-class OpenedInstance[
-    CapabilitiesT: InstanceRuntimeCapabilities = InstanceRuntimeCapabilities
-]:
+class OpenedInstance[CapabilitiesT = InstanceRuntimeCapabilities]:
     lifecycle: InstanceLifecycle
     capabilities: CapabilitiesT
 
 
 @asynccontextmanager
-async def _hold_instance_capabilities[CapabilitiesT: InstanceRuntimeCapabilities](
+async def _hold_instance_capabilities[CapabilitiesT](
     lifecycle: InstanceLifecycle,
     factory: InstanceRuntimeCapabilityFactory[CapabilitiesT],
 ) -> AsyncIterator[CapabilitiesT]:
@@ -265,18 +260,6 @@ class InstanceLifecycle:
         """Allocate the explicit timestamp carried by one boundary Command."""
 
         return OccurredAt(time())
-
-    async def read_run_projection(
-        self, context_id: ContextId, run_id: RunId
-    ) -> StoredProjection | None:
-        self.root_lease.require()
-        return await self._message_log.read_run_projection(context_id, run_id)
-
-    async def write_run_projection(
-        self, entry: StoredProjection, run_ids: tuple[RunId, ...]
-    ) -> None:
-        self.root_lease.require()
-        await self._message_log.write_run_projection(entry, run_ids)
 
     async def read_instance_command_receipt(
         self,
@@ -443,7 +426,7 @@ def new_change_setup_phase_command(
 ) -> Command:
     """Allocate one complete setup transition request at the composition boundary."""
 
-    operation_id = uuid4().hex
+    operation_id = new_object_id(ObjectKind.OPERATION)
     command_id = CommandId(f"setup:{operation_id}")
     return Command(
         command_id=command_id,
@@ -459,9 +442,7 @@ def new_change_setup_phase_command(
 
 
 @asynccontextmanager
-async def _open_validated_instance_lifecycle[
-    CapabilitiesT: InstanceRuntimeCapabilities
-](
+async def _open_validated_instance_lifecycle[CapabilitiesT](
     *,
     instance_root: Path,
     inspection: InstanceStoreInspection,
@@ -545,7 +526,7 @@ async def _open_validated_instance_lifecycle[
 
 
 @asynccontextmanager
-async def open_instance_lifecycle[CapabilitiesT: InstanceRuntimeCapabilities](
+async def open_instance_lifecycle[CapabilitiesT](
     *,
     instance_root: Path,
     holder: InstanceLockHolder,

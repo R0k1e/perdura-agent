@@ -2,7 +2,7 @@
 
 from perdura.abi.execution.syscall import OperationOutcome, OperationRecord
 from perdura.abi.notice.message import Message, RuntimeMessageSource
-from perdura.abi.tool.handle_ready import ContextGoalIdentity, HandleReady
+from perdura.abi.tool.handle_ready import HandleReady
 from perdura.kernel.messaging.projected_identity import projected_id
 from perdura.kernel.operation.handle_ready import HANDLE_READY
 from perdura.kernel.syscall.messages import (
@@ -26,7 +26,6 @@ def attach_terminal_readiness(
     if (
         notice.meta.name != HANDLE_READY
         or not isinstance(ready, HandleReady)
-        or isinstance(ready.identity, ContextGoalIdentity)
         or not isinstance(data, SyscallSucceeded | SyscallSettledInError)
         or not isinstance(source, RuntimeMessageSource)
         or ready.context_id != operation.context_id

@@ -9,10 +9,6 @@ from perdura.abi.plugin.runtime_settings import (
     MCPTextValue,
 )
 from perdura.abi.plugin.security import OpaqueSecretRef
-from perdura.contracts.public.context_completion import (
-    ContextCompletionReport,
-    ContextPendingInteraction,
-)
 from perdura.contracts.public.context_creation import ContextCreateSpec
 from pydantic import ValidationError
 
@@ -37,31 +33,6 @@ def test_context_spec_defaults_to_interactive_and_accepts_non_interactive_mode()
         ).interaction_mode
         is RunInteractionMode.NON_INTERACTIVE
     )
-
-
-def test_waiting_completion_may_wait_on_the_requester_alone() -> None:
-    waiting = ContextCompletionReport(
-        context_id="context-1",
-        status="pending",
-        execution_status="waiting",
-        own_step_count=0,
-        step_count=0,
-        usage={},
-        active_duration_ms=0,
-        retry_count=0,
-    )
-    assert waiting.interaction is None
-    assert waiting.duration_ms is None
-    interaction = ContextPendingInteraction(
-        message_id="request-1",
-        channel_id="channel-1",
-        intent="confirmation",
-        title="Confirm",
-        body="Proceed?",
-    )
-    result = waiting.model_copy(update={"interaction": interaction})
-    assert result.interaction == interaction
-    assert result.duration_ms is None
 
 
 def test_nonempty_mcp_catalog_needs_no_broad_network_capability() -> None:

@@ -2,8 +2,8 @@
 
 ## Responsibility boundary
 
-This page owns command writers, structured lifetimes, execution residency and
-fault containment. Context containment is a domain relation; it does not
+This page owns command writers, structured lifetimes, scheduling, the resident
+code host and fault containment. Context containment is a domain relation; it does not
 add a supervisor for every ancestry edge.
 
 ## Ownership
@@ -11,11 +11,12 @@ add a supervisor for every ancestry edge.
 | Authority | Durable state | Volatile responsibility |
 | --- | --- | --- |
 | `InstanceActor` | Administration, Catalog and Context provisioning directory | Serializes Instance Commands |
-| `ContextActor` | Declarations, communication, executions, Steps, Operations, Work, schedules, references and results | Serializes one Context's Commands |
+| `ContextActor` | Declarations, communication, Inferences, CodeRuns, Operations, WorkItems, Subscriptions, the Inbox partition, references and results | Serializes one Context's Commands; the only writer of its raw records and snapshots |
 | `ContextSupervisor` | None | Opens Context writers lazily, quarantines unavailable owners and retires a deleting Context's owner |
-| `ContextExecutionSupervisor` | None | Owns one independent `ContextRunLoop` per started Context |
-| `ContextRunLoop` | None | Reconciles committed execution state, admits and dispatches Steps, brackets Python residency |
-| `PythonRuntimeActor` | None | Owns a replaceable Agent, sandbox and execution residency |
+| `ContextScheduler` | None | Runs one task per started Context in one Host task group, holding that Context's scheduler lanes, code host and operation dispatch |
+| Scheduler | None | Keeps the two lanes per Context, applies the wake table and grants atomic Inbox claims |
+| Code host | None | Owns the Agent's resident process, its event loop and namespace commits |
+| Operation dispatch | None | Admits, authorizes and settles each controlled effect |
 
 The Host brackets these owners with structured anyio lifetimes. A Context's
 parent identity is not its parent's Actor reference. The ordinary root Context
@@ -25,6 +26,34 @@ There is no Home role, permanent root Task, Home operation port or dispatch rela
 Instance and Context writers share the stateless domain-command processor,
 immutable Message ABI, typed Command registry and atomic append/current-state
 transaction. An execution or Python runtime owns no separate MessageLog.
+
+Execution has one model. An Inference is one model call; a CodeRun is one
+Python program submitted to the Agent's resident process, from submission to
+settlement. They are the only executions. A CodeRun's `origin` is `inference`
+(the model submitted it), `subscription` (a subscription action) or
+`maintenance`; execution, settlement and recovery are the same for all three,
+and only the default of whether its settlement wakes the model differs. The
+data flow is one line: a fact, an Inbox claim, an Inference or CodeRun, an
+Operation, a fact.
+
+The ContextActor records a submitted CodeRun before returning its receipt.
+Submission compiles the program, extracts the top-level names it writes, and
+reports any overlap with the names of CodeRuns still running in its receipt;
+the model can rename and resubmit. A returned value is summarized in the
+settlement and a large value is stored by reference in the Context's
+content-addressed value store.
+
+Claims and every controlled effect recheck the current authorization and the
+Context's instructions revision. A revision of the instructions by the
+creator is an Inbox input that wakes the Agent and ends no grant. Code still
+running under the earlier instructions is cancelled: its next call is refused
+or the Host cancels it, and its settlement names the revision as the cause.
+
+Model text is recorded only in the Agent's own context and is sent to nobody.
+Every outbound message is sent by code, for example
+`await me.get(message_id).reply(...)` or `await child.send(...)`. An inference
+that claimed inputs from several senders answers each in code; there is no
+text reply path.
 
 ## Context provisioning and recovery
 
@@ -42,7 +71,16 @@ supervisor refuses to open it with the typed deleted fact, and
 `ContextSupervisor.retire` stops a deleting Context's owner and waits until its
 log is closed before its root is removed. Host start completes every
 interrupted deletion and closes any open Context it finds under a CLOSED one
-before residency reconciliation begins. Releasing a closing Context's residency
+before residency reconciliation begins. Reconciliation visits every Context at
+Host start and whenever an advance names no Context, which means the Instance
+or the Host changed. An advance of one Context visits that Context, the
+Contexts whose last visit failed or that are still closing, every open child
+Agent, and, when the Context's own record changed, its descendants, which read
+its lifecycle and settings. No ancestor needs a visit: residency opens nothing
+in an ancestor from a descendant's state, a closing ancestor that waits for its
+descendants is still closing, and a delegation's result is committed into the
+delegator by the receiver's own observers, or by the completion of the
+receiver's close. Releasing a closing Context's residency
 also releases its materialized Plugin views and runs the Instance cache's
 reclaim pass once observer stop has joined and every driver release has settled.
 Driver release runs before transport release, so close can stop and join an
@@ -59,8 +97,7 @@ wins at any point, the delay included. A close that fails or is cancelled is
 not settlement: new starts are rejected, and the next close still stops every
 Context the supervisor owns and closes source bindings. The first failure is
 kept, and later Context and source-binding releases still run within the shared
-remaining budget. Host run naming lives in the supervisor's own task group;
-stopping one Context does not join those naming tasks. Recovery of a previous
+remaining budget. Recovery of a previous
 Host's operations is not repeated, because this Host's own executions are still
 running. Failures
 closer together than a stable period count towards a ceiling; past it, or when
@@ -96,8 +133,7 @@ into a healthy stop.
 
 Explicit damaged-workspace deletion may quiesce owners before the directory
 marks DELETING. Quiescence abandons reconciliation and cancels the execution
-child group immediately rather than waiting for a live Step to reach its
-compute deadline; it still joins all final cleanup before confirming release.
+child group immediately rather than waiting for running CodeRuns to settle; it still joins all final cleanup before confirming release.
 The supervisor excludes each member from reopening for the rest
 of its lifetime while confirming the same writer/log closure. The execution
 supervisor retains each admitted loop's resource-release outcome after it
@@ -166,85 +202,111 @@ write into a replacement; evidence publication remains unconfirmed when its
 original directory is unavailable. A fresh Host performs normal store
 validation and recovery.
 
-## Execution admission and Step dispatch
+## Scheduling, claims and wakes
 
-`agents.create` provisions a child Context with one goal and a fixed args/return
-signature when that entrance is visible (`subagents_enabled`, default true).
-Messages address existing Contexts. Only the runtime admits an execution for
-actionable creation, directed input, an event message or a satisfied recorded
-wake condition. Opening a Context with a non-blank goal is actionable
-creation; a name-only Context whose goal is blank stays idle until later
-actionable input. Ambient history is not actionable. An execution has no caller
-Handle, goal, arguments, return contract, priority or manual name.
+Each Context has two lanes, each with a global concurrency limit:
 
-`ContextState` admits at most one mutating execution and Step per Context;
-different Contexts execute independently. Admission freezes then-current driver,
-settings, Plugin pins, secrets and permission scopes. Account and counterpart
-grants follow their declared lifetime; a sandbox task answer covers the
-Context's current goal within its Host, and Allow once the one Step that
-takes it, or the subscription whose registration took it while that
-subscription is active in the goal. Live capability checks
-remain in force. Committed `step.started` is the activation
-barrier; coroutine scheduling is not an activation authority.
+| Lane | Within one Context | Global |
+| --- | --- | --- |
+| Inference | At most one at a time; input arriving during it waits for the next | Round-robin under each provider's concurrency limit |
+| Code | Several CodeRuns run concurrently on the resident event loop | Resident process count and CPU slots |
 
-Every return, suspend/wait, pause, failure or cancellation ends the execution
-permanently. Waiting conditions and paused scheduling belong to the Context.
-A later actionable wake starts a new execution with fresh authority. Inputs
-arriving while paused queue until explicit Context resume. Resume admits work
-only when actionable; it never reopens a historical execution. Agent Context controls select current work inside the owning Actor command decision.
-Operator controls carry revision/conflict protection so a stale observed command
-cannot stop a successor; conflicts never refresh and retry an old intent.
-Only the explicit goal return/failure changes the Context's function outcome.
+The ready index is rebuilt at Host start from snapshots: unclaimed Inbox
+inputs, submitted CodeRuns and due timers. A claim records the Host session
+and attempt number.
 
-Every committed active Step is dispatched even if its Context has begun closing.
-Before residency acquisition and again before code execution, current execution
-cancellation settles that Step as cancelled without running code. A cancellation
-already present at dispatch needs no Python residency or sandbox. Reconciliation
-refreshes canonical state after awaited completed-execution cleanup before selecting
-work, and dispatch rechecks it so an already settled Step is never executed again.
-The execution loop owner removes its supervisor entry when it ends; a cancelled
-stop waiter cannot retain a dead loop.
+Every reason to wake a model is a typed Inbox input. The native admission
+records the exact Inference identity, its input claims, model, pinned
+configuration reference and admitted authority. The same transaction records
+its active lifecycle. A fact has exactly one consumer, chosen by one atomic
+claim in fixed order: a live coroutine awaiting
+it (a reply, a card, an Operation, a WorkItem); then a subscription whose
+source matches it; then the wake table. The claimant is recorded. A consumer
+lost to a restart passes the fact to the next consumer, so no input is lost.
+The claim commits with the input when code already awaits it, and with the wait
+when the input came first and no inference was opened for it. The inference
+that reads an interrupted CodeRun also takes the answers that CodeRun awaited.
+What the Agent's own code posts, a card included, is no input to it.
+An inference claims every pending input atomically when it starts.
 
-The loop derives continuation, mailbox input, filesystem projection and runtime
-binding from canonical state. Runtime File authority and the state used to bind
-the committed Step are read together under the admission coordinator. File-policy
-reads for an earlier snapshot compare configuration scope and permission goal
-epoch; an unrelated record update does not invalidate their authority.
-Startup, inference and execution retain their own
-phase bounds. Each persistence submission receives a fresh finite mailbox
-admission and start deadline. Dequeue transfers a live request to the Actor.
-A request that expires or is abandoned while queued never runs. After that
-handoff the caller remains attached through settlement, including when its
-surrounding cancellation scope is cancelled. The executor owns its operation
-budget and the Actor returns the resulting outcome. Startup, inference,
-execution and settlement failures follow the typed execution failure policy.
+| Input | Wakes the model |
+| --- | --- |
+| A message from a person or another Agent | Yes; a follow-up anchored to a delegation or card is first routed directly to its owner |
+| CodeRun settled, `origin=inference` | Yes, for every result; the submitting model answers for it |
+| CodeRun settled, `origin=subscription` | Only on failure, `NeedsDecision` or unknown outcome |
+| Either default above | Overridable at submission by `notify="always"`, `"on_failure"` or `"never"` on the `code` tool and `events.subscribe` |
+| `NeedsDecision` | Yes, once per settlement |
+| Long-running reminder | Yes; not fatal |
+| A result an awaiting coroutine consumed (Operation, reply, WorkItem) | No |
+| A delegated result nobody awaits | Yes, the delegator once; Personal for work it delegated for the person |
+| Instructions revised by the creator | Yes |
+| Maintenance due | Starts a maintenance-mode inference |
+| An inference ended because its context was full | Goes on with the same work in a new inference after Maintenance |
+| An idle Agent with an open WorkItem it owns | One reminder listing those WorkItems |
+
+A result the `code` tool already returned inline to the model counts as
+claimed and does not wake again.
+
+Four edges follow from these rules rather than adding new ones. An Operation
+that settles while no coroutine awaits it reaches the model through the
+settlement of the CodeRun that started it, not as an input of its own.
+Closing an Agent settles none of its WorkItems: they stay open, come back
+when it reopens, and a delegator awaiting one keeps waiting until the owner
+settles it or the delegator cancels it. The Agent's instructions are its
+opening brief; creation posts no separate opening message. A delegation's
+identity derives from the delegating call, so a replayed call reuses the
+same WorkItem; the Runtime never re-delegates failed work, and delegating
+again is the delegator's decision.
+
+The consecutive no-progress ceiling (`kernel/run/no_progress.py`, default 5)
+counts CodeRuns per source: one chain per subscription, and one chain per
+submitting inference for model-submitted code. A settlement makes progress
+when it consumed new input, changed state (a changed file, a successful
+mutating Operation, or on success a changed namespace) or observed something
+new. A failure is judged by what it did, not by the values it left: the same
+code, failure category and location and the same requests are the same
+failure, and dynamic exception text is no progress. At the ceiling the
+subscription pauses, or the model chain stops being woken by such
+settlements; the person is told the source, the count and the latest error,
+and a confirmation resumes it. Any progress resets the count. A ceiling that
+is hit reports as that limit whatever kept failing.
+
+Agent Context controls act on current work inside the owning Actor command
+decision. Operator controls carry revision/conflict protection so a stale
+observed command cannot stop a successor; conflicts never refresh and retry
+an old intent. Pausing stops claims; inputs queue until resume.
+
+Each persistence submission receives a fresh finite mailbox admission and
+start deadline. Dequeue transfers a live request to the Actor. A request that
+expires or is abandoned while queued never runs. After that handoff the
+caller remains attached through settlement, including when its surrounding
+cancellation scope is cancelled. The executor owns its operation budget and
+the Actor returns the resulting outcome.
 
 Each mailbox ask retains a unique request identity, safe command name and identity,
-caller Context, Step and Operation where available, and enqueue, admission,
+caller Context, CodeRun and Operation where available, and enqueue, admission,
 processing, outcome and reply timestamps on the monotonic clock. Start timeout
 and failed reply delivery diagnostics share these facts. Caller identities are
 task-scoped and remain distinct from the target Actor. Payloads and failure text
 are excluded. A timeout adds no effect retry.
 
 Body-free log-advance subscriptions wake reconciliation and own no recovery
-cursor. Timed waits implement cancellation deadlines; there is no periodic
-state-polling loop.
+cursor. There is no periodic state-polling loop.
 
 The Context writer publishes only generic committed partition/record keys into
 its bounded in-memory coverage ring before exposing the installed state.
 Snapshot capture is synchronous with that ring and identifies the owner
 incarnation. Projection readers cannot add work or awaits to the writer path;
-coverage loss asks those readers to validate a persistent derived prefix or
-rebuild rather than retrying a writer. Only observation readers write the
-auxiliary Instance projection table; it adds no work to ordinary Actor commits.
+coverage loss asks those readers to rebuild from snapshots rather than
+retrying a writer.
 
 The first stop request assigns the existing complete cancellation escalation
-window to the execution loop's owned TaskGroup. Repeated or concurrent requests do
-not extend it. A Step may settle naturally within that window. Expiry cancels
-the live loop and residency, then the existing bounded cleanup releases owned
-resources. Cancellation does not manufacture a terminal Step; reopening the
-Context records interrupted execution through the recovery authority. Host
-process teardown remains a separate lifetime.
+window to the execution subsystem's owned TaskGroup. Repeated or concurrent
+requests do not extend it. Expiry cancels the scheduler and the code host,
+then the existing bounded cleanup releases owned resources. Cancellation does
+not manufacture a settlement; reopening the Context settles running CodeRuns
+as interrupted through the recovery authority. Host process teardown remains a
+separate lifetime.
 
 If a stop waiter is cancelled before its execution owner finishes, that owner
 continues its bounded cleanup. After successful exit, a CLOSING Context receives
@@ -252,83 +314,91 @@ the existing Host activity hint so residency reconciliation can finish without
 another domain command. The hint neither records a fact nor retries an external
 effect. An OPEN Context receives no close hint.
 
-## Python residency
+## Resident process
 
-A Context execution loop holds at most one Python residency. Before dispatch, the
-loop compares `RunRebindAuthority` with its resident binding and replaces an
-idle residency if needed. It never swaps a residency underneath a dispatching
-Step. Durable execution identity survives an idle residency replacement.
+Each active Agent has one resident sandbox process with one event loop and one
+global namespace, a `dict`. The Host's own event loop runs only the Runtime
+(scheduling, persistence, inference calls) and never Agent code, so N active
+Agents run N resident processes and N event loops beside the Host's.
 
-A `ContextExecutionSupervisor` shares `ResidencyConfig.max_resident_tasks`
-across every Context loop it owns. A loop waits for capacity before committing
-a new Step or dispatching a recovered active Step. A full capacity evicts no
-residency: the loop waits until an execution ending releases one. Each
-Context still owns at most one mutating execution; callers supply no execution
-priority.
+The event loop runs for the life of the process. Submitting a CodeRun sends it
+over the existing IPC; the process compiles it with
+`PyCF_ALLOW_TOP_LEVEL_AWAIT` against the shared namespace and starts the
+resulting coroutine with `loop.create_task`. Code compiles as a module:
+top-level `return` does not exist, and a final expression's value is the
+CodeRun's value, shown to the model only.
 
-An execution ending releases residency and wakes loops waiting for capacity.
-Pending Email acquisition is joined before its successful execution leases and
-inbound bindings are removed and its sockets close. Committed outbound
-deliveries own independent mail submission attempts. Graceful cancellation has bounded
-escalation; hard cancellation closes the execution process and derives evidence
-from committed Operations rather than requesting a final executor report.
+- A top-level assignment writes the shared dictionary and is visible to other
+  CodeRuns at once, before settlement. Mutable objects are shared by
+  reference. asyncio objects stored in the namespace, Handles included, can
+  be awaited by another CodeRun. Function locals belong to their call.
+- There is no per-CodeRun overlay or merge: an overlay would isolate only
+  rebinding, not in-place mutation.
+- Switching happens only at `await`. CPU-bound or blocking synchronous calls
+  go to `await asyncio.to_thread(...)`; heavy computation can run in a
+  separate process through the shell.
+- A contextvar records the current CodeRun id; child tasks, syscalls and
+  printed output are attributed to it. A CodeRun settles when every task in
+  its scope has ended. Cancelling a CodeRun cancels only its scope.
+- An event-loop watchdog records which CodeRun blocked the loop past its
+  threshold and at which line, and reports it to the model in the
+  long-running reminder.
+- Different Agents, children of one workspace included, have separate
+  processes and namespaces and exchange data only through messages, WorkItems
+  and files.
 
-A namespace generation is retained terminal-Step evidence. Context current
-state owns one namespace lineage and its head, in commit order across all
-executions. Each new residency restores the newest readable generation before
-its first Step; it never replays historical Python. Handles rebind independently
-against the new execution's current authority, and lost or replaced bindings
-are stated in the first-Step recovery notice when the presentation projects
-state. When that residency replaces a
-process that died during a Step, or follows a Step settled as interrupted, and
-that Step did not publish the namespace head, that projecting notice names the restored
-snapshot or states that no saved user namespace exists. The projecting state
-segment then shows the current bindings. An ordinary transcript withholds the
-restored-name inventory, the Code History index, and the other automatic
-directories, and still states which Step supplied the values in use, what
-that restore did not keep, and which effect is uncertain. The
-generation and an explicit inspection remain. A child starts with no head.
-Permission or metadata revisions alone do not replace Context-held driver
-owners; materialized Plugin views follow the construction inputs described in
-[Plugin system](plugin-system.md), while each new operation reads fresh authority.
-Generation collection keeps the Context lineage's newest
-`namespace_generation_keep` generations, including an unpublished terminal
-Command's candidate generation.
+A `ContextScheduler` shares `ResidencyConfig.max_resident_tasks`
+across every Context it owns. A process is created when a Context first needs
+to run code and restores the newest committed namespace. A process is idle
+when no CodeRun is running; a coroutine awaiting something is running. An
+idle process is reclaimed after the idle threshold (15 minutes by default),
+or least-recently-used when the global resident limit is reached. Reclaim
+commits the namespace first, so it is invisible to the Agent. A waiting
+coroutine keeps its process resident.
 
-`ContextState.conversation` owns ordered Steps, the head, retained-turn window,
-Code History and budget crossings. `step_seq` continues across execution
-boundaries. Wake provenance stays in Mailbox items; model changes are state
-deltas and actual namespace loss appears in `[Namespace Recovery]`. `[Me]` holds
-the Context goal/signature, places and permitted settings. The provider prompt
-session is keyed by Context and effective model; a model change preserves the
-lineage under the ordinary window. A historical execution is never reopened.
-The no-progress detector and frozen code timeout start afresh per execution.
+The namespace commits at every CodeRun settlement and before reclaim. A
+commit is the namespace at that moment, values written by still-running
+CodeRuns included. It writes only the top-level names assigned since the last
+commit and deduplicates large values by content. A value that cannot be
+serialized (an open connection, a live Handle session) is recorded as missing
+and listed at restore. Each new process restores the head commit; it never
+replays historical Python and never restores a call stack. Handles in the
+restored namespace rebind by object id, and awaiting one that already ended
+returns its terminal value. A child Agent starts with no commit.
 
-The Context observer starts one tool-less naming inference beside an
-execution the person's message triggered, and beside the first execution of a
-Context, using that execution's frozen driver. An execution a timer, an event,
-a wake, a suspend deadline or an Agent's message started is not named: every
-surface shows it by its trigger excerpt, so a wake-heavy task pays no model
-call per wake for a label. An execution with no text of its own (Try again,
-a resume, a recovery, a wake without an action text) is shown by the request it
-serves: a workspace's goal, or in the Personal Context, whose goal instructs
-its Agent rather than states a request, the nearest earlier execution that has
-its own text. The inference records an automatic Dashboard label
-and, for the first execution of an untitled Context, a Context title, both in
-the language of the person's request. An execution the person's message
-triggered uses that message. A first execution the person did not trigger uses
-the request that opened its workspace or goal: for a Context another execution
-opened, such as a workspace from `workspace.open`, the person's last messages
-that execution had received when it opened it, of which the naming inference
-takes the one the request serves (one execution may open a workspace for each
-of several requests); otherwise the person's last messages in the Context,
-else its goal. The goal an Agent wrote never decides the language, and the
-person's words only show it.
-Naming never delays a Step; failure records nothing and is not retried.
-Execution names have no manual producer. A person's Context title wins over
-automatic naming. Naming usage is counted on the execution, not a Step.
+The resident process is the session; the OS sandbox is disposable. The
+process runs under the OS isolation profile frozen when it started. Effects
+outside the process cross the syscall boundary as Operations, each checked
+against current permissions; a leaving beyond the isolation asks through the
+existing approval and is executed by the Host. Each shell command runs in a
+sandbox built from the current configuration and discarded after it. A
+widened permission therefore needs no process change: new commands use the
+new configuration and the process adopts it at its next idle reclaim. A
+tightened permission applies at once: a revoked account, tool or outbound
+target is refused at the next Operation, and tightening the process's own
+OS isolation scope (for example from writable to read-only) replaces the
+process, settling its running CodeRuns as `interrupted` and restoring the
+namespace from the latest commit. A change counts as widened only when every
+declaration is proven at least as wide as before; a mixed change, or one whose
+direction cannot be read, counts as tightened. A CodeRun whose Context changes
+its declarations or File policy while the CodeRun is starting starts again under
+the new ones; it is not settled as `interrupted`. Permission or metadata revisions alone do not
+replace Context-held driver owners; materialized Plugin views follow the
+construction inputs described in [Plugin system](plugin-system.md).
 
-The pre-ZMQ `ProcessBroker` is OS parent and reaper for managed subprocesses.
+A process crash or Host restart settles every running CodeRun as
+`interrupted` with the committed Operations and unknown outcomes; the next
+process restores the latest commit, and subscriptions keep firing from
+committed facts.
+
+Pending Email acquisition is joined before its leases and inbound bindings are
+removed and its sockets close. Committed outbound deliveries own independent
+mail submission attempts.
+
+The model names each CodeRun with the `code` tool's `title`. No inference
+names executions; a person's Context title is the Context's only other label.
+
+The `ProcessBroker` is OS parent and reaper for managed subprocesses.
 `ProcessRegistry` owns their Host lifetime. Broker loss fails pending and live
 work without a fallback spawn path; process groups cannot outlive their owner.
 
@@ -344,12 +414,13 @@ closing, whether or not the broker reported its loss; the clock treats it as a
 broker loss unless the Host is already stopping, so a scheduled wake never
 fails against a broker that is gone while the Host keeps serving. The clock
 keeps the first reason
-(`HostRestartReason`) and marks the stop, so no Step is dispatched and
+(`HostRestartReason`) and marks the stop, so no claim is granted and
 provider waits end from then on. The HTTP server records the reason beside the
 Instance lock (`<instance>.restart.json`), stops through the ordinary
 shutdown, and the Host process exits with `HOST_RESTART_EXIT_STATUS` (75).
 `perdura start` then starts a new Host, whose restart recovery settles the
-Runs the stopped Host left. A new condition joins by reporting to the same
+CodeRuns the stopped Host left. A finished Plugin dependency installation
+restarts the Host through the same clock. A new condition joins by reporting to the same
 clock; nothing restarts a broker, reopens a lost root or rebuilds the actor
 inside one Host.
 
@@ -379,7 +450,17 @@ driver that still owes it. The Context stays closing until a later close
 confirms the removal and the live release. One release failure does not skip
 the others. A dispatch in progress gets the existing bounded settlement
 opportunity.
-A process lost before settlement leaves an interrupted Step for recovery,
+An Inference whose model request the Host stop ends keeps its admitted
+lifecycle open, and the next start asks again from its committed evidence.
+So does one that waits for its code: the wait ends with the stop request
+however long it was to last, the code settles as interrupted, and the next
+start goes on with the inference from that result. An environment build ends
+with the stop request too, without publishing anything. On upgrade, an interrupted Step is settled from its recorded interruption
+evidence and the old Run ends. A working Run ends as stopped so a native
+Inference can answer the same input; an already requested pause or cancellation
+retains that outcome. Old Step and Run records stay readable and their
+interrupted work is never dispatched as another Step.
+A process lost before settlement leaves interrupted CodeRuns for recovery,
 never a fabricated terminal result.
 
 HTTP draining and Host teardown draw from one 75-second stop clock that
@@ -399,19 +480,16 @@ its operations are published. An unused deferred driver is not constructed
 just to stop it. The broker asks an owned child to exit and confirms that
 exit before the broker itself exits; if the deadline wins, the unconfirmed
 identity stays. The Host does not re-raise the stop signal after handlers
-are restored, so interpreter cleanup still runs. An interrupted Step is not
-recorded as a completed goal. A provider stream waiting for another chunk
+are restored, so interpreter cleanup still runs. An interrupted CodeRun does
+not settle any WorkItem. A provider stream waiting for another chunk
 ends when this host's stop is marked; that signal wakes the wait. An
 upstream timeout or transport error stays that error. The attempt is not
-retried. A Step decision whose model request the stop ended -- in flight,
+retried. An inference whose model request the stop ended -- in flight,
 waiting to retry, or not yet sent -- records no outcome for it: the stop is
-not the provider's answer, so the decision stays started, the Step stays
-open and the Run unsettled, and the next start recovers that Step like one
-lost with its process. The retry wrapper builds no error for the stop and
-publishes no inference failure; it logs the stop at info and raises
-`ProviderRequestStopped`. A Step
-already inside synchronous compute still ends on the existing compute
-deadline.
+not the provider's answer, so its claim stays with the stopped Host session
+and the next start releases the claimed inputs to the next inference. The
+retry wrapper builds no error for the stop and publishes no inference failure;
+it logs the stop at info and raises `ProviderRequestStopped`.
 The Host writes a conservative resource statement synchronously, before the
 bounded release of the hub, managed processes, broker and process homes
 begins. The write spends none of the stop budget, so a spent budget or a
@@ -445,11 +523,13 @@ Paths are relative to `packages/perdura/src/perdura/`:
 - `kernel/context/actor.py`: Context writer.
 - `infra/runtime/instance_lifecycle.py`: administration lifetime.
 - `infra/runtime/context_supervisor.py`: opening and quarantine.
-- `infra/runtime/context_execution.py`: execution supervisor and execution loop.
+- `infra/inbox/scheduler.py`: the scheduler: one task per Context with an
+  inference lane and a code lane.
+- `infra/coderun/`: the code host: the resident process, its effects and
+  calls.
+- `infra/runtime/execution/operation_executor.py`: Operation dispatch.
 - `infra/runtime/context_execution_access.py`: recorded caller validation and
   coordinated Context writes.
-- `bootstrap/context_execution_services.py`: execution authority composition.
-- `bootstrap/context_python_execution.py`: Python execution composition.
 - `bootstrap/application_host.py`: final composition and lifetime order.
 - `bootstrap/context_services.py`: Context package, owner and read composition.
 - `bootstrap/context_execution_composition.py`: Python execution, continuation,
@@ -465,7 +545,7 @@ application authorities rather than constructing competing writers.
 ## Related authorities and validation
 
 [Event log and storage](event-log-and-storage.md) owns transactions;
-[Code-act execution](code-act-execution.md) owns sandbox execution and capture;
+[Code-act execution](code-act-execution.md) owns CodeRun execution, settlement and capture;
 [Context lifecycle and data plane](context-lifecycle-and-data-plane.md) owns
 prompt projections.
 
@@ -475,7 +555,7 @@ Behavior evidence includes these paths relative to `packages/perdura/`:
 - `tests/integration/runtime/test_context_owner_fault_containment.py`
 - `tests/unit/infra/runtime/test_context_run_execution.py`
 - `tests/integration/runtime/test_context_lifecycle_transitions.py`
-- `tests/unit/infra/runtime/test_context_execution.py`
+- `tests/unit/infra/runtime/test_context_scheduler.py`
 - `tests/unit/infra/runtime/test_context_residency.py`
 
 Their presence is not a passing receipt. Readiness and delivery require the

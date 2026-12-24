@@ -26,17 +26,10 @@ from perdura.abi.notice.message import (
     MessageMeta,
     MessageSourceKind,
     RuntimeMessageSource,
-    require_closed_frozen_model_instance,
 )
 from perdura.abi.notice.message_name import MessageName, parse_message_name
-from perdura.abi.notice.message_transform import (
-    AgentViewContext,
-    AgentVisibleMessageProjection,
-    normalize_agent_visible_data,
-)
 from perdura.abi.notice.message_visibility import (
     MessageVisibility,
-    OwnerContextAudience,
     WakeAlways,
 )
 from perdura.kernel.messaging.idempotency import derive_intent_digest
@@ -236,70 +229,8 @@ def decide_record_source_failure(command: RecordSourceFailure) -> tuple[Message,
     )
 
 
-class SourceRestoredProjection(BaseModel):
-    """The Agent-visible shape of a restored source; the name says what happened."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    source: str
-    next: str = "Items from this source arrive again."
-
-
-class SourceUnavailableProjection(BaseModel):
-    """The Agent-visible shape of a source unavailable as a whole."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    source: str
-    reason: str
-    next: str = (
-        "Nothing arrives from this source until it is available again; it is "
-        "retried in the background and a later item says when it is."
-    )
-
-
-class SourceItemRefusedProjection(BaseModel):
-    """The Agent-visible shape of one refused item."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    source: str
-    item: str
-    reason: str
-    next: str = "This item was skipped; later items still arrive."
-
-
-class SourceFailurePresentation:
-    def __call__(
-        self,
-        message: Message,
-        context: AgentViewContext,
-    ) -> AgentVisibleMessageProjection:
-        del context
-        data = message.data
-        projection: BaseModel
-        if isinstance(data, SourceItemRefused):
-            projection = SourceItemRefusedProjection(
-                source=data.source.label, item=data.item, reason=data.reason
-            )
-        elif isinstance(data, SourceUnavailable):
-            projection = SourceUnavailableProjection(
-                source=data.source.label, reason=data.reason
-            )
-        else:
-            restored = require_closed_frozen_model_instance(
-                data,
-                model_type=SourceRestored,
-                location="event.source_failure.projection",
-            )
-            projection = SourceRestoredProjection(source=restored.source.label)
-        return AgentVisibleMessageProjection(
-            data=normalize_agent_visible_data(projection)
-        )
-
-
 SOURCE_FAILURE_VISIBILITY = MessageVisibility(
-    audience=OwnerContextAudience(field="owner_context_id"),
+    inbox=False,
     wake=WakeAlways(),
 )
 
@@ -315,16 +246,12 @@ __all__ = [
     "SOURCE_FAILURE_PAYLOADS",
     "SOURCE_FAILURE_VISIBILITY",
     "RecordSourceFailure",
-    "SourceFailurePresentation",
     "SourceHandling",
     "SourceIdentity",
     "SourceItemRefused",
-    "SourceItemRefusedProjection",
     "SourceKind",
     "SourceRestored",
-    "SourceRestoredProjection",
     "SourceUnavailable",
-    "SourceUnavailableProjection",
     "bounded_source_text",
     "decide_record_source_failure",
     "derive_source_failure_command_id",

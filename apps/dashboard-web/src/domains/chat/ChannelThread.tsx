@@ -1,7 +1,7 @@
 import { Grid, Inline, Row } from "@/primitives/StyleUtilities";
 import type { ApiClient } from "@/infra/platform/apiClient";
 import type { InteractionContext } from "./InteractionCards";
-import type { DashboardStepRefOutput } from "@/generated/ui/schemas";
+import type { DashboardCodeRunRefOutput } from "@/generated/ui/schemas";
 import type { ReactNode } from "react";
 import {
   type ChannelAttachmentViewModel,
@@ -22,8 +22,8 @@ import { senderAvatar } from "./senderAvatar";
 export function ChannelThread({
   events,
   interactionContext,
-  onJumpToOriginatingStep,
-  onJumpToReceivingStep,
+  onJumpToOriginatingCodeRun,
+  onOpenReceivingInference,
   onJumpToWorkItem,
   onJumpToSenderFile,
   onJumpToSenderContext,
@@ -34,12 +34,12 @@ export function ChannelThread({
 }: {
   events: ChannelChatEventViewModel[];
   interactionContext?: InteractionContext;
-  onJumpToOriginatingStep?: (step: DashboardStepRefOutput) => void;
-  onJumpToReceivingStep?: (step: DashboardStepRefOutput) => void;
+  onJumpToOriginatingCodeRun?: (codeRun: DashboardCodeRunRefOutput) => void;
+  onOpenReceivingInference?: (contextId: string, inferenceId: string) => void;
   onJumpToWorkItem?: (workItemId: string) => void;
   // Both receive the sending Task's identity: a body link names a path inside that
   // Task's own workdir, and the avatar names the Task itself.
-  onJumpToSenderFile?: (origin: DashboardStepRefOutput, workdirPath: string) => void;
+  onJumpToSenderFile?: (origin: DashboardCodeRunRefOutput, workdirPath: string) => void;
   onJumpToSenderContext?: (contextId: string) => void;
   onOpenReplyThread?: (messageId: string) => void;
   onReplyMessage?: (event: ChannelChatEventViewModel) => void;
@@ -51,8 +51,8 @@ export function ChannelThread({
   const { requests, responsesByRequest, approvalChecklists } = buildThreadRowIndex(events);
   const context: ThreadRowContext = {
     interactionContext,
-    onJumpToOriginatingStep,
-    onJumpToReceivingStep,
+    onJumpToOriginatingCodeRun,
+    onOpenReceivingInference,
     onJumpToWorkItem,
     onJumpToSenderFile,
     onJumpToSenderContext,
@@ -120,20 +120,20 @@ function approvalChecklistsOf(
   const joined = new Set<string>();
   for (const event of events) {
     const request = event.interactionRequest;
-    const runId = event.interactionOwner?.run_id;
+    const inferenceId = event.interactionOwner?.inference_id;
     if (
       request?.intent !== "approval" ||
-      runId === undefined ||
-      runId === null ||
+      inferenceId === undefined ||
+      inferenceId === null ||
       !isSandboxApproval(request) ||
       event.interactionLifecycle?.state !== "awaiting_response" ||
       (responsesByRequest.get(event.messageId)?.length ?? 0) > 0
     ) {
       continue;
     }
-    const head = heads.get(runId);
+    const head = heads.get(inferenceId);
     if (head === undefined) {
-      heads.set(runId, event.messageId);
+      heads.set(inferenceId, event.messageId);
       members.set(event.messageId, []);
       continue;
     }
@@ -184,10 +184,10 @@ export function renderMessageThreadRow(
 
 export type ThreadRowContext = {
   interactionContext?: InteractionContext;
-  onJumpToOriginatingStep?: (step: DashboardStepRefOutput) => void;
-  onJumpToReceivingStep?: (step: DashboardStepRefOutput) => void;
+  onJumpToOriginatingCodeRun?: (codeRun: DashboardCodeRunRefOutput) => void;
+  onOpenReceivingInference?: (contextId: string, inferenceId: string) => void;
   onJumpToWorkItem?: (workItemId: string) => void;
-  onJumpToSenderFile?: (origin: DashboardStepRefOutput, workdirPath: string) => void;
+  onJumpToSenderFile?: (origin: DashboardCodeRunRefOutput, workdirPath: string) => void;
   onJumpToSenderContext?: (contextId: string) => void;
   onOpenReplyThread?: (messageId: string) => void;
   onReplyMessage?: (event: ChannelChatEventViewModel) => void;
@@ -204,8 +204,8 @@ export function renderThreadRow(
 ): ReactNode {
   const {
     interactionContext,
-    onJumpToOriginatingStep,
-    onJumpToReceivingStep,
+    onJumpToOriginatingCodeRun,
+    onOpenReceivingInference,
     onJumpToWorkItem,
     onJumpToSenderFile,
     onJumpToSenderContext,
@@ -230,8 +230,8 @@ export function renderThreadRow(
           <MessageProvenanceFooter
             copyText={messageCopyText(event)}
             event={event}
-            onJumpToOriginatingStep={onJumpToOriginatingStep}
-            onJumpToReceivingStep={onJumpToReceivingStep}
+            onJumpToOriginatingCodeRun={onJumpToOriginatingCodeRun}
+            onOpenReceivingInference={onOpenReceivingInference}
             onJumpToWorkItem={onJumpToWorkItem}
             onOpenReplyThread={onOpenReplyThread}
           />
@@ -255,8 +255,8 @@ export function renderThreadRow(
           <MessageProvenanceFooter
             copyText={messageCopyText(event, parent)}
             event={event}
-            onJumpToOriginatingStep={onJumpToOriginatingStep}
-            onJumpToReceivingStep={onJumpToReceivingStep}
+            onJumpToOriginatingCodeRun={onJumpToOriginatingCodeRun}
+            onOpenReceivingInference={onOpenReceivingInference}
             onJumpToWorkItem={onJumpToWorkItem}
             onOpenReplyThread={onOpenReplyThread}
           />
@@ -270,8 +270,8 @@ export function renderThreadRow(
     <MessageEventRow
       api={interactionContext?.api}
       event={event}
-      onJumpToOriginatingStep={onJumpToOriginatingStep}
-      onJumpToReceivingStep={onJumpToReceivingStep}
+      onJumpToOriginatingCodeRun={onJumpToOriginatingCodeRun}
+      onOpenReceivingInference={onOpenReceivingInference}
       onJumpToWorkItem={onJumpToWorkItem}
       onJumpToSenderFile={onJumpToSenderFile}
       onJumpToSenderContext={onJumpToSenderContext}
@@ -286,8 +286,8 @@ export function renderThreadRow(
 function MessageEventRow({
   api,
   event,
-  onJumpToOriginatingStep,
-  onJumpToReceivingStep,
+  onJumpToOriginatingCodeRun,
+  onOpenReceivingInference,
   onJumpToWorkItem,
   onJumpToSenderFile,
   onJumpToSenderContext,
@@ -298,10 +298,10 @@ function MessageEventRow({
 }: {
   api: ApiClient | undefined;
   event: ChannelChatEventViewModel;
-  onJumpToOriginatingStep?: (step: DashboardStepRefOutput) => void;
-  onJumpToReceivingStep?: (step: DashboardStepRefOutput) => void;
+  onJumpToOriginatingCodeRun?: (codeRun: DashboardCodeRunRefOutput) => void;
+  onOpenReceivingInference?: (contextId: string, inferenceId: string) => void;
   onJumpToWorkItem?: (workItemId: string) => void;
-  onJumpToSenderFile?: (origin: DashboardStepRefOutput, workdirPath: string) => void;
+  onJumpToSenderFile?: (origin: DashboardCodeRunRefOutput, workdirPath: string) => void;
   onJumpToSenderContext?: (contextId: string) => void;
   onOpenReplyThread?: (messageId: string) => void;
   onReplyMessage?: (event: ChannelChatEventViewModel) => void;
@@ -321,8 +321,8 @@ function MessageEventRow({
         <MessageProvenanceFooter
           copyText={messageCopyText(event)}
           event={event}
-          onJumpToOriginatingStep={onJumpToOriginatingStep}
-          onJumpToReceivingStep={onJumpToReceivingStep}
+          onJumpToOriginatingCodeRun={onJumpToOriginatingCodeRun}
+          onOpenReceivingInference={onOpenReceivingInference}
           onJumpToWorkItem={onJumpToWorkItem}
           onOpenReplyThread={onOpenReplyThread}
           onReplyMessage={onReplyMessage}
@@ -369,7 +369,7 @@ function MessageEventRow({
             body={event.body}
             kind={event.kind}
             onJumpToSenderFile={onJumpToSenderFile}
-            fileOrigin={event.originatingStep}
+            fileOrigin={event.originatingCodeRun}
           />
           {event.tagLabel ? <Inline as="span" align="center" className="perdura-text-tag perdura-text-regular ch-req">{event.tagLabel}</Inline> : null}
         </Grid>
@@ -390,8 +390,8 @@ function MessageBody({
 }: {
   body: string;
   kind: ChannelChatEventViewModel["kind"];
-  onJumpToSenderFile?: (origin: DashboardStepRefOutput, workdirPath: string) => void;
-  fileOrigin: DashboardStepRefOutput | null;
+  onJumpToSenderFile?: (origin: DashboardCodeRunRefOutput, workdirPath: string) => void;
+  fileOrigin: DashboardCodeRunRefOutput | null;
 }) {
   if (body === "") {
     return null;

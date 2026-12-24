@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Self
+from typing import ClassVar, Self
 
 from perdura.abi.context import ContextRevision
 from perdura.abi.execution.context import ExecutionSettings
@@ -12,11 +12,13 @@ from perdura.abi.execution.sandbox_policy import (
     AlwaysAllowEntry,
     ApprovalPolicy,
 )
+from perdura.abi.json import JsonObject
 from perdura.abi.plugin.ownership import OwnerScopeKind, PluginBinding
 from perdura.abi.plugin.permission import PermissionConfiguration
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.models import ContextPluginConfiguration, ContextRecord
 from perdura.kernel.context.workspace import workspace_of
+from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.kernel.instance.plugins import InstancePluginConfiguration
 from perdura.kernel.instance.settings_models import (
     InstanceSecretBinding,
@@ -90,31 +92,42 @@ class SettingOrigin(BaseModel):
 
 _SETTING_ORIGINS = TypeAdapter(tuple[SettingOrigin, ...])
 
-# A frozen Run persisted before this preference existed has neither the value
-# nor its origin. Admit the unset default. A snapshot that still records the
-# value and is only missing the origin is damaged evidence and is not repaired.
-_ADMITTED_MISSING_SETTING = "subagents_enabled"
+# A frozen Run persisted before one of these settings existed has neither the
+# value nor its origin. Admit the unset default. A snapshot that still records
+# the value and is only missing the origin is damaged evidence and is not
+# repaired.
+_ADMITTED_MISSING_SETTINGS = (
+    "subagents_enabled",
+    "operation_timeout",
+    "progress_reminder",
+)
+# Settings added after stores were written whose unset value is None. While
+# one is unset it is left out of the body a configuration is addressed by.
+_UNSET_LATER_SETTINGS = frozenset({"operation_timeout", "progress_reminder"})
 
 
-def _admit_missing_subagents_preference(value: object) -> object:
+def _admit_missing_later_settings(value: object) -> object:
     if not isinstance(value, dict):
         return value
     settings = value.get("settings")
-    if not isinstance(settings, dict) or _ADMITTED_MISSING_SETTING in settings:
-        return value
     raw_origins = value.get("setting_origins")
-    if not isinstance(raw_origins, (list, tuple)):
+    if not isinstance(settings, dict) or not isinstance(raw_origins, (list, tuple)):
         return value
-    for item in raw_origins:
-        name = (
-            item.get("name") if isinstance(item, dict) else getattr(item, "name", None)
-        )
-        if name == _ADMITTED_MISSING_SETTING:
-            return value
+    named = {
+        item.get("name") if isinstance(item, dict) else getattr(item, "name", None)
+        for item in raw_origins
+    }
+    missing = tuple(
+        name
+        for name in _ADMITTED_MISSING_SETTINGS
+        if name not in settings and name not in named
+    )
+    if not missing:
+        return value
     admitted = dict(value)
     admitted["setting_origins"] = (
         *raw_origins,
-        {"name": _ADMITTED_MISSING_SETTING, "scope": None, "origin": None},
+        *({"name": name, "scope": None, "origin": None} for name in missing),
     )
     return admitted
 
@@ -135,6 +148,9 @@ class ContextConfigurationScope(BaseModel):
 
 class ResolvedContext(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # False for one that stands for a stored configuration nobody has read.
+    is_read: ClassVar[bool] = True
 
     lineage: tuple[ContextRevision, ...]
     # The resolved Context's own recorded layer, the role every catalog
@@ -160,7 +176,7 @@ class ResolvedContext(BaseModel):
         ExecutionSettings converts the recorded values. This conversion reads
         only that same snapshot, never the Host's current defaults or grants.
         """
-        value = _admit_missing_subagents_preference(value)
+        value = _admit_missing_later_settings(value)
         if not isinstance(value, dict):
             return value
         settings = value.get("settings")
@@ -212,6 +228,8 @@ class ResolvedContext(BaseModel):
 
     @model_validator(mode="after")
     def _require_complete_provenance(self) -> Self:
+        if not self.is_read:
+            return self
         if not self.lineage or len({item.context_id for item in self.lineage}) != len(
             self.lineage
         ):
@@ -222,13 +240,17 @@ class ResolvedContext(BaseModel):
             raise ValueError(
                 "Configuration evidence must include every lineage revision"
             )
+        # A Context opens with several configurations, so each origin is looked up
+        # by its two values, not compared as a model.
+        members = {(item.context_id, item.revision) for item in self.lineage}
         names = tuple(item.name for item in self.setting_origins)
         if len(set(names)) != len(names) or set(names) != set(
             ExecutionSettings.model_fields
         ):
             raise ValueError("Every resolved setting requires exactly one origin")
         if any(
-            item.origin is not None and item.origin not in self.lineage
+            item.origin is not None
+            and (item.origin.context_id, item.origin.revision) not in members
             for item in self.setting_origins
         ):
             raise ValueError("Setting provenance is outside the resolved lineage")
@@ -241,7 +263,7 @@ class ResolvedContext(BaseModel):
             if len({item.name for item in selections}) != len(selections):
                 raise ValueError(f"Resolved {label} names must be unique")
             if any(
-                item.origin not in self.lineage
+                (item.origin.context_id, item.origin.revision) not in members
                 or (item.binding is not None and item.binding.name != item.name)
                 for item in selections
             ):
@@ -331,6 +353,20 @@ def with_builtin_bindings(
     )
 
 
+def resolved_secrets(lineage: ContextLineage) -> tuple[ResolvedSecret, ...]:
+    """What each secret name means to the leaf: the nearest statement decides."""
+
+    secrets: dict[SecretName, ResolvedSecret] = {}
+    for node, revision in zip(lineage.nodes, lineage.revisions, strict=True):
+        for binding in node.declarations.secret_bindings:
+            secrets[binding.name] = ResolvedSecret(
+                name=binding.name, binding=binding, origin=revision
+            )
+        for name in node.declarations.disabled_secrets:
+            secrets[name] = ResolvedSecret(name=name, binding=None, origin=revision)
+    return tuple(secrets[name] for name in sorted(secrets))
+
+
 def resolve_context(
     lineage: ContextLineage,
     *,
@@ -349,7 +385,6 @@ def resolve_context(
     if isinstance(defaults, ResolvedSettings):
         scopes.update({name: defaults.origin.get(name) for name in values})
     plugins: dict[PluginName, ResolvedPlugin] = {}
-    secrets: dict[SecretName, ResolvedSecret] = {}
     permission_scopes: list[ResolvedPermissionDeclarations] = []
     for node, revision in zip(lineage.nodes, lineage.revisions, strict=True):
         declarations = node.declarations
@@ -371,13 +406,23 @@ def resolve_context(
                 name=binding.name, binding=binding, origin=revision
             )
         for name in declarations.disabled_plugins:
-            plugins[name] = ResolvedPlugin(name=name, binding=None, origin=revision)
-        for binding in declarations.secret_bindings:
-            secrets[binding.name] = ResolvedSecret(
-                name=binding.name, binding=binding, origin=revision
-            )
-        for name in declarations.disabled_secrets:
-            secrets[name] = ResolvedSecret(name=name, binding=None, origin=revision)
+            # A core plugin is never disabled; a disable stored before it was
+            # core has no effect.
+            if name not in CORE_PLUGINS:
+                plugins[name] = ResolvedPlugin(name=name, binding=None, origin=revision)
+    if isinstance(defaults, ResolvedSettings):
+        # Such a disable removed its Context's own binding, which may have been
+        # the only one in the lineage.
+        disabled = {
+            name
+            for node in lineage.nodes
+            for name in node.declarations.disabled_plugins
+        }
+        for binding in defaults.core_bindings:
+            if binding.name in disabled and binding.name not in plugins:
+                plugins[binding.name] = ResolvedPlugin(
+                    name=binding.name, binding=binding, origin=lineage.revisions[0]
+                )
 
     for name, override in (("sandbox", run_sandbox), ("approval", run_approval)):
         if override is not None:
@@ -409,5 +454,41 @@ def resolve_context(
             for name, origin in origins.items()
         ),
         plugins=tuple(plugins[name] for name in sorted(plugins)),
-        secrets=tuple(secrets[name] for name in sorted(secrets)),
+        secrets=resolved_secrets(lineage),
     )
+
+
+def addressed_body(configuration: ResolvedContext) -> JsonObject:
+    """The body a configuration is stored and named by.
+
+    A setting added after earlier releases wrote their stores is left out
+    while it is unset and has no origin, so a configuration recorded before
+    the setting existed keeps the address its record holds.
+    """
+
+    body = configuration.model_dump(mode="json")
+    settings = body.get("settings")
+    origins = body.get("setting_origins")
+    if not isinstance(settings, dict) or not isinstance(origins, list):
+        return body
+    unset = {
+        item["name"]
+        for item in origins
+        if isinstance(item, dict)
+        and item.get("name") in _UNSET_LATER_SETTINGS
+        and item.get("scope") is None
+        and settings.get(item["name"]) is None
+    }
+    if not unset:
+        return body
+    return {
+        **body,
+        "settings": {
+            name: value for name, value in settings.items() if name not in unset
+        },
+        "setting_origins": [
+            item
+            for item in origins
+            if not (isinstance(item, dict) and item.get("name") in unset)
+        ],
+    }

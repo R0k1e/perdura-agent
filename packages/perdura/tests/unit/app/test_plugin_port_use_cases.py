@@ -44,12 +44,12 @@ from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import (
     CapabilityToken,
     ContextId,
+    InferenceAddress,
     MessageId,
     PluginContentDigest,
     PluginName,
     PluginVersion,
     RequestId,
-    RunId,
 )
 from pydantic import BaseModel, ConfigDict
 from returns.result import Failure
@@ -85,7 +85,7 @@ def _fixture(
     root: Path | None = None,
     revoked: bool = False,
 ):
-    run_id = RunId("run-1") if run_scoped else None
+    run_id = InferenceAddress("run-1") if run_scoped else None
     key = PluginInstanceKey(
         owner_kind=OwnerScopeKind.CONTEXT,
         owner_id="other" if foreign_owner else "research",
@@ -129,7 +129,7 @@ def _fixture(
                     parent_context_id=None,
                     layer=AgentRole.PERSONAL,
                     title="Research",
-                    goal="Read",
+                    instructions="Read",
                     declarations=ContextDeclarations(
                         plugin_bindings=(plugin_binding,),
                     ),
@@ -161,7 +161,7 @@ def _fixture(
                 raise ValueError("Context is read-only")
 
         async def plugin_configuration(
-            self, context_id: ContextId, requested_run: RunId | None
+            self, context_id: ContextId, requested_run: InferenceAddress | None
         ) -> ResolvedContext:
             assert context_id == ContextId("research")
             assert requested_run in (None, run_id)
@@ -183,7 +183,7 @@ def _fixture(
         instance_key=key,
         activation_message_id=MessageId("stale") if stale else activation_message_id,
         context_id=ContextId("research"),
-        run_id=run_id,
+        inference_id=run_id,
     )
     registry = PluginRegistry()
     registry.register_port(port, owner=key.registry_key)

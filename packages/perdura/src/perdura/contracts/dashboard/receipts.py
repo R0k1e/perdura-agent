@@ -2,6 +2,7 @@
 
 from enum import StrEnum
 
+from perdura.abi.observability import FailedModelCallsView, MeasuredCostView
 from perdura.contracts.dashboard.activity import DashboardWorkActivityItem
 from perdura.contracts.dashboard.contexts import (
     DashboardContextContinuationView,
@@ -10,10 +11,9 @@ from perdura.contracts.dashboard.contexts import (
     DashboardContextResultView,
     DashboardContextSummaryView,
     DashboardContextWorkPhase,
-    DashboardContextWorkWaitView,
     DashboardJobCostBasis,
 )
-from perdura.contracts.dashboard.runs import DashboardRunSummaryView
+from perdura.contracts.dashboard.inferences import DashboardInferenceSummaryView
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt, WorkItemId
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -40,8 +40,7 @@ class DashboardReceiptRow(_ReceiptView):
     unseen: bool = False
     unread_message_count: int = Field(default=0, ge=0)
     latest_unread_excerpt: str | None = None
-    wait: DashboardContextWorkWaitView | None = None
-    latest_run: DashboardRunSummaryView | None = None
+    latest_inference: DashboardInferenceSummaryView | None = None
     cancellation_note: str | None = None
     pending_requests: tuple[DashboardContextRequestView, ...] = ()
     summary: DashboardContextSummaryView
@@ -51,11 +50,17 @@ class DashboardReceiptRow(_ReceiptView):
 
 class DashboardReceiptPeriod(_ReceiptView):
     active_seconds: float = Field(ge=0)
-    step_count: int = Field(ge=0)
+    code_run_count: int = Field(ge=0)
     input_tokens: int = Field(ge=0)
     output_tokens: int = Field(ge=0)
     cost: float | None
     cost_basis: DashboardJobCostBasis
+    # Provider calls that gave their request no answer; the tokens and the cost
+    # above include them.
+    failed_calls: FailedModelCallsView = Field(default_factory=FailedModelCallsView)
+    # The cost without the calls that reported no usage, and how many those are.
+    measured_cost: MeasuredCostView = Field(default_factory=MeasuredCostView)
+    unmeasured_call_count: int = Field(default=0, ge=0)
     received_count: int = Field(ge=0)
     answered_count: int = Field(ge=0)
     recorded_days: tuple[float, ...] = ()
@@ -77,8 +82,8 @@ class DashboardItemReceipt(_ReceiptView):
     workspace_title: str
     item: DashboardReceiptRow
     activity: tuple[DashboardWorkActivityItem, ...]
-    step_counts: dict[MessageId, int]
-    stopped_run: DashboardRunSummaryView | None
+    code_run_counts: dict[MessageId, int]
+    stopped_run: DashboardInferenceSummaryView | None
     cancellation_note: str | None
     compatibility: bool
 
@@ -88,7 +93,7 @@ class DashboardHomeWork(_ReceiptView):
     work_item_id: WorkItemId
     goal: str
     activity: tuple[DashboardWorkActivityItem, ...] = ()
-    step_counts: dict[MessageId, int] = Field(default_factory=dict)
+    code_run_counts: dict[MessageId, int] = Field(default_factory=dict)
 
 
 class DashboardHomeWorkspace(_ReceiptView):

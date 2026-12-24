@@ -23,6 +23,9 @@ from typing import Self
 from perdura.primitive.identities import StepSeq
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+# The one name a Compression Step's code assigned its summary to.
+COMPRESSION_OUTPUT_NAME = "compressed_code_history"
+
 
 @unique
 class CompactionTarget(StrEnum):
@@ -125,19 +128,9 @@ class CodeHistoryCompactionResult(BaseModel):
         return value
 
 
-class CodeHistoryCompactionRequest(BaseModel):
-    """Bounded exact source supplied to one autonomous compaction Step."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    plan: CodeHistoryCompactionPlan
-    source_text: str = Field(min_length=1)
-    previous_failure: str | None = None
-
-
 __all__ = [
+    "COMPRESSION_OUTPUT_NAME",
     "CodeHistoryCompactionPlan",
-    "CodeHistoryCompactionRequest",
     "CodeHistoryCompactionResult",
     "CodeHistorySourceRange",
     "CompactablePrefixMode",

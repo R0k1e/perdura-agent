@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from loguru import logger
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.sandbox_policy import HostSecurity
 from perdura.abi.plugin.host_ports import PluginKernelOpRegistrar
@@ -17,6 +18,7 @@ from perdura.app.native_delivery_reference import NativeDeliveryReference
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.agent.plugin_driver_registry import PluginDriverRegistry
 from perdura.kernel.context.admission import resolve_run_configuration
+from perdura.kernel.context.code_run_state import InferenceExecution
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.models import ContextRecord
@@ -24,16 +26,30 @@ from perdura.kernel.context.open_lineage import (
     ContextLifecycleRefused,
     require_open_lineage,
 )
+from perdura.kernel.context.request_flags import configurations_read_for_flags
 from perdura.kernel.context.resolution import (
     ContextLineage,
     ResolvedContext,
     resolve_context,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.unread_configuration import (
+    StoredRunConfigurationInvalid,
+    UnreadRunConfiguration,
+    configuration_digest,
+)
 from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord
 from perdura.kernel.instance.settings_models import ResolvedSettings
+from perdura.kernel.legacy import runs as legacy_runs
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import (
+    ContextId,
+    InferenceAddress,
+    MessageId,
+    OperationId,
+    RunId,
+)
 
 if TYPE_CHECKING:
     from perdura.app.plugin_host.registry import PluginRegistry
@@ -99,6 +115,7 @@ class ContextExecutionDrivers(PluginDriverRegistry, Protocol):
     async def open_context(self, context_id: ContextId) -> None: ...
     async def release_context(self, context_id: ContextId) -> None: ...
     async def release_run(self, context_id: ContextId, run_id: RunId) -> None: ...
+    async def release_process(self, context_id: ContextId) -> None: ...
 
 
 class ContextRuntimeView(Protocol):
@@ -135,6 +152,15 @@ class MaterializedPluginRuntime(Protocol):
     ) -> ContextRuntimeView | None: ...
 
 
+@runtime_checkable
+class MaterializedContextRuntimes(Protocol):
+    """A materializer that can list the views one Context already holds."""
+
+    def materialized_runtimes(
+        self, context_id: ContextId
+    ) -> tuple[ContextRuntimeView, ...]: ...
+
+
 class ContextRuntimeQueries:
     def __init__(
         self,
@@ -147,9 +173,16 @@ class ContextRuntimeQueries:
         materializer: ContextRuntimeMaterializer,
         security: HostSecurity | Callable[[], HostSecurity] | None = None,
         security_stamp: Callable[[], object] | None = None,
+        read_run: Callable[[ContextId, RunId], Awaitable[RunRecord]] | None = None,
+        read_inference_configuration: Callable[
+            [ContextId, OperationId], Awaitable[ResolvedContext]
+        ]
+        | None = None,
         settled_run: Callable[[RunRecord], ResolvedContext] | None = None,
     ) -> None:
         self._port = port
+        self._read_run = read_run
+        self._read_inference_configuration = read_inference_configuration
         self._settled_run = settled_run
         self._security_stamp = security_stamp
         if security is None:
@@ -212,11 +245,24 @@ class ContextRuntimeQueries:
             return materializer.materialized_runtime(configuration)
         return None
 
+    def materialized_runtimes(
+        self, context_id: ContextId
+    ) -> tuple[ContextRuntimeView, ...]:
+        """Every view the materializer already holds for the Context."""
+        materializer = self._materializer
+        if isinstance(materializer, MaterializedContextRuntimes):
+            return materializer.materialized_runtimes(context_id)
+        return ()
+
     async def release_views(self, context_id: ContextId) -> None:
         """Release every materialized Plugin view the Context holds."""
         await self._materializer.release_views(context_id)
 
     async def release_run(self, run: RunRecord) -> None:
+        if isinstance(run.configuration, UnreadRunConfiguration):
+            # Nothing in this process ran it or used its Plugins, so none of
+            # them holds anything for it.
+            return
         await self._materializer.release_run(
             run.configuration, run.invocation.context_id, run.invocation.run_id
         )
@@ -241,7 +287,7 @@ class ContextRuntimeQueries:
         )
 
     async def plugin_configuration(
-        self, context_id: ContextId, run_id: RunId | None
+        self, context_id: ContextId, run_id: RunId | InferenceAddress | None
     ) -> ResolvedContext:
         if self._coordinator.held_by_current_task():
             return await self.configuration_for_held(
@@ -367,7 +413,7 @@ class ContextRuntimeQueries:
             raise ContextLineageNotOpen(refusal) from refusal
 
     async def configuration_for(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         async with self._coordinator.hold():
             return await self.configuration_for_held(state, run_id)
@@ -386,7 +432,7 @@ class ContextRuntimeQueries:
         return resolve_context(lineage, defaults=self._default_settings())
 
     async def configuration_for_held(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         """Read coherently while the caller holds this graph's admission coordinator."""
         configuration = await self.read_configuration_held(state, run_id)
@@ -394,24 +440,36 @@ class ContextRuntimeQueries:
         return configuration
 
     async def configuration_for_admission_held(
-        self, state: ContextState, *, recovery_of: RunId | None = None
+        self,
+        state: ContextState,
+        *,
+        recovery_of: RunId | None = None,
+        input_message_id: MessageId | None = None,
     ) -> ResolvedContext:
         """Freeze one execution's operator flags separately from Context settings."""
         lineage = await self.lineage_for_held(state)
+        for run_id in configurations_read_for_flags(
+            state, input_message_id, recovery_of=recovery_of
+        ):
+            state = await self.with_flags_of(state, run_id)
         configuration = resolve_run_configuration(
-            state, lineage, defaults=self._default_settings(), recovery_of=recovery_of
+            state,
+            lineage,
+            defaults=self._default_settings(),
+            recovery_of=recovery_of,
+            input_message_id=input_message_id,
         )
         await self._materializer.ensure(configuration)
         return configuration
 
     async def read_configuration(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         async with self._coordinator.hold():
             return await self.read_configuration_held(state, run_id)
 
     async def read_configuration_held(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         """Resolve canonical declarations without acquiring Plugin resources."""
         self._coordinator.require_held()
@@ -425,25 +483,141 @@ class ContextRuntimeQueries:
                 await self._lineage(current), defaults=self._default_settings()
             )
         else:
+            admission = current.code_runs.inference_for_public_id(run_id)
+            if admission is not None:
+                return await self.inference_configuration(
+                    current, admission.origin.operation_id
+                )
             run = next(
-                (item for item in current.runs if item.invocation.run_id == run_id),
+                (
+                    item
+                    for item in legacy_runs.retained_runs(current)
+                    if item.invocation.run_id == RunId(str(run_id))
+                ),
                 None,
             )
             if run is None:
-                raise LookupError("Run does not belong to the requested Context")
-            configuration = self.run_configuration(run)
+                raise LookupError("Execution does not belong to the requested Context")
+            configuration = await self.run_configuration(run)
         return configuration
 
-    def run_configuration(self, run: RunRecord) -> ResolvedContext:
+    async def run_configuration(self, run: RunRecord) -> ResolvedContext:
         """The configuration one Run's own facts are read with.
 
-        An unfinished Run executes exactly what it saved. A settled one is only
+        It is read now if the Run's Context left it stored.
+        """
+
+        return self._in_effect(await self.run_with_configuration(run))
+
+    async def inference_configuration(
+        self, state: ContextState, inference_id: OperationId
+    ) -> ResolvedContext:
+        """Read a native Inference's exact recorded configuration without acquiring resources."""
+        admission = state.code_runs.inference_admission(inference_id)
+        if admission is None:
+            raise LookupError("Inference does not belong to this Context")
+        try:
+            configuration = state.inference_configuration(
+                admission.configuration_ref.sha256
+            )
+        except StoredRunConfigurationInvalid:
+            if self._read_inference_configuration is None:
+                raise
+            configuration = await self._read_inference_configuration(
+                state.record.context_id, inference_id
+            )
+        if configuration_digest(configuration) != admission.configuration_ref.sha256:
+            raise StoredRunConfigurationInvalid(admission.configuration_ref.sha256)
+        return configuration
+
+    async def inference_execution(
+        self, state: ContextState, inference_id: OperationId
+    ) -> InferenceExecution:
+        """Read the frozen authority of one committed native Inference."""
+        admission = state.code_runs.inference_admission(inference_id)
+        if admission is None:
+            raise LookupError("Inference does not belong to this Context")
+        configuration = await self.inference_configuration(state, inference_id)
+        await self._materializer.ensure(configuration)
+        return InferenceExecution(admission=admission, configuration=configuration)
+
+    def resident_run_configuration(self, run: RunRecord) -> ResolvedContext:
+        """`run_configuration` for a synchronous decision, after a read prepared it.
+
+        The state the decision is made on may be older than that read, so the
+        Run is taken from its Context's owner.
+        """
+
+        if isinstance(run.configuration, UnreadRunConfiguration):
+            run = run_by_id(
+                self._port.resident_state(run.invocation.context_id),
+                run.invocation.run_id,
+            )
+        return self._in_effect(run)
+
+    def _in_effect(self, run: RunRecord) -> ResolvedContext:
+        """An unfinished Run executes exactly what it saved. A settled one is only
         read, with the Builtins the running Host ships.
         """
 
         if self._settled_run is None or run.phase not in SETTLED_RUN_PHASES:
             return run.configuration
         return self._settled_run(run)
+
+    async def run_with_configuration(self, run: RunRecord) -> RunRecord:
+        """The Run with the configuration it was admitted with.
+
+        A Context opens without the configurations of its ended Runs; this
+        reads the one of this Run if it is still only stored. To use its
+        Plugins, ask `run_configuration`.
+        """
+
+        if self._read_run is None or not isinstance(
+            run.configuration, UnreadRunConfiguration
+        ):
+            return run
+        return await self._read_run(run.invocation.context_id, run.invocation.run_id)
+
+    async def with_request_configuration(
+        self, state: ContextState, run_id: RunId | None
+    ) -> ContextState:
+        """The state with what states the flags of a retired Run's request.
+
+        Only a Run admitted before Runs recorded their flags needs a read. One
+        whose record is lost raises `StoredRunConfigurationInvalid`.
+        """
+
+        if run_id is None or (
+            state.code_runs.admission_for_legacy_run(run_id) is not None
+            or run_by_id(state, run_id).request_flags is not None
+        ):
+            return state
+        read = await self.run_with_configuration(run_by_id(state, run_id))
+        return state.with_read_configuration(read.configuration)
+
+    async def with_flags_of(
+        self, state: ContextState, run_id: RunId | None
+    ) -> ContextState:
+        """The state with what states the flags of one Run, also an ended one.
+
+        Only a Run admitted before Runs recorded their flags needs a read. When
+        its configuration is lost the state says so, and `run_flags` answers.
+        """
+
+        if run_id is None or (
+            state.code_runs.admission_for_legacy_run(run_id) is not None
+            or run_by_id(state, run_id).request_flags is not None
+        ):
+            return state
+        run = run_by_id(state, run_id)
+        try:
+            read = await self.run_with_configuration(run)
+        except StoredRunConfigurationInvalid:
+            logger.exception("A Run lost its flags; run_id={}", run_id)
+            return state.with_lost_configuration(
+                configuration_digest(run.configuration)
+            )
+        return state.with_read_configuration(read.configuration)
 
     async def lineage(self, context_id: ContextId) -> ContextLineage:
         if self._coordinator.held_by_current_task():
@@ -460,6 +634,10 @@ class ContextRuntimeQueries:
         if state.record.context_id != context_id:
             raise ValueError("Configuration snapshot returned another Context")
         return state
+
+    async def current(self, context_id: ContextId) -> ContextState:
+        """The Context's committed current state, without configuration work."""
+        return await self._current(context_id)
 
     async def _current(self, context_id: ContextId) -> ContextState:
         """Declarations, lineage and current records: no history is loaded."""

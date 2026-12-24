@@ -19,14 +19,12 @@ from perdura.plugins.builtin.shell.docs import (
     get_module_shape_docs,
 )
 from perdura.plugins.builtin.shell.driver import (
-    READ_AGAIN_ON_WAKE,
-    SPAWN_TIMEOUT_GUIDANCE,
-    SPAWN_WORK_ITEM_WAIT,
     ShellDriver,
     ShellExternalTool,
     ShellInvocationHandle,
     ShellNewSessionTool,
     ShellSessionHandle,
+    ShellSpawnTool,
     ShellSudoTool,
 )
 from perdura.plugins.tool._module_plugin import (
@@ -38,7 +36,12 @@ def register(ctx: PluginContext) -> None:
     register_builtin_tool_module(
         ctx,
         "shell",
-        tools=(ShellNewSessionTool, ShellSudoTool, ShellExternalTool),
+        tools=(
+            ShellSpawnTool,
+            ShellNewSessionTool,
+            ShellSudoTool,
+            ShellExternalTool,
+        ),
         handles=(ShellInvocationHandle, ShellSessionHandle),
         module_docs=get_module_docs(),
         tier=ModuleTier.STANDARD,
@@ -50,9 +53,6 @@ def register(ctx: PluginContext) -> None:
                 availability=WORKERS_ONLY,
                 replacement="shell offers the displayed one-shot commands with justification and approval.",
             ),
-            TaughtPassage(module="work", passage=READ_AGAIN_ON_WAKE),
-            TaughtPassage(module="work", passage=SPAWN_WORK_ITEM_WAIT),
-            TaughtPassage(module="work", passage=SPAWN_TIMEOUT_GUIDANCE),
         ),
         kernel_op_registrars=(
             kernel_registrar_document(

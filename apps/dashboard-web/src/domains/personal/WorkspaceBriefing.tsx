@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { ContextFocus, ContextPage, ContextTarget } from "@/app/contextTarget";
 import { useWorkspaceNavigation } from "@/app/useWorkspaceNavigation";
 import { dashboardContextMetadataPatch } from "@/generated/ui/client";
-import type { DashboardContextDetailViewOutput, DashboardContextDirectoryItemViewOutput, DashboardContextProgressViewOutput, DashboardRunSummaryViewOutput } from "@/generated/ui/schemas";
+import type { DashboardContextDetailViewOutput, DashboardContextDirectoryItemViewOutput, DashboardContextProgressViewOutput, DashboardInferenceSummaryViewOutput } from "@/generated/ui/schemas";
 import { t } from "@/infra/i18n/t";
 import type { ApiClient } from "@/infra/platform/apiClient";
 import { FailureNote } from "@/infra/platform/failurePresentation";
@@ -29,13 +29,13 @@ import { useHeldReads } from "@/infra/query/heldRead";
 
 type Navigate = (target: ContextTarget, page: ContextPage, focus?: ContextFocus | null) => void;
 
-/** A workspace with no job yet: its description starts one through the goal edit that starts any job. */
+/** A workspace with no job yet: its description starts one through the instructions edit that wakes its Agent. */
 function OverviewStart({ api, target, context }: { api: ApiClient; target: ContextTarget; context: DashboardContextDetailViewOutput }) {
   const client = useQueryClient();
-  const [goal, setGoal] = useState("");
-  const intent = useRef<ReturnType<typeof createMutationIntent<{ expected_revision: number; goal: string }>> | null>(null);
-  const start = useMutation({ mutationFn: async (request: { expected_revision: number; goal: string }) => {
-    const current = intent.current?.goal === request.goal ? intent.current : createMutationIntent(request);
+  const [instructions, setInstructions] = useState("");
+  const intent = useRef<ReturnType<typeof createMutationIntent<{ expected_revision: number; instructions: string }>> | null>(null);
+  const start = useMutation({ mutationFn: async (request: { expected_revision: number; instructions: string }) => {
+    const current = intent.current?.instructions === request.instructions ? intent.current : createMutationIntent(request);
     intent.current = current;
     await dashboardContextMetadataPatch(target.contextId, request, mutationRequestOptions(current), api.fetch);
     intent.current = null;
@@ -44,16 +44,16 @@ function OverviewStart({ api, target, context }: { api: ApiClient; target: Conte
   return <Grid as="section" columns="single" gap="tight" className="workspace-overview-start">
     <h3>{t("personal.overview.startTitle")}</h3>
     <p>{t("personal.overview.startBody")}</p>
-    <form onSubmit={(event) => { event.preventDefault(); if (goal.trim() !== "" && !start.isPending) start.mutate({ expected_revision: context.revision, goal }); }}>
-      <TextField multiline rows={4} ariaLabel={t("personal.workGoal")} placeholder={t("personal.overview.startPlaceholder")} value={goal} onChange={setGoal} disabled={start.isPending} />
+    <form onSubmit={(event) => { event.preventDefault(); if (instructions.trim() !== "" && !start.isPending) start.mutate({ expected_revision: context.revision, instructions }); }}>
+      <TextField multiline rows={4} ariaLabel={t("personal.workInstructions")} placeholder={t("personal.overview.startPlaceholder")} value={instructions} onChange={setInstructions} disabled={start.isPending} />
       <FailureNote failure={start.error} />
-      <Button type="submit" variant="primary" disabled={goal.trim() === "" || start.isPending}>{t("personal.overview.start")}</Button>
+      <Button type="submit" variant="primary" disabled={instructions.trim() === "" || start.isPending}>{t("personal.overview.start")}</Button>
     </form>
   </Grid>;
 }
 
 /** What a failed job recorded, and what can be done about it. Trying again is an ordinary message, which admits a new Run. */
-function FailureCard({ api, target, run, folder, onNavigate }: { api: ApiClient; target: ContextTarget; run: DashboardRunSummaryViewOutput; folder: string | null; onNavigate: Navigate }) {
+function FailureCard({ api, target, run, folder, onNavigate }: { api: ApiClient; target: ContextTarget; run: DashboardInferenceSummaryViewOutput; folder: string | null; onNavigate: Navigate }) {
   const { openCenter } = useWorkspaceNavigation();
   // Model settings cannot bring a moved folder back; putting the folder back and trying again can.
   const settings = run.failure_cause === "workspace_folder_missing" ? null
@@ -90,9 +90,9 @@ export function WorkspaceBriefing({ api, target, progress, directory = [], failu
   const notice = <AvailabilityNotice connectionId={target.connectionId} unavailable={unavailableOwner !== null} sources={unavailableOwner === null ? [] : [unavailableOwner]} failures={reads} />;
   const activity = <footer><Inline as="a" align="center" gap="tight" className="receipt-link workspace-activity-link" {...activityLink(target, { ...defaultHistory, kind: "history", workspace: true }, onNavigate)}>{t("personal.openWorkspaceActivity")}<CaretRight size={14} aria-hidden="true" /></Inline></footer>;
   if (progress === undefined) return <Grid columns="single" gap="page" className="workspace-overview">{notice}</Grid>;
-  const noJob = context.data?.lifecycle === "open" && context.data.goal.trim() === "" && results.isSuccess && results.data.items.length === 0 && progress.runs.length === 0 && progress.work_items.length === 0 && pending.size === 0;
+  const noJob = context.data?.lifecycle === "open" && context.data.instructions.trim() === "" && results.isSuccess && results.data.items.length === 0 && progress.inferences.length === 0 && progress.work_items.length === 0 && pending.size === 0;
   if (noJob && context.data !== undefined) return <Grid columns="single" gap="page" className="workspace-overview">{notice}<OverviewStart api={api} target={target} context={context.data} />{activity}</Grid>;
-  const failed = state.data?.status === "failed" ? runsNewestFirst(progress.runs).find(run => run.phase === "failed") : undefined;
+  const failed = state.data?.status === "failed" ? runsNewestFirst(progress.inferences).find(run => run.phase === "failed") : undefined;
   return <Grid columns="single" gap="page" className="workspace-overview">
     {notice}
     {pending.size === 0 ? null : <Grid as="section" columns="implicit" gap="normal" className="open-request-list"><Cluster as="h2" wrap="nowrap" gap="tight" className="perdura-text-label perdura-text-semibold open-request-heading">
@@ -110,7 +110,7 @@ export function WorkspaceBriefing({ api, target, progress, directory = [], failu
     </Grid>}
     {failed === undefined ? null : <FailureCard api={api} target={target} run={failed} folder={context.data?.workspace_folder?.path ?? null} onNavigate={onNavigate} />}
     {pages.length === 0 && receipts.some(({ read }) => read.isPending) ? <LoadingIndicator label={t("app.router.pendingLabel")} /> :
-      <ProductSection title={t("personal.navigation.work")}><WorkList items={pages.flatMap(page => listEntries(page, undefined, page.context_id === owner?.context_id && (owner.failed_run_count ?? 0) > 0 ? owner.latest_run : null))} connectionId={target.connectionId} onNavigate={onNavigate} /></ProductSection>}
+      <ProductSection title={t("personal.navigation.work")}><WorkList items={pages.flatMap(page => listEntries(page, undefined, page.context_id === owner?.context_id && (owner.failed_inference_count ?? 0) > 0 ? owner.latest_inference : null))} connectionId={target.connectionId} onNavigate={onNavigate} /></ProductSection>}
     {activity}
   </Grid>;
 }

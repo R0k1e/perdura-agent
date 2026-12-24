@@ -1,4 +1,4 @@
-"""A top-level bound name lasts across Steps, including `_` and a failed Step.
+"""A top-level bound name lasts across code calls, including an underscore and a failed call.
 
 Every test here drives the real public Context API on the worker lane Host, its
 scripted inference peer, and a real sandbox subprocess.
@@ -10,7 +10,11 @@ import anyio
 import pytest
 from helpers.http_app import read_test_context_steps
 from helpers.http_sdk_lane_app import LaneHost
-from helpers.queued_inference import QueuedInferenceServer, execute_python_turn
+from helpers.queued_inference import (
+    QueuedInferenceServer,
+    execute_python_turn,
+    return_expression,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
@@ -31,7 +35,7 @@ raise RuntimeError("boom")""",
 
 _RETURN_Q2 = execute_python_turn(
     "Returning the bound name.",
-    """return _q2""",
+    return_expression("_q2"),
 )
 
 
@@ -47,11 +51,11 @@ async def test_an_underscore_binding_is_readable_on_the_next_step(
             "a bound underscore name lasts",
             permissions=owned_context_permissions(),
         )
-    assert inference.request_count == 2
+    assert inference.request_count == 3
 
     assert run.output == 1
     steps = await host.read(read_test_context_steps, ContextId(run.context_id))
-    assert [step.status for step in steps] == ["completed", "completed"]
+    assert [step.status for step in steps] == ["succeeded", "succeeded"]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -66,11 +70,11 @@ async def test_a_failed_step_keeps_an_underscore_binding_for_the_next_step(
             "a failed step keeps a bound underscore name",
             permissions=owned_context_permissions(),
         )
-    assert inference.request_count == 2
+    assert inference.request_count == 3
 
     assert run.output == 1
     steps = await host.read(read_test_context_steps, ContextId(run.context_id))
-    assert [step.status for step in steps] == ["failed", "completed"]
+    assert [step.status for step in steps] == ["failed", "succeeded"]
 
 
 pytestmark = pytest.mark.contract_family("runtime.namespace")

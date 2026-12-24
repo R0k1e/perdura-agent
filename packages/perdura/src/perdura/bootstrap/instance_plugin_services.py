@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from perdura.abi.execution.process_environment import HostExecutionSnapshot
+from perdura.abi.plugin.manifest import PluginManifest
 from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.app.config.derive import project_inference_config
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
@@ -23,6 +24,9 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
 from perdura.infra.plugin.asset_grants import SignedPluginAssetGrantAuthority
+from perdura.infra.plugin.dependency_installation import (
+    HostPluginDependencyInstallation,
+)
 from perdura.infra.plugin.external_catalog.candidate_signing import (
     SignedExternalPluginCandidateAuthority,
 )
@@ -58,11 +62,25 @@ from perdura.infra.runtime.instance_lifecycle import (
     new_change_setup_phase_command,
 )
 from perdura.infra.setup.gateway_sessions import GatewaySetupSessionRegistry
+from perdura.infra.setup.playwright_runtime_probe import (
+    BROWSER_PLUGIN_NAME,
+    PlaywrightProbeStatus,
+    SubprocessPlaywrightRuntimeProbe,
+)
 from perdura.infra.setup.service import SetupService
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.instance.run_manifest import RunContextBounds
 from perdura.primitive.identities import ContextId, PluginName
+
+
+def _installed_browser_failure(manifest: PluginManifest) -> str | None:
+    """Why the browser that was just installed does not start, if it does not."""
+
+    if manifest.name != BROWSER_PLUGIN_NAME:
+        return None
+    probe = SubprocessPlaywrightRuntimeProbe(reuse_success=True).probe()
+    return probe.reason if probe.status is PlaywrightProbeStatus.FAILED else None
 
 
 async def compose_instance_plugin_services(
@@ -82,12 +100,14 @@ async def compose_instance_plugin_services(
     security: SecurityConfig,
     task_environment_registry: TaskEnvironmentRegistry,
     context_configurations: Callable[[], ContextRuntimeQueries],
+    restart_host: Callable[[str], None],
 ) -> tuple[
     SettingsUseCases,
     SetupPluginConfigs,
     SetupService,
     PinnedPluginRuntimeLifecycle,
     PluginUseCases,
+    HostPluginDependencyInstallation,
     ContextRunSandboxProfileResolver,
 ]:
     host_cli = plugin_context_factory.shell_runtime.host_cli_executor
@@ -127,7 +147,7 @@ async def compose_instance_plugin_services(
         plugin_configs=setup_plugin_configs,
         change_setup_phase_command=new_change_setup_phase_command,
         runtime_operation_timeout_seconds=(
-            bootstrap.runtime.step_execution.runtime_operation_timeout_seconds
+            bootstrap.runtime.execution.runtime_operation_timeout_seconds
         ),
     )
     plugin_runtime_lifecycle = PinnedPluginRuntimeLifecycle(
@@ -136,6 +156,13 @@ async def compose_instance_plugin_services(
         package_roots=package_roots,
         registry=registry,
         context_factory=plugin_context_factory,
+    )
+    dependency_installation = HostPluginDependencyInstallation(
+        instance_dir=config.instance_dir,
+        process_registry=process_registry,
+        absent_modules=registry.absent_tool_modules,
+        unusable=_installed_browser_failure,
+        restart_host=restart_host,
     )
     plugins = PluginUseCases(
         registry,
@@ -157,6 +184,7 @@ async def compose_instance_plugin_services(
             ),
             SignedExternalPluginCandidateAuthority.create(),
         ),
+        dependency_installation=dependency_installation,
     )
     setup_plugin_configs.bind(plugins)
     started_with = project_inference_config(
@@ -165,7 +193,6 @@ async def compose_instance_plugin_services(
     default_model = started_with.models.get(started_with.default_model_id)
     await record_run_manifest(
         runtime,
-        policy=bootstrap.runtime.ablation,
         bounds=RunContextBounds(
             observation_window=started_with.observation_window,
             observation_window_ceiling=started_with.observation_window_ceiling,
@@ -208,5 +235,6 @@ async def compose_instance_plugin_services(
         setup,
         plugin_runtime_lifecycle,
         plugins,
+        dependency_installation,
         sandbox_profile,
     )

@@ -16,14 +16,14 @@ from zipfile import ZipFile
 import httpx
 import pytest
 from helpers.codex_marketplace import _codex_repository, codex_marketplace_transport
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcome
 from helpers.conversation_runs import converse, personal_context_id
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import PARK_PROGRAM, wait_for_context_state
+from helpers.host_context_observation import parked as _parked
 from helpers.host_state import host_server_state
 from helpers.http_app import (
     create_test_http_app,
     http_app_token,
-    read_test_context_steps,
     read_test_contextdir_file,
 )
 from helpers.http_sdk_lane_app import open_lane_host
@@ -65,13 +65,12 @@ from perdura.infra.plugin.external_catalog.installed_cli_source import (
 from perdura.infra.process.host_cli import HostCliExecutableUnavailable
 from perdura.infra.runtime.sandbox.held_filesystem_view import HostFilesystemResources
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ChannelId,
     Client,
-    ContextCompletionReport,
-    ContextCreateRequest,
-    ContextCreateSpec,
     FilesystemPermissionObject,
     IdempotencyKey,
     MessageRequest,
@@ -352,7 +351,7 @@ async def _catalog_host(*, store_root, monkeypatch, responses):
 
 async def _agent_report(
     store_root: Path,
-    completed: ContextCompletionReport,
+    completed: RunOutcome,
     *,
     context: str,
     name: str = "report.json",
@@ -533,15 +532,17 @@ installed_skill_package = await workspace.plugins.install(skill_path)
 skill_binding = await workspace.plugins.enable(
     installed_skill_package["name"],
     installed_skill_package["version"])
-frozen_skills = await skill.list()
+# Each call reads the Context's current configuration, so the enabled Skill
+# is listed by the next call of the same CodeRun.
+listed_skills = await skill.list()
 report = {
     "installed": installed_skill_package,
     "binding": skill_binding,
-    "frozen_skill_names": [item["name"] for item in frozen_skills],
+    "listed_skill_names": [item["name"] for item in listed_skills],
 }
 import json
 (Path(me.agentdir) / "report.json").write_text(json.dumps(report), encoding="utf-8")
-return True''',
+True  # perdura-test: report returned''',
 )
 
 _BARE_SKILL_ACTIVATE_PROGRAM = execute_python_turn(
@@ -578,7 +579,7 @@ report = {
 from pathlib import Path
 import json
 (Path(me.agentdir) / "activation-report.json").write_text(json.dumps(report), encoding="utf-8")
-return True""",
+True  # perdura-test: report returned""",
 )
 
 _SKILL_AND_SHELL_PROGRAM = execute_python_turn(
@@ -593,7 +594,7 @@ skills_after = await skill.list()
 namespace_value = "a value whose rendered excerpt may need widening"
 
 session = await shell.new_session()
-launched = await session.spawn(["true"])
+launched = await session.spawn(["true"]).handle()
 report = {
     "skill_name": inactive_skill["name"],
     "activated_skill": activated_skill,
@@ -634,26 +635,7 @@ report = {
 from pathlib import Path
 import json
 (Path(me.agentdir) / "report.json").write_text(json.dumps(report), encoding="utf-8")
-return True""",
-)
-
-_SUSPEND_PROGRAM = execute_python_turn(
-    "No work remains until another message arrives.",
-    """await suspend()
-raise RuntimeError("code after suspend must not execute")""",
-)
-
-_SWALLOWED_SUSPEND_PROGRAM = execute_python_turn(
-    "No work remains until another message arrives.",
-    """try:
-    await suspend()
-except BaseException as exc:
-    swallowed = type(exc).__name__""",
-)
-
-_RESUME_PROGRAM = execute_python_turn(
-    "The external wake-up is now actionable.",
-    """return {"resumed_after_suspend": True}""",
+True  # perdura-test: report returned""",
 )
 
 _MOVED_MODULES_PROGRAM = execute_python_turn(
@@ -693,11 +675,12 @@ import json
 )
 
 _WEATHER_INSTALL_PROGRAM = execute_python_turn(
-    "Install the package and suspend current work.",
+    "Install the package and wait for the next message.",
     """draft = await workspace.plugins.dev.new("weather", "1.0.0")
 installed = await workspace.plugins.install(draft["path"])
 await workspace.plugins.disable("weather",)
-await suspend()""",
+"""
+    + PARK_PROGRAM,
 )
 
 _WEATHER_REMOVE_PROGRAM = execute_python_turn(
@@ -709,8 +692,7 @@ except Exception as error:
 )
 
 _WEATHER_RETURN_PROGRAM = execute_python_turn(
-    "Return the removal result.",
-    "return removed",
+    "Return the removal result.", written_report_return("removed")
 )
 
 
@@ -756,11 +738,11 @@ async def test_a_context_keeps_its_plugin_permission_across_restart_and_removes_
                 parked = await wait_for_context_state(
                     first_state,
                     context_id=owner,
-                    predicate=lambda state: bool(state.runs)
-                    and state.runs[-1].phase is RunPhase.WAITING,
+                    predicate=lambda state: _parked(state)
+                    and len(state.code_runs.settled) == 1,
                     what="the installation execution to park",
                 )
-                first_execution = parked.runs[-1].invocation.run_id
+                first_inferences = inference_read_facts(parked)
         second_app = create_test_http_app(store_root)
         async with second_app.router.lifespan_context(second_app):
             second_state = host_server_state(second_app)
@@ -814,21 +796,27 @@ async def test_a_context_keeps_its_plugin_permission_across_restart_and_removes_
                 assert isinstance(sent, Success), (
                     f"{sent!r}; directory={directory.text}"
                 )
-                completed = await wait_for_context_completion(
-                    client, SdkContextId(str(owner))
+                settled = await wait_for_context_state(
+                    second_state,
+                    context_id=owner,
+                    predicate=lambda state: _parked(state)
+                    and len(state.code_runs.settled) == 3,
+                    what="the removal and its report to settle",
                 )
-                assert isinstance(completed, Success), completed
-                report = completed.unwrap()
-                assert report.status.value == "returned", report
-                assert report.error is None
+                assert all(
+                    item.outcome is CodeRunOutcome.SUCCEEDED
+                    for item in settled.code_runs.settled
+                ), settled.code_runs.settled
                 # Removing from the shared catalog changes the instance, which
                 # only Personal does on the person's card.
-                assert isinstance(report.output, dict), report
-                assert set(report.output) == {"refused"}, report.output
-                settled = second_state.services.runtime.resident_state(owner)
-                assert len(settled.runs) == 2
-                assert settled.run(first_execution).phase is RunPhase.WAITING
-                assert settled.runs[-1].invocation.run_id != first_execution
+                removed = await read_written_json_object(
+                    store_root, owner, context="catalog removal from a Context"
+                )
+                assert set(removed) == {"refused"}, removed
+                # The message woke new inferences; the parked ones stay as they ended.
+                later = inference_read_facts(settled)
+                assert later[: len(first_inferences)] == first_inferences
+                assert len(later) > len(first_inferences)
                 interactions = await client.channels.list_messages(
                     SdkContextId(str(owner)),
                     ChannelId(created.channel_id),
@@ -836,7 +824,8 @@ async def test_a_context_keeps_its_plugin_permission_across_restart_and_removes_
                 )
                 assert isinstance(interactions, Success), interactions
                 assert interactions.unwrap().messages == []
-    assert inference.request_count == 3
+    # Install, its settlement, the woken removal, its settlement, the return.
+    assert inference.request_count == 5
 
 
 # One Step, so every operation reads back the state it just changed.
@@ -846,15 +835,14 @@ _STOP_WHAT_IS_STOPPED_PROGRAM = execute_python_turn(
     return {"refused": type(error).__name__}
 
 subscription = await events.subscribe(
-    source=events.source.timer.every(3600, max_fires=3), action=events.action.msg("tick")
+    source=events.source.timer.every(3600, max_fires=3)
 )
 cancelled_item = await work.create(
-    goal="an item to cancel twice", refs=[me.mailbox[0][0]], done_when=["never"]
+    goal="an item to cancel twice", refs=[opening_request], done_when=["never"]
 )
 completed_item = await work.create(
-    goal="an item to complete then cancel", refs=[me.mailbox[0][0]], done_when=["done"]
+    goal="an item to complete then cancel", refs=[opening_request], done_when=["done"]
 )
-await completed_item.start()
 inactive_skill = next(
     item["name"] for item in await skill.list() if item["state"] == "inactive"
 )
@@ -884,7 +872,8 @@ report["secret_names"] = [
 from pathlib import Path
 import json
 (Path(me.agentdir) / "already-stopped.json").write_text(json.dumps(report), encoding="utf-8")
-return True""",
+True  # perdura-test: report returned""",
+    opening_reference=True,
 )
 
 # The four lifecycle programs are consecutive Steps of one Context execution: each Step writes its own
@@ -1206,7 +1195,7 @@ async def test_bare_skill_directory_reaches_subsequent_step_activation(
                 )
                 owner = ContextId(completed.context_id)
                 before = state.services.runtime.resident_state(owner)
-                first_execution = before.runs[-1].invocation.run_id
+                first_execution = inference_read_facts(before)[-1].inference_id
                 listed = await client.channels.list_channels(SdkContextId(str(owner)))
                 assert isinstance(listed, Success), listed
                 channel = next(item for item in listed.unwrap().root if item.is_default)
@@ -1222,20 +1211,22 @@ async def test_bare_skill_directory_reaches_subsequent_step_activation(
                 after = await wait_for_context_state(
                     state,
                     context_id=owner,
-                    predicate=lambda current: len(current.runs) == 2
-                    and current.runs[-1].phase is RunPhase.SUCCEEDED,
+                    predicate=lambda current: len(inference_read_facts(current)) == 2
+                    and inference_read_facts(current)[-1].phase is RunPhase.SUCCEEDED,
                     what="the next execution to use the newly effective Skill",
                 )
-                assert after.runs[-1].invocation.run_id != first_execution
-                steps = await read_test_context_steps(store_root, owner)
-                assert len({step.run_id for step in steps}) == 2
+                assert inference_read_facts(after)[-1].inference_id != first_execution
+                assert (
+                    len({record.inference_id for record in after.code_runs.records})
+                    == 2
+                )
                 package = json_field(
                     installed, "installed", context="bare Skill installation"
                 )
                 assert package["name"] == "review-code"
-                frozen_names = installed["frozen_skill_names"]
-                assert isinstance(frozen_names, list)
-                assert frozen_names.count(package["name"]) == 0
+                listed_names = installed["listed_skill_names"]
+                assert isinstance(listed_names, list)
+                assert listed_names.count(package["name"]) == 1
                 binding = json_field(installed, "binding", context="bare Skill binding")
                 rows = as_list(binding["bindings"], description="bare Skill bindings")
                 selected = next(
@@ -1256,84 +1247,6 @@ async def test_bare_skill_directory_reaches_subsequent_step_activation(
                     "skill_state": "active",
                     "activation_state": "active",
                 }
-                final = await client.contexts.result(SdkContextId(str(owner)))
-                assert isinstance(final, Success), final
-                assert final.unwrap().output == completed.output
-
-
-async def _suspend_then_message(
-    root: Path, monkeypatch: pytest.MonkeyPatch, program: str
-) -> None:
-    async with scripted_inference(
-        root, monkeypatch, (program, _RESUME_PROGRAM)
-    ) as inference:
-        app = create_test_http_app(root)
-        async with app.router.lifespan_context(app):
-            state = host_server_state(app)
-            async with Client.connect(
-                "http://perdura.test",
-                transport=httpx.ASGITransport(app=app),
-                token=http_app_token(app),
-            ) as client:
-                result = await client.contexts.create(
-                    ContextCreateRequest(
-                        goal="wait for the external Context wake-up",
-                        spec=ContextCreateSpec(
-                            model_id="fake-model",
-                            mcp_servers=[],
-                        ),
-                    ),
-                    idempotency_key=IdempotencyKey("context:suspend-public-lifecycle"),
-                )
-                assert isinstance(result, Success), result
-                created = result.unwrap()
-                owner = ContextId(created.context_id)
-                parked = await wait_for_context_state(
-                    state,
-                    context_id=owner,
-                    predicate=lambda current: bool(current.runs)
-                    and current.runs[-1].phase is RunPhase.WAITING,
-                    what="the Context's first execution to suspend",
-                )
-                assert inference.request_count == 1
-                first_execution = parked.runs[-1].invocation.run_id
-                sent = await client.channels.send_message(
-                    SdkContextId(str(owner)),
-                    ChannelId(created.channel_id),
-                    MessageRequest(message="resume now"),
-                    idempotency_key=IdempotencyKey("message:resume-suspended-context"),
-                )
-                assert isinstance(sent, Success), sent
-                completed = await wait_for_context_completion(
-                    client, SdkContextId(str(owner))
-                )
-                assert isinstance(completed, Success), completed
-                report = completed.unwrap()
-                assert report.status.value == "returned", report
-                assert report.error is None
-                assert report.output == {"resumed_after_suspend": True}
-                settled = state.services.runtime.resident_state(owner)
-                assert len(settled.runs) == 2
-                assert settled.run(first_execution).phase is RunPhase.WAITING
-                assert settled.runs[-1].invocation.run_id != first_execution
-                assert settled.runs[-1].phase is RunPhase.SUCCEEDED
-    assert inference.request_count == 2
-
-
-@pytest.mark.anyio
-async def test_suspend_retains_context_work_until_an_external_message(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    await _suspend_then_message(tmp_path / "instance", monkeypatch, _SUSPEND_PROGRAM)
-
-
-@pytest.mark.anyio
-async def test_an_agent_cannot_swallow_its_own_suspend(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    await _suspend_then_message(
-        tmp_path / "instance", monkeypatch, _SWALLOWED_SUSPEND_PROGRAM
-    )
 
 
 pytestmark = pytest.mark.contract_family("runtime.plugins")

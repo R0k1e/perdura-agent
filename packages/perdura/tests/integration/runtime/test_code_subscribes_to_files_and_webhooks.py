@@ -1,0 +1,518 @@
+"""Code subscribes to files and webhooks, and each firing runs its function.
+
+A real Host runs a Workspace on the CodeRun path with scripted model turns.
+The code registers a watch or a webhook; nothing about the request that
+registered it has to live on. A watch fires after the Host restarted, and a
+webhook delivery reaches its function. A watch on a protected folder asks, and
+Allow once covers that watch's firings, also after a restart, and nothing else.
+"""
+
+import asyncio
+import hashlib
+import hmac
+import json
+from collections.abc import Iterator
+from multiprocessing.connection import Connection
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import httpx
+import pytest
+from helpers.config_service import build_test_secret_backend
+from helpers.conversation_runs import permitted_workspace_context, post_directed_message
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.queued_inference import code_tool_turn, scripted_inference
+from perdura.abi.execution.sandbox_policy import EscalationKind
+from perdura.abi.execution.syscall import (
+    OperationAuthorizationState,
+    OperationOutcome,
+    OperationPhase,
+)
+from perdura.abi.plugin.events import EventSubscriptionOrigin, EventSubscriptionStatus
+from perdura.abi.plugin.interaction_protocol import ApprovalRequest
+from perdura.abi.plugin.permission import SubscriptionAction
+from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
+from perdura.infra.persistence.context.layout import context_workspace_root
+from perdura.infra.runtime.execution import run_event_operations
+from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.context.code_run_state import CodeRunOrigin, CodeRunOutcome
+from perdura.kernel.context.state import ContextState
+from perdura.primitive.identities import ContextId, MessageId
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
+pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.events")]
+
+_PUBLIC_BASE = "https://hooks.example.com"
+
+_WATCH_THE_INBOX = """async def note_arrival(event):
+    import json
+    (me.workspace / "arrived.json").write_text(json.dumps(event, default=str))
+
+(me.workspace / "inbox").mkdir(exist_ok=True)
+watch = await events.subscribe(
+    events.source.file.watch(["inbox/*.txt"], changes=["created"]),
+    note_arrival,
+    name="Inbox",
+)
+watch.subscription_id"""
+
+_LISTEN_FOR_ORDERS = """import json
+
+async def note_order(event):
+    import json
+    (me.workspace / "order.json").write_text(json.dumps(event["payload"]))
+
+endpoint = await events.webhook.register("orders")
+await events.subscribe(events.source.webhook(endpoint["endpoint_id"]), note_order)
+(me.workspace / "endpoint.json").write_text(json.dumps(endpoint))
+endpoint["endpoint_id"]"""
+
+
+def _subscription_runs(state: ContextState) -> list[CodeRunOutcome | None]:
+    """How each CodeRun a subscription submitted settled, in order."""
+
+    settled = {item.claim.code_run_id: item.outcome for item in state.code_runs.settled}
+    return [
+        settled.get(record.code_run_id)
+        for record in state.code_runs.records
+        if record.origin is CodeRunOrigin.SUBSCRIPTION
+    ]
+
+
+def _asking(state: ContextState) -> dict[MessageId, str]:
+    """The unanswered cards of calls of code, with the operation each is for."""
+
+    return {
+        card: str(operation.request.name)
+        for operation in state.current_operations.operations
+        if operation.authorization is not None
+        and operation.authorization.state is OperationAuthorizationState.AWAITING
+        and operation.phase is OperationPhase.REQUEST_COMMITTED
+        for card in operation.authorization.request_message_ids
+    }
+
+
+async def _answer(host: LaneHost, context: str, card: MessageId, decision: str) -> None:
+    answered = await host.http.post(
+        f"/ui-api/v1/contexts/{context}/channels/messages/respond",
+        json={
+            "channel_id": str(operator_channel_id(ContextId(context))),
+            "reply_to_message_id": str(card),
+            "response": {"intent": "approval", "decision": decision},
+        },
+        headers=headers(f"answer-{card}", f"answer-{card}"),
+    )
+    assert answered.status_code == 200, answered.text
+
+
+async def _settled_code(
+    host: LaneHost, context: str, count: int, *, allow: bool = True
+) -> tuple[ContextState, dict[MessageId, str]]:
+    """Wait for this many model CodeRuns to settle, answering every card."""
+
+    asked: dict[MessageId, str] = {}
+
+    def submitted(current: ContextState) -> int:
+        return sum(
+            1
+            for item in current.code_runs.settled
+            if current.code_runs.record(item.claim.code_run_id) is not None
+            and current.code_runs.record(item.claim.code_run_id).origin
+            is CodeRunOrigin.INFERENCE
+        )
+
+    while True:
+        state = await wait_for_context_state(
+            host_server_state(host.app),
+            context_id=context,
+            predicate=lambda current: submitted(current) >= count
+            or bool(_asking(current).keys() - asked.keys()),
+            what=f"code {count} to ask or to settle",
+        )
+        if submitted(state) >= count:
+            return state, asked
+        for card, operation in _asking(state).items():
+            if card not in asked:
+                asked[card] = operation
+                await _answer(host, context, card, "approve" if allow else "deny")
+
+
+async def _subscription_ran(
+    host: LaneHost, context: str, count: int, what: str
+) -> ContextState:
+    server = host_server_state(host.app)
+    # A restarted Host holds a Context in memory once something reads it.
+    await server.services.runtime.current(ContextId(context))
+    state = await wait_for_context_state(
+        server,
+        context_id=context,
+        predicate=lambda current: len(
+            [outcome for outcome in _subscription_runs(current) if outcome is not None]
+        )
+        >= count,
+        what=what,
+    )
+    assert _subscription_runs(state)[count - 1] is CodeRunOutcome.SUCCEEDED, [
+        (item.outcome, item.detail) for item in state.code_runs.settled
+    ]
+    return state
+
+
+async def test_a_watch_code_registered_fires_after_a_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    turns = (code_tool_turn("Watch the inbox.", _WATCH_THE_INBOX), "Watching.")
+    async with scripted_inference(tmp_path, monkeypatch, turns):
+        async with open_lane_host(tmp_path) as host:
+            context = await permitted_workspace_context(host)
+            await post_directed_message(host, context, "Watch the inbox")
+            state, asked = await _settled_code(host, context, 1)
+    registered = state.code_runs.settled[0]
+    assert registered.outcome is CodeRunOutcome.SUCCEEDED, registered.detail
+    assert asked == {}
+    inbox = context_workspace_root(tmp_path, ContextId(context)) / "inbox"
+    (inbox / "one.txt").write_text("written while the Host is down")
+
+    async with scripted_inference(tmp_path, monkeypatch, ("Noted.",) * 4):
+        async with open_lane_host(tmp_path) as host:
+            await _subscription_ran(host, context, 1, "the watch to run its function")
+    arrived = json.loads((inbox.parent / "arrived.json").read_text())
+    assert (arrived["path"], arrived["change"]) == ("inbox/one.txt", "created")
+
+
+async def test_a_webhook_code_registered_runs_its_function(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "config.yml").write_text(f"public_base_url: {_PUBLIC_BASE}\n")
+    turns = (code_tool_turn("Listen for orders.", _LISTEN_FOR_ORDERS), "Listening.")
+    async with scripted_inference(tmp_path, monkeypatch, (*turns, *("Noted.",) * 4)):
+        async with open_lane_host(tmp_path) as host:
+            context = await permitted_workspace_context(host)
+            await post_directed_message(host, context, "Listen for orders")
+            state, _asked = await _settled_code(host, context, 1)
+            registered = state.code_runs.settled[0]
+            assert registered.outcome is CodeRunOutcome.SUCCEEDED, registered.detail
+            workspace = context_workspace_root(tmp_path, ContextId(context))
+            endpoint = json.loads((workspace / "endpoint.json").read_text())
+            assert endpoint["url"].startswith(_PUBLIC_BASE)
+            binding = next(
+                item
+                for item in state.record.declarations.secret_bindings
+                if item.name == endpoint["secret"]["name"]
+            )
+            secret = build_test_secret_backend(tmp_path).resolve(
+                SecretBindingKey(
+                    owner_kind=SecretBindingOwnerKind.CONTEXT,
+                    owner_id=context,
+                    name=binding.name,
+                ),
+                binding.revision,
+            )
+            assert secret is not None
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda _current: any(
+                    target.context_id == ContextId(context)
+                    for record in host_server_state(
+                        host.app
+                    ).services.runtime.state.webhooks.endpoints
+                    for target in record.config.targets
+                ),
+                what="the webhook to reach its subscription",
+            )
+            body = json.dumps({"order": "42"}).encode()
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=host.app),
+                base_url="http://perdura.test",
+            ) as ingress:
+                delivered = await ingress.post(
+                    f"/ingress/v1/webhooks/{endpoint['endpoint_id']}",
+                    content=body,
+                    headers={
+                        "content-type": "application/json",
+                        "x-webhook-signature": hmac.new(
+                            secret.encode(), body, hashlib.sha256
+                        ).hexdigest(),
+                    },
+                )
+            assert delivered.status_code == 200, delivered.text
+            await _subscription_ran(host, context, 1, "the delivery to run")
+    assert json.loads((workspace / "order.json").read_text()) == {"order": "42"}
+
+
+_REGISTER_REFUNDS = """import json
+
+try:
+    endpoint = await events.webhook.register("refunds")
+    said = {"registered": endpoint["endpoint_id"]}
+except Exception as failure:
+    said = {"refused": type(failure).__name__, "why": str(failure)}
+(me.workspace / "refunds.json").write_text(json.dumps(said))
+said"""
+
+
+async def _turn_the_network_off(host: LaneHost) -> None:
+    closed = await host.http.patch(
+        "/ui-api/v1/settings/instance",
+        json={"execution": {"network": False}},
+        headers=headers("network-off", "network-off"),
+    )
+    assert closed.status_code == 200, closed.text
+
+
+async def test_a_webhook_registered_after_the_network_is_turned_off_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The registration checks the network when it runs, not only once."""
+
+    (tmp_path / "config.yml").write_text(f"public_base_url: {_PUBLIC_BASE}\n")
+    turns = (
+        code_tool_turn("Listen for orders.", _LISTEN_FOR_ORDERS),
+        "Listening.",
+        code_tool_turn("Listen for refunds.", _REGISTER_REFUNDS),
+        "Tried.",
+    )
+    async with scripted_inference(tmp_path, monkeypatch, (*turns, *("Noted.",) * 4)):
+        async with open_lane_host(tmp_path) as host:
+            context = await permitted_workspace_context(host)
+            await post_directed_message(host, context, "Listen for orders")
+            state, _asked = await _settled_code(host, context, 1)
+            assert state.code_runs.settled[0].outcome is CodeRunOutcome.SUCCEEDED
+
+            await _turn_the_network_off(host)
+            await post_directed_message(host, context, "Listen for refunds")
+            state, asked = await _settled_code(host, context, 2, allow=False)
+            workspace = context_workspace_root(tmp_path, ContextId(context))
+            said = json.loads((workspace / "refunds.json").read_text())
+            endpoints = [
+                record.config.name
+                for record in host_server_state(
+                    host.app
+                ).services.runtime.state.webhooks.endpoints
+            ]
+    assert "registered" not in said, said
+    assert endpoints == ["orders"]
+    # The record states why: the network, refused or declined on its card.
+    refused = [
+        operation
+        for operation in state.operations.operations
+        if str(operation.request.name) == "webhook.register"
+        and operation.outcome is not OperationOutcome.SUCCEEDED
+    ]
+    assert len(refused) == 1, said
+    assert (
+        "network" in json.dumps(refused[0].model_dump(mode="json"), default=str).lower()
+    ), refused[0]
+    assert len(asked) <= 1
+
+
+@pytest.fixture
+def protected_folder(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """A folder under a protected home directory, which a watch asks to read."""
+
+    with TemporaryDirectory(prefix="perdura-watch-", dir="/var/tmp") as directory:
+        home = Path(directory).resolve() / "home"
+        folder = home / ".ssh" / "drops"
+        folder.mkdir(parents=True)
+        monkeypatch.setenv("HOME", str(home))
+        yield folder
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Only the fixture's protected folder is quoted into a fixed watch.",
+)
+def _watch_the_drops(folder: Path) -> str:
+    return f"""async def note_drop(event):
+    import json
+    (me.workspace / "dropped.json").write_text(json.dumps(event, default=str))
+
+drops = await events.subscribe(events.source.file.watch([{str(folder)!r}]), note_drop)
+drops.subscription_id"""
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Only the fixture's protected folder is quoted into a fixed read.",
+)
+def _read_a_drop(folder: Path) -> str:
+    return f"""try:
+    read = open({str(folder / "one.txt")!r}).read()
+except Exception as failure:
+    read = type(failure).__name__
+read"""
+
+
+_UNSUBSCRIBE = """for row in await events.list_subscriptions():
+    if row["origin"] == "agent":
+        await me.get(row["subscription_id"]).unsubscribe()
+"""
+
+
+def _watch_cards(state: ContextState, folder: Path) -> list[MessageId]:
+    """The cards that asked to watch the folder."""
+
+    return [
+        message.message_id
+        for message in state.communication.all_messages()
+        if isinstance(message.content, InteractionRequestContent)
+        and isinstance(request := message.content.request, ApprovalRequest)
+        and [(item.kind, item.target) for item in request.always_allow]
+        == [(EscalationKind.READ_PROTECTED, str(folder))]
+        and any(
+            isinstance(permission.action, SubscriptionAction)
+            and permission.action.target == str(folder)
+            for permission in request.permissions
+        )
+    ]
+
+
+async def test_allow_once_covers_the_firings_of_the_watch_it_was_given_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protected_folder: Path
+) -> None:
+    """Its firings, also after a restart; not another read, not a new watch."""
+
+    turns = (code_tool_turn("Watch the drops.", _watch_the_drops(protected_folder)),)
+    async with scripted_inference(tmp_path, monkeypatch, (*turns, "Watching.")):
+        async with open_lane_host(tmp_path) as host:
+            context = await permitted_workspace_context(host)
+            await post_directed_message(host, context, "Watch the drops")
+            state, asked = await _settled_code(host, context, 1)
+    assert state.code_runs.settled[0].outcome is CodeRunOutcome.SUCCEEDED
+    assert list(asked) == _watch_cards(state, protected_folder)
+    (protected_folder / "one.txt").write_text("dropped while the Host is down")
+
+    turns = (
+        code_tool_turn("Read the drop.", _read_a_drop(protected_folder)),
+        "Read.",
+        code_tool_turn(
+            "Watch the drops again.", _UNSUBSCRIBE + _watch_the_drops(protected_folder)
+        ),
+        "Watching again.",
+    )
+    async with scripted_inference(tmp_path, monkeypatch, (*turns, *("Noted.",) * 4)):
+        async with open_lane_host(tmp_path) as host:
+            await _subscription_ran(host, context, 1, "the drop to run the watch")
+            dropped = json.loads(
+                (
+                    context_workspace_root(tmp_path, ContextId(context))
+                    / "dropped.json"
+                ).read_text()
+            )
+            assert dropped["path"] == "one.txt"
+
+            # Another read of the folder is not the watch: this grant does not
+            # admit it. Whether the read is refused at once or asks on its own
+            # card (declined here), it reads nothing.
+            await post_directed_message(host, context, "Read the drop")
+            state, asked = await _settled_code(host, context, 2, allow=False)
+            assert not set(asked) & set(_watch_cards(state, protected_folder))
+            values = [item.value_excerpt for item in state.code_runs.settled]
+            assert repr("dropped while the Host is down") not in values
+            assert repr("PermissionError") in values
+
+            # A cancelled watch takes its approval with it: a new one asks.
+            await post_directed_message(host, context, "Watch the drops again")
+            state, asked = await _settled_code(host, context, 3)
+            assert list(asked) == _watch_cards(state, protected_folder)[1:]
+            assert sorted(
+                record.status
+                for record in state.events.subscriptions
+                if record.subscription.origin is EventSubscriptionOrigin.AGENT
+            ) == [EventSubscriptionStatus.ACTIVE, EventSubscriptionStatus.CANCELLED]
+
+
+def _hold_after_the_watch_is_recorded(
+    root: Path, connection: Connection, cut: str
+) -> None:
+    """Register an allowed-once watch, and hold once its record is written.
+
+    The cut stands between the committed registration and the reply to the
+    code, where a Host that dies leaves the call without its outcome.
+    """
+
+    folder = Path(cut)
+
+    async def run(monkeypatch: pytest.MonkeyPatch) -> None:
+        turns = (code_tool_turn("Watch the drops.", _watch_the_drops(folder)),)
+        async with scripted_inference(root, monkeypatch, (*turns, "Watching.")):
+            async with open_lane_host(root) as host:
+                context = await permitted_workspace_context(host)
+
+                def hold(_subscription: object) -> object:
+                    hold_host_at_cut(connection, context.encode())
+                    raise AssertionError("The Host is killed at its cut")
+
+                monkeypatch.setattr(run_event_operations, "subscription_row", hold)
+                await post_directed_message(host, context, "Watch the drops")
+                await _settled_code(host, context, 1)
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        asyncio.run(run(monkeypatch))
+
+
+async def test_a_host_killed_after_recording_an_allowed_once_watch_recovers_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protected_folder: Path
+) -> None:
+    """Recovery neither fails on the record, nor asks again, nor grants twice."""
+
+    store = tmp_path / "instance"
+    context = (
+        await kill_host_at_cut(
+            _hold_after_the_watch_is_recorded, store, str(protected_folder)
+        )
+    ).decode()
+    (protected_folder / "one.txt").write_text("dropped after the kill")
+
+    async with scripted_inference(store, monkeypatch, ("Noted.",) * 8):
+        async with open_lane_host(store) as host:
+            state = await _subscription_ran(host, context, 1, "the drop to fire")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda current: not [
+                    operation
+                    for operation in current.current_operations.operations
+                    if str(operation.request.name) == "event.register_subscription"
+                ],
+                what="the registration to settle",
+            )
+    workspace = context_workspace_root(store, ContextId(context))
+    assert json.loads((workspace / "dropped.json").read_text())["path"] == "one.txt"
+    # One card was asked, before the kill, and no other since.
+    cards = _watch_cards(state, protected_folder)
+    assert len(cards) == 1
+    assert not _asking(state)
+    # The watch holds the one grant its card gave, once.
+    [watch] = [
+        record
+        for record in state.events.subscriptions
+        if record.subscription.origin is EventSubscriptionOrigin.AGENT
+    ]
+    assert watch.status is EventSubscriptionStatus.ACTIVE
+    assert [(item.kind, item.target) for item in watch.subscription.allowed_once] == [
+        (EscalationKind.READ_PROTECTED, str(protected_folder))
+    ]
+    # Recovery settled the call that lost its reply.
+    [registration] = [
+        operation
+        for operation in state.operations.operations
+        if str(operation.request.name) == "event.register_subscription"
+    ]
+    assert registration.phase is OperationPhase.SETTLED
+    # The call that lost its reply is told so; its command is not submitted
+    # again, so no second record can differ from the first.
+    assert registration.outcome is OperationOutcome.OUTCOME_UNKNOWN
+    assert (
+        "fingerprint"
+        not in json.dumps(registration.model_dump(mode="json"), default=str).lower()
+    )

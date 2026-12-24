@@ -59,7 +59,7 @@ def instance_secrets_dir(instance_dir: Path) -> Path:
 
 
 def instance_secrets_operations_path(instance_dir: Path) -> Path:
-    """Return the sole instance secret-operations ledger path."""
+    """Return the retired secret receipts file, which a started Host removes."""
 
     return instance_dir / _SECRETS_DIRNAME / _SECRETS_OPERATIONS_FILENAME
 

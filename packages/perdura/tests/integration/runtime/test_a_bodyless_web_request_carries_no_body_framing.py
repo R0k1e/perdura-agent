@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import pytest
 from helpers.context_completion import (
-    wait_for_context_completion,
-    wait_for_context_result,
+    RunOutcomeStatus,
+    wait_for_store_completion,
 )
 from helpers.http_sdk_lane_app import LaneHost
 from helpers.queued_inference import (
     QueuedInferenceServer,
     execute_python_turn,
+    return_expression,
     written_report_return,
 )
 from helpers.tool_sandbox_lane_support import (
@@ -31,7 +32,6 @@ from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     ContextId,
     IdempotencyKey,
 )
@@ -58,10 +58,14 @@ _HANDLES = ("got", "page", "headed", "deleted", "posted_json", "posted_empty")
 def _get_turn(origin: WireRecordingOrigin):
     return execute_python_turn(
         "Start a read-only request.",
-        f'got = await web.request("GET", {origin.url("/get")!r})',
+        f'got = web.request("GET", {origin.url("/get")!r})',
     )
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The scripts issue only a fixed loopback GET and read its response; they do not start processes or install packages.",
+)
 @pytest.mark.asyncio(loop_scope="session")
 async def test_get_reaches_an_authorized_origin_without_tool_approval(
     host: LaneHost, lane_inference: QueuedInferenceServer
@@ -72,13 +76,14 @@ async def test_get_reaches_an_authorized_origin_without_tool_approval(
                 _get_turn(origin),
                 execute_python_turn(
                     "Read the owned result.",
-                    'response = await got.get()\nassert response["status_code"] == 200\nreturn True',
+                    'response = await got\nassert response["status_code"] == 200\n'
+                    + return_expression("True"),
                 ),
             )
         )
         created = await host.sdk.contexts.create(
             ContextCreateRequest(
-                goal="Read a public origin.",
+                instructions="Read a public origin.",
                 spec=ContextCreateSpec(
                     model_id="fake-model",
                     mcp_servers=(),
@@ -88,8 +93,8 @@ async def test_get_reaches_an_authorized_origin_without_tool_approval(
             idempotency_key=IdempotencyKey("owned-get"),
         )
         assert isinstance(created, Success), created
-        result = await wait_for_context_result(
-            host.sdk, RemoteContextId(created.unwrap().context_id)
+        result = await wait_for_store_completion(
+            host.store_root, RemoteContextId(created.unwrap().context_id)
         )
         assert result.unwrap().output is True
 
@@ -101,17 +106,17 @@ async def test_get_reaches_an_authorized_origin_without_tool_approval(
 def _start_turn(origin: WireRecordingOrigin):
     return execute_python_turn(
         "Starting every request.",
-        f"""got = await web.request("GET", {origin.url("/get")!r})
-page = await web.request(
+        f"""got = web.request("GET", {origin.url("/get")!r})
+page = web.request(
     "GET",
     {origin.url("/page")!r},
     timeout=60,
 )
-headed = await web.request("HEAD", {origin.url("/head")!r})
-deleted = await web.request("DELETE", {origin.url("/delete")!r})
-posted_json = await web.request("POST", {origin.url("/post-json")!r}, json={{"a": 1}})
-posted_empty = await web.request("POST", {origin.url("/post-empty")!r})
-download = await web.download({origin.url("/file")!r}, filename="framing.json")""",
+headed = web.request("HEAD", {origin.url("/head")!r})
+deleted = web.request("DELETE", {origin.url("/delete")!r})
+posted_json = web.request("POST", {origin.url("/post-json")!r}, json={{"a": 1}})
+posted_empty = web.request("POST", {origin.url("/post-empty")!r})
+download = web.download({origin.url("/file")!r}, filename="framing.json")""",
     )
 
 
@@ -125,12 +130,12 @@ def _collect_turn():
         f"""report = {{}}
 for name, handle in zip({_HANDLES!r}, (got, page, headed, deleted, posted_json, posted_empty)):
     try:
-        snapshot = await handle.get()
+        snapshot = await handle
         report[name] = {{"raised": None, "status_code": snapshot["status_code"]}}
     except BaseException as exc:
         report[name] = {{"raised": type(exc).__name__, "status_code": None}}
 try:
-    await download.get()
+    await download
     report["download"] = {{"raised": None}}
 except BaseException as exc:
     report["download"] = {{"raised": type(exc).__name__}}
@@ -167,7 +172,7 @@ async def test_a_request_without_a_body_declares_none_and_one_with_a_body_keeps_
         lane_inference.load((_start_turn(origin), _COLLECT_TURN))
         executed = await host.sdk.contexts.create(
             ContextCreateRequest(
-                goal="send every web request shape to one origin",
+                instructions="send every web request shape to one origin",
                 spec=ContextCreateSpec(
                     model_id="fake-model",
                     mcp_servers=(),
@@ -177,15 +182,15 @@ async def test_a_request_without_a_body_declares_none_and_one_with_a_body_keeps_
             idempotency_key=IdempotencyKey("run:bodyless-web-request"),
         )
         assert isinstance(executed, Success), executed
-        executed = await wait_for_context_completion(
-            host.sdk, RemoteContextId(executed.unwrap().context_id)
+        executed = await wait_for_store_completion(
+            host.store_root, RemoteContextId(executed.unwrap().context_id)
         )
 
         assert isinstance(executed, Success)
 
         run = executed.unwrap()
 
-        assert run.status is ContextGoalStatus.RETURNED, run.error
+        assert run.status is RunOutcomeStatus.RETURNED, run.error
 
         report = await host.read(
             read_written_json_object,

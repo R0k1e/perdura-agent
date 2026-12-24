@@ -49,7 +49,7 @@ class Authority:
                     parent_context_id=None,
                     layer=AgentRole.PERSONAL,
                     title="Browser proxy",
-                    goal="",
+                    instructions="",
                     declarations=ContextDeclarations(
                         permissions=PermissionConfiguration(rules=self.rules)
                     ),

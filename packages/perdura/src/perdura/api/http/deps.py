@@ -19,7 +19,7 @@ from perdura.api.http.transport_authority import (
 from perdura.app.application_boundary import BoundarySourcePlane, MutationCallContext
 from perdura.app.application_services import ApplicationServices
 from perdura.app.health import HealthApplicationService
-from perdura.app.plugin.service import PluginApplicationService
+from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_port_use_cases import PluginPortApplicationService
 from perdura.app.setup_dashboard_service import SetupApplicationServicePort
 from perdura.app.webhook_use_cases import WebhookIngressAuthenticator
@@ -83,7 +83,7 @@ def get_plugin_port_use_cases(request: Request) -> PluginPortApplicationService:
     return get_server_state(request).services.plugin_ports
 
 
-def get_plugin_use_cases(request: Request) -> PluginApplicationService:
+def get_plugin_use_cases(request: Request) -> PluginUseCases:
     return get_server_state(request).services.plugins
 
 
@@ -102,7 +102,7 @@ PluginPortUseCasesDep = Annotated[
     Depends(get_plugin_port_use_cases),
 ]
 PluginUseCasesDep = Annotated[
-    PluginApplicationService,
+    PluginUseCases,
     Depends(get_plugin_use_cases),
 ]
 ApplicationServicesDep = Annotated[

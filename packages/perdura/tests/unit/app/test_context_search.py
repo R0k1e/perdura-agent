@@ -12,7 +12,6 @@ from perdura.abi.execution.context_operations import (
     ContextHostOperation,
     parse_context_request,
 )
-from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
     OperationPhase,
     StepOperationOrigin,
@@ -21,12 +20,14 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneNamespaceObservation,
-    AgentDataPlaneVariable,
     AgentPromptWindowPolicy,
     TimezonePolicy,
 )
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
+from perdura.abi.notice.retained_turn_window import (
+    RetainedTurnWindow,
+    RetainedTurnWindowMode,
+)
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.search_plane import SearchPlane
@@ -36,6 +37,7 @@ from perdura.app.application_boundary import (
     BoundaryTraceContext,
     NotFoundBoundaryError,
 )
+from perdura.app.code_run_queries import CodeRunQueries
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_agent_reads import ContextAgentReads
@@ -45,17 +47,11 @@ from perdura.app.context_execution_port import (
 )
 from perdura.app.context_host_operations import ContextHostOperations
 from perdura.app.context_search import ContextHistorySearch
-from perdura.app.context_step_queries import ContextStepQueries
-from perdura.app.step_projection import variable_attribution
+from perdura.contracts.dashboard.code_runs import DashboardCodeRunStatus
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.admitted_history import HistoryOutsideWindow
-from perdura.kernel.execution.agent_observation_rendering import (
-    CallResult,
-    render_call_result,
-)
 from perdura.kernel.execution.agent_prompt import (
     AGENT_PROMPT_CONTRACT_VERSION,
     AgentPromptSnapshot,
@@ -79,13 +75,13 @@ from perdura.kernel.execution.runtime_context import (
     StepDashboardBinding,
     StepRuntimeContext,
 )
-from perdura.kernel.execution.step_report import StepReport, StepReportOutcome
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
 from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
     OperationId,
@@ -118,7 +114,7 @@ def _state(
                 parent_context_id=None if parent is None else parent.context_id,
                 layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
                 title="Research",
-                goal="Read",
+                instructions="Read",
                 opened_message_id=MessageId("opened"),
             ),
         )
@@ -153,7 +149,7 @@ def _state(
             step=StepSeq(index),
             context=StepContextBinding(
                 revision=ContextRevision(context_id=context_id, revision=0),
-                goal="Read",
+                instructions="Read",
             ),
             started_at=OccurredAt(1),
             dashboard=StepDashboardBinding(
@@ -213,6 +209,9 @@ class _History:
             raise ContextAccessDenied("No resource grant for requested Context")
         return self.state
 
+    async def get_message(self, context_id: ContextId, message_id: MessageId) -> None:
+        raise AssertionError("Retained Step search does not need native submissions")
+
 
 def _calling_state(
     state: ContextState, reading_index: int, operation: ContextHostOperation
@@ -220,8 +219,11 @@ def _calling_state(
     steps = tuple(
         step.model_copy(
             update={
-                "retained_turn_window": RetainedTurnWindow.jumping(
-                    bound=1, ceiling=1, floor=int(step.seq)
+                "retained_turn_window": RetainedTurnWindow(
+                    mode=RetainedTurnWindowMode.JUMPING,
+                    bound=1,
+                    ceiling=1,
+                    floor=int(step.seq),
                 )
             }
         )
@@ -264,8 +266,6 @@ def _calling_state(
 def _history_reads(
     source: ContextState,
     target: ContextState,
-    *,
-    past_is_retrievable: bool,
 ) -> ContextAgentReads:
     access = MagicMock(spec=ContextExecutionAccess)
     access.validate_call = AsyncMock(return_value=source)
@@ -281,7 +281,6 @@ def _history_reads(
         messages=MagicMock(spec=ContextExecutionMessages),
         coordinator=ContextAdmissionCoordinator(),
         directory=ContextDirectory,
-        past_is_retrievable=past_is_retrievable,
     )
 
 
@@ -289,20 +288,20 @@ def _history_reads(
 @pytest.mark.parametrize(
     "operation", [ContextHostOperation.HISTORY, ContextHostOperation.SEARCH], ids=str
 )
-async def test_exact_history_uses_the_calling_operation_step(operation) -> None:
+async def test_exact_history_reaches_steps_outside_the_recorded_window(
+    operation,
+) -> None:
     state, caller = _calling_state(_state(4), 1, operation)
-    reads = _history_reads(state, state, past_is_retrievable=False)
+    reads = _history_reads(state, state)
     if operation is ContextHostOperation.HISTORY:
         result = await reads.history(
             caller, context_id=CTX, limit=10, step_seq=None, arguments={}
         )
-        assert [row["step"] for row in result["items"]] == [1]
-        with pytest.raises(HistoryOutsideWindow) as refused:
-            await reads.history(
-                caller, context_id=CTX, limit=1, step_seq=0, arguments={}
-            )
-        assert refused.value.reading_step == 1
-        assert refused.value.requested_step == 0
+        assert [row["step"] for row in result["items"]] == [0, 1, 2, 3]
+        earlier = await reads.history(
+            caller, context_id=CTX, limit=1, step_seq=0, arguments={}
+        )
+        assert [row["step"] for row in earlier["items"]] == [0]
     else:
         result = await reads.search(
             caller,
@@ -312,59 +311,30 @@ async def test_exact_history_uses_the_calling_operation_step(operation) -> None:
             limit=None,
             arguments={},
         )
-        assert result["steps"] == [1]
+        assert result["steps"] == [0, 1, 2, 3]
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("past_is_retrievable", [False, True])
-async def test_unbounded_window_still_stops_at_the_calling_step(
-    past_is_retrievable: bool,
-) -> None:
-    state, caller = _calling_state(_state(4), 1, ContextHostOperation.HISTORY)
-    state = validated_conversation_state(
-        state,
-        {
-            "steps": tuple(
-                step.model_copy(
-                    update={"retained_turn_window": RetainedTurnWindow.unbounded()}
-                )
-                for step in state.steps
-            )
-        },
-    )
-    reads = _history_reads(state, state, past_is_retrievable=past_is_retrievable)
-    result = await reads.history(
-        caller, context_id=CTX, limit=10, step_seq=None, arguments={}
-    )
-    assert [row["step"] for row in result["items"]] == (
-        [0, 1, 2, 3] if past_is_retrievable else [0, 1]
-    )
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("past_is_retrievable", [False, True])
 @pytest.mark.parametrize(
     "operation", [ContextHostOperation.HISTORY, ContextHostOperation.SEARCH], ids=str
 )
-async def test_parent_history_does_not_compare_child_step_numbers(
-    operation, past_is_retrievable: bool
-) -> None:
+async def test_parent_history_does_not_compare_child_step_numbers(operation) -> None:
     parent, caller = _calling_state(_state(1), 0, operation)
     child = _state(1, context_id=ContextId("child"), parent=parent.record)
     assert parent.steps[0].seq == child.steps[0].seq
     assert parent.steps[0].step_id != child.steps[0].step_id
-    reads = _history_reads(parent, child, past_is_retrievable=past_is_retrievable)
+    reads = _history_reads(parent, child)
 
-    async def read():
-        if operation is ContextHostOperation.HISTORY:
-            return await reads.history(
-                caller,
-                context_id=child.record.context_id,
-                limit=10,
-                step_seq=0,
-                arguments={},
-            )
-        return await reads.search(
+    if operation is ContextHostOperation.HISTORY:
+        result = await reads.history(
+            caller,
+            context_id=child.record.context_id,
+            limit=10,
+            step_seq=0,
+            arguments={},
+        )
+    else:
+        result = await reads.search(
             caller,
             context_id=child.record.context_id,
             query="onboard_vendor",
@@ -372,15 +342,7 @@ async def test_parent_history_does_not_compare_child_step_numbers(
             limit=None,
             arguments={},
         )
-
-    if past_is_retrievable:
-        result = await read()
-        assert result["n"] == 1
-    else:
-        with pytest.raises(HistoryOutsideWindow) as refused:
-            await read()
-        assert refused.value.target_context_id == child.record.context_id
-        assert refused.value.reading_step == 0
+    assert result["n"] == 1
 
 
 @pytest.mark.anyio
@@ -416,15 +378,13 @@ async def test_search_never_infers_another_run_or_descendant_authority() -> None
             caller=CALLER,
             context_id=ContextId("child"),
             query="vendor",
-            plane=SearchPlane.MAILBOX,
+            plane=SearchPlane.MESSAGES,
             limit=10,
         )
 
 
 @pytest.mark.anyio
-async def test_step_inspection_reads_exact_recorded_code_and_refuses_wrong_owner() -> (
-    None
-):
+async def test_a_recorded_step_is_served_as_a_code_run() -> None:
     state = _state(2)
     call = BoundaryCallContext(
         request_id=RequestId("inspect"),
@@ -436,80 +396,49 @@ async def test_step_inspection_reads_exact_recorded_code_and_refuses_wrong_owner
 
     class Reads:
         async def snapshot(self, actual_call, context_id):
-            assert actual_call == call
-            assert context_id == CTX
+            assert (actual_call, context_id) == (call, CTX)
             return state
 
-        async def message(self, actual_call, context_id, message_id):
-            raise LookupError(message_id)
-
         async def messages(self, actual_call, context_id, message_ids):
-            return {}
+            raise AssertionError("A recorded Step is read from current state")
 
-        async def handle_contracts(self, actual_call, run):
-            raise LookupError("This fixture recorded no model decision")
-
-        async def memory_root(self, actual_call, run):
-            raise LookupError("This fixture recorded no memory provider")
-
-    service = ContextStepQueries(Reads())
-    summary = (await service.summary(call, CTX, RUN, StepId("step-1"))).unwrap()
-    detail = (await service.detail(call, CTX, RUN, StepId("step-1"))).unwrap()
-    assert (summary.context_id, summary.run_id, summary.step_id, summary.step_seq) == (
+    service = CodeRunQueries(Reads(), clock=lambda: OccurredAt(10))
+    detail = (await service.detail(call, CTX, "step-1")).unwrap()
+    served = detail.code_run
+    assert (
+        served.context_id,
+        served.inference_id,
+        served.code_run_id,
+        served.number,
+    ) == (
         CTX,
-        RUN,
-        StepId("step-1"),
+        str(RUN),
+        "step-1",
         1,
     )
-    assert detail.canonical_code == "vendor = onboard_vendor()"
-    assert detail.status.value == "completed"
-    rejected = await service.detail(call, CTX, RunId("second"), StepId("step-1"))
-    assert isinstance(rejected.failure(), NotFoundBoundaryError)
-    unavailable = (
-        await service.full_context(call, CTX, RUN, StepId("step-1"))
+    assert detail.code == "vendor = onboard_vendor()"
+    assert served.status is DashboardCodeRunStatus.SUCCEEDED
+    absent = await service.detail(call, CTX, "step-9")
+    assert isinstance(absent.failure(), NotFoundBoundaryError)
+    assert (await service.prompt(call, CTX, "step-1")).unwrap().messages is None
+    first = (
+        await service.list_code_runs(
+            call, CTX, inference_id=InferenceAddress(str(RUN)), limit=1
+        )
     ).unwrap()
-    assert unavailable.availability.value == "unavailable"
-    assert unavailable.unavailable_reason.value == "decision_not_requested"
-    changes = (await service.file_changes(call, CTX, RUN, StepId("step-1"))).unwrap()
-    assert changes.changes == ()
-    first = (await service.list_steps(call, CTX, RUN, limit=1)).unwrap()
-    assert tuple(item.step_id for item in first.items) == (StepId("step-0"),)
-    assert first.next_after == StepId("step-0")
+    assert [item.code_run_id for item in first.items] == ["step-0"]
+    assert (first.total, first.next_after) == (2, 0)
     second = (
-        await service.list_steps(call, CTX, RUN, after=first.next_after, limit=1)
+        await service.list_code_runs(
+            call,
+            CTX,
+            inference_id=InferenceAddress(str(RUN)),
+            after=first.next_after,
+            limit=1,
+        )
     ).unwrap()
-    assert tuple(item.step_id for item in second.items) == (StepId("step-1"),)
+    assert [item.code_run_id for item in second.items] == ["step-1"]
     assert second.next_after is None
-    foreign_cursor = await service.list_steps(
-        call, CTX, RunId("second"), after=first.next_after
-    )
-    assert isinstance(foreign_cursor.failure(), NotFoundBoundaryError)
-
-
-def test_variable_history_uses_exact_recorded_step_writes_reads_and_removal():
-    steps = _state(3).steps_of(RUN)
-    value = AgentDataPlaneVariable(
-        public_path="evidence",
-        value_type="str",
-        bounded_value_excerpt="observed",
-        estimated_bytes=8,
-        last_changed_step_id=steps[0].step_id,
-    )
-    first = AgentDataPlaneNamespaceObservation(
-        functions=(), handles=(), variables=(value,), variable_memory_total_bytes=8
-    )
-    second = first.model_copy(update={"read_public_paths": ("evidence",)})
-    third = first.model_copy(update={"variables": (), "variable_memory_total_bytes": 0})
-    prefix = variable_attribution(((steps[0], first), (steps[1], second)))
-    final = variable_attribution(
-        ((steps[0], first), (steps[1], second), (steps[2], third))
-    )
-    assert prefix[0].created.step_id == steps[0].step_id
-    assert prefix[0].last_written.step_id == steps[0].step_id
-    assert prefix[0].write_step_count == 1
-    assert tuple(item.step_id for item in prefix[0].read_steps) == (steps[1].step_id,)
-    assert prefix[0].removed is None
-    assert final[0].removed.step_id == steps[2].step_id
 
 
 def _observations_state(bodies: dict[int, str]) -> ContextState:
@@ -550,7 +479,7 @@ async def _search_observations(bodies: dict[int, str], query: str, limit: int = 
         caller=CALLER,
         context_id=CTX,
         query=query,
-        plane=SearchPlane.OBSERVATION,
+        plane=SearchPlane.RESULTS,
         limit=limit,
     )
 
@@ -568,7 +497,7 @@ async def test_evicted_page_is_found_at_its_step_coordinate():
         },
         phrase,
     )
-    assert result["plane"] == "observation"
+    assert result["plane"] == "results"
     assert result["steps"] == [3]
     items = result["items"]
     assert isinstance(items, list) and len(items) == 1
@@ -577,36 +506,6 @@ async def test_evicted_page_is_found_at_its_step_coordinate():
     assert isinstance(excerpts, list) and len(excerpts) == 1
     assert excerpts[0]["at"] == 7210
     assert phrase in excerpts[0]["text"]
-
-
-@pytest.mark.anyio
-async def test_an_evicted_call_result_is_found_at_its_step_coordinate():
-    phrase = "ledger balance 4417"
-    result_text = render_call_result(
-        CallResult(
-            step_index=StepSeq(2),
-            outcome=StepReportOutcome.COMPLETED,
-            report=StepReport(
-                context_id=CTX,
-                run_id=RUN,
-                step_id=StepId("step-2"),
-                index=StepSeq(2),
-                mode=StepMode.NORMAL,
-                outcome=StepReportOutcome.COMPLETED,
-                text_output=f"{phrase}\n",
-            ),
-        )
-    ).text
-    result = await _search_observations(
-        {0: "prelude " * 40, 1: "filler " * 40, 2: "more filler", 3: result_text},
-        phrase,
-    )
-    assert result["steps"] == [3]
-    items = result["items"]
-    assert isinstance(items, list)
-    excerpts = items[0]["observation"]
-    assert isinstance(excerpts, list) and len(excerpts) == 1
-    assert excerpts[0]["text"] == result_text
 
 
 @pytest.mark.anyio
@@ -656,7 +555,6 @@ async def test_unknown_plane_is_refused_before_reading_history():
         secrets=MagicMock(),
         plugins=MagicMock(),
         capabilities=MagicMock(),
-        references=MagicMock(),
         run_control=MagicMock(),
         lifecycle=MagicMock(),
         messages=MagicMock(),
@@ -674,11 +572,10 @@ async def test_unknown_plane_is_refused_before_reading_history():
                     "limit": 10,
                 },
             ),
-            caller=CALLER,
             ctx=MagicMock(),
         )
     assert reads.mock_calls == []
 
 
 def test_context_search_plane_enum_names_the_accepted_planes():
-    assert {plane.value for plane in SearchPlane} == {"code", "mailbox", "observation"}
+    assert {plane.value for plane in SearchPlane} == {"code", "messages", "results"}

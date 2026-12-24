@@ -8,7 +8,11 @@ from pathlib import Path
 import pytest
 from helpers.conversation_runs import converse, personal_context_id
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
 
@@ -18,7 +22,7 @@ _TURNS = (
         "from pathlib import Path\n"
         "(Path(me.workspace) / 'note.txt').write_text('One line.')",
     ),
-    execute_python_turn("Report that it is done.", "return"),
+    execute_python_turn("Report that it is done.", return_expression()),
 )
 
 
@@ -34,7 +38,7 @@ async def test_a_finished_personal_task_is_counted_and_listed(
             period = await host.http.get("/ui-api/v1/receipts/period", params=bounds)
             assert period.status_code == 200, period.text
             counted = period.json()
-            assert counted["step_count"] > 0
+            assert counted["code_run_count"] > 0
 
             for params in (bounds, {**bounds, "include_open": False}, {}):
                 listed = await host.http.get(
@@ -45,7 +49,9 @@ async def test_a_finished_personal_task_is_counted_and_listed(
                 # Personal answered without a Work item, so its whole share of
                 # the period is the part no item owns, and the page lists it.
                 assert page["items"] == []
-                assert page["unattributed"]["step_count"] == counted["step_count"]
+                assert (
+                    page["unattributed"]["code_run_count"] == counted["code_run_count"]
+                )
                 assert page["unattributed"]["active_seconds"] == pytest.approx(
                     counted["active_seconds"]
                 )
@@ -55,4 +61,4 @@ async def test_a_finished_personal_task_is_counted_and_listed(
                 params={"since": 0, "until": 1},
             )
             assert before.status_code == 200, before.text
-            assert before.json()["unattributed"]["step_count"] == 0
+            assert before.json()["unattributed"]["code_run_count"] == 0

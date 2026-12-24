@@ -185,9 +185,8 @@ class CommandDefinitionRegistry:
         safe_projection = definition.fingerprint_projector.project_input(
             validated_input
         )
-        return self._hash_fingerprint(
-            name=command.name,
-            projected_data=safe_projection,
+        return hash_command_fingerprint(
+            name=command.name, projected_data=safe_projection
         )
 
     def _authorize_validated(
@@ -268,17 +267,6 @@ class CommandDefinitionRegistry:
             validated_command, definition, validated_input
         )
 
-    @staticmethod
-    def _hash_fingerprint(
-        *,
-        name: CommandName,
-        projected_data: BaseModel,
-    ) -> CommandFingerprint:
-        canonical_bytes = _canonical_json_bytes(
-            {"name": name, "data": projected_data.model_dump(mode="json")}
-        )
-        return CommandFingerprint(hashlib.sha256(canonical_bytes).hexdigest())
-
     def authorize(self, command: Command, state: BaseModel) -> bool:
         validated_command, definition, validated_input = self._validated_command_parts(
             command
@@ -300,6 +288,17 @@ class CommandDefinitionRegistry:
         return self._decide_validated(
             validated_command, definition, validated_input, state, resolved=resolved
         )
+
+
+def hash_command_fingerprint(
+    *, name: CommandName, projected_data: BaseModel
+) -> CommandFingerprint:
+    """The fingerprint of a Command with this name and projected input."""
+
+    canonical_bytes = _canonical_json_bytes(
+        {"name": name, "data": projected_data.model_dump(mode="json")}
+    )
+    return CommandFingerprint(hashlib.sha256(canonical_bytes).hexdigest())
 
 
 def _canonical_json_bytes(value: object) -> bytes:

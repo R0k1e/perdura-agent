@@ -3,7 +3,10 @@
 from enum import StrEnum, unique
 from typing import Annotated, Literal, Self
 
-from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
+from perdura.abi.execution.run_inbox_delivery import (
+    InputClaim,
+    RunInboxDeliveryPhase,
+)
 from perdura.abi.plugin.interaction_protocol import (
     InteractionIntent,
     InteractionRequest,
@@ -14,6 +17,7 @@ from perdura.abi.plugin.security import OpaqueSecretRef
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
+    InferenceAddress,
     LogPosition,
     MessageId,
     OperationId,
@@ -197,13 +201,22 @@ class ChannelMessageReplyParentView(BaseModel, frozen=True):
     preview: str = Field(min_length=1, max_length=512)
 
 
+class ChannelMessageOriginView(BaseModel, frozen=True):
+    """The execution that posted a Message."""
+
+    context_id: ContextId
+    # The Inference that submitted the CodeRun; absent for subscription code.
+    inference_id: InferenceAddress | None
+    code_run_id: str
+
+
 class ChannelMessageMeta(BaseModel, frozen=True):
     name: str
     sender_endpoint_id: str
     sender_name: str
     sender_is_user: bool
     sender_identity: ChannelSenderIdentity
-    origin: CommunicationSource | None
+    origin: ChannelMessageOriginView | None
     reply_parent: ChannelMessageReplyParentView | None = None
     reply_summary: ChannelMessageReplySummaryView | None = None
 
@@ -223,29 +236,40 @@ class AddressableChannelMessageMeta(BaseModel, frozen=True, extra="forbid"):
     reply_summary: ChannelMessageReplySummaryView | None = None
 
 
-class ChannelRunInboxDeliveryView(BaseModel, frozen=True):
+class ChannelInferenceInboxDeliveryPhase(StrEnum):
+    PENDING = RunInboxDeliveryPhase.PENDING.value
+    RESERVED = RunInboxDeliveryPhase.RESERVED.value
+    CONSUMED = RunInboxDeliveryPhase.CONSUMED.value
+
+
+class ChannelInferenceInboxDeliveryView(BaseModel, frozen=True):
+    """One Inference's delivery of a Message, and what took the Message in.
+
+    A consumed delivery names exactly one receiver: the Inference that read
+    the Message, or the claim of awaiting code, a subscription or the router.
+    """
+
     context_id: ContextId
-    run_id: RunId
-    phase: RunInboxDeliveryPhase
-    step_id: StepId | None
-    # The receiving Run failed and nothing will replace it by itself, so the
+    inference_id: InferenceAddress
+    phase: ChannelInferenceInboxDeliveryPhase
+    # The Inference that read the Message, which may be a later one than the
+    # Inference it was delivered to.
+    read_by_inference_id: InferenceAddress | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    claimed_by: InputClaim | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # The receiving Inference failed and nothing will replace it by itself, so the
     # Message it took in stays answered by that failure.
-    run_failed: bool
+    inference_failed: bool
 
     @model_validator(mode="after")
-    def _validate_phase_step(self) -> Self:
-        if self.phase is RunInboxDeliveryPhase.PENDING:
-            if self.step_id is not None:
-                raise ValueError(
-                    "ChannelRunInboxDeliveryView: pending delivery forbids step_id; "
-                    f"run_id={self.run_id!r} step_id={self.step_id!r}"
-                )
-            return self
-        if self.step_id is None:
-            raise ValueError(
-                "ChannelRunInboxDeliveryView: reserved or consumed delivery requires "
-                f"step_id; task_id={self.run_id!r} phase={self.phase.value!r}"
-            )
+    def _validate_receiver(self) -> Self:
+        receivers = (self.read_by_inference_id, self.claimed_by).count(None)
+        consumed = self.phase is ChannelInferenceInboxDeliveryPhase.CONSUMED
+        if receivers != (1 if consumed else 2):
+            raise ValueError("Only a consumed delivery names its one receiver")
         return self
 
 
@@ -311,8 +335,8 @@ class ChannelInteractionRequestData(BaseModel, frozen=True):
         ChannelMessageDataKind.INTERACTION_REQUEST
     )
     context_id: ContextId
-    # None for a card a subscription raised, which no Run owns.
-    run_id: RunId | None
+    # None for a card a subscription raised, which no Inference owns.
+    inference_id: InferenceAddress | None
     subscription_id: SubscriptionId | None = None
     request: InteractionRequest
     lifecycle: InteractionRequestLifecycleView
@@ -363,17 +387,19 @@ AddressableChannelMessageData = Annotated[
 ]
 
 
-def _require_unique_run_inbox_deliveries(
-    deliveries: list[ChannelRunInboxDeliveryView],
+def _require_unique_inference_inbox_deliveries(
+    deliveries: list[ChannelInferenceInboxDeliveryView],
     *,
     location: str,
     message_id: MessageId,
 ) -> None:
-    run_ids = tuple((delivery.context_id, delivery.run_id) for delivery in deliveries)
-    if len(run_ids) != len(frozenset(run_ids)):
+    inference_ids = tuple(
+        (delivery.context_id, delivery.inference_id) for delivery in deliveries
+    )
+    if len(inference_ids) != len(frozenset(inference_ids)):
         raise ValueError(
-            f"{location}.run_inbox_deliveries: expected unique TaskIds; "
-            f"message_id={message_id!r} run_ids={run_ids!r}"
+            f"{location}.inference_inbox_deliveries: expected unique Inference addresses; "
+            f"message_id={message_id!r} inference_ids={inference_ids!r}"
         )
 
 
@@ -389,13 +415,13 @@ class ChannelMessageView(BaseModel, frozen=True):
         default_factory=list,
         json_schema_extra={"default": []},
     )
-    run_inbox_deliveries: list[ChannelRunInboxDeliveryView]
+    inference_inbox_deliveries: list[ChannelInferenceInboxDeliveryView]
     created_at: float
 
     @model_validator(mode="after")
-    def _validate_unique_run_inbox_deliveries(self) -> Self:
-        _require_unique_run_inbox_deliveries(
-            self.run_inbox_deliveries,
+    def _validate_unique_inference_inbox_deliveries(self) -> Self:
+        _require_unique_inference_inbox_deliveries(
+            self.inference_inbox_deliveries,
             location="ChannelMessageView",
             message_id=self.message_id,
         )
@@ -533,6 +559,8 @@ __all__ = (
     "AgentChannelReplyThreadPage",
     "AgentInteractionRequest",
     "ChannelAttachmentView",
+    "ChannelInferenceInboxDeliveryPhase",
+    "ChannelInferenceInboxDeliveryView",
     "ChannelInteractionDecisionData",
     "ChannelInteractionRequestData",
     "ChannelInteractionResponseData",
@@ -541,12 +569,12 @@ __all__ = (
     "ChannelMessageData",
     "ChannelMessageDataKind",
     "ChannelMessageMeta",
+    "ChannelMessageOriginView",
     "ChannelMessageReplyParentView",
     "ChannelMessageReplySummaryView",
     "ChannelMessageView",
     "ChannelOperation",
     "ChannelReplyThreadPage",
-    "ChannelRunInboxDeliveryView",
     "ChannelSenderIdentity",
     "ChannelTextMessageData",
     "CommunicationOrigin",

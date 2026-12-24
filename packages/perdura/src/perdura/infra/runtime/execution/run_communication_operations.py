@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Protocol
+from functools import partial
+from pathlib import Path
+from typing import Protocol, runtime_checkable
 
+from anyio import to_thread
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.run_owned_operations import require_run_owned_operations
 from perdura.abi.execution.workdir import attachment_absolute_path
@@ -18,7 +22,6 @@ from perdura.abi.plugin.channel import (
     IMSessionBinding,
     IMSessionBindingIntent,
     IMSessionBindingStatus,
-    OperationCommunicationOrigin,
     SentMessageDelivery,
     SentMessageDeliveryState,
 )
@@ -31,6 +34,7 @@ from perdura.abi.plugin.email import (
 )
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
+    context_endpoint_id,
     email_endpoint_id,
     im_session_endpoint_id,
     im_setup_person_endpoint_id,
@@ -43,12 +47,17 @@ from perdura.abi.plugin.messaging_identity import (
 from perdura.abi.plugin.permission import (
     ChannelPermissionObject,
     MessagingAccountPermissionObject,
+    PermissionDeniedError,
     PermissionLevel,
     PermissionRequirement,
 )
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.abi.tool.handle_ready import IMActivationDelivery
-from perdura.app.channel_use_cases import agent_channel_message_view
+from perdura.app.channel_use_cases import (
+    agent_channel_message_view,
+    stored_channel_slice,
+    stored_thread_slice,
+)
 from perdura.app.im_session_attachment import (
     attach_im_session,
     ensure_channel_member,
@@ -56,13 +65,26 @@ from perdura.app.im_session_attachment import (
     im_session_conversation_name,
 )
 from perdura.app.interaction_use_cases import sent_message_delivery
-from perdura.app.prepared_communication_targets import channel_target_requirements
+from perdura.app.prepared_communication_targets import (
+    StepChannelTargetAuthority,
+    channel_endpoints,
+    channel_owner_context,
+    channel_target_requirements,
+    setup_person_for_conversation,
+)
+from perdura.infra.runtime.execution.attachment_materialization import (
+    materialize_context_attachments,
+)
 from perdura.infra.runtime.execution.run_work_operations import RunMessageContext
 from perdura.kernel.communication.channel_commands import (
     ADD_MEMBER,
     REMOVE_MEMBER,
     AddChannelMember,
     RemoveChannelMember,
+)
+from perdura.kernel.communication.command_support import (
+    activation_owned_message_command_id,
+    setup_person_greeting_identity,
 )
 from perdura.kernel.communication.endpoint_commands import (
     REGISTER_ENDPOINT,
@@ -88,20 +110,29 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import (
-    ChannelHistoryResolution,
     channel_by_id,
     context_operator_channel,
     message_by_id,
-    resolve_channel_history,
+    messages_for_channel,
 )
 from perdura.kernel.communication.reducer import (
     CommunicationState,
-    CommunicationTransitionError,
 )
 from perdura.kernel.communication.reply_queries import reply_thread_for_channel
+from perdura.kernel.communication.stored_messages import StoredMessageReads
+from perdura.kernel.context.code_run_state import CodeRunId, CodeRunSubmission
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.history_not_loaded import (
+    MessageNotLoaded,
+    messages_not_loaded,
+)
+from perdura.kernel.context.operation_source import (
+    CodeRunOperationSource,
+    LiveOperationSource,
+    calling_code,
+)
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.admitted_history import retained_visible_message_ids
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.primitive.email_identity import canonical_email_mailbox
@@ -116,6 +147,13 @@ from perdura.primitive.identities import (
     RunId,
 )
 from pydantic import BaseModel, ConfigDict
+
+
+@runtime_checkable
+class RunStoredMessages(Protocol):
+    """Paged reads of the Messages a state knows, for a view that holds some."""
+
+    async def stored_messages(self, state: ContextState) -> StoredMessageReads: ...
 
 
 class RunIMAdmission(Protocol):
@@ -152,6 +190,8 @@ class PreparedCrossContextChannelSend(BaseModel):
     target_context_id: ContextId
     targets: tuple[DirectDeliveryTarget, ...]
     members: tuple[EndpointId, ...]
+    requirements: tuple[PermissionRequirement, ...]
+    ownership: tuple[PermissionRequirement, ...]
 
 
 @dataclass(frozen=True)
@@ -159,16 +199,68 @@ class RunCommunicationOperations:
     context: RunMessageContext
     filesystem_projection: ContextFilesystemProjection
     registered_files: tuple[ResourceId, ...]
-    channel_history: ChannelHistoryResolution
     im_admission: RunIMAdmission
-    operation_origin: OperationCommunicationOrigin | None = None
+    operation_origin: LiveOperationSource | None = None
+
+    @property
+    def asking_run_id(self) -> RunId | None:
+        """The Run this call belongs to; a CodeRun's call belongs to its Context."""
+
+        if isinstance(self.operation_origin, CodeRunOperationSource):
+            return None
+        return self.context.run_id
+
+    @property
+    def from_code(self) -> bool:
+        return isinstance(self.operation_origin, CodeRunOperationSource)
+
+    @property
+    def submission(self) -> CodeRunSubmission | None:
+        """The running code behind a CodeRun's call; None for a Step's."""
+
+        source = self.operation_origin
+        if not isinstance(source, CodeRunOperationSource):
+            return None
+        submission = self.context.snapshot().code_runs.running_submission(
+            source.claim_message_id
+        )
+        if submission is None:
+            raise PermissionError("The code that made this call has ended")
+        return submission
+
+    @property
+    def code_run_id(self) -> CodeRunId | None:
+        """The CodeRun a message states as its source; None for a Step's.
+
+        A call approved after its code ended is still the call of that code.
+        """
+
+        source = self.operation_origin
+        if not isinstance(source, CodeRunOperationSource):
+            return None
+        state = self.context.snapshot()
+        claim = calling_code(state, state.operations.require(source.operation_id))
+        if claim is None:
+            raise PermissionError("The code that made this call has ended")
+        return claim.code_run_id
 
     @property
     def sender_endpoint_id(self) -> EndpointId:
-        return self.context.snapshot().run(self.context.run_id).responsible_endpoint_id
+        if isinstance(self.operation_origin, CodeRunOperationSource):
+            return context_endpoint_id(self.context.context_id)
+        return run_by_id(
+            self.context.snapshot(), self.context.run_id
+        ).responsible_endpoint_id
 
     @property
-    def origin(self) -> CommunicationSource:
+    def origin(self) -> CommunicationSource | None:
+        """What a message states as its source.
+
+        A CodeRun's message states its CodeRun instead and has no origin.
+        """
+
+        if isinstance(self.operation_origin, CodeRunOperationSource):
+            return None
         if self.operation_origin is not None:
             if (
                 self.operation_origin.context_id,
@@ -206,20 +298,8 @@ class RunCommunicationOperations:
     ]:
         self.require_member(channel_id)
         state = self.context.snapshot()
-        owners = {
-            item.source_context_id
-            for item in state.conversation_inputs
-            if item.channel_id == channel_id
-            and item.source_context_id != self.context.context_id
-        }
-        if len(owners) > 1:
-            raise ValueError("A Channel requires one canonical owning Context")
-        owner = next(iter(owners)) if owners else self.context.context_id
-        endpoints = tuple(
-            state.communication.endpoint(item.endpoint_id).endpoint
-            for item in state.communication.memberships
-            if item.channel_id == channel_id
-        )
+        owner = channel_owner_context(state, channel_id)
+        endpoints = channel_endpoints(state, channel_id)
         existing = {endpoint.endpoint_id for endpoint in endpoints}
         endpoints = (
             *endpoints,
@@ -230,7 +310,7 @@ class RunCommunicationOperations:
             ),
         )
         return await channel_target_requirements(
-            ctx,
+            StepChannelTargetAuthority(ctx),
             channel_owner=owner,
             channel_id=channel_id,
             sender_endpoint_id=self.sender_endpoint_id,
@@ -239,7 +319,12 @@ class RunCommunicationOperations:
         )
 
     async def prepare_channel(
-        self, operation: ChannelOperation, arguments: JsonObject, ctx: StepKernelCtx
+        self,
+        operation: ChannelOperation,
+        arguments: JsonObject,
+        ctx: StepKernelCtx,
+        *,
+        instance_root: Path,
     ) -> PreparedEffectPort:
         if operation in {
             ChannelOperation.ATTACH_IM_SESSION,
@@ -298,6 +383,8 @@ class RunCommunicationOperations:
             )
         if operation is ChannelOperation.SEND:
             intent = ChannelSendIntent.model_validate(arguments)
+            if self.from_code:
+                self._require_reply_in_its_channel(intent)
             requirements, ownership, targets, members = await self.channel_requirements(
                 ctx, intent.channel_id, PermissionLevel.READ_WRITE
             )
@@ -328,16 +415,54 @@ class RunCommunicationOperations:
         )
         return PreparedEffect(
             provider_input=PreparedChannelHistory(operation=operation, intent=intent),
-            _execute=self._execute_channel_history,
+            _execute=partial(
+                self._execute_channel_history, instance_root=instance_root
+            ),
             requirements=requirements,
             ownership=ownership,
         )
+
+    async def require_delivery_accounts(
+        self, ctx: StepKernelCtx, targets: tuple[DirectDeliveryTarget, ...]
+    ) -> None:
+        """Refuse code's message when an account that must deliver it is withdrawn.
+
+        Delivery refuses it too, but later: the call would report a message
+        that never leaves.
+        """
+
+        if not self.from_code:
+            return
+        accounts = tuple(
+            PermissionRequirement(
+                object=binding.account, level=PermissionLevel.READ_WRITE
+            )
+            for target in targets
+            if isinstance(target.provider_target, ImDeliveryTarget)
+            and isinstance(
+                binding := target.provider_target.binding,
+                PreparedAccountDeliveryBinding,
+            )
+        )
+        withdrawn = await ctx.live_permissions.resolve(accounts, ownership=accounts)
+        if withdrawn.denied:
+            raise PermissionDeniedError(withdrawn.denied, refusal=withdrawn.refusal)
+
+    def _require_reply_in_its_channel(self, intent: ChannelSendIntent) -> None:
+        if not intent.reply_to_message_id:
+            return
+        original = message_by_id(
+            self.context.snapshot().communication, MessageId(intent.reply_to_message_id)
+        )
+        if original is None or original.channel_id != intent.channel_id:
+            raise PermissionError("A reply must answer a message of the same Channel")
 
     async def _execute_channel_send(
         self, prepared: PreparedChannelSend, ctx: StepKernelCtx
     ) -> JsonObject:
         intent = prepared.intent
         self.require_member(intent.channel_id)
+        await self.require_delivery_accounts(ctx, prepared.targets)
         posted = await self._post_channel_text(
             channel_id=intent.channel_id,
             sender_endpoint_id=self.sender_endpoint_id,
@@ -354,79 +479,30 @@ class RunCommunicationOperations:
         return self._channel_send_receipt(posted)
 
     async def _execute_channel_history(
-        self, prepared: PreparedChannelHistory, ctx: StepKernelCtx
+        self,
+        prepared: PreparedChannelHistory,
+        ctx: StepKernelCtx,
+        *,
+        instance_root: Path,
     ) -> JsonObject:
         intent = prepared.intent
         state = self.context.snapshot()
         self.require_member(intent.channel_id)
-        before = MessageId(intent.cursor) if intent.cursor else None
-        retained = self._retained_message_ids(state)
-        if prepared.operation is ChannelOperation.MESSAGES:
-            page = resolve_channel_history(
-                state.communication,
-                intent.channel_id,
-                limit=intent.limit,
-                before_message_id=before,
-                resolution=self.channel_history,
-                retained_message_ids=retained,
-            )
-            return {
-                "messages": [
-                    agent_channel_message_view(
-                        message,
-                        state=state,
-                        private_root=self.filesystem_projection.shared_root,
-                    ).model_dump(mode="json")
-                    for message in page.messages
-                ],
-                "has_more": page.has_more,
-                "next_cursor": page.next_before_message_id,
-            }
-        if not intent.reply_to_message_id:
-            raise ValueError("Channel thread requires its exact reply anchor")
-        page = reply_thread_for_channel(
-            state.communication,
-            intent.channel_id,
-            MessageId(intent.reply_to_message_id),
-            limit=intent.limit,
-            cursor=before,
-            retained_message_ids=retained,
-        )
-        return {
-            "root": agent_channel_message_view(
-                page.root,
-                state=state,
-                private_root=self.filesystem_projection.shared_root,
-            ).model_dump(mode="json"),
-            "replies": [
-                agent_channel_message_view(
-                    message,
-                    state=state,
-                    private_root=self.filesystem_projection.shared_root,
-                ).model_dump(mode="json")
-                for message in page.replies
-            ],
-            "has_more": page.has_more,
-            "next_cursor": page.next_cursor,
-        }
-
-    def _retained_message_ids(self, state: ContextState) -> frozenset[MessageId] | None:
-        """Identities recorded visible inside the reading Step's admitted window.
-
-        ``None`` is the retrievable past, which applies no filter. A withdrawn
-        past passes the recorded set, including the reading Step, and never a
-        timestamp threshold.
-        """
-
-        if self.channel_history is not ChannelHistoryResolution.WITHDRAWN:
-            return None
-        reading = state.step(self.context.step_id)
-        identities = retained_visible_message_ids(
+        reads = None
+        if not state.communication.is_complete:
+            # A view released while code ran holds only some Messages: the
+            # page is read from the store, never by loading history.
+            if not isinstance(self.context, RunStoredMessages):
+                raise messages_not_loaded()
+            reads = await self.context.stored_messages(state)
+        return await channel_history_page(
             state,
-            reading,
-            past_is_retrievable=False,
+            prepared.operation,
+            intent,
+            instance_root=instance_root,
+            private_root=self.filesystem_projection.shared_root,
+            reads=reads,
         )
-        return frozenset() if identities is None else identities
 
     async def activation_binding(
         self,
@@ -594,6 +670,7 @@ class RunCommunicationOperations:
                     occurred_at=self.context.clock(),
                     reply_to=reply_to,
                     origin=self.origin,
+                    code_run_id=self.code_run_id,
                     delivery_targets=delivery_targets,
                     expected_members=expected_members,
                     alert=alert,
@@ -602,7 +679,9 @@ class RunCommunicationOperations:
         )
         return self.context.snapshot().communication.posted_message(message_id)
 
-    def accepted_channel_send_result(self, arguments: JsonObject) -> JsonObject | None:
+    async def accepted_channel_send_result(
+        self, arguments: JsonObject
+    ) -> JsonObject | None:
         """Receipt if this SEND already committed ``communication.message_posted``.
 
         The derived MessageId is the same identity ``_channel_send`` would have
@@ -614,11 +693,22 @@ class RunCommunicationOperations:
         message_id = derive_message_id(
             self.context.command_id(ChannelOperation.SEND.value), 0
         )
+        state = self.context.snapshot()
+        communication = state.communication
+        if communication.holds_message(message_id):
+            return self._channel_send_receipt(communication.posted_message(message_id))
         try:
-            posted = self.context.snapshot().communication.posted_message(message_id)
-        except CommunicationTransitionError:
-            return None
-        return self._channel_send_receipt(posted)
+            if not communication.stores_message(message_id):
+                return None
+        except MessageNotLoaded:
+            # Only the store knows whether a view that lacks it has it.
+            pass
+        # A current view no longer holds the send once its Channel moved on.
+        if not isinstance(self.context, RunStoredMessages):
+            raise messages_not_loaded()
+        reads = await self.context.stored_messages(state)
+        found = (await reads.by_id((message_id,))).get(message_id)
+        return None if found is None else self._channel_send_receipt(found.message)
 
     def _channel_send_receipt(self, posted: PostedCommunicationMessage) -> JsonObject:
         text = (
@@ -710,6 +800,11 @@ class RunCommunicationOperations:
         MessageId and none needs the Channel's history to find the Message.
         """
 
+        source = self.operation_origin
+        if isinstance(source, CodeRunOperationSource):
+            return activation_owned_message_command_id(
+                self.context.context_id, source.operation_id, channel_id, identity
+            )
         return owned_message_command_id(
             self.context.context_id, self.context.run_id, channel_id, identity
         )
@@ -729,11 +824,15 @@ class RunCommunicationOperations:
         posted = message_by_id(snapshot.communication, message_id)
         if posted is None:
             return None
-        if posted.origin is None or (
-            posted.origin.context_id,
-            posted.origin.run_id,
-        ) != (self.context.context_id, self.context.run_id):
-            raise PermissionError("Owned Message belongs to another Context or Run")
+        if self.from_code:
+            owns = posted.code_run_id == self.code_run_id and posted.origin is None
+        else:
+            owns = posted.origin is not None and (
+                posted.origin.context_id,
+                posted.origin.run_id,
+            ) == (self.context.context_id, self.context.run_id)
+        if not owns:
+            raise PermissionError("Owned Message belongs to another execution")
         self.require_member(ChannelId(channel_id))
         return sent_message_delivery(snapshot.delivery, message_id)
 
@@ -787,21 +886,7 @@ class RunCommunicationOperations:
         account: MessagingAccountPermissionObject,
         chat_id: str,
     ) -> str | None:
-        for row in self.context.snapshot().communication.endpoints:
-            descriptor = row.endpoint.descriptor
-            if (
-                isinstance(descriptor, ImEndpointDescriptor)
-                and descriptor.session == chat_id
-                and descriptor.setup_account == account
-                and descriptor.setup_person
-                and descriptor.owner_context_id == self.context.context_id
-                and descriptor.profile_id
-                == gateway_profile_id(
-                    account.owner, account.platform, account.profile_name
-                )
-            ):
-                return descriptor.setup_person
-        return None
+        return setup_person_for_conversation(self.context.snapshot(), account, chat_id)
 
     async def post_setup_person_greeting(
         self,
@@ -830,19 +915,20 @@ class RunCommunicationOperations:
             member_endpoint_id=self.sender_endpoint_id,
         )
         generation = 0
-        identity = f"im-setup-person-verification:{generation}"
+        identity = setup_person_greeting_identity(generation)
         existing = self.owned_message_delivery(
             channel_id=str(channel_id), identity=identity
         )
         while (
-            existing is not None
+            not self.from_code
+            and existing is not None
             and existing.state is SentMessageDeliveryState.FAILED
             and not existing.possibly_delivered
             and existing.error_category
             != DeliveryErrorCategory.UNSUPPORTED_CAPABILITY.value
         ):
             generation += 1
-            identity = f"im-setup-person-verification:{generation}"
+            identity = setup_person_greeting_identity(generation)
             existing = self.owned_message_delivery(
                 channel_id=str(channel_id), identity=identity
             )
@@ -968,9 +1054,11 @@ class RunCommunicationOperations:
         execution = intent.route.execution
         if (execution.context_id, execution.run_id) != (
             self.context.context_id,
-            self.context.run_id,
+            self.asking_run_id,
         ):
-            raise ValueError("Outbound Email route must belong to its submitting Run")
+            raise ValueError(
+                "Outbound Email route must belong to its submitting execution"
+            )
         state_before = self.context.snapshot()
         communication = state_before.communication
         channel = context_operator_channel(
@@ -1049,6 +1137,7 @@ class RunCommunicationOperations:
                     occurred_at=self.context.clock(),
                     reply_to=None,
                     origin=self.origin,
+                    code_run_id=self.code_run_id,
                     delivery_targets=(
                         DirectDeliveryTarget(
                             endpoint_id=email_endpoint_id(intent.sender.address),
@@ -1098,6 +1187,159 @@ class RunCommunicationOperations:
             message_id=message_id,
             delivery_id=deliveries[0].delivery_id,
         )
+
+
+async def channel_history_page(
+    state: ContextState,
+    operation: ChannelOperation,
+    intent: ChannelHistoryIntent,
+    *,
+    instance_root: Path,
+    private_root: Path,
+    reads: StoredMessageReads | None = None,
+) -> JsonObject:
+    """One page of a Channel's messages, or of one reply thread in it.
+
+    `reads` pages a current view's Messages from the store.
+    """
+
+    async def materialize(messages: tuple[PostedCommunicationMessage, ...]) -> None:
+        attachments = tuple(
+            attachment for message in messages for attachment in message.attachments
+        )
+        if attachments:
+            await to_thread.run_sync(
+                partial(
+                    materialize_context_attachments,
+                    state=state,
+                    instance_root=instance_root,
+                    context_id=state.record.context_id,
+                    private_root=private_root,
+                    only_missing=True,
+                    selected_attachments=attachments,
+                )
+            )
+
+    before = MessageId(intent.cursor) if intent.cursor else None
+    if reads is not None:
+        return await _stored_history_page(
+            reads,
+            state,
+            operation,
+            intent,
+            before,
+            materialize=materialize,
+            private_root=private_root,
+        )
+    if operation is ChannelOperation.MESSAGES:
+        page = messages_for_channel(
+            state.communication,
+            intent.channel_id,
+            limit=intent.limit,
+            before_message_id=before,
+        )
+        await materialize(page.messages)
+        return {
+            "messages": [
+                agent_channel_message_view(
+                    message,
+                    state=state,
+                    private_root=private_root,
+                ).model_dump(mode="json")
+                for message in page.messages
+            ],
+            "has_more": page.has_more,
+            "next_cursor": page.next_before_message_id,
+        }
+    if not intent.reply_to_message_id:
+        raise ValueError("Channel thread requires its exact reply anchor")
+    page = reply_thread_for_channel(
+        state.communication,
+        intent.channel_id,
+        MessageId(intent.reply_to_message_id),
+        limit=intent.limit,
+        cursor=before,
+    )
+    await materialize((page.root, *page.replies))
+    return {
+        "root": agent_channel_message_view(
+            page.root,
+            state=state,
+            private_root=private_root,
+        ).model_dump(mode="json"),
+        "replies": [
+            agent_channel_message_view(
+                message,
+                state=state,
+                private_root=private_root,
+            ).model_dump(mode="json")
+            for message in page.replies
+        ],
+        "has_more": page.has_more,
+        "next_cursor": page.next_cursor,
+    }
+
+
+async def _stored_history_page(
+    reads: StoredMessageReads,
+    state: ContextState,
+    operation: ChannelOperation,
+    intent: ChannelHistoryIntent,
+    before: MessageId | None,
+    *,
+    materialize: Callable[[tuple[PostedCommunicationMessage, ...]], Awaitable[None]],
+    private_root: Path,
+) -> JsonObject:
+    """`channel_history_page` read from the store, as the complete state reads."""
+
+    if operation is ChannelOperation.MESSAGES:
+        page = await stored_channel_slice(
+            reads, state, intent.channel_id, limit=intent.limit, cursor=before
+        )
+        await materialize(page.messages)
+        return {
+            "messages": [
+                agent_channel_message_view(
+                    message,
+                    state=page.viewed,
+                    private_root=private_root,
+                    reply_counts=page.reply_counts,
+                ).model_dump(mode="json")
+                for message in page.messages
+            ],
+            "has_more": page.has_more,
+            "next_cursor": page.next_cursor,
+        }
+    if not intent.reply_to_message_id:
+        raise ValueError("Channel thread requires its exact reply anchor")
+    thread = await stored_thread_slice(
+        reads,
+        state,
+        intent.channel_id,
+        MessageId(intent.reply_to_message_id),
+        limit=intent.limit,
+        cursor=before,
+    )
+    await materialize((thread.root, *thread.replies))
+    return {
+        "root": agent_channel_message_view(
+            thread.root,
+            state=thread.viewed,
+            private_root=private_root,
+            reply_counts=thread.reply_counts,
+        ).model_dump(mode="json"),
+        "replies": [
+            agent_channel_message_view(
+                message,
+                state=thread.viewed,
+                private_root=private_root,
+                reply_counts=thread.reply_counts,
+            ).model_dump(mode="json")
+            for message in thread.replies
+        ],
+        "has_more": thread.has_more,
+        "next_cursor": thread.next_cursor,
+    }
 
 
 def required_text(arguments: JsonObject, field: str) -> str:

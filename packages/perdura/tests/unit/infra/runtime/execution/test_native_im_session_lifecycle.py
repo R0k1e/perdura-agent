@@ -86,7 +86,7 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import messages_for_channel
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.security_commands import ChangeContextPermissions
 from perdura.kernel.delivery.models import DeliveryPhase
 from perdura.kernel.instance.gateways import (
@@ -103,7 +103,6 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
-    RunId,
     RuntimeComponentId,
 )
 
@@ -272,14 +271,25 @@ class _ActivationCall:
     delivery: IMActivationDelivery
 
 
-async def _activate_main_profile(runtime, *, suffix):
-    arguments = {
-        "platform": _PLATFORM,
-        "name": "main",
-        "chat_id": _CHAT,
-        "greeting": "Ready to chat.",
-    }
-    executor = await runtime.executor("im.activate_for_context", arguments, suffix)
+_ACTIVATION_ARGUMENTS = {
+    "platform": _PLATFORM,
+    "name": "main",
+    "chat_id": _CHAT,
+    "greeting": "Ready to chat.",
+}
+
+
+async def _activation_call(runtime, *, suffix):
+    """One recorded activation call; preparing it again replays that call."""
+
+    return await runtime.executor(
+        "im.activate_for_context", dict(_ACTIVATION_ARGUMENTS), suffix
+    )
+
+
+async def _activate_main_profile(runtime, *, suffix=None, call=None):
+    arguments = dict(_ACTIVATION_ARGUMENTS)
+    executor = call or await _activation_call(runtime, suffix=suffix)
     address = await prepared_provider_call(
         IMExecutionProvider(_NoGatewaySpecs()),
         arguments,
@@ -327,11 +337,8 @@ def _greeting_deliveries(runtime, channel_id):
     )
 
 
-async def _post_owned_message(runtime, *, channel_id, identity, text, suffix):
-    executor = await runtime.executor(
-        "im.activate_for_context", {"platform": _PLATFORM, "name": "main"}, suffix
-    )
-    return await executor.post_owned_message(
+async def _post_owned_message(runtime, *, call, channel_id, identity, text):
+    return await call.post_owned_message(
         channel_id=channel_id, identity=identity, text=text, account=_account()
     )
 
@@ -445,17 +452,15 @@ async def test_later_runs_share_context_attachment_without_cross_context_takeove
         profile = _profile("main")
         await runtime.configure(profile, chat_id=_CHAT)
         first_channel = await _attach_session(runtime, suffix="first")
-        initial_run_id = runtime.run_id
-        await runtime.start_later_run(RunId("later-owner-run"))
+        await runtime.start_later_code("later-owner-code")
         second_channel = await _attach_session(runtime, suffix="second")
         assert second_channel == first_channel
-        foreign_id, foreign_run, foreign_step = await admit_active_run(
+        foreign_id, foreign_admission, foreign_claim = await admit_active_run(
             runtime.opened, key="foreign-context"
         )
         foreign = NativeIMRuntime(
-            runtime.opened, runtime.root, foreign_id, foreign_run, foreign_step
+            runtime.opened, runtime.root, foreign_id, foreign_admission, foreign_claim
         )
-        await foreign.start_later_run(runtime.run_id)
         await _grant_session_authority(foreign)
         await _attach_session(foreign, suffix="foreign")
         foreign_before = foreign.context
@@ -464,7 +469,7 @@ async def test_later_runs_share_context_attachment_without_cross_context_takeove
             runtime,
             sessions=runtime.sessions,
             owner_context_id=runtime.context_id,
-            goal_grants=GoalApprovalGrants(),
+            approval_grants=HostApprovalGrants(),
         )
         result = await ingress.ingest(
             normalize_im_event(
@@ -488,15 +493,10 @@ async def test_later_runs_share_context_attachment_without_cross_context_takeove
             runtime.context_commands[-1][1].data
         )
         assert str(posted.channel_id) == second_channel
-        assert foreign.run_id == runtime.run_id
         assert foreign.context == foreign_before
         assert (
-            len(runtime.context.communication.messages)
-            == len(owner_before.communication.messages) + 1
-        )
-        assert (
-            runtime.context.run(initial_run_id).responsible_endpoint_id
-            == runtime.context.run(runtime.run_id).responsible_endpoint_id
+            len(runtime.context.communication.all_messages())
+            == len(owner_before.communication.all_messages()) + 1
         )
         assert runtime.sessions.profiles() == (profile,)
         assert runtime.sessions.sessions()[0].title == "Project Alpha"
@@ -549,15 +549,11 @@ async def test_a_first_activation_states_the_greeting_delivery_as_pending(
 async def test_a_run_reads_the_delivery_of_the_message_it_owns_by_identity(
     tmp_path,
 ) -> None:
-    """IM-ACT-006: an owned Message is found by identity, per Context and Run."""
+    """IM-ACT-006: an owned Message is found by identity, per Context and call."""
     async with _scenario(tmp_path) as runtime:
         await runtime.configure(_profile("main"), chat_id=_CHAT, title="Project Alpha")
-        result = await _activate_main_profile(runtime, suffix="first")
-        own = await runtime.executor(
-            "im.activate_for_context",
-            {"platform": _PLATFORM, "name": "main"},
-            "read-own",
-        )
+        own = await _activation_call(runtime, suffix="first")
+        result = await _activate_main_profile(runtime, call=own)
         pending = own.owned_message_delivery(
             channel_id=result.delivery.channel_id, identity=_GREETING_IDENTITY
         )
@@ -565,13 +561,12 @@ async def test_a_run_reads_the_delivery_of_the_message_it_owns_by_identity(
         delivered = own.owned_message_delivery(
             channel_id=result.delivery.channel_id, identity=_GREETING_IDENTITY
         )
-        foreign_id, foreign_run, foreign_step = await admit_active_run(
+        foreign_id, foreign_admission, foreign_claim = await admit_active_run(
             runtime.opened, key="foreign-owner"
         )
         foreign = NativeIMRuntime(
-            runtime.opened, runtime.root, foreign_id, foreign_run, foreign_step
+            runtime.opened, runtime.root, foreign_id, foreign_admission, foreign_claim
         )
-        await foreign.start_later_run(runtime.run_id)
         other = await foreign.executor(
             "im.activate_for_context",
             {"platform": _PLATFORM, "name": "main"},
@@ -601,23 +596,18 @@ async def test_an_owned_message_is_posted_once_under_its_identity(tmp_path) -> N
     async with _scenario(tmp_path) as runtime:
         await runtime.configure(_profile("main"), chat_id=_CHAT, title="Project Alpha")
         channel_id = await _attach_session(runtime, suffix="attach")
-        messages_before = len(runtime.context.communication.messages)
+        messages_before = len(runtime.context.communication.all_messages())
+        call = await runtime.executor(
+            "im.activate_for_context", {"platform": _PLATFORM, "name": "main"}, "post"
+        )
         first = await _post_owned_message(
-            runtime,
-            channel_id=channel_id,
-            identity="notice",
-            text="first",
-            suffix="post-1",
+            runtime, call=call, channel_id=channel_id, identity="notice", text="first"
         )
         second = await _post_owned_message(
-            runtime,
-            channel_id=channel_id,
-            identity="notice",
-            text="second",
-            suffix="post-2",
+            runtime, call=call, channel_id=channel_id, identity="notice", text="second"
         )
         assert second.message_id == first.message_id
-        assert len(runtime.context.communication.messages) == messages_before + 1
+        assert len(runtime.context.communication.all_messages()) == messages_before + 1
         assert len(_messages_posted_by_run(runtime, channel_id)) == 1
 
 
@@ -628,7 +618,8 @@ async def test_channel_traffic_does_not_make_activation_post_a_second_greeting(
     """IM-ACT-007: the greeting is found by identity, not in a history window."""
     async with _scenario(tmp_path) as runtime:
         await runtime.configure(_profile("main"), chat_id=_CHAT, title="Project Alpha")
-        first = await _activate_main_profile(runtime, suffix="first")
+        call = await _activation_call(runtime, suffix="first")
+        first = await _activate_main_profile(runtime, call=call)
         for index in range(60):
             await _channel(
                 runtime,
@@ -641,7 +632,7 @@ async def test_channel_traffic_does_not_make_activation_post_a_second_greeting(
                 },
                 suffix=f"traffic-{index}",
             )
-        second = await _activate_main_profile(runtime, suffix="second")
+        second = await _activate_main_profile(runtime, call=call)
         assert second.delivery.message_id == first.delivery.message_id
         assert (
             len(_messages_posted_by_run(runtime, first.delivery.channel_id, limit=100))
@@ -651,11 +642,12 @@ async def test_channel_traffic_does_not_make_activation_post_a_second_greeting(
 
 @pytest.mark.anyio
 async def test_a_retry_before_the_delivery_settles_is_still_pending(tmp_path) -> None:
-    """IM-ACT-004: a later call demands the evidence the first call demands."""
+    """IM-ACT-004: a replayed call demands the evidence the first one demands."""
     async with _scenario(tmp_path) as runtime:
         await runtime.configure(_profile("main"), chat_id=_CHAT, title="Project Alpha")
-        first = await _activate_main_profile(runtime, suffix="first")
-        second = await _activate_main_profile(runtime, suffix="second")
+        call = await _activation_call(runtime, suffix="first")
+        first = await _activate_main_profile(runtime, call=call)
+        second = await _activate_main_profile(runtime, call=call)
         assert runtime.context.operations.require(first.operation_id).outcome is None
         assert runtime.context.operations.require(second.operation_id).outcome is None
         assert second.delivery.message_id == first.delivery.message_id
@@ -666,13 +658,14 @@ async def test_a_retry_before_the_delivery_settles_is_still_pending(tmp_path) ->
 async def test_activation_is_connected_once_the_provider_acknowledged_the_greeting(
     tmp_path,
 ) -> None:
-    """IM-ACT-004: connected is the provider's acknowledgement, on any call."""
+    """IM-ACT-004: connected is the provider's acknowledgement, on any replay."""
     async with _scenario(tmp_path) as runtime:
         await runtime.configure(_profile("main"), chat_id=_CHAT, title="Project Alpha")
         transport = _GreetingTransport(runtime)
-        first = await _activate_main_profile(runtime, suffix="first")
+        call = await _activation_call(runtime, suffix="first")
+        first = await _activate_main_profile(runtime, call=call)
         await _settle_deliveries(runtime, transport)
-        second = await _activate_main_profile(runtime, suffix="second")
+        second = await _activate_main_profile(runtime, call=call)
         assert _greeting_deliveries(runtime, first.delivery.channel_id) == (
             DeliveryPhase.SUCCEEDED,
         )
@@ -756,9 +749,10 @@ async def test_an_unknown_greeting_outcome_is_not_retried_as_a_new_send(
             failure="provider acknowledgement was lost",
             possibly_delivered=True,
         )
-        first = await _activate_main_profile(runtime, suffix="first")
+        call = await _activation_call(runtime, suffix="first")
+        first = await _activate_main_profile(runtime, call=call)
         await _settle_deliveries(runtime, transport)
-        second = await _activate_main_profile(runtime, suffix="second")
+        second = await _activate_main_profile(runtime, call=call)
         assert second.delivery.message_id == first.delivery.message_id
         await _settle_deliveries(runtime, transport)
         for call in (first, second):
@@ -779,7 +773,7 @@ async def test_later_ingress_enriches_an_existing_session_fact(tmp_path) -> None
             _session("main"), operation_id=OperationId("op-register-empty-session")
         )
         await CommunicationIngressService(
-            runtime, goal_grants=GoalApprovalGrants()
+            runtime, approval_grants=HostApprovalGrants()
         ).ingest(
             normalize_im_event(
                 _profile("main"),
@@ -826,7 +820,7 @@ async def test_catch_up_ingress_yields_the_same_canonical_messages_as_live(tmp_p
                 runtime,
                 sessions=runtime.sessions,
                 owner_context_id=runtime.context_id,
-                goal_grants=GoalApprovalGrants(),
+                approval_grants=HostApprovalGrants(),
             ).ingest_provider_event(_profile("main"), event)
             (command,) = tuple(
                 command

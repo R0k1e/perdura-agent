@@ -1,16 +1,15 @@
 """The single native Context syscall application dispatcher."""
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import Protocol, assert_never
 
 from perdura.abi.context import ContextControlAction
-from perdura.abi.context_reference import ContextReferenceView
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.context_operations import (
     ContextCaller,
     ContextConfigureRequest,
-    ContextCreateAdmission,
+    ContextCreateOptions,
     ContextCreateReceipt,
     ContextEnableRequest,
     ContextFetchRequest,
@@ -19,7 +18,6 @@ from perdura.abi.execution.context_operations import (
     ContextListRequest,
     ContextPluginConfigureRequest,
     ContextPluginRequest,
-    ContextReferenceRequest,
     ContextRegisterMcpServerRequest,
     ContextRenameRequest,
     ContextRequest,
@@ -28,10 +26,9 @@ from perdura.abi.execution.context_operations import (
     ContextSecretRequest,
     ContextSendRequest,
     ContextStoreSecretRequest,
-    ContextSubscriptionRequest,
     ContextTargetRequest,
     DeliveredFile,
-    require_context_operations,
+    context_caller,
     require_context_request,
     validate_context_request,
 )
@@ -75,7 +72,6 @@ from perdura.app.context_agent_messages import (
     ReferencedChannelTarget,
 )
 from perdura.app.context_agent_reads import ContextAgentReads
-from perdura.app.context_agent_references import ContextAgentReferences
 from perdura.app.context_agent_run_control import ContextAgentRunControl
 from perdura.app.context_agent_secrets import (
     ContextAgentSecrets,
@@ -94,6 +90,7 @@ from perdura.app.personal_instance_administration import (
     PersonalInstanceAdministration,
 )
 from perdura.app.reclaimed_workspace_reopening import ReclaimedWorkspaceSender
+from perdura.app.work_result_files import AgentSubmissionFiles
 from perdura.kernel.communication.message_commands import DirectDeliveryTarget
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
@@ -116,14 +113,14 @@ class AgentRunAdmission(Protocol):
     async def __call__(
         self,
         caller: ContextCaller,
-        requested: ContextCreateAdmission,
+        requested: ContextCreateOptions,
         operation: ContextHostOperation,
         *,
         folder: str | None = None,
     ) -> ContextCreateReceipt: ...
 
     def admit_options(
-        self, requested: ContextCreateAdmission, operation: ContextHostOperation
+        self, requested: ContextCreateOptions, operation: ContextHostOperation
     ) -> str | None:
         """The resolved folder, or the refusal of the folder or the model."""
         ...
@@ -161,7 +158,7 @@ class AgentPluginCommands(Protocol):
 class PreparedContextCreation(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     caller: ContextCaller
-    request: ContextCreateAdmission
+    request: ContextCreateOptions
     # The resolved folder the person approved, re-admitted before provisioning.
     folder: str | None
 
@@ -212,14 +209,15 @@ class ContextHostOperations:
         secrets: ContextAgentSecrets,
         plugins: AgentPluginCommands,
         capabilities: ContextCapabilitiesQuery,
-        references: ContextAgentReferences,
         run_control: ContextAgentRunControl,
         lifecycle: ContextAgentLifecycle,
         messages: ContextAgentMessages,
         deliveries: ContextAgentDeliveries,
         workspaces: ContextAgentWorkspaces,
         instance: PersonalInstanceAdministration,
-        execution_secrets: Callable[[ContextState, RunId], SecretResolverPort]
+        execution_secrets: Callable[
+            [ContextState, RunId | None], Awaitable[SecretResolverPort]
+        ]
         | None = None,
     ) -> None:
         self._deliveries = deliveries
@@ -233,7 +231,6 @@ class ContextHostOperations:
         self._secrets = secrets
         self._plugins = plugins
         self._capabilities = capabilities
-        self._references = references
         self._run_control = run_control
         self._lifecycle = lifecycle
         self._messages = messages
@@ -244,19 +241,10 @@ class ContextHostOperations:
         operation: ContextHostOperation,
         request: ContextRequest,
         *,
-        caller: ContextCaller,
         ctx: StepKernelCtx,
     ) -> PreparedEffectPort:
         validate_context_request(operation, request)
-        native = require_context_operations(ctx)
-        if caller != ContextCaller(
-            context_id=native.context_id,
-            run_id=native.run_id,
-            operation_id=native.operation_id,
-        ):
-            raise PermissionError(
-                "Context preparation requires the exact admitted caller"
-            )
+        caller = context_caller(ctx)
         target_id = (
             request.context_id
             if isinstance(request, ContextTargetRequest)
@@ -333,7 +321,7 @@ class ContextHostOperations:
             resolver = (
                 None
                 if self._execution_secrets is None
-                else self._execution_secrets(source, caller.run_id)
+                else await self._execution_secrets(source, caller.run_id)
             )
             endpoint = prepare_mcp_http_endpoint(
                 server.url,
@@ -403,24 +391,6 @@ class ContextHostOperations:
                 requirements=(*requirements, secret_write),
                 ownership=(*ownership, secret_write) if current is None else ownership,
             )
-        if isinstance(request, ContextReferenceRequest):
-            source_read = PermissionRequirement(
-                object=ContextPermissionObject(
-                    instance_id=ctx.instance_id, context_id=request.source_context_id
-                ),
-                level=PermissionLevel.READ,
-            )
-            async with self._coordinator.hold():
-                source = await self._access.preparation_target(
-                    caller, request.source_context_id, FileAccess.READ_ONLY
-                )
-                owns_source = (
-                    request.source_context_id == caller.context_id
-                    or source.record.parent_context_id == caller.context_id
-                )
-            requirements += (source_read,)
-            if owns_source:
-                ownership += (source_read,)
         if operation is ContextHostOperation.LIST:
             list_request = require_context_request(request, ContextListRequest)
             context_ids = await self._reads.list_targets(
@@ -509,7 +479,7 @@ class ContextHostOperations:
                     ),
                 ),
             )
-        if isinstance(request, ContextCreateAdmission):
+        if isinstance(request, ContextCreateOptions):
             folder = self._runs.admit_options(request, operation)
             evidence: tuple[PermissionTargetEvidence, ...] = ()
             if folder is not None:
@@ -550,12 +520,7 @@ class ContextHostOperations:
         prepared: PreparedContextCreation,
         ctx: StepKernelCtx,
     ) -> JsonObject:
-        native = require_context_operations(ctx)
-        caller = ContextCaller(
-            context_id=native.context_id,
-            run_id=native.run_id,
-            operation_id=native.operation_id,
-        )
+        caller = context_caller(ctx)
         if caller != prepared.caller:
             raise PermissionError("Prepared Context creation belongs to another caller")
         return (
@@ -567,12 +532,7 @@ class ContextHostOperations:
     async def _execute_instance_change(
         self, prepared: PreparedInstanceChange, ctx: StepKernelCtx
     ) -> JsonObject:
-        native = require_context_operations(ctx)
-        caller = ContextCaller(
-            context_id=native.context_id,
-            run_id=native.run_id,
-            operation_id=native.operation_id,
-        )
+        caller = context_caller(ctx)
         if caller != prepared.caller:
             raise PermissionError("Prepared instance change belongs to another caller")
         async with self._coordinator.hold():
@@ -584,12 +544,7 @@ class ContextHostOperations:
     async def _execute_deletion(
         self, prepared: PreparedWorkspaceDeletion, ctx: StepKernelCtx
     ) -> JsonObject:
-        native = require_context_operations(ctx)
-        caller = ContextCaller(
-            context_id=native.context_id,
-            run_id=native.run_id,
-            operation_id=native.operation_id,
-        )
+        caller = context_caller(ctx)
         if caller != prepared.caller:
             raise PermissionError("Prepared deletion belongs to another caller")
         return await self._workspaces.delete(caller, prepared.target)
@@ -612,12 +567,7 @@ class ContextHostOperations:
     async def _execute_mcp_registration(
         self, prepared: PreparedContextMcpRegistration, ctx: StepKernelCtx
     ) -> JsonObject:
-        native = require_context_operations(ctx)
-        caller = ContextCaller(
-            context_id=native.context_id,
-            run_id=native.run_id,
-            operation_id=native.operation_id,
-        )
+        caller = context_caller(ctx)
         if caller != prepared.caller:
             raise PermissionError("Prepared MCP registration belongs to another caller")
         return await self._plugins.register_mcp_server(
@@ -627,12 +577,7 @@ class ContextHostOperations:
     async def _execute_list(
         self, prepared: PreparedContextList, ctx: StepKernelCtx
     ) -> JsonObject:
-        native = require_context_operations(ctx)
-        caller = ContextCaller(
-            context_id=native.context_id,
-            run_id=native.run_id,
-            operation_id=native.operation_id,
-        )
+        caller = context_caller(ctx)
         if caller != prepared.caller:
             raise PermissionError("Prepared Context listing belongs to another caller")
         return await self._reads.list(
@@ -648,12 +593,7 @@ class ContextHostOperations:
         request: ContextRequest,
         ctx: StepKernelCtx,
     ) -> JsonValue:
-        native = require_context_operations(ctx)
-        caller = ContextCaller(
-            context_id=native.context_id,
-            run_id=native.run_id,
-            operation_id=native.operation_id,
-        )
+        caller = context_caller(ctx)
         if caller != prepared_caller:
             raise PermissionError(
                 "Prepared Context operation belongs to another caller"
@@ -666,6 +606,8 @@ class ContextHostOperations:
                 raise RuntimeError(
                     "Context sends require their prepared Channel targets"
                 )
+            case ContextHostOperation.DELEGATE:
+                raise PermissionError("delegate runs in CodeRuns only")
             case ContextHostOperation.CREATE | ContextHostOperation.OPEN:
                 raise RuntimeError(
                     "Context creation requires its prepared folder admission"
@@ -761,21 +703,6 @@ class ContextHostOperations:
                 raise RuntimeError(
                     "Secret storage requires its frozen prepared binding"
                 )
-            case ContextHostOperation.REFERENCE:
-                request = require_context_request(request, ContextReferenceRequest)
-                reference = await self._references.attach(
-                    caller, **request.model_dump()
-                )
-                return ContextReferenceView(
-                    reference_id=reference.reference_id,
-                    owner_context_id=reference.owner_context_id,
-                    source_context_id=reference.source_context_id,
-                    export_id=reference.export_id,
-                    mode=reference.mode,
-                    version=reference.version,
-                    label=reference.label,
-                    origin_context_id=reference.origin_context_id,
-                ).model_dump(mode="json")
             case (
                 ContextHostOperation.CANCEL
                 | ContextHostOperation.PAUSE
@@ -817,14 +744,7 @@ class ContextHostOperations:
                     operation,
                     context_id=request.context_id,
                     arguments=arguments,
-                    goal=request.goal,
-                )
-            case ContextHostOperation.CANCEL_SUBSCRIPTION:
-                request = require_context_request(request, ContextSubscriptionRequest)
-                return await self._workspaces.cancel_subscription(
-                    caller,
-                    context_id=request.context_id,
-                    subscription_id=request.subscription_id,
+                    instructions=request.instructions,
                 )
             case ContextHostOperation.DELETE:
                 raise RuntimeError("Workspace deletion requires its prepared card")
@@ -858,6 +778,9 @@ class ContextHostOperations:
                     limit=request.limit,
                     step_seq=request.step_seq,
                     arguments=arguments,
+                    before=request.before,
+                    work_item_id=request.work_item_id,
+                    refs=request.refs,
                 )
             case _:
                 assert_never(operation)
@@ -900,6 +823,7 @@ class ContextHostOperations:
         expected_owner: ContextId,
         delivery_targets: tuple[DirectDeliveryTarget, ...],
         expected_members: tuple[EndpointId, ...],
+        publications: AgentSubmissionFiles | None = None,
     ) -> JsonObject | None:
         return await self._messages.send_channel(
             caller,
@@ -907,4 +831,5 @@ class ContextHostOperations:
             expected_owner=expected_owner,
             delivery_targets=delivery_targets,
             expected_members=expected_members,
+            publications=publications,
         )

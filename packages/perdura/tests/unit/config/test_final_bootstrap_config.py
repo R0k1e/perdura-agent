@@ -8,33 +8,24 @@ from helpers.config_service import (
     build_test_bootstrap_config,
     build_test_runtime_config,
 )
+from loguru import logger
 from omegaconf import OmegaConf
-from perdura.app.config.configuration_authority import validate_mapping_against_model
 from perdura.app.config.experiment import ExperimentConfig
 from perdura.app.config.final_bootstrap import (
     FinalBootstrapConfig,
-    FinalRuntimeBootstrapConfig,
     project_runtime_wiring_config,
 )
-from perdura.app.config.provider_app_registry import ProviderAppConfigRegistry
 from perdura.infra.config.bootstrap_reader import (
     read_final_bootstrap_config,
     read_merged_final_bootstrap_config,
 )
-from perdura.kernel.ablation import AblationLevel, AblationPolicy
-from perdura.kernel.config import RuntimeConfig, default_syscall_limits
+from perdura.kernel.config import RuntimeConfig, SecurityConfig
 from perdura.kernel.instance.settings_models import InstanceSettingsState
 from pydantic import ValidationError
 
 
 def _set_attribute(target: object, attribute: str, value: object) -> None:
     setattr(target, attribute, value)
-
-
-def _provider_registry() -> ProviderAppConfigRegistry:
-    registry = ProviderAppConfigRegistry()
-    registry.close()
-    return registry
 
 
 def _mapping_for_path(path: str) -> dict[str, object]:
@@ -49,17 +40,11 @@ def _mapping_for_path(path: str) -> dict[str, object]:
     return nested
 
 
-def test_default_syscall_limits_leave_search_quota_to_the_upstream_provider() -> None:
-    limits = default_syscall_limits()
-
-    assert limits["shell"].rate == 0
-
-
 def test_final_bootstrap_config_is_frozen_and_rejects_unknown_top_level() -> None:
     config = build_test_bootstrap_config()
 
     with pytest.raises(ValidationError):
-        _set_attribute(config, "strategy_kind", "react")
+        _set_attribute(config, "public_base_url", "https://other.example.test")
     with pytest.raises(ValidationError, match="extra_forbidden"):
         FinalBootstrapConfig.model_validate({"unknown": True})
 
@@ -98,8 +83,8 @@ def test_final_bootstrap_config_rejects_non_bootstrap_authorities(
         "runtime.max_hot_agents",
         "runtime.max_concurrent_sandboxes",
         "runtime.profiling_enabled",
-        "runtime.step_execution.max_consecutive_agent_failures",
-        "runtime.step_execution.code_similarity_threshold",
+        "runtime.execution.max_consecutive_agent_failures",
+        "runtime.execution.code_similarity_threshold",
         "runtime.profiling_sample_scheduler",
         "runtime.profiling_sample_resources",
         "runtime.scheduler_sample_interval_ms",
@@ -148,32 +133,6 @@ def test_final_bootstrap_rejects_every_deleted_static_path(
         FinalBootstrapConfig.model_validate(_mapping_for_path(deleted_path))
 
 
-@pytest.mark.parametrize(
-    ("case_value_1", "case_value_2"),
-    [
-        pytest.param(
-            "strategy_kind: react\nprovider_app_config:\n  openrouter:\n    url: https://example.test\n    title: Example\n    categories: test\nruntime:\n  step_execution:\n    runtime_operation_timeout_seconds: 30\n  security:\n    secret_backend: local\n",
-            "openrouter",
-            id="read_final_bootstrap_config_rejects_removed_provider_without_writeback",
-        ),
-        pytest.param(
-            "provider_app_config:\n  missing:\n    value: nope\n",
-            "missing",
-            id="read_final_bootstrap_config_rejects_unknown_provider_without_writeback",
-        ),
-    ],
-)
-def test_read_final_bootstrap_config_rejects_removed_provider_without_writeback(
-    tmp_path: Path, case_value_1: str, case_value_2: str
-) -> None:
-    path = tmp_path / "config.yml"
-    path.write_text(case_value_1, encoding="utf-8")
-    before = path.read_bytes()
-    with pytest.raises(ValueError, match=case_value_2):
-        read_final_bootstrap_config(path, providers=_provider_registry())
-    assert path.read_bytes() == before
-
-
 def test_read_final_bootstrap_config_resolves_standard_environment_input(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -183,14 +142,238 @@ def test_read_final_bootstrap_config_resolves_standard_environment_input(
     path.write_text(
         'public_base_url: ${oc.env:FINAL_BOOTSTRAP_URL, ""}\n'
         "runtime:\n"
-        "  step_execution:\n"
+        "  execution:\n"
         "    runtime_operation_timeout_seconds: 30\n",
         encoding="utf-8",
     )
 
-    config = read_final_bootstrap_config(path, providers=_provider_registry())
+    config = read_final_bootstrap_config(path)
 
     assert config.public_base_url == "https://runtime.example.test"
+
+
+def test_legacy_execution_keys_and_interpolations_read_as_canonical(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "config.yml"
+    path.write_text(
+        "runtime:\n"
+        "  step_execution:\n"
+        "    runtime_operation_timeout_seconds: 45\n"
+        "    decision_phase_timeout_seconds: ${runtime.step_execution.runtime_operation_timeout_seconds}\n"
+        "    max_steps_without_progress: 7\n"
+        "    max_kernel_recovery_attempts: ${.max_steps_without_progress}\n"
+        "    step_settlement_timeout_seconds: 9\n"
+        "    maintenance_idle_seconds: ${.step_settlement_timeout_seconds}\n",
+        encoding="utf-8",
+    )
+    before = path.read_bytes()
+
+    config = read_final_bootstrap_config(path)
+
+    assert config.runtime.execution.runtime_operation_timeout_seconds == 45
+    assert config.runtime.execution.decision_phase_timeout_seconds == 45
+    assert config.runtime.execution.max_code_runs_without_progress == 7
+    assert config.runtime.execution.max_kernel_recovery_attempts == 7
+    assert config.runtime.execution.settlement_timeout_seconds == 9
+    assert config.runtime.execution.maintenance_idle_seconds == 9
+    assert config.runtime.execution.cancellation_escalation_seconds == 104
+    for model in (config.runtime, project_runtime_wiring_config(config).runtime):
+        dumped = model.model_dump()
+        assert "step_execution" not in dumped
+        assert "max_steps_without_progress" not in dumped["execution"]
+        assert "step_settlement_timeout_seconds" not in dumped["execution"]
+        assert dumped["execution"]["max_code_runs_without_progress"] == 7
+        assert dumped["execution"]["settlement_timeout_seconds"] == 9
+    assert read_final_bootstrap_config(path) == config
+    assert path.read_bytes() == before
+
+
+def test_the_removed_shared_queue_length_is_ignored(tmp_path: Path) -> None:
+    """An older file still sets a length for the transport all sandboxes shared."""
+
+    path = tmp_path / "config.yml"
+    path.write_text(
+        "runtime:\n"
+        "  execution:\n"
+        "    runtime_operation_timeout_seconds: 45\n"
+        "  security:\n"
+        "    sandbox_zmq_hwm: 1000\n"
+        "    sandbox_silence_timeout: 12.5\n",
+        encoding="utf-8",
+    )
+
+    config = read_final_bootstrap_config(path)
+
+    assert config.runtime.security.sandbox_silence_timeout == 12.5
+    stored = config.runtime.security.model_dump() | {"sandbox_zmq_hwm": 1000}
+    assert SecurityConfig.model_validate(stored) == config.runtime.security
+
+
+@pytest.mark.parametrize(
+    ("base_key", "base_progress", "overlay_key", "overlay_progress"),
+    (
+        (
+            "execution",
+            "max_code_runs_without_progress",
+            "step_execution",
+            "max_steps_without_progress",
+        ),
+        (
+            "step_execution",
+            "max_steps_without_progress",
+            "execution",
+            "max_code_runs_without_progress",
+        ),
+        (
+            "step_execution",
+            "max_code_runs_without_progress",
+            "execution",
+            "max_steps_without_progress",
+        ),
+    ),
+)
+@pytest.mark.parametrize(
+    ("base_settlement", "overlay_settlement"),
+    (
+        ("settlement_timeout_seconds", "step_settlement_timeout_seconds"),
+        ("step_settlement_timeout_seconds", "settlement_timeout_seconds"),
+    ),
+)
+def test_execution_key_migration_keeps_overlay_precedence(
+    tmp_path: Path,
+    base_key: str,
+    base_progress: str,
+    overlay_key: str,
+    overlay_progress: str,
+    base_settlement: str,
+    overlay_settlement: str,
+) -> None:
+    base = tmp_path / "base.yml"
+    overlay = tmp_path / "config.yml"
+    base.write_text(
+        f"runtime:\n  {base_key}:\n"
+        "    runtime_operation_timeout_seconds: 40\n"
+        "    decision_phase_timeout_seconds: ${runtime[step_execution][runtime_operation_timeout_seconds]}\n"
+        f"    {base_progress}: 4\n"
+        f"    {base_settlement}: 3\n"
+        "    maintenance_idle_seconds: ${runtime[step_execution][step_settlement_timeout_seconds]}\n"
+        "    max_kernel_recovery_attempts: 2\n",
+        encoding="utf-8",
+    )
+    overlay.write_text(
+        f"runtime:\n  {overlay_key}:\n"
+        "    runtime_operation_timeout_seconds: 55\n"
+        f"    {overlay_progress}: 8\n"
+        f"    {overlay_settlement}: 6\n",
+        encoding="utf-8",
+    )
+    before = {path: path.read_bytes() for path in (base, overlay)}
+
+    config = read_merged_final_bootstrap_config(base, overlay)
+
+    assert config.runtime.execution.runtime_operation_timeout_seconds == 55
+    assert config.runtime.execution.decision_phase_timeout_seconds == 55
+    assert config.runtime.execution.max_code_runs_without_progress == 8
+    assert config.runtime.execution.max_kernel_recovery_attempts == 2
+    assert config.runtime.execution.settlement_timeout_seconds == 6
+    assert config.runtime.execution.maintenance_idle_seconds == 6
+    assert config.runtime.execution.cancellation_escalation_seconds == 121
+    assert {path: path.read_bytes() for path in (base, overlay)} == before
+
+
+@pytest.mark.parametrize(
+    ("contents", "old", "new"),
+    (
+        (
+            "runtime:\n  step_execution:\n    runtime_operation_timeout_seconds: 40\n"
+            "  execution:\n    runtime_operation_timeout_seconds: 50\n",
+            "runtime.step_execution",
+            "runtime.execution",
+        ),
+        (
+            "runtime:\n  step_execution:\n    runtime_operation_timeout_seconds: 40\n"
+            "    max_steps_without_progress: 4\n    max_code_runs_without_progress: 8\n",
+            "runtime.execution.max_steps_without_progress",
+            "runtime.execution.max_code_runs_without_progress",
+        ),
+        (
+            "runtime:\n  execution:\n    runtime_operation_timeout_seconds: 40\n"
+            "    step_settlement_timeout_seconds: 5\n    settlement_timeout_seconds: 5\n",
+            "runtime.execution.step_settlement_timeout_seconds",
+            "runtime.execution.settlement_timeout_seconds",
+        ),
+    ),
+)
+@pytest.mark.parametrize("merged", (False, True))
+def test_execution_key_migration_refuses_both_spellings_in_one_source(
+    tmp_path: Path, contents: str, old: str, new: str, merged: bool
+) -> None:
+    path = tmp_path / "config.yml"
+    path.write_text(contents, encoding="utf-8")
+    before = path.read_bytes()
+
+    with pytest.raises(
+        ValueError, match="conflicting configuration spellings"
+    ) as error:
+        if merged:
+            defaults = Path(bootstrap_reader.__file__).parents[2] / "defaults.yml"
+            read_merged_final_bootstrap_config(defaults, path)
+        else:
+            read_final_bootstrap_config(path)
+
+    assert old in str(error.value)
+    assert new in str(error.value)
+    assert str(path) in str(error.value)
+    assert path.read_bytes() == before
+
+
+def test_execution_key_migration_does_not_admit_other_unknown_keys(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "config.yml"
+    path.write_text(
+        "runtime:\n  step_execution:\n    runtime_operation_timeout_seconds: 30\n"
+        "    code_similarity_threshold: 0.9\n",
+        encoding="utf-8",
+    )
+    before = path.read_bytes()
+
+    with pytest.raises(
+        ValueError, match=r"runtime\.execution\.code_similarity_threshold"
+    ):
+        read_final_bootstrap_config(path)
+
+    assert path.read_bytes() == before
+
+
+def test_typed_bootstrap_model_accepts_only_canonical_execution_names() -> None:
+    with pytest.raises(ValidationError):
+        FinalBootstrapConfig.model_validate(
+            {"runtime": {"step_execution": {"runtime_operation_timeout_seconds": 30}}}
+        )
+    with pytest.raises(ValidationError):
+        FinalBootstrapConfig.model_validate(
+            {
+                "runtime": {
+                    "execution": {
+                        "runtime_operation_timeout_seconds": 30,
+                        "max_steps_without_progress": 3,
+                    }
+                }
+            }
+        )
+    with pytest.raises(ValidationError):
+        FinalBootstrapConfig.model_validate(
+            {
+                "runtime": {
+                    "execution": {
+                        "runtime_operation_timeout_seconds": 30,
+                        "step_settlement_timeout_seconds": 5,
+                    }
+                }
+            }
+        )
 
 
 def test_bootstrap_reader_rejects_forbidden_paths_before_resolving_values(
@@ -211,76 +394,29 @@ def test_bootstrap_reader_rejects_forbidden_paths_before_resolving_values(
     )
 
     with pytest.raises(ValueError, match="default_model_id"):
-        read_final_bootstrap_config(path, providers=_provider_registry())
+        read_final_bootstrap_config(path)
 
 
 def test_package_defaults_supply_operation_timeout() -> None:
     defaults_path = Path(bootstrap_reader.__file__).parents[2] / "defaults.yml"
 
-    config = read_final_bootstrap_config(
-        defaults_path,
-        providers=_provider_registry(),
-    )
+    config = read_final_bootstrap_config(defaults_path)
 
-    assert config.runtime.step_execution.runtime_operation_timeout_seconds == 60.0
-    assert config.runtime.step_execution.decision_phase_timeout_seconds == 300.0
+    assert config.runtime.execution.runtime_operation_timeout_seconds == 60.0
+    assert config.runtime.execution.decision_phase_timeout_seconds == 300.0
 
 
 def test_package_defaults_escalate_after_every_phase_can_settle() -> None:
     defaults_path = Path(bootstrap_reader.__file__).parents[2] / "defaults.yml"
 
-    step_execution = read_final_bootstrap_config(
-        defaults_path,
-        providers=_provider_registry(),
-    ).runtime.step_execution
+    execution = read_final_bootstrap_config(defaults_path).runtime.execution
 
-    assert step_execution.cancellation_escalation_seconds == (
-        step_execution.decision_phase_timeout_seconds
-        + step_execution.runtime_operation_timeout_seconds
-        + step_execution.compute_stop_grace_seconds
-        + step_execution.step_settlement_timeout_seconds
+    assert execution.cancellation_escalation_seconds == (
+        execution.decision_phase_timeout_seconds
+        + execution.runtime_operation_timeout_seconds
+        + 5.0
+        + execution.settlement_timeout_seconds
     )
-
-
-def test_package_defaults_resolve_to_the_complete_runtime() -> None:
-    defaults_path = Path(bootstrap_reader.__file__).parents[2] / "defaults.yml"
-
-    config = read_final_bootstrap_config(
-        defaults_path,
-        providers=_provider_registry(),
-    )
-
-    assert config.runtime.ablation == AblationPolicy()
-    assert config.runtime.ablation.level is AblationLevel.FULL
-    assert set(config.runtime.ablation.switch_states().values()) == {True}
-
-
-def test_a_component_switch_cannot_be_stated_in_configuration() -> None:
-    with pytest.raises(ValidationError):
-        FinalBootstrapConfig.model_validate(
-            {
-                "runtime": {
-                    "step_execution": {"runtime_operation_timeout_seconds": 30},
-                    "ablation": {"level": "full", "namespace_persistence": False},
-                }
-            }
-        )
-
-
-def test_the_resolved_policy_survives_the_disposable_wiring_projection() -> None:
-    final = FinalBootstrapConfig.model_validate(
-        {
-            "runtime": {
-                "step_execution": {"runtime_operation_timeout_seconds": 30},
-                "ablation": {"level": "minus_l"},
-            }
-        }
-    )
-
-    wiring = project_runtime_wiring_config(final)
-
-    assert final.runtime.ablation.level is AblationLevel.MINUS_L
-    assert wiring.runtime.ablation == final.runtime.ablation
 
 
 def test_experiment_config_requires_an_observation_ceiling() -> None:
@@ -295,11 +431,10 @@ def test_programmatic_input_produces_one_final_authority_and_disposable_wiring_v
 ):
     final = FinalBootstrapConfig.model_validate(
         {
-            "strategy_kind": "react",
             "public_base_url": "https://runtime.example.test",
             "runtime": {
                 "mailbox_queue_maxsize": 7,
-                "step_execution": {
+                "execution": {
                     "runtime_operation_timeout_seconds": 30,
                 },
             },
@@ -329,9 +464,9 @@ def test_runtime_and_otel_sentinels_survive_the_final_projection() -> None:
                     "max_resident_tasks": 7,
                     "namespace_generation_keep": 2,
                 },
-                "step_execution": {
+                "execution": {
                     "runtime_operation_timeout_seconds": 30,
-                    "max_steps_without_progress": 5,
+                    "max_code_runs_without_progress": 5,
                     "max_kernel_recovery_attempts": 2,
                 },
                 "security": {},
@@ -345,8 +480,8 @@ def test_runtime_and_otel_sentinels_survive_the_final_projection() -> None:
     assert final.otel.endpoint == "http://sentinel.invalid:4317"
     assert wiring.runtime.residency.max_resident_tasks == 7
     assert wiring.runtime.residency.namespace_generation_keep == 2
-    assert wiring.runtime.step_execution.max_steps_without_progress == 5
-    assert wiring.runtime.step_execution.max_kernel_recovery_attempts == 2
+    assert wiring.runtime.execution.max_code_runs_without_progress == 5
+    assert wiring.runtime.execution.max_kernel_recovery_attempts == 2
 
 
 def test_merged_bootstrap_reader_is_read_only_and_validates_the_merged_mapping(
@@ -355,7 +490,7 @@ def test_merged_bootstrap_reader_is_read_only_and_validates_the_merged_mapping(
     base = tmp_path / "base.yml"
     overlay = tmp_path / "instance" / "config.yml"
     base.write_text(
-        "strategy_kind: react\npublic_base_url: https://base.example.test\n",
+        "public_base_url: https://base.example.test\n",
         encoding="utf-8",
     )
     overlay.parent.mkdir()
@@ -363,42 +498,35 @@ def test_merged_bootstrap_reader_is_read_only_and_validates_the_merged_mapping(
         "public_base_url: https://instance.example.test\n"
         "runtime:\n"
         "  mailbox_queue_maxsize: 9\n"
-        "  step_execution:\n"
+        "  execution:\n"
         "    runtime_operation_timeout_seconds: 30\n",
         encoding="utf-8",
     )
     before = {path: path.read_bytes() for path in (base, overlay)}
 
-    config = read_merged_final_bootstrap_config(
-        base,
-        overlay,
-        providers=_provider_registry(),
-    )
+    config = read_merged_final_bootstrap_config(base, overlay)
 
     assert config.public_base_url == "https://instance.example.test"
     assert config.runtime.mailbox_queue_maxsize == 9
     assert {path: path.read_bytes() for path in (base, overlay)} == before
 
 
-def test_the_removed_completion_mode_is_refused_as_an_unknown_path() -> None:
+def test_the_removed_completion_mode_is_refused_as_an_unknown_path(
+    tmp_path: Path,
+) -> None:
     """MODE-DELETE-001: `runtime.work_completion` is not a key any more.
 
     A settings file that still states it is refused by the same validation
-    that refuses any unknown configuration path, naming that path. Nothing
-    strips, ignores or rewrites the key.
+    that refuses any unknown configuration path, naming that path.
     """
 
+    path = tmp_path / "config.yml"
     for mode in ("judged", "observed", "ungated"):
+        path.write_text(
+            f"runtime:\n  work_completion:\n    mode: {mode}\n", encoding="utf-8"
+        )
         with pytest.raises(ValueError, match=r"runtime\.work_completion"):
-            validate_mapping_against_model(
-                {
-                    "runtime": {
-                        "step_execution": {"runtime_operation_timeout_seconds": 30},
-                        "work_completion": {"mode": mode},
-                    }
-                },
-                model=FinalBootstrapConfig,
-            )
+            read_final_bootstrap_config(path)
 
 
 def test_a_configuration_stating_no_completion_mode_resolves() -> None:
@@ -406,12 +534,9 @@ def test_a_configuration_stating_no_completion_mode_resolves() -> None:
 
     defaults_path = Path(bootstrap_reader.__file__).parents[2] / "defaults.yml"
 
-    config = read_final_bootstrap_config(defaults_path, providers=_provider_registry())
+    config = read_final_bootstrap_config(defaults_path)
 
-    assert config.runtime.ablation == AblationPolicy()
-    assert set(type(config.runtime).model_fields) == set(
-        FinalRuntimeBootstrapConfig.model_fields
-    )
+    assert set(type(config.runtime).model_fields) == set(RuntimeConfig.model_fields)
 
 
 def test_the_removed_instance_memory_toggle_is_refused(tmp_path: Path) -> None:
@@ -422,18 +547,63 @@ def test_the_removed_instance_memory_toggle_is_refused(tmp_path: Path) -> None:
     )
 
     with pytest.raises(ValueError, match=r"runtime\.memory"):
-        read_merged_final_bootstrap_config(
-            defaults_path, overlay, providers=_provider_registry()
-        )
+        read_merged_final_bootstrap_config(defaults_path, overlay)
 
 
-def test_an_unknown_memory_setting_is_refused_as_an_unknown_path() -> None:
-    with pytest.raises(ValueError, match=r"runtime\.memory\.per_job_store"):
-        validate_mapping_against_model(
-            {"memory": {"per_job_store": True}},
-            model=RuntimeConfig,
-            prefix=("runtime",),
-        )
+def test_an_unknown_memory_setting_is_refused_as_an_unknown_path(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "config.yml"
+    path.write_text("runtime:\n  memory:\n    per_job_store: true\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"runtime\.memory"):
+        read_final_bootstrap_config(path)
+
+
+_REMOVED_KEYS_DOCUMENT = """\
+strategy_kind: react
+provider_app_config:
+  openrouter:
+    url: https://example.test
+runtime:
+  syscall_limits:
+    shell:
+      max_concurrent: 2
+  execution:
+    runtime_operation_timeout_seconds: 30
+    max_system_recovery_restarts: 3
+    compute_stop_grace_seconds: 5.0
+    cancellation_escalation_seconds: 900
+  security:
+    variable_memory_estimate_max_depth: 3
+    variable_memory_estimate_max_nodes: 1000
+    variable_memory_full_recompute_interval_steps: 20
+    step_timeout: 300.0
+"""
+
+
+def test_removed_keys_load_with_a_log_line_and_no_writeback(tmp_path: Path) -> None:
+    path = tmp_path / "config.yml"
+    path.write_text(_REMOVED_KEYS_DOCUMENT, encoding="utf-8")
+    before = path.read_bytes()
+    messages: list[str] = []
+    sink = logger.add(messages.append, level="WARNING")
+    try:
+        config = read_final_bootstrap_config(path)
+    finally:
+        logger.remove(sink)
+
+    assert config.runtime.execution.runtime_operation_timeout_seconds == 30
+    logged = "".join(messages)
+    for name in (
+        "strategy_kind",
+        "provider_app_config",
+        "runtime.syscall_limits",
+        "runtime.security.step_timeout",
+        "runtime.execution.cancellation_escalation_seconds",
+    ):
+        assert name in logged
+    assert path.read_bytes() == before
 
 
 def test_the_removed_variable_memory_soft_limit_is_refused_as_an_unknown_path(
@@ -456,9 +626,7 @@ def test_the_removed_variable_memory_soft_limit_is_refused_as_an_unknown_path(
     with pytest.raises(
         ValueError, match=r"runtime\.security\.variable_memory_soft_limit_bytes"
     ):
-        read_merged_final_bootstrap_config(
-            defaults_path, overlay, providers=_provider_registry()
-        )
+        read_merged_final_bootstrap_config(defaults_path, overlay)
 
     assert overlay.read_bytes() == before
 
@@ -469,15 +637,3 @@ def test_the_wiring_projection_uses_the_instance_observation_ceiling() -> None:
         wiring.observation_window_ceiling
         == InstanceSettingsState().observation_window_ceiling
     )
-
-
-def test_a_configuration_name_outside_the_set_is_refused() -> None:
-    with pytest.raises(ValidationError):
-        FinalBootstrapConfig.model_validate(
-            {
-                "runtime": {
-                    "step_execution": {"runtime_operation_timeout_seconds": 30},
-                    "ablation": {"level": "c3"},
-                }
-            }
-        )

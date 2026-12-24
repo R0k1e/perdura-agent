@@ -22,9 +22,13 @@ from perdura.kernel.instance.context_provisioning_definitions import (
     AcknowledgeContext,
     ProvisionContext,
 )
+from perdura.kernel.instance.definition_state import (
+    refuse_instance_object_fact_reducer,
+)
 from perdura.kernel.instance.definitions import (
     build_instance_command_definitions,
     build_instance_message_definitions,
+    instance_message_definitions,
 )
 from perdura.kernel.instance.gateways import (
     EMAIL_BINDING_REMOVED,
@@ -56,6 +60,10 @@ from perdura.kernel.instance.setup import (
     CHANGE_SETUP_PHASE_NAME,
     SETUP_PHASE_CHANGED_NAME,
     ChangeSetupPhase,
+)
+from perdura.kernel.instance.transitions import (
+    INSTANCE_TRANSITIONS,
+    apply_instance_fact,
 )
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
@@ -115,7 +123,7 @@ def _provision_command(context_id: str) -> Command:
                 layer=AgentRole.PERSONAL,
                 operation_id=OperationId(f"provision-{context_id}"),
                 title="Personal",
-                goal="Coordinate work",
+                instructions="Coordinate work",
                 initial_responsible=responsible_descriptor(owner),
                 initial_declarations=ContextDeclarations(),
                 parent_endpoint=None,
@@ -228,23 +236,18 @@ def test_setup_provisioning_and_readiness_update_only_their_owned_slice() -> Non
         message_definitions=_effective_message_definitions(),
         resource_integrity_validator=_resource_invalid,
     )
-    messages = build_instance_message_definitions()
     initial = InstanceState(
         log_position=LogPosition(41), settings=build_empty_instance_settings()
     )
     setup_fact = commands.decide(_setup_command(SetupPhase.INCOMPLETE), initial)[0]
-    after_setup = messages.resolve_current(setup_fact.meta.name).reducer(
-        initial, setup_fact
-    )
+    after_setup = apply_instance_fact(initial, setup_fact)
     assert isinstance(after_setup, InstanceState)
     assert after_setup.log_position == initial.log_position
     assert after_setup.setup.phase is SetupPhase.INCOMPLETE
     assert after_setup.contexts == initial.contexts
     assert after_setup.settings == initial.settings
     provision_fact = commands.decide(_provision_command("personal"), after_setup)[0]
-    provisioned = messages.resolve_current(provision_fact.meta.name).reducer(
-        after_setup, provision_fact
-    )
+    provisioned = apply_instance_fact(after_setup, provision_fact)
     assert isinstance(provisioned, InstanceState)
     assert provisioned.log_position == initial.log_position
     assert provisioned.setup == after_setup.setup
@@ -263,9 +266,7 @@ def test_setup_provisioning_and_readiness_update_only_their_owned_slice() -> Non
         ),
     )
     ready_fact = commands.decide(acknowledgement, provisioned)[0]
-    ready = messages.resolve_current(ready_fact.meta.name).reducer(
-        provisioned, ready_fact
-    )
+    ready = apply_instance_fact(provisioned, ready_fact)
     assert isinstance(ready, InstanceState)
     assert ready.log_position == initial.log_position
     assert ready.setup == provisioned.setup
@@ -279,14 +280,13 @@ def test_settings_and_secret_commands_update_only_the_settings_slice() -> None:
         message_definitions=_effective_message_definitions(),
         resource_integrity_validator=_resource_invalid,
     )
-    messages = build_instance_message_definitions()
     initial = InstanceState(
         log_position=LogPosition(41),
         settings=build_empty_instance_settings(),
     )
 
     settings_fact = commands.decide(_settings_command(7), initial)[0]
-    changed = messages.resolve_current(settings_fact.meta.name).reducer(
+    changed = apply_instance_fact(
         initial,
         settings_fact,
     )
@@ -298,14 +298,12 @@ def test_settings_and_secret_commands_update_only_the_settings_slice() -> None:
     set_fact = commands.decide(_set_secret_command("MODEL_KEY", "revision-1"), changed)[
         0
     ]
-    bound = messages.resolve_current(set_fact.meta.name).reducer(changed, set_fact)
+    bound = apply_instance_fact(changed, set_fact)
     assert isinstance(bound, InstanceState)
     assert tuple(item.name for item in bound.settings.secret_bindings) == ("MODEL_KEY",)
 
     remove_fact = commands.decide(_remove_secret_command("MODEL_KEY"), bound)[0]
-    removed = messages.resolve_current(remove_fact.meta.name).reducer(
-        bound, remove_fact
-    )
+    removed = apply_instance_fact(bound, remove_fact)
     assert isinstance(removed, InstanceState)
     assert removed.settings.secret_bindings == ()
 
@@ -317,12 +315,11 @@ def test_context_admission_reads_the_current_directory_and_requires_receipt_repl
         message_definitions=_effective_message_definitions(),
         resource_integrity_validator=_resource_invalid,
     )
-    messages = build_instance_message_definitions()
     command = _provision_command("personal")
     initial = build_empty_instance_state()
     assert commands.authorize(command, initial)
     fact = commands.decide(command, initial)[0]
-    indexed = messages.resolve_current(fact.meta.name).reducer(initial, fact)
+    indexed = apply_instance_fact(initial, fact)
     assert isinstance(indexed, InstanceState)
     assert commands.authorize(command, indexed)
     with pytest.raises(ValueError, match="already has a committed intent"):
@@ -373,3 +370,22 @@ def test_instance_mutation_fingerprints_ignore_message_envelope_identity() -> No
     )
     assert commands.fingerprint(settings) == commands.fingerprint(settings_retry)
     assert commands.fingerprint(secret) == commands.fingerprint(secret_retry)
+
+
+def test_a_core_fact_that_changes_an_object_refuses_its_definition_reducer() -> None:
+    """Folding an object fact through its definition must not look like success."""
+
+    state = build_empty_instance_state()
+    commands = build_instance_command_definitions(
+        message_definitions=_effective_message_definitions(),
+        resource_integrity_validator=_resource_invalid,
+    )
+    (fact,) = commands.decide(_settings_command(7), state)
+    definition = build_instance_message_definitions().resolve_current(fact.meta.name)
+
+    with pytest.raises(RuntimeError, match="apply_instance_fact"):
+        definition.reducer(state, fact)
+    assert apply_instance_fact(state, fact).settings.seed == 7
+    for item in instance_message_definitions():
+        refuses = item.reducer is refuse_instance_object_fact_reducer
+        assert refuses == (item.name in INSTANCE_TRANSITIONS), item.name

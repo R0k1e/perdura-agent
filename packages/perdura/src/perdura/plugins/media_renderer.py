@@ -26,7 +26,7 @@ from perdura.abi.plugin.media import (
     MediaPresentationKind,
     MediaProviderDiagnostic,
 )
-from perdura.abi.plugin.media_models import MediaPresentationPlan
+from perdura.abi.plugin.media_models import MediaInputRef, MediaPresentationPlan
 from perdura.primitive.durable_io import make_directories
 from pydantic import BaseModel, ConfigDict
 
@@ -116,6 +116,36 @@ def prepare_media_bytes(path: str) -> PreparedMediaBytes:
     finally:
         with _preparation_lock:
             del _preparing_bytes[identity]
+
+
+def media_input_ref(block: dict[str, object]) -> MediaInputRef:
+    """Admit one ``media_ref`` block with its immutable-resource provenance."""
+
+    def required(field: str) -> str:
+        value = block.get(field)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"media_ref requires non-empty {field}")
+        return value
+
+    filename = block.get("filename")
+    page = block.get("page")
+    page_count = block.get("page_count")
+    return MediaInputRef(
+        path=required("path"),
+        filename=filename if isinstance(filename, str) else "",
+        media_type=required("media_type"),
+        sha256=required("sha256"),
+        source_path=required("source_path"),
+        resource_id=required("resource_id"),
+        page=page if isinstance(page, int) else None,
+        page_count=page_count if isinstance(page_count, int) else None,
+    )
+
+
+def selects_the_whole_pdf(plan: MediaPresentationPlan) -> bool:
+    """Whether the planned pages are every page, so the source goes as it is."""
+    page_count = plan.source.page_count
+    return page_count is not None and plan.pages == tuple(range(1, page_count + 1))
 
 
 class MediaArtifactRef(BaseModel):
@@ -561,7 +591,19 @@ def render_presentation_artifacts(
     artifact_root = runtime_media_presentations_root(
         _task_runtime_artifacts_root_for_media_path(provenance_path)
     )
-    result = MediaRenderer(artifact_root).render(plan)
+    try:
+        result = MediaRenderer(artifact_root).render(plan)
+    except pdfium.PdfiumError as exc:
+        raise MediaBoundaryError(
+            MediaProviderDiagnostic(
+                location="render_presentation_artifacts",
+                reason=str(exc),
+                path=plan.source.path,
+                expected_media_type=plan.source.media_type,
+                actual_media_type=plan.source.media_type,
+                plan_kind=plan.kind,
+            )
+        ) from exc
     if result.diagnostics:
         diagnostic = result.diagnostics[0]
         raise MediaBoundaryError(
@@ -612,6 +654,8 @@ __all__ = [
     "MediaRenderer",
     "MediaRendererDiagnostic",
     "PreparedMediaBytes",
+    "media_input_ref",
     "prepare_media_bytes",
     "render_presentation_artifacts",
+    "selects_the_whole_pdf",
 ]
