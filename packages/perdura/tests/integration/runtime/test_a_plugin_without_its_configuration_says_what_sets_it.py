@@ -38,6 +38,8 @@ def _install():
     return execute_python_turn(
         "Install a Plugin that declares a required field.",
         f"""import json
+# A secret of this workspace alone does not configure the Plugin.
+await workspace.secrets.store({_FIELD!r}, "workspace-value")
 draft = await workspace.plugins.dev.new({_NAME!r}, {_VERSION!r})
 manifest = me.workspace / draft["path"] / "plugin.json"
 content = json.loads(manifest.read_text())
