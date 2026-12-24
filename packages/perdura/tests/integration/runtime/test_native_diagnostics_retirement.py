@@ -165,6 +165,10 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
                     for item in bindings["bindings"]
                     if item["name"] == "observability"
                 )
+                historical_pins = (
+                    await view_context(application_services(host).runtime, personal)
+                ).definition_pins
+                assert any(pin.name == "observability" for pin in historical_pins)
                 context_settings = await host.http.get(
                     f"/ui-api/v1/contexts/{personal}/settings"
                 )
@@ -210,6 +214,9 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
         assert plugins.status_code == 200, plugins.text
         remaining = tuple(item["local_binding"] for item in plugins.json()["bindings"])
         assert old_pin not in remaining
+        assert (
+            await view_context(application_services(reopened).runtime, personal)
+        ).definition_pins == historical_pins
         settings = application_services(reopened).runtime.state.settings
         assert (
             settings.trace_enabled,

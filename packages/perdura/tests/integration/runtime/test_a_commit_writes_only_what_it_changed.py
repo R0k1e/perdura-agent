@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from helpers.active_code_run import active_code_run
 from helpers.actor_deadline import actor_test_deadline
+from helpers.context_view import view_context
 from helpers.native_external_runs import NativeExternalRuns
 from helpers.sqlite_transaction import sqlite_transaction
 from perdura.abi.execution.syscall import (
@@ -261,8 +262,8 @@ async def test_an_unchanged_record_is_neither_serialized_nor_written(
         receipt = await opened.commands.submit(
             context_id, request, deadline=actor_test_deadline()
         )
-        state = await opened.contexts.snapshot(context_id)
-        appended = state.operations.operations[-1]
+        state = await view_context(opened.contexts, context_id)
+        appended = state.operations[-1]
         assert _records_written_at(
             context_store_path(tmp_path, context_id), receipt.last_position
         ) == (
@@ -284,9 +285,9 @@ async def test_live_code_state_equals_the_state_recovered_from_the_store(
         await opened.commands.submit(
             context_id, request, deadline=actor_test_deadline()
         )
-        live = await opened.contexts.snapshot(context_id)
-        assert len(live.operations.of_code_run(claim.claim_id)) == 9
-        assert len(live.current_operations.operations) == 1
+        live = await view_context(opened.contexts, context_id)
+        assert len(live.operations_of(claim.claim_id)) == 9
+        assert len(live.operations) == 1
         definitions = opened.contexts.artifacts_for(context_id).message_definitions
     log = await SQLiteMessageLog.open(
         context_store_path(tmp_path, context_id),
@@ -375,9 +376,9 @@ async def test_committed_messages_add_records_only_for_the_entities_they_create(
             if after[partition] != before.get(partition, 0)
         }
         assert grown == {_OPERATION_PARTITION: 6}
-        state = await opened.contexts.snapshot(context_id)
-        assert not state.current_operations.operations
-        assert len(state.operations.of_code_run(claim.claim_id)) == 6
+        state = await view_context(opened.contexts, context_id)
+        assert not state.operations
+        assert len(state.operations_of(claim.claim_id)) == 6
 
 
 def _record_counts(store: Path) -> dict[str, int]:

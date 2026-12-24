@@ -10,6 +10,7 @@ import pytest
 from fastapi import APIRouter, FastAPI, Request
 from helpers.config_service import build_test_config_service
 from helpers.context_execution import read_responsible, responsible_descriptor
+from helpers.context_view import view_context
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
 from helpers.workspace_folders import workspace_folder_policy
 from httpx import ASGITransport, AsyncClient
@@ -117,9 +118,7 @@ class SdkLifecycleServices(LifecycleServices):
 async def finalize_empty_owner(
     opened: NativeExternalRuns, context_id: ContextId
 ) -> None:
-    state = await opened.contexts.snapshot(context_id)
-    if state.runs:
-        raise ValueError("This lifecycle traversal must not simulate Run settlement")
+    state = await view_context(opened.contexts, context_id)
     command_id = CommandId(f"finalize:{context_id}:{state.record.revision}")
     await opened.commands.submit(
         context_id,
@@ -269,13 +268,13 @@ async def test_sdk_context_capability_traverses_actual_http_actors_and_sqlite(
         async with Client.connect(
             "http://backend", transport=ASGITransport(app=app)
         ) as client:
-            initial = await opened.contexts.snapshot(owner)
+            initial = await view_context(opened.contexts, owner)
             reading = (await client.workspaces.lifecycle(sdk_owner)).unwrap()
             assert reading.workspace_id == owner
             assert reading.revision == initial.record.revision
             assert reading.lifecycle is SdkContextLifecycle.OPEN
             assert reading.cursor == encode_message_log_cursor(
-                initial.log_position, context_id=owner
+                initial.position, context_id=owner
             )
             metadata_request = ContextMetadataPatchRequest(
                 expected_revision=reading.revision, title="SDK title"
@@ -287,7 +286,7 @@ async def test_sdk_context_capability_traverses_actual_http_actors_and_sqlite(
                     idempotency_key=SdkIdempotencyKey("sdk-title"),
                 )
             ).unwrap()
-            changed = await opened.contexts.snapshot(owner)
+            changed = await view_context(opened.contexts, owner)
             assert first.context_id == owner
             assert first.title == changed.record.title == "SDK title"
             assert (
@@ -312,7 +311,7 @@ async def test_sdk_context_capability_traverses_actual_http_actors_and_sqlite(
                 )
             assert replacement.status_code == 200, replacement.text
             assert replacement.json()["instructions"] == "SDK instructions"
-            revised = await opened.contexts.snapshot(owner)
+            revised = await view_context(opened.contexts, owner)
             assert revised.record.instructions == "SDK instructions"
             assert revised.record.title == changed.record.title
             assert revised.record.revision == changed.record.revision + 1
@@ -323,7 +322,7 @@ async def test_sdk_context_capability_traverses_actual_http_actors_and_sqlite(
                     idempotency_key=SdkIdempotencyKey("sdk-title"),
                 )
             ).unwrap() == first
-            stable = await opened.contexts.snapshot(owner)
+            stable = await view_context(opened.contexts, owner)
             stale = await client.contexts.patch_metadata(
                 sdk_owner,
                 metadata_request,
@@ -343,7 +342,7 @@ async def test_sdk_context_capability_traverses_actual_http_actors_and_sqlite(
             assert isinstance(conflict, Failure)
             assert isinstance(conflict.failure(), RemoteProblem)
             assert conflict.failure().code is RemoteProblemKind.IDEMPOTENCY_CONFLICT
-            assert await opened.contexts.snapshot(owner) == stable
+            assert await view_context(opened.contexts, owner) == stable
             close_request = PublicWorkspaceArchiveRequest(
                 expected_revision=revised.record.revision
             )
@@ -355,9 +354,9 @@ async def test_sdk_context_capability_traverses_actual_http_actors_and_sqlite(
                 )
             ).unwrap()
             assert closing.lifecycle is SdkContextLifecycle.CLOSING
-            closing_state = await opened.contexts.snapshot(owner)
+            closing_state = await view_context(opened.contexts, owner)
             assert closing.cursor == encode_message_log_cursor(
-                closing_state.log_position, context_id=owner
+                closing_state.position, context_id=owner
             )
             assert (
                 await client.workspaces.archive(
@@ -372,18 +371,18 @@ async def test_sdk_context_capability_traverses_actual_http_actors_and_sqlite(
             assert isinstance(waiting, Failure)
             assert isinstance(waiting.failure(), RemoteProblem)
             assert waiting.failure().code is RemoteProblemKind.TIMEOUT
-            assert await opened.contexts.snapshot(owner) == closing_state
+            assert await view_context(opened.contexts, owner) == closing_state
             # This fixture finalizes through an explicit canonical command; it has no Host loop.
             await finalize_empty_owner(opened, owner)
             closed = (
                 await client.workspaces.lifecycle(sdk_owner, wait_for_archived=True)
             ).unwrap()
-            closed_state = await opened.contexts.snapshot(owner)
+            closed_state = await view_context(opened.contexts, owner)
             assert closed.lifecycle is SdkContextLifecycle.CLOSED
             assert closed.workspace_id == owner
             assert closed.revision == closed_state.record.revision
             assert closed.cursor == encode_message_log_cursor(
-                closed_state.log_position, context_id=owner
+                closed_state.position, context_id=owner
             )
             reopened = (
                 await client.workspaces.restore(
@@ -399,7 +398,7 @@ async def test_sdk_context_capability_traverses_actual_http_actors_and_sqlite(
                 try:
                     await subscription.receive()
                     assert (
-                        await opened.contexts.snapshot(owner)
+                        await view_context(opened.contexts, owner)
                     ).record.lifecycle is ContextLifecycle.CLOSING
                     await finalize_empty_owner(opened, owner)
                 finally:
@@ -432,7 +431,7 @@ async def test_operator_resource_grant_patch_commits_to_its_source_context(
         runtime = opened.bootstrap.runtime
         if not isinstance(runtime, LocalContextFileRuntime):
             raise TypeError("Resource grant ingress requires the operator runtime")
-        state = await opened.contexts.snapshot(context_id)
+        state = await view_context(opened.contexts, context_id)
         configuration = await opened.configurations.configuration_for(state)
         secret_backend = SecretOperationBackend(
             LocalSecretBackend(tmp_path / "secrets.json"),
@@ -480,7 +479,7 @@ async def test_operator_resource_grant_patch_commits_to_its_source_context(
             assert read_back.status_code == 200, read_back.text
             assert read_back.json()["resource_grants"] == [grant]
 
-        committed = await opened.contexts.snapshot(context_id)
+        committed = await view_context(opened.contexts, context_id)
         assert (
             committed.record.declarations.resource_grants[0].model_dump(mode="json")
             == grant
@@ -529,7 +528,7 @@ async def test_close_and_reopen_preserve_context_resources_and_history(
                 occurred_at=opened.instance.command_time(),
             )
         async with lifecycle_client(opened, router) as client:
-            initial = await opened.contexts.snapshot(child)
+            initial = await view_context(opened.contexts, child)
 
             async def transition(
                 owner: ContextId, action: str, revision: int, key: str
@@ -545,10 +544,10 @@ async def test_close_and_reopen_preserve_context_resources_and_history(
             )
             assert first.status_code == 200, first.text
             await finalize_empty_owner(opened, child)
-            closed = await opened.contexts.snapshot(child)
+            closed = await view_context(opened.contexts, child)
             assert closed.record.lifecycle is ContextLifecycle.CLOSED
-            assert closed.communication == initial.communication
-            parent_state = await opened.contexts.snapshot(parent)
+            assert closed.conversation == initial.conversation
+            parent_state = await view_context(opened.contexts, parent)
             await kernel_close(
                 opened, parent, parent_state.record.revision, "parent-close"
             )
@@ -561,9 +560,9 @@ async def test_close_and_reopen_preserve_context_resources_and_history(
                 "context_id": parent,
                 "lifecycle": "closing",
             }
-            assert (await opened.contexts.snapshot(child)).record == closed.record
+            assert (await view_context(opened.contexts, child)).record == closed.record
             await finalize_empty_owner(opened, parent)
-            parent_closed = await opened.contexts.snapshot(parent)
+            parent_closed = await view_context(opened.contexts, parent)
             await kernel_reopen(
                 opened, parent, parent_closed.record.revision, "parent-reopen"
             )
@@ -576,8 +575,8 @@ async def test_close_and_reopen_preserve_context_resources_and_history(
                 child, "restore", closed.record.revision, "child-reopen"
             )
             assert replay.json() == reopened.json()
-            current = await opened.contexts.snapshot(child)
-            assert current.communication == initial.communication
+            current = await view_context(opened.contexts, child)
+            assert current.conversation == initial.conversation
             assert (
                 current.record.responsible_endpoint_id
                 == initial.record.responsible_endpoint_id
@@ -594,7 +593,7 @@ async def test_close_and_reopen_preserve_context_resources_and_history(
             assert history.records
     recovered: NativeExternalRuns
     async with native_external_runs(tmp_path, recover=True) as recovered:
-        restored = await recovered.contexts.snapshot(child)
+        restored = await view_context(recovered.contexts, child)
         assert restored == current
         recovered_runtime = recovered.bootstrap.runtime
         if not isinstance(recovered_runtime, LocalContextFileRuntime):
@@ -638,7 +637,7 @@ async def test_declaration_reads_project_actual_lineage_mutability_without_admit
         )
         runtime = opened.bootstrap.runtime
         configuration = await opened.configurations.configuration_for(
-            await opened.contexts.snapshot(child)
+            await view_context(opened.contexts, child)
         )
         backend = SecretOperationBackend(
             LocalSecretBackend(tmp_path / "secrets.json"),
@@ -679,7 +678,7 @@ async def test_declaration_reads_project_actual_lineage_mutability_without_admit
                 not document.get("read_only", False) for document in initial.values()
             )
             closed_owner = ContextId(owner)
-            state = await opened.contexts.snapshot(closed_owner)
+            state = await view_context(opened.contexts, closed_owner)
             if owner == "personal":
                 await kernel_close(
                     opened,
@@ -696,7 +695,7 @@ async def test_declaration_reads_project_actual_lineage_mutability_without_admit
                 assert response.status_code == 200, response.text
             if lifecycle is not ContextLifecycle.CLOSING:
                 await finalize_empty_owner(opened, closed_owner)
-            before = await opened.contexts.snapshot(child)
+            before = await view_context(opened.contexts, child)
             documents = await projections()
             assert {
                 section: document.get("read_only")
@@ -712,7 +711,7 @@ async def test_declaration_reads_project_actual_lineage_mutability_without_admit
                     json={"expected_revision": before.record.revision, **payload},
                 )
                 assert response.status_code == 403, response.text
-            assert await opened.contexts.snapshot(child) == before
+            assert await view_context(opened.contexts, child) == before
             assert (
-                await opened.contexts.snapshot(closed_owner)
+                await view_context(opened.contexts, closed_owner)
             ).record.lifecycle is lifecycle

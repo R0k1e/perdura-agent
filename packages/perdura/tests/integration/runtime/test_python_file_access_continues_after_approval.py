@@ -214,11 +214,18 @@ def _inference_running_code(
 ) -> InferenceAddress:
     """The open Inference whose CodeRun is running under this claim."""
 
-    submission = state.code_runs.running_submission(claim_id)
-    assert submission is not None and submission.inference_origin is not None, (
+    code = next(
+        (
+            state.code_run(claim.code_run_id)
+            for claim in state.running_code
+            if claim.claim_id == claim_id
+        ),
+        None,
+    )
+    assert code is not None and code.submission.inference_origin is not None, (
         describe_context_progress(state)
     )
-    inference_id = inference_public_id(submission.inference_origin)
+    inference_id = inference_public_id(code.submission.inference_origin)
     assert _inference_open(state, inference_id), describe_context_progress(state)
     return inference_id
 

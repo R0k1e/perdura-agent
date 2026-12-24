@@ -14,6 +14,7 @@ from fastapi import FastAPI, Request
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
 from helpers.context_directory import acknowledge_context_ready, admit_context_intent
 from helpers.context_execution import responsible_descriptor
+from helpers.context_view import ContextView, view_context
 from helpers.historical_step_commands import (
     historical_context_command_definitions,
 )
@@ -79,7 +80,6 @@ from perdura.kernel.context.definitions import (
 )
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningIntent,
@@ -91,7 +91,7 @@ from perdura.kernel.resource.definitions import (
     resource_command_definitions,
 )
 from perdura.kernel.resource.models import ResourceRecord, ResourceScope
-from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunInvocation
+from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     CommandId,
@@ -125,7 +125,7 @@ class _Artifacts:
         self.historical = historical
 
     def verify_resource(self, record: ResourceRecord, state: BaseModel) -> bool:
-        if not isinstance(state, ContextState):
+        if not isinstance(state, ContextView):
             raise TypeError("Expected actual Context state")
         return ContentAddressedResourceStore(
             context_resources_root(self.instance_root, state.record.context_id)
@@ -186,14 +186,14 @@ class _ConversationRuntime:
 
     async def snapshot(self, call_context: BoundaryCallContext, context_id: ContextId):
         LocalOperatorContextReads.authorize_operator_call(call_context)
-        return await self.contexts.snapshot(context_id)
+        return await view_context(self.contexts, context_id)
 
     async def current(self, call_context: BoundaryCallContext, context_id: ContextId):
         LocalOperatorContextReads.authorize_operator_call(call_context)
-        return await self.contexts.current(context_id)
+        return await view_context(self.contexts, context_id)
 
     async def require_context_access_held(self, context_id: ContextId):
-        state = await self.contexts.snapshot(context_id)
+        state = await view_context(self.contexts, context_id)
         if state.record.opened_message_id is None:
             raise ContextAccessDenied("Context is not open")
 
@@ -346,7 +346,7 @@ async def test_native_http_send_reply_seen_rename_resume_and_restart(tmp_path: P
         directory = acknowledge_context_ready(
             directory, context_id, MessageId("provisioned"), opened
         )
-        state = await contexts.snapshot(context_id)
+        state = await view_context(contexts, context_id)
         assert state.record.responsible_endpoint_id == context_endpoint_id(context_id)
         runtime = _ConversationRuntime(contexts, tmp_path, activity, lambda: directory)
         resource_id = await runtime.resources(context_id).register(
@@ -387,9 +387,9 @@ async def test_native_http_send_reply_seen_rename_resume_and_restart(tmp_path: P
                 headers={"Idempotency-Key": "one"},
             )
             assert replay.json() == first.json()
-            pending = await contexts.snapshot(context_id)
-            assert len(pending.inbox.all_entries()) == 1
-            assert pending.inbox.all_entries()[0].message_id == message_id
+            pending = await view_context(contexts, context_id)
+            assert len(pending.inputs) == 1
+            assert pending.inputs[0].message_id == message_id
             before_reply = (await client.get(path + "/messages")).json()["messages"][0]
             assert before_reply["message_id"] == message_id
             assert before_reply["meta"]["reply_summary"] is None
@@ -470,17 +470,14 @@ async def test_native_http_send_reply_seen_rename_resume_and_restart(tmp_path: P
             assert wrong_scope.failure().kind.value == "not_found"
     async with supervisor().running() as recovered:
         recovered_state = await recovered.snapshot(context_id)
-        assert len(recovered_state.inbox.all_entries()) == 2
+        assert len(recovered_state.inputs) == 2
         assert (
             ContextResourceServices(
                 tmp_path, recovered, partial(create_local_deadline, 5)
             )(context_id).read(resource_id)
             == b"source evidence"
         )
-        assert (
-            recovered_state.communication.all_messages()[0].attachments[0].resource_id
-            == resource_id
-        )
+        assert recovered_state.messages[0].attachments[0].resource_id == resource_id
         history = recovered_state.communication
         assert tuple(message.content.text for message in history.all_messages()) == (
             "Question",
@@ -543,9 +540,9 @@ async def test_actual_context_actors_share_global_hints_but_keep_source_cursors(
             )
             channels = ChannelUseCases(runtime)
             call = call_context()
-            root_state = await contexts.snapshot(root)
+            root_state = await view_context(contexts, root)
             root_cursor = encode_message_log_cursor(
-                root_state.log_position, context_id=root
+                root_state.position, context_id=root
             )
             global_stream = (
                 await channels.open_projection_stream(
@@ -613,11 +610,11 @@ async def test_actual_context_actors_share_global_hints_but_keep_source_cursors(
                     )
                 ).unwrap()
                 event = await anext(resumed)
-                state = await contexts.snapshot(root)
+                state = await view_context(contexts, root)
                 assert event.kind is DashboardProjectionEventKind.CHANGED
                 assert event.context_id == root
                 assert event.cursor == encode_message_log_cursor(
-                    state.log_position, context_id=root
+                    state.position, context_id=root
                 )
             finally:
                 await resumed.aclose()
@@ -646,9 +643,7 @@ class _LifecycleRuntime(_ConversationRuntime):
         return await self.contexts.submit(context_id, command, deadline=deadline)
 
     async def start(self, context_id: ContextId) -> None:
-        state = await self.contexts.snapshot(context_id)
-        if any(run.phase not in SETTLED_RUN_PHASES for run in state.runs):
-            raise ValueError("This traversal does not supply an active sandbox loop")
+        """The Context runs no code here, so no sandbox loop has to start."""
 
 
 @pytest.mark.anyio
@@ -693,7 +688,7 @@ async def test_context_close_is_durable_and_original_receipt_replays(
         )
         runtime = _LifecycleRuntime(contexts, tmp_path, activity, lambda: directory)
         service = ContextLifecycleUseCases(runtime, wait_timeout_seconds=1)
-        initial = await contexts.snapshot(context_id)
+        initial = await view_context(contexts, context_id)
         if queued_run:
             lineage = ContextLineage(nodes=(initial.record,))
             await contexts.submit(
@@ -722,7 +717,7 @@ async def test_context_close_is_durable_and_original_receipt_replays(
                 ),
                 deadline=create_local_deadline(5),
             )
-            initial = await contexts.snapshot(context_id)
+            initial = await view_context(contexts, context_id)
         mutation = MutationCallContext(
             call=call_context(), idempotency_key=IdempotencyKey("close-exact-request")
         )
@@ -730,9 +725,9 @@ async def test_context_close_is_durable_and_original_receipt_replays(
             await service.request_close(mutation, context_id, initial.record.revision)
         ).unwrap()
         assert closing.lifecycle is ContextLifecycle.CLOSING
-        closing_state = await contexts.snapshot(context_id)
+        closing_state = await view_context(contexts, context_id)
         assert closing_state.record.lifecycle is closing.lifecycle
-        assert closing_state.communication == initial.communication
+        assert closing_state.conversation == initial.conversation
 
         async def read_no_close(_context_id: ContextId) -> None:
             return None
@@ -764,12 +759,11 @@ async def test_context_close_is_durable_and_original_receipt_replays(
         ).unwrap()
         assert closed.lifecycle is ContextLifecycle.CLOSED
         assert closed.revision == initial.record.revision + 2
-        closed_state = await contexts.snapshot(context_id)
+        closed_state = await view_context(contexts, context_id)
         assert closed_state.record.lifecycle is closed.lifecycle
         assert closed_state.record.revision == closed.revision
-        assert closed_state.communication == initial.communication
-        assert all(run.phase in SETTLED_RUN_PHASES for run in closed_state.runs)
-        closed_position = closed_state.log_position
+        assert closed_state.conversation == initial.conversation
+        closed_position = closed_state.position
         assert closed.cursor == encode_message_log_cursor(
             closed_position, context_id=context_id
         )
@@ -777,5 +771,5 @@ async def test_context_close_is_durable_and_original_receipt_replays(
     async with supervisor().running() as recovered:
         state = await recovered.snapshot(context_id)
         assert state.record.lifecycle is ContextLifecycle.CLOSED
-        assert state.log_position == closed_position
-        assert state.communication == initial.communication
+        assert state.position == closed_position
+        assert state.conversation == initial.conversation

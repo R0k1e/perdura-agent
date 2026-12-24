@@ -9,6 +9,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import (
     converse,
     permitted_workspace_context,
@@ -74,10 +75,10 @@ async def _interrupted_inference(
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
         while not inference.first_response_requested.is_set():
             await anyio.sleep(0.02)
-    state = await host_server_state(host.app).services.runtime.contexts.current(
-        ContextId(context_id)
+    state = await view_context(
+        host_server_state(host.app).services.runtime.contexts, ContextId(context_id)
     )
-    admission = state.code_runs.active_inference()
+    admission = state.active_inference
     assert admission is not None
     return admission
 

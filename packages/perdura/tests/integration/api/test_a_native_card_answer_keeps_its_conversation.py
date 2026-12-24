@@ -265,7 +265,7 @@ async def test_a_message_sent_during_an_inference_names_what_took_it(
                 and (
                     any(
                         operation.request.name == AWAIT_MESSAGE_REPLY
-                        for operation in state.open_operations()
+                        for operation in state.open_operations
                     )
                     if kind == "code"
                     else any(not run.claimed_inline for run in state.code_run_ends)

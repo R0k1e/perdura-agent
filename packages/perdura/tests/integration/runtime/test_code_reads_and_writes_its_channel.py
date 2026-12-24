@@ -110,7 +110,7 @@ async def test_code_sends_a_file_and_reads_its_conversation(
 def _awaits_an_answer(state: ContextView) -> bool:
     return any(
         operation.request.name == InteractionOperation.GET.value
-        for operation in state.open_operations()
+        for operation in state.open_operations
     )
 
 

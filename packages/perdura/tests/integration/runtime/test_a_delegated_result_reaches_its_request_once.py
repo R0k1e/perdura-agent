@@ -61,10 +61,13 @@ def _answered(state: ContextView) -> bool:
     A native Inference is no Run: the Step-era Runs keep the phase they ended in.
     """
 
-    code = state.code_runs
-    if not code.admissions or code.active_inference() is not None or code.pending:
+    if (
+        not state.inferences
+        or state.active_inference is not None
+        or state.open_code_runs
+    ):
         return False
-    lifecycle = code.admissions[-1].lifecycle
+    lifecycle = state.inferences[-1].lifecycle
     return lifecycle is not None and lifecycle.phase is not InferencePhase.QUEUED
 
 

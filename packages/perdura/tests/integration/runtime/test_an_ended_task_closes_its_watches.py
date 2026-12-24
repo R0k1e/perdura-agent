@@ -313,7 +313,7 @@ async def test_separate_external_runs_keep_their_context_watchers(
         first = await session.start("run:watch-first")
         await _wait_for_parked(first)
         await _assert_context_watcher_is_armed(first)
-        [first_event] = first.agent_events()
+        [first_event] = await first.agent_events()
         assert first_event.status is EventSubscriptionStatus.ACTIVE
 
         cancelled_first = await first.client.contexts.cancel(
@@ -331,7 +331,7 @@ async def test_separate_external_runs_keep_their_context_watchers(
         )
         assert isinstance(cancelled_first, Success), cancelled_first
         await _wait_for_parked(first)
-        [first_event] = first.agent_events()
+        [first_event] = await first.agent_events()
         assert first_event.status is EventSubscriptionStatus.ACTIVE
 
         current = await session.start("run:watch-next")
@@ -342,7 +342,7 @@ async def test_separate_external_runs_keep_their_context_watchers(
             lambda roots: len(roots) >= 2,
             what="Context watchers for both external Runs",
         )
-        [current_event] = current.agent_events()
+        [current_event] = await current.agent_events()
         assert current_event.status is EventSubscriptionStatus.ACTIVE
 
         cancelled = await current.client.contexts.cancel(
@@ -360,7 +360,7 @@ async def test_separate_external_runs_keep_their_context_watchers(
         )
         assert isinstance(cancelled, Success), cancelled
         await _wait_for_parked(current)
-        [current_event] = current.agent_events()
+        [current_event] = await current.agent_events()
         assert current_event.status is EventSubscriptionStatus.ACTIVE
         await current.watches.wait_until(
             lambda roots: len(roots) >= 2,
@@ -408,7 +408,7 @@ async def test_a_context_event_starts_a_run_after_its_registering_run_ends(
         registering_run = await session.start("run:watch-event-run")
         await _wait_for_parked(registering_run)
 
-        [event] = registering_run.agent_events()
+        [event] = await registering_run.agent_events()
         assert event.status is EventSubscriptionStatus.ACTIVE
         await _assert_context_watcher_is_armed(registering_run)
 
@@ -458,7 +458,7 @@ async def test_a_context_event_starts_a_run_after_its_registering_run_ends(
         assert isinstance(source, FileEventValue)
         assert (source.path, str(source.change)) == ("arrivals/hit.txt", "created")
 
-        [event] = registering_run.agent_events()
+        [event] = await registering_run.agent_events()
         assert event.status is EventSubscriptionStatus.ACTIVE
         await session.watches.wait_until(
             lambda roots: workspace.resolve() in roots,

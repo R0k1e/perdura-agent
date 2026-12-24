@@ -78,7 +78,7 @@ def _question(state: ContextView) -> str | None:
 def _awaited_cards(state: ContextView) -> int:
     return sum(
         operation.request.name == InteractionOperation.GET.value
-        for operation in state.open_operations()
+        for operation in state.open_operations
     )
 
 

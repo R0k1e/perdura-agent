@@ -155,12 +155,12 @@ def _lifecycle_writer(root: Path, connection: Connection, cut: str) -> None:
                                 # The archive closes the children before the
                                 # parent: the first is closing, the second is
                                 # still open.
-                                lifecycles = tuple(
+                                lifecycles = [
                                     (
                                         await view_context(runtime, member)
                                     ).record.lifecycle
                                     for member in members
-                                )
+                                ]
                                 assert lifecycles[1] is not ContextLifecycle.OPEN
                                 assert lifecycles[2] is ContextLifecycle.OPEN
                                 hold_host_at_cut(

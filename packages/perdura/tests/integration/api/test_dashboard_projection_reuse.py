@@ -7,6 +7,7 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.actor_deadline import actor_test_deadline
+from helpers.context_view import view_context
 from helpers.http_sdk_lane_app import application_services, open_lane_host
 from helpers.queued_inference import scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -231,8 +232,10 @@ async def test_result_metadata_does_not_read_resource_bytes_and_content_verifies
             assert content.content == b"immutable report"
             assert read_threads
             assert all(identity != threading.get_ident() for identity in read_threads)
-            state = await runtime.snapshot(owner)
-            record = state.resources.require(resource_id)
+            state = await view_context(runtime, owner)
+            (record,) = (
+                item for item in state.resources if item.resource_id == resource_id
+            )
             store = ContentAddressedResourceStore(
                 context_resources_root(tmp_path, owner)
             )

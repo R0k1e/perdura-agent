@@ -135,13 +135,13 @@ def _command(name, data, *, command_id: str) -> Command:
 def _delivery_ids(state) -> frozenset[MessageId]:
     """The inputs a native Context holds for its own Inference."""
 
-    return frozenset(item.message_id for item in state.inbox.all_entries())
+    return frozenset(item.message_id for item in state.inputs)
 
 
 def _wake_ids(state) -> frozenset[MessageId]:
     return frozenset(
         item.message_id
-        for item in state.inbox.all_entries()
+        for item in state.inputs
         if context_input_wakes(state, item.message_id, context_message_registry())
     )
 
@@ -226,8 +226,6 @@ async def test_inference_reads_only_its_own_current_work_items(tmp_path: Path) -
         for cause in (created_id, completed_id, reopened_id):
             change = _change_for_cause(canonical, cause)
             assert len(ContextChanged.model_validate(change.data).lines) == 1
-        assert not path.state.runs
-        assert not path.bystander_state.runs
 
 
 def _change_for_cause(committed: MessageLogPage, cause_id: MessageId) -> Message:
@@ -377,7 +375,7 @@ async def test_the_dashboard_milestone_reads_still_yield_the_canonical_facts(
         read_created = await path.read_by_name(WORK_CREATED)
         read_started = await path.read_by_name(WORK_STARTED)
         read_completed = await path.read_by_name(WORK_COMPLETED)
-        item = path.state.work.require(_WORK_ITEM_ID)
+        item = path.state.work_item(_WORK_ITEM_ID)
 
     assert tuple(message.meta.id for _, _, message in read_created) == (created_id,)
     assert tuple(message.meta.id for _, _, message in read_started) == (started_id,)

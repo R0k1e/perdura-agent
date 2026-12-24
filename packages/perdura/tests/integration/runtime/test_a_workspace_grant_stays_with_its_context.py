@@ -250,7 +250,7 @@ async def _children(
         while True:
             found = await _child_of(state, parent_id)
             if len(found) >= count and all(
-                await _opened(state, child) for child in found
+                [await _opened(state, child) for child in found]
             ):
                 return found
             await anyio.sleep(0.01)

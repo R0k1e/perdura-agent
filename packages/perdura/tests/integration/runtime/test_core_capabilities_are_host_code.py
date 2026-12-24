@@ -93,6 +93,9 @@ async def test_contexts_pin_no_core_plugin_and_their_views_hold_no_descriptor_ea
                     if plugin.binding is not None
                 }
                 assert bound >= CORE_PLUGINS
+                assert {item.name for item in state.definition_pins} == (
+                    bound - CORE_PLUGINS
+                )
 
 
 def _new_code_ran(state: ContextView) -> bool:

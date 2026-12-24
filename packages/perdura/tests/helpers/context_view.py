@@ -46,7 +46,7 @@ from perdura.kernel.context.inference_reading import (
     InferenceReadFacts,
     inference_read_facts,
 )
-from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.models import ContextDefinitionPin, ContextRecord
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.run_attention import inference_needing_attention
 from perdura.kernel.context.scheduling.models import ScheduleRecord
@@ -71,6 +71,7 @@ from perdura.primitive.identities import (
     MessageId,
     OperationId,
     RunId,
+    ScheduleId,
     SubscriptionId,
     WorkItemId,
 )
@@ -89,6 +90,12 @@ class ContextView:
     @property
     def record(self) -> ContextRecord:
         return self._state.record
+
+    @property
+    def definition_pins(self) -> tuple[ContextDefinitionPin, ...]:
+        """The exact Plugin versions the Context has ever used."""
+
+        return self._state.definition_pins
 
     @property
     def workspace_grants(self) -> tuple[AlwaysAllowEntry, ...]:
@@ -289,6 +296,18 @@ class ContextView:
         )
 
     @property
+    def conversation(self) -> tuple[tuple[object, ...], ...]:
+        """All that was said, who may say it and what each has read."""
+
+        return (
+            self.messages,
+            self.channels,
+            self.endpoints,
+            self.memberships,
+            self.read_cursors,
+        )
+
+    @property
     def memberships(self) -> tuple[ChannelMembership, ...]:
         return self._state.communication.memberships
 
@@ -380,6 +399,9 @@ class ContextView:
     @property
     def schedules(self) -> tuple[ScheduleRecord, ...]:
         return self._state.schedules.schedules
+
+    def schedule(self, schedule_id: ScheduleId) -> ScheduleRecord:
+        return self._state.schedules.require(schedule_id)
 
     @property
     def pending_schedules(self) -> tuple[ScheduleRecord, ...]:
