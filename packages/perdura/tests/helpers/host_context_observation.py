@@ -96,8 +96,13 @@ async def wait_for_context_state(
 ) -> ContextState:
     context = ContextId(context_id)
     runtime = state.services.runtime
-    # A Host that has just started may not have opened the Context yet.
-    await runtime.current(context)
+    try:
+        runtime.resident_state(context)
+    except ContextRuntimeUnavailableError:
+        # A Host that has just started may not have opened the Context yet. An
+        # open one is not asked for: that takes a lock of the Host's loop, and
+        # the test may wait on a loop of its own.
+        await runtime.current(context)
     subscription = runtime.subscribe(context)
     try:
         deadline = anyio.current_time() + RUNTIME_OBSERVATION_BUDGET_SECONDS
