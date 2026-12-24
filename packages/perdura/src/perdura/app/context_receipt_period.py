@@ -8,14 +8,13 @@ from fractions import Fraction
 from functools import cached_property
 from itertools import pairwise
 
-from perdura.abi.plugin.provider import CostBasis, UsageMetrics
+from perdura.abi.plugin.provider import CostBasis
 from perdura.app.channel_use_cases import reader_endpoints
 from perdura.app.receipt_buckets import (
     ReceiptBuckets,
     ReceiptScopeBucket,
     ReceiptTotals,
     Scope,
-    UsageTally,
     overlap,
 )
 from perdura.app.receipt_code_run_facts import ReceiptCharge, ReceiptCodeRunFact
@@ -27,10 +26,15 @@ from perdura.kernel.communication.read_index import communication_index
 from perdura.kernel.communication.stored_messages import ExchangeTimes
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.result_reads import work_results
-from perdura.kernel.execution.usage import JobSpend, ModelPrices, summarize_spend
+from perdura.kernel.execution.usage import (
+    JobSpend,
+    ModelCall,
+    ModelPrices,
+    UsageTally,
+    run_named_at,
+)
 from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy import steps as legacy_steps
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunNameRecord
 from perdura.primitive.identities import InferenceAddress, OccurredAt, WorkItemId
 
@@ -152,27 +156,18 @@ class ReceiptMeasures:
                 if self._matches(part):
                     first, last = _charge_slice(part.charges, since, until)
                     for charge in part.charges[first:last]:
-                        tally.add_calls(charge.model_id, charge.calls)
+                        tally.add_calls(charge.calls)
         for live in self.live:
             for charge in live.charges:
                 if since <= charge.terminal_at < until:
-                    tally.add_calls(charge.model_id, charge.calls)
+                    tally.add_calls(charge.calls)
         for at, name in self.naming:
-            if since <= at < until and name.usage is not None:
-                tally.add_calls(name.model_id, (name.usage,))
+            if since <= at < until:
+                tally.add_calls((ModelCall(model_id=name.model_id, usage=name.usage),))
         return tally
 
-    def priced_usage(
-        self, prices: ModelPrices, since: float, until: float
-    ) -> tuple[tuple[UsageMetrics, ...], bool]:
-        tally = self.usage(since, until)
-        return tally.priced(prices.by_id.get), not tally.models.isdisjoint(
-            prices.subscriptions
-        )
-
     def spend(self, prices: ModelPrices, since: float, until: float) -> JobSpend:
-        requests, subscription = self.priced_usage(prices, since, until)
-        return summarize_spend(requests, includes_subscription=subscription)
+        return self.usage(since, until).spend(prices)
 
 
 @dataclass(frozen=True)
@@ -364,12 +359,7 @@ class ReceiptPeriodFacts:
         for entry in legacy_runs.run_names(state):
             if entry.record.usage is None:
                 continue
-            native = state.code_runs.admission_for_legacy_run(entry.run_id)
-            if native is not None and native.lifecycle is not None:
-                at = native.lifecycle.settled_at or native.admitted_at
-            else:
-                run = run_by_id(state, entry.run_id)
-                at = run.settled_at or run.admitted_at
+            at = run_named_at(state, entry.run_id)
             if at is not None:
                 named_runs.append(
                     (InferenceAddress(str(entry.run_id)), float(at), entry.record)
@@ -415,13 +405,10 @@ def receipt_period(
     day_starts: tuple[float, ...],
     incomplete: bool,
 ) -> DashboardReceiptPeriod:
-    usage = []
-    subscription = False
+    usage = UsageTally()
     for source in sources:
-        priced, uses_subscription = source.measures.priced_usage(prices, since, until)
-        usage.extend(priced)
-        subscription |= uses_subscription
-    spend = summarize_spend(tuple(usage), includes_subscription=subscription)
+        usage.add_totals(source.measures.usage(since, until).totals())
+    spend = usage.spend(prices)
     return DashboardReceiptPeriod(
         active_seconds=sum(
             source.measures.seconds(since, max(since, min(now, until)))
@@ -440,6 +427,7 @@ def receipt_period(
         else DashboardJobCostBasis.ESTIMATED
         if spend.cost_basis is CostBasis.ESTIMATED
         else DashboardJobCostBasis.BILLED,
+        failed_calls=spend.failed,
         received_count=sum(_range(source.received, since, until) for source in sources),
         answered_count=sum(_range(source.answered, since, until) for source in sources),
         recorded_days=tuple(

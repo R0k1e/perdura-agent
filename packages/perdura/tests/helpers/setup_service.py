@@ -234,7 +234,6 @@ def build_setup_service(
     actor = FakeInstanceActorRef(phase=phase)
     command_factory = DeterministicSetupCommandFactory()
     backend = SecretOperationBackend(
-        config_service.instance_dir / "setup-secret-operations.json",
         LocalSecretBackend(config_service.instance_dir / "setup-secrets.json"),
     )
     service = SetupService(

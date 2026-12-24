@@ -31,6 +31,15 @@ they do not hash the whole Data Plane a second time. Current recorded snapshots
 carry the canonical fingerprint.
 Usage observations preserve input, cached-input, and cache-write-input tokens;
 the latter is a breakdown of uncached input, not an addition to the prompt.
+Every usage output counts every provider call: tokens and cost include the calls
+that gave their request no answer. The same output states those failed calls
+apart, with their count, tokens, cost and the reason code each was recorded
+with. The code is what the runtime recorded, not always a provider error. A
+call whose provider reported no usage is counted as unmeasured and never
+estimated. An answer the runtime could not run is not a failed call.
+Turn records written by build 0.1.4 or earlier have no reason code; their
+failed calls show an unknown reason. One computation, in `perdura.kernel.execution.usage`,
+serves receipts, the usage view, `usage.jsonl`, `observe` and the export.
 
 The Instance-owned `_instance/logs/host.log` and its bounded rotations are the
 only process-log authority. Persisted records expose stable request, trace,
@@ -184,7 +193,11 @@ changes the runtime.
   writes changed buckets every 60 seconds and at stop; a later line replaces an
   earlier one. Each file holds at most twenty buckets per
   `retention_max_diagnostics` unit; a full active file compacts both into the
-  newest distinct buckets.
+  newest distinct buckets. A line with `failed_calls` counts every provider call.
+  A line without it was written by build 0.1.4 or earlier: it counts one call per
+  request and only the tokens of the request's last call. Written hours are not
+  recomputed, apart from the last one, which the first Host start counts again.
+  A total over any such line leaves its failed part empty.
 - `resources.jsonl` / `resources.1.jsonl`
   (`perdura.infra.telemetry.resource_sampler`): one sample per 60 seconds, and one at stop, with
   Host and child RSS, the Instance database size, and per open Context its
@@ -535,8 +548,10 @@ that directory; managed Agent file writes still refuse diagnostic paths, and
 boot records and other residencies remain protected. The dump contains the
 exit signal, the Context and the CodeRun whose code was on the stack, the signal
 site, the agent's own locals, and the twenty most recent syscalls by name
-and `OperationId`. An exception agent code raises is never such an exit: any
-`BaseException` that is not runtime-owned control flow is an ordinary CodeRun
+and `OperationId`. A signal that lands while the event loop runs its own work
+finds no such code on the stack; the dump then names the running CodeRun whose
+code ran last and also shows the stack where that code waits. An exception agent
+code raises is never such an exit: any `BaseException` that is not runtime-owned control flow is an ordinary CodeRun
 failure and leaves no dump. The dying process is the only writer — an uncatchable death
 leaves no dump and the Host does not substitute one — and the artifact is
 diagnostics-only: an archive selects it by the CodeRun it names, through that

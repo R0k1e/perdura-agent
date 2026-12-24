@@ -410,9 +410,10 @@ def _bucket_sum(
             for charge in part.charges:
                 if since <= charge.terminal_at < until:
                     for call in charge.calls:
-                        key = (charge.model_id, call.cost_basis.value)
+                        assert call.usage is not None
+                        key = (call.model_id, call.usage.cost_basis.value)
                         cost[key] = cost.get(key, Fraction(0)) + Fraction(
-                            call.total_cost
+                            call.usage.total_cost
                         )
     return steps, fsum(active), fsum(elapsed), cost
 
@@ -474,7 +475,7 @@ async def test_every_range_reads_what_its_buckets_sum_to(
                 assert measures.seconds(since, until) == active
                 assert measures.elapsed(since, until) == elapsed
                 assert {
-                    (total.model_id, total.cost_basis.value): total.cost
+                    (total.group.model_id, total.group.cost_basis.value): total.cost
                     for total in measures.usage(since, until).totals()
                 } == {key: value for key, value in cost.items()}
         # Each item counts a shared Step; the Context counts it once.

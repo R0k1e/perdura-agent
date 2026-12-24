@@ -40,6 +40,7 @@ from perdura.infra.telemetry.span_file import SpanFileReader
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.usage import ModelPrices
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.message_log import MessageLogError
@@ -106,7 +107,7 @@ class RecordedObservabilityReads:
         return await build_usage_view(
             self,
             self.model_identity,
-            resolve_price=project_configured_model_prices(self.instance.settings).get,
+            prices=ModelPrices(project_configured_model_prices(self.instance.settings)),
             context_id=context_id,
             inference_id=inference_id,
         )

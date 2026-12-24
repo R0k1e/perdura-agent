@@ -37,7 +37,7 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
     RequestDisplay,
 )
-from perdura.app.secret_operations import SecretBindingKey, SecretOperationReceipt
+from perdura.app.secret_operations import SecretBindingKey
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
@@ -46,7 +46,12 @@ from perdura.infra.runtime.execution.live_step_context import LiveStepKernelCont
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
-from perdura.primitive.identities import CommandId, ContextId, MessageId
+from perdura.primitive.identities import (
+    CommandId,
+    ContextId,
+    MessageId,
+    SecretRevision,
+)
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -141,19 +146,20 @@ def _held_store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Event]:
 
     entered = Event()
     release = Event()
-    original = SecretOperationBackend.set_batch
+    original = SecretOperationBackend.set
 
     def held(
         self: SecretOperationBackend,
         command_id: CommandId,
-        fields: tuple[tuple[SecretBindingKey, str], ...],
-    ) -> tuple[SecretOperationReceipt, ...]:
-        if any(binding.name == _HELD for binding, _ in fields):
+        binding: SecretBindingKey,
+        plaintext: str,
+    ) -> SecretRevision:
+        if binding.name == _HELD:
             entered.set()
             release.wait()
-        return original(self, command_id, fields)
+        return original(self, command_id, binding, plaintext)
 
-    monkeypatch.setattr(SecretOperationBackend, "set_batch", held)
+    monkeypatch.setattr(SecretOperationBackend, "set", held)
     try:
         yield entered
     finally:

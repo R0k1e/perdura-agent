@@ -12,7 +12,7 @@ from perdura.abi.plugin.provider import CostBasis, UsageMetrics
 from perdura.app.context_receipt_period import ReceiptMeasures
 from perdura.app.receipt_buckets import BUCKET_SECONDS, ReceiptBuckets
 from perdura.app.receipt_code_run_facts import ReceiptCharge, ReceiptCodeRunFact
-from perdura.kernel.execution.usage import ModelPrices
+from perdura.kernel.execution.usage import ModelCall, ModelPrices
 from perdura.primitive.identities import InferenceAddress, WorkItemId
 
 FIRST = WorkItemId("work-first")
@@ -43,13 +43,15 @@ def _step(
         charges=(
             ReceiptCharge(
                 terminal_at=ORIGIN + end,
-                model_id="scripted-model",
                 calls=(
-                    UsageMetrics(
-                        input_tokens=tokens,
-                        output_tokens=tokens // 10,
-                        total_cost=cost,
-                        cost_basis=CostBasis.PRICE_TABLE,
+                    ModelCall(
+                        model_id="scripted-model",
+                        usage=UsageMetrics(
+                            input_tokens=tokens,
+                            output_tokens=tokens // 10,
+                            total_cost=cost,
+                            cost_basis=CostBasis.PRICE_TABLE,
+                        ),
                     ),
                 ),
             ),

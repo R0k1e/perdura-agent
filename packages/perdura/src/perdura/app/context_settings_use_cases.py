@@ -405,7 +405,11 @@ class ContextSettingsUseCases:
                         ),
                     ),
                 )
-                await self._settings.finalize_secret_batch(prepared)
+                if prepared:
+                    settled = await self._runtime.snapshot(call.call, context_id)
+                    await self._settings.finalize_secret_batch(
+                        prepared, before=state.record, after=settled.record
+                    )
             return await self.read(call.call, context_id)
 
         return await boundary_result_passthrough(operation)

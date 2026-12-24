@@ -505,7 +505,7 @@ async def test_run_usage_accumulation_matches_reference_arithmetic(
 
     assert reference_output > 0
 
-    usage = job_spend(result.state, result.state.record.context_id).usage
+    usage = job_spend(result.state).usage
 
     assert usage.input_tokens == reference_input
 

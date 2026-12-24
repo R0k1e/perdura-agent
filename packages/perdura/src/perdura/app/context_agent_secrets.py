@@ -224,7 +224,6 @@ class ContextAgentSecrets:
             receipt = await self._access.read_target_command_receipt(
                 caller, context_id, command_id
             )
-            # Preparation also checks the backend's original value fingerprint on retry.
             prepared = await self._settings.prepare_context_secret_batch(
                 context_id=context_id,
                 command_id=command_id,
@@ -257,5 +256,19 @@ class ContextAgentSecrets:
                         ),
                     ),
                 )
-            await self._settings.finalize_secret_batch(prepared)
+            settled = await self._access.target(
+                caller, context_id, FileAccess.READ_WRITE
+            )
+            await self._settings.finalize_secret_batch(
+                prepared, before=target.record, after=settled.record
+            )
+            if all(
+                item.revision != prepared[0].revision
+                for item in settled.record.declarations.secret_bindings
+            ):
+                # Only a repeated write reaches this: its command committed
+                # another value, or a later write replaced it.
+                raise PermissionError(
+                    "The secret changed after this write; the given value is not stored"
+                )
             return OpaqueSecretRef(name=str(name))

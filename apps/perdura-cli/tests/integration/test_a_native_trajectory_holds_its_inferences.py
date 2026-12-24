@@ -34,7 +34,7 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.app.secret_operations import SecretBindingKey, SecretOperationReceipt
+from perdura.app.secret_operations import SecretBindingKey
 from perdura.cli.composition.trajectory import run_trajectory_export
 from perdura.infra.config.paths import build_instance_paths
 from perdura.infra.persistence.context.layout import (
@@ -46,7 +46,7 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 )
 from perdura.infra.runtime.execution import code_inference
 from perdura.kernel.context.inference_prompt_record import prompt_revision
-from perdura.primitive.identities import CommandId, ContextId
+from perdura.primitive.identities import CommandId, ContextId, SecretRevision
 from pydantic import JsonValue, TypeAdapter
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("cli.public")]
@@ -392,17 +392,19 @@ async def test_each_tool_call_of_a_code_run_is_exported_once(
 
 
 def _hold_the_secret_store(monkeypatch: pytest.MonkeyPatch, release: Event) -> None:
-    original = SecretOperationBackend.set_batch
+    original = SecretOperationBackend.set
 
     def held(
         self: SecretOperationBackend,
         command_id: CommandId,
-        fields: tuple[tuple[SecretBindingKey, str], ...],
-    ) -> tuple[SecretOperationReceipt, ...]:
-        release.wait()
-        return original(self, command_id, fields)
+        binding: SecretBindingKey,
+        plaintext: str,
+    ) -> SecretRevision:
+        if binding.name == "held_key":
+            release.wait()
+        return original(self, command_id, binding, plaintext)
 
-    monkeypatch.setattr(SecretOperationBackend, "set_batch", held)
+    monkeypatch.setattr(SecretOperationBackend, "set", held)
 
 
 async def test_a_call_stopped_at_its_limit_is_exported_as_the_code_saw_it(

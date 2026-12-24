@@ -25,10 +25,6 @@ from perdura.infra.persistence.message_log.format_identity import (
     PERSISTENCE_FORMAT_ID,
     PERSISTENCE_FORMAT_REVISION,
 )
-from perdura.infra.persistence.security.secrets.operation_backend import (
-    OPERATION_DOCUMENT_FORMAT_ID,
-    OPERATION_DOCUMENT_FORMAT_REVISION,
-)
 from perdura.infra.persistence.structure_digests import (
     PERSISTED_STRUCTURES,
     PersistedStructure,
@@ -442,10 +438,6 @@ _PYTHON_VALUE_CONTRACT_PATTERNS = (
     "packages/perdura/src/perdura/kernel/execution/python_value.py",
     "packages/perdura-abi/src/perdura/abi/execution/python_value.py",
 )
-_SECRET_OPERATION_WRITER_PATTERNS = (
-    "packages/perdura/src/perdura/infra/persistence/security/secrets/operation_backend.py",
-)
-_SECRET_OPERATION_CONTRACT_PATTERNS = (*_SECRET_OPERATION_WRITER_PATTERNS,)
 _PLUGIN_DECLARATION_WRITER_PATTERNS = (
     "packages/perdura/src/perdura/infra/plugin/declaration_store.py",
     # The user-level copy of the same documents, shared by the Instances of one
@@ -477,7 +469,6 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 *_MESSAGE_LOG_CONTRACT_PATTERNS,
                 *_NAMESPACE_CONTRACT_PATTERNS,
                 *_PYTHON_VALUE_CONTRACT_PATTERNS,
-                *_SECRET_OPERATION_CONTRACT_PATTERNS,
                 *_PLUGIN_DECLARATION_CONTRACT_PATTERNS,
             )
         )
@@ -615,30 +606,6 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
             ),
         ),
         PersistedContractOwner(
-            name="secret_operation_backend",
-            writer_patterns=_SECRET_OPERATION_WRITER_PATTERNS,
-            contract_patterns=_SECRET_OPERATION_CONTRACT_PATTERNS,
-            fixture_patterns=(
-                "packages/perdura/tests/fixtures/persisted/secret_operation_1/**",
-            ),
-            fixture_versions=(1,),
-            schemas=(
-                PersistedSchemaContract(
-                    name="secret_operation.document",
-                    format_id=OPERATION_DOCUMENT_FORMAT_ID,
-                    format_revision=OPERATION_DOCUMENT_FORMAT_REVISION,
-                    authority=(
-                        "packages/perdura/src/perdura/infra/persistence/security/secrets/"
-                        "operation_backend.py"
-                    ),
-                ),
-            ),
-            compatibility_test_patterns=(
-                "packages/perdura/tests/unit/host/security/secrets/"
-                "test_secret_operation_backend.py",
-            ),
-        ),
-        PersistedContractOwner(
             name="plugin_declarations",
             writer_patterns=_PLUGIN_DECLARATION_WRITER_PATTERNS,
             contract_patterns=_PLUGIN_DECLARATION_CONTRACT_PATTERNS,
@@ -709,6 +676,8 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 "packages/perdura/src/perdura/infra/persistence/security/secrets/factory.py",
                 "packages/perdura/src/perdura/infra/persistence/security/secrets/keyring_backend.py",
                 "packages/perdura/src/perdura/infra/persistence/security/secrets/secret_io.py",
+                # Removes the receipts file an earlier release left; writes nothing.
+                "packages/perdura/src/perdura/infra/runtime/unreferenced_secrets.py",
             ),
         ),
         # Not `credentials`: the document deliberately holds no secret material,
@@ -1216,9 +1185,6 @@ def validate_current_formats() -> None:
         ),
         "python_value_repository": (
             (PYTHON_VALUE_FORMAT_ID, PYTHON_VALUE_FORMAT_REVISION),
-        ),
-        "secret_operation_backend": (
-            (OPERATION_DOCUMENT_FORMAT_ID, OPERATION_DOCUMENT_FORMAT_REVISION),
         ),
         "plugin_declarations": (
             (PLUGIN_DECLARATION_FORMAT_ID, PLUGIN_DECLARATION_FORMAT_REVISION),
