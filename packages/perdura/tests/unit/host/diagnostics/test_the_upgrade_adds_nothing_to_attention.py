@@ -7,7 +7,10 @@ asked nobody for anything and is not listed.
 
 from __future__ import annotations
 
+import json
 import shutil
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -29,18 +32,7 @@ from perdura.primitive.identities import ContextId
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.storage")]
 
 _RELEASED = Path(__file__).parents[3] / "fixtures/persisted/released_step_work_1"
-# The stores of a Host that was stopped while a Run was open.
-_STOPPED = (
-    "awaiting_approval",
-    "child_published",
-    "child_unpublished",
-    "killed_effect",
-    "killed_last",
-    "killed_python",
-    "model_never_answered",
-    "stopped_between_steps",
-    "work_fact_before_receipt",
-)
+_SCENARIOS = tuple(sorted(item.name for item in _RELEASED.iterdir() if item.is_dir()))
 
 
 class _Stores:
@@ -74,21 +66,66 @@ async def _upgraded(tmp_path: Path, scenario: str) -> tuple[ContextState, ...]:
     )
 
 
-@pytest.mark.parametrize("scenario", _STOPPED)
-async def test_a_run_the_upgrade_ended_asks_nobody(
+# The Steps no later Step of their unfinished Run recovered.
+_OUTSTANDING = """
+WITH step AS (
+    SELECT payload_json AS body, payload_json ->> '$.run_id' AS run,
+           payload_json ->> '$.seq' AS seq,
+           payload_json ->> '$.terminal.kind' AS ended
+    FROM actor_state_record WHERE partition = 'context.step'
+)
+SELECT body ->> '$.terminal.error.developer.summary',
+       (SELECT json_group_array(call.value ->> '$.name')
+        FROM json_each(body, '$.execution.tool_calls') AS call
+        WHERE call.value ->> '$.error' IS NOT NULL)
+FROM step
+WHERE ended IS NOT NULL
+  AND EXISTS (
+    SELECT 1 FROM actor_state_record WHERE partition = 'context.execution'
+    AND payload_json ->> '$.invocation.run_id' = run
+    AND payload_json ->> '$.phase' <> 'succeeded')
+  AND NOT EXISTS (
+    SELECT 1 FROM step AS later
+    WHERE later.run = step.run AND later.seq >= step.seq
+    AND later.ended = 'completed')
+"""
+
+
+def _stood_before(root: Path) -> set[str]:
+    """What the released build listed: a Step's failed calls, or else its error."""
+
+    listed: set[str] = set()
+    for store in sorted((root / "contexts").glob("*/domain.db")):
+        with closing(
+            sqlite3.connect(f"file:{store}?immutable=1", uri=True)
+        ) as connection:
+            for error, calls in connection.execute(_OUTSTANDING):
+                listed.update(json.loads(calls) or ([error] if error else []))
+    return listed
+
+
+@pytest.mark.parametrize("scenario", _SCENARIOS)
+async def test_the_same_failures_stand_before_and_after(
     tmp_path: Path, scenario: str
 ) -> None:
-    states = await _upgraded(tmp_path, scenario)
-    ended = [
-        item.lifecycle.phase
-        for state in states
-        for item in state.code_runs.admissions
-        if item.lifecycle is not None
-    ]
-    assert InferencePhase.FAILED in ended
+    before = _stood_before(_RELEASED / scenario / "instance")
+    view = await build_attention_view(
+        _Stores(await _upgraded(tmp_path, scenario)),
+        host_runtime_id=None,
+        diagnostics=(),
+        limit=50,
+    )
+    assert {group.subject for group in view} == before
+
+
+async def test_a_run_the_upgrade_ended_asks_nobody(tmp_path: Path) -> None:
+    (state,) = await _upgraded(tmp_path, "killed_last")
+    (admission,) = state.code_runs.admissions
+    assert admission.lifecycle is not None
+    assert admission.lifecycle.phase is InferencePhase.FAILED
 
     assert not await build_attention_view(
-        _Stores(states), host_runtime_id=None, diagnostics=(), limit=50
+        _Stores((state,)), host_runtime_id=None, diagnostics=(), limit=50
     )
 
 
