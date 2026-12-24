@@ -394,6 +394,12 @@ class AdmissionHold(Protocol):
     ) -> None: ...
 
 
+class ReleasedResults(Protocol):
+    """Tell a creator what a released build's child delivered before it stopped."""
+
+    async def __call__(self, child: ContextState) -> None: ...
+
+
 @dataclass
 class _ExecutionResourceRelease:
     outcome: Result[None, BaseException] | None = None
@@ -424,6 +430,7 @@ class ContextLanes:
         context_id: ContextId,
         contexts: ExecutionContexts,
         configurations: ExecutionConfigurations,
+        released_results: ReleasedResults | None = None,
         instance_root: Path,
         clock: Callable[[], OccurredAt],
         execution_config: ExecutionConfig,
@@ -442,6 +449,7 @@ class ContextLanes:
         self._code_windows = code_windows
         self._admission = admission
         self._configurations = configurations
+        self._released_results = released_results
         self._instance_root = instance_root
         self._generations = FilesystemNamespaceGenerationStore(instance_root)
         self._clock = clock
@@ -1751,6 +1759,8 @@ class ContextLanes:
         try:
             # Subscribe first, then recover exactly the current materialized state.
             state = await self._supervised_state()
+            if self._released_results is not None:
+                await self._released_results(state)
             recovered_code = (
                 bool(state.code_runs.running) and self._admission is not None
             )
@@ -1871,6 +1881,7 @@ class ContextScheduler:
         *,
         contexts: ExecutionContexts,
         configurations: ExecutionConfigurations,
+        released_results: ReleasedResults | None = None,
         instance_root: Path,
         clock: Callable[[], OccurredAt],
         execution_config: ExecutionConfig,
@@ -1893,6 +1904,7 @@ class ContextScheduler:
         self._diagnostics = diagnostics
         self._restart_policy = restart_policy
         self._configurations = configurations
+        self._released_results = released_results
         self._instance_root = instance_root
         self._clock = clock
         self._execution = execution_config
@@ -1966,6 +1978,7 @@ class ContextScheduler:
             context_id=context_id,
             contexts=self._contexts,
             configurations=self._configurations,
+            released_results=self._released_results,
             instance_root=self._instance_root,
             clock=self._clock,
             execution_config=self._execution,

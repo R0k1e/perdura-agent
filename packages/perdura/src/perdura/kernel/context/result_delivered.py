@@ -93,7 +93,14 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     )
     delivered = command.delivered
     operation = context.operations.require(delivered.operation_id)
-    if operation.run_id != delivered.owner_run_id:
+    # The upgrade of a released store names no Run on the Operation a Step
+    # made; the Run it was is the origin of its converted Inference.
+    converted = (
+        operation.run_id is None
+        and context.code_runs.admission_for_legacy_run(delivered.owner_run_id)
+        is not None
+    )
+    if operation.run_id != delivered.owner_run_id and not converted:
         raise ValueError(
             "A delivered result is told to the execution that created its Agent"
         )

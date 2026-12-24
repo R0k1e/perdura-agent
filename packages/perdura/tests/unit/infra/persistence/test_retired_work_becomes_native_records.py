@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from helpers.aging_context import aging_definitions
+from perdura.abi.execution.run_name import RunNameSource
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
@@ -40,6 +41,9 @@ from perdura.infra.persistence.message_log.record_payload import (
     pack_record_payload,
     unpack_record_payload,
 )
+from perdura.infra.persistence.message_log.released_upgrade.retired import (
+    write_retired,
+)
 from perdura.infra.persistence.message_log.released_upgrade.retired_work import (
     convert_retired_work,
     model_call_turn,
@@ -52,12 +56,15 @@ from perdura.kernel.context.inference_admission import (
     INFERENCE_TERMINATED,
     InferenceTerminated,
 )
+from perdura.kernel.context.partitions.legacy_execution import CONTEXT_RUN_NAME
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.usage import job_spend, turn_calls
 from perdura.kernel.legacy.steps import retained_steps
 from perdura.kernel.messaging.actor_state_partitions import CONTEXT_STATE_PARTITIONS
 from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.run.models import RunNameEntry, RunNameRecord
 from perdura.kernel.syscall.messages import SYSCALL_CANCELLED, SYSCALL_OUTCOME_UNKNOWN
+from perdura.primitive.identities import RunId
 
 pytestmark = [
     pytest.mark.anyio,
@@ -463,3 +470,70 @@ async def test_a_summary_of_earlier_steps_stays_in_the_work_history(
         'Step 2 "Report."',
         "Step 2 succeeded",
     ]
+
+
+def _name_its_run(store: Path) -> str:
+    """Record the name a released build's naming call gave the store's Run."""
+
+    with closing(sqlite3.connect(store)) as connection, connection:
+        ((payload,),) = connection.execute(
+            "SELECT payload_json FROM actor_state_record "
+            "WHERE partition = 'context.execution'"
+        ).fetchall()
+        run_id = RunId(
+            json.loads(unpack_record_payload(payload))["invocation"]["run_id"]
+        )
+        connection.execute(
+            "DELETE FROM actor_state_partition WHERE partition = 'context.run_name'"
+        )
+        write_retired(
+            connection,
+            CONTEXT_RUN_NAME,
+            (
+                (
+                    str(run_id),
+                    RunNameEntry(
+                        run_id=run_id,
+                        record=RunNameRecord(
+                            name="Add up the ledger",
+                            source=RunNameSource.AUTO,
+                            model_id="scripted-model",
+                            usage=UsageMetrics(input_tokens=120, output_tokens=7),
+                        ),
+                    ),
+                    0,
+                ),
+            ),
+        )
+    return str(run_id)
+
+
+async def test_a_run_name_and_its_cost_stay_with_the_inference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "released"
+    shutil.copytree(_RELEASED / "three_steps", root)
+    (released,) = (root / "instance/contexts").glob("*/domain.db")
+    run_id = _name_its_run(released)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            released_upgrade,
+            "RELEASED_UPGRADE_TRANSFORMS",
+            tuple(
+                transform
+                for transform in released_upgrade.RELEASED_UPGRADE_TRANSFORMS
+                if transform is not convert_retired_work
+            ),
+        )
+        (unconverted,) = await _upgraded_from(tmp_path / "before", root)
+    (store,) = await _upgraded_from(tmp_path / "after", root)
+
+    (admission,) = _state(store).code_runs.admissions
+    assert admission.origin.run_id == run_id
+    assert admission.name is not None
+    assert admission.name.name == "Add up the ledger"
+    # The unconverted store reads its name through no Inference: what the
+    # converted one spends more is the naming call.
+    spent, before = job_spend(_state(store)).usage, job_spend(_state(unconverted)).usage
+    assert spent.input_tokens == (before.input_tokens or 0) + 120
+    assert spent.output_tokens == (before.output_tokens or 0) + 7

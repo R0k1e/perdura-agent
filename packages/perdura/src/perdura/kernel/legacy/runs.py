@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from perdura.kernel.run.models import RunNameEntry
 from perdura.primitive.identities import OperationId, RunId
 
 if TYPE_CHECKING:
@@ -11,7 +12,6 @@ if TYPE_CHECKING:
     from perdura.kernel.context.state import ContextState
     from perdura.kernel.run.models import (
         RunInvocation,
-        RunNameEntry,
         RunNameRecord,
         RunRecord,
     )
@@ -37,9 +37,13 @@ def run_at(state: ContextState, position: int) -> RunRecord:
 
 
 def run_names(state: ContextState) -> tuple[RunNameEntry, ...]:
-    """Every name recorded for a Run, in the order it was recorded."""
+    """Every name a released build recorded for a Run, by the Inference it became."""
 
-    return state.run_names
+    return tuple(
+        RunNameEntry(run_id=admission.origin.run_id, record=admission.name)
+        for admission in state.code_runs.admissions
+        if admission.name is not None and admission.origin.run_id is not None
+    )
 
 
 def run_position(state: ContextState, run_id: RunId) -> int | None:
@@ -84,10 +88,8 @@ def open_runs(state: ContextState) -> tuple[RunRecord, ...]:
 
 
 def recorded_name(state: ContextState, run_id: RunId) -> RunNameRecord | None:
-    return next(
-        (entry.record for entry in state.run_names if entry.run_id == run_id),
-        None,
-    )
+    admission = state.code_runs.admission_for_legacy_run(run_id)
+    return None if admission is None else admission.name
 
 
 __all__ = [

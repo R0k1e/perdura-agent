@@ -41,6 +41,7 @@ from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.messaging.idempotency import derive_downstream_command_id
 from perdura.kernel.run.failure import RunFailure
+from perdura.kernel.run.models import RunNameRecord
 from perdura.primitive.carried_index import remember_carried
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.hash import sha256_hex
@@ -204,6 +205,14 @@ class InferenceAdmission(BaseModel):
     execution_skills: tuple[ExecutionSkillPin, ...] = Field(
         default=(), exclude_if=lambda value: not value
     )
+    # The name a released build recorded for the Run this Inference was, with
+    # what naming it cost.
+    name: RunNameRecord | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # The released Run this Inference was had not told the Agent that created
+    # its Context what it delivered when its Host stopped.
+    owes_results: bool = Field(default=False, exclude_if=lambda value: not value)
     # Only the materialized projection has a lifecycle. Raw admission facts
     # stay immutable; the terminal Message advances this field.
     lifecycle: InferenceLifecycle | None = Field(

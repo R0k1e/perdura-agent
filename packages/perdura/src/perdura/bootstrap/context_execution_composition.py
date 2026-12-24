@@ -21,6 +21,7 @@ from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.email_connection_use_cases import EmailConnectionUseCases
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_agent_use_cases import PluginAgentUseCasesPort
+from perdura.app.released_result_delivery import ReleasedResultDelivery
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.bootstrap.code_page_versions import page_reader
 from perdura.bootstrap.context_inference import ContextCodeInferenceExecutor
@@ -218,6 +219,13 @@ def compose_context_scheduler(
             facts=ContextInferenceFacts(python_runtime),
             state_access=context_actors,
             code_windows=code_windows,
+        ),
+        released_results=ReleasedResultDelivery(
+            contexts=context_actors,
+            commands=execution_authorities.commands,
+            coordinator=context_admission,
+            directory=directory,
+            deadline=execution_deadline,
         ),
         instance_root=config.instance_dir,
         clock=execution_clock,

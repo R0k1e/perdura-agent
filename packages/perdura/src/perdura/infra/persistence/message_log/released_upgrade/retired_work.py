@@ -439,7 +439,10 @@ def _original_input(run: _Run, runs: Mapping[str, _Run]) -> str | None:
 
 
 def _admission(
-    run: _Run, runs: Mapping[str, _Run], ending: _Ending
+    run: _Run,
+    runs: Mapping[str, _Run],
+    ending: _Ending,
+    name: JsonObject | None,
 ) -> InferenceAdmission | None:
     invocation = run.invocation
     request = invocation.input_message_id
@@ -469,6 +472,10 @@ def _admission(
             "responsible_endpoint_id": run.responsible_endpoint_id,
             "execution_skills": run.execution_skills,
             "lifecycle": ending.lifecycle,
+            "name": name,
+            # A Run told its creator what it delivered when it parked or
+            # ended; one the Host stopped while it ran had not.
+            "owes_results": ending.settlement is not None,
         }
     )
 
@@ -747,6 +754,11 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
     )
     if not runs and not steps:
         return None
+    names: dict[str, JsonObject] = {}
+    for _key, payload in _payloads(connection, _LEGACY, "run_name"):
+        record = payload.get("record")
+        if isinstance(record, dict):
+            names[str(payload.get("run_id"))] = record
     # Settlement happens when the store was last written.
     (at,) = connection.execute(
         "SELECT coalesce(max(occurred_at), 0) FROM message_log"
@@ -864,7 +876,8 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
             for run_id, run in runs.items()
             if run.invocation.operation_id not in admitted
             and run_id in endings
-            and (admission := _admission(run, runs, endings[run_id])) is not None
+            and (admission := _admission(run, runs, endings[run_id], names.get(run_id)))
+            is not None
         ),
         records=records,
         archive=archive,
@@ -925,6 +938,7 @@ _CONVERTED_KINDS = (
     "step_prompt",
     "prompt_definition",
     "conversation",
+    "run_name",
 )
 
 
