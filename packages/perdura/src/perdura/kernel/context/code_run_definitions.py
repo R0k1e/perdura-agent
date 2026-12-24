@@ -1482,7 +1482,7 @@ def _settled_progress(
 _REFUSALS_TOLD = 3
 
 
-def _with_refusals(
+def with_refusals(
     fact: CodeRunSettlement, operations: tuple[OperationRecord, ...]
 ) -> CodeRunSettlement:
     """Cancelled code with why its last calls were refused.
@@ -1596,7 +1596,7 @@ def _settlement_fact(
                 "detail": CODE_RUN_GOAL_CHANGED,
             }
         )
-    fact = _with_refusals(fact, operations)
+    fact = with_refusals(fact, operations)
     chain, progress = _settled_progress(state, submission, fact, operations)
     limited = progress is not None and progress.streak >= data.progress_limit
     # A window that closed, or an inference that ended (a Host stop, a
