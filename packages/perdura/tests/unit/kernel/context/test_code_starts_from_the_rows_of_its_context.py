@@ -23,7 +23,6 @@ from perdura.kernel.communication.context_opening import (
 from perdura.kernel.context.code_run_binding_rows import code_run_context_binding
 from perdura.kernel.context.code_run_state import CodeRunClaim
 from perdura.kernel.context.context_view_rows import context_view
-from perdura.kernel.context.events.models import EventSubscriptionStatus
 from perdura.kernel.context.namespace_rows import namespace_lineage
 from perdura.kernel.context.observation_rows import (
     context_read_observation,
@@ -176,10 +175,8 @@ async def test_an_observed_context_shows_its_plan_and_newest_file(
         file,
         work_item("plan"),
         work_item("other"),
-        subscribes("watch", "plan"),
-        subscribes("over", "plan").model_copy(
-            update={"status": EventSubscriptionStatus.CANCELLED}
-        ),
+        subscribes("watch", "other"),
+        subscribes("over", "other").model_copy(update={"cancelled": True}),
     )
     await store.run(
         WORK_COMMANDS,
