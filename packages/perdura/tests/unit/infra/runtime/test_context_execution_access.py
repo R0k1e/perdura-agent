@@ -10,10 +10,10 @@ from perdura.abi.notice.message import MessageAuthority
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.runtime.context_execution_access import require_recorded_call
-from perdura.infra.runtime.execution.long_text_spill import spill_json_value
-from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
+from perdura.infra.runtime.effects.outcomes import (
     redact_syscall_request,
 )
+from perdura.infra.runtime.execution.long_text_spill import spill_json_value
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
