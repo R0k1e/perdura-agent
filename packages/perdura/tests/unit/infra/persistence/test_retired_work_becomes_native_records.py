@@ -28,7 +28,7 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.provider import ProviderErrorCode, UsageMetrics
-from perdura.app.code_run_facts import code_run_sources
+from perdura.app.code_run_facts import code_run_facts
 from perdura.app.context_receipt_projection import opening_receipt_item
 from perdura.infra.persistence.instance.generation_upgrade_runner import (
     run_message_log_generation_upgrades,
@@ -607,8 +607,12 @@ async def test_the_upgraded_workspace_is_read_through_its_code_runs_only(
     (store,) = (store for store in stores if _state(store).work.items)
     current = _current(store)
 
-    # Neither read reaches the Steps, which a current state does not hold.
-    assert tuple(code_run_sources(current)) == _state(store).code_runs.records
+    # Neither read reaches the history, which a current state does not hold.
+    records = _state(store).code_runs.records
+    assert current.code_runs.records == records
+    assert [fact.code_run_id for fact in code_run_facts(current)] == [
+        str(record.code_run_id) for record in records
+    ]
     # The Task the workspace opened with created its one item, so the
     # receipt carries that item.
     (item,) = current.work.items
