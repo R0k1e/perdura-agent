@@ -85,6 +85,7 @@ from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
     context_runtime_root,
     context_store_root,
+    core_dump_root,
     sandbox_boot_path,
     sandbox_patch_config_path,
 )
@@ -150,6 +151,7 @@ from perdura.kernel.execution.namespace_transport import (
     encode_namespace_restore,
 )
 from perdura.kernel.execution.sandbox_errors import SandboxCrashError
+from perdura.kernel.execution.termination import CoreDump, core_dump_path
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
 from perdura.kernel.run.models import RunRecord
@@ -1852,6 +1854,66 @@ async def test_managed_code_reuses_one_live_python_process(
             await restored.aclose()
     finally:
         await sandbox.aclose()
+
+
+async def test_a_death_between_turns_names_the_code_that_ran_last(
+    tmp_path: Path, process_registry: ProcessRegistry
+) -> None:
+    hub = ZMQHub()
+    root = tmp_path / "code"
+    sandbox = await _live_sandbox(root, hub, process_registry)
+    sandbox.set_syscall_handler(_PlainSandboxSyscalls())
+    core_dump_root(root / "runtime", _TASK_ID).mkdir(parents=True)
+    # The code that started first runs last: the second only wakes it and waits.
+    sources = {
+        "resumed-last": """\
+import asyncio
+import contextvars
+import signal
+woken = asyncio.Event()
+await woken.wait()
+asyncio.get_running_loop().call_soon(
+    signal.raise_signal, signal.SIGABRT, context=contextvars.Context()
+)
+await asyncio.Event().wait()
+""",
+        "started-last": """\
+woken.set()
+await asyncio.Event().wait()
+""",
+    }
+    try:
+        await sandbox.start()
+        context = await _code_run_context(_CONTEXT_ID, tmp_path)()
+        outcomes = await asyncio.gather(
+            *(
+                sandbox.run_code(
+                    submission=SandboxSubmission(
+                        kind=SandboxSubmissionKind.CODE_RESOURCE,
+                        token=SubmissionToken(name),
+                        ordinal=ordinal,
+                    ),
+                    canonical_code=source,
+                    context=context.model_copy(update={"code_run_id": name}),
+                    code_preparation=CodeRuntimePreparation(
+                        args=encoded_python_value({})
+                    ),
+                )
+                for ordinal, (name, source) in enumerate(sources.items())
+            ),
+            return_exceptions=True,
+        )
+    finally:
+        await sandbox.aclose()
+        await hub.stop()
+
+    assert all(isinstance(outcome, SandboxCrashError) for outcome in outcomes), outcomes
+    dump = CoreDump.model_validate_json(
+        core_dump_path(root / "runtime", _TASK_ID).read_text(encoding="utf-8")
+    )
+    assert dump.code_run_id == "resumed-last"
+    assert dump.traceback is not None
+    assert "<coderun:resumed-last>" in dump.traceback
 
 
 @pytest.mark.parametrize(

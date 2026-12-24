@@ -122,7 +122,7 @@ def test_the_rendering_defects_are_fixed() -> None:
     assert "requested_source" not in approval_signature
     confirmation_signature = confirmation.text.splitlines()[0]
     assert confirmation_signature.startswith("def request_confirmation(")
-    assert "title: str" in confirmation_signature
+    assert "question: str" in confirmation_signature
     assert "body: str" in confirmation_signature
     assert "attached_by_first_message" in activation.text
 

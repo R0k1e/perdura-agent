@@ -1151,9 +1151,9 @@ def test_a_work_refusal_keeps_its_code_and_details_and_states_its_sentence() -> 
     sentence is new."""
     refusal = WorkRefusal(
         "decide_complete_work_item: only an ACTIVE WorkItem may complete; "
-        "work_item_id='work-1' phase='ready'",
-        agent_sentence='complete() needs a started WorkItem; "ship it" is ready.',
-        phase=WorkPhase.READY,
+        "work_item_id='work-1' phase='completed'",
+        agent_sentence='complete() needs an open WorkItem; "ship it" is completed.',
+        phase=WorkPhase.COMPLETED,
         trigger="complete",
         allowed_triggers=("start",),
     )
@@ -1164,7 +1164,7 @@ def test_a_work_refusal_keeps_its_code_and_details_and_states_its_sentence() -> 
 
     assert normalized.code == SyscallErrorCode("work_transition_invalid")
     assert normalized.details == {
-        "phase": "ready",
+        "phase": "completed",
         "trigger": "complete",
         "allowed_triggers": ["start"],
     }
@@ -1176,7 +1176,7 @@ def test_used_secret_mask_preserves_the_original_structured_refusal() -> None:
     refusal = WorkRefusal(
         "upstream rejected private credential",
         agent_sentence="The upstream rejected private credential.",
-        phase=WorkPhase.READY,
+        phase=WorkPhase.COMPLETED,
         trigger="complete",
         allowed_triggers=("start",),
     )

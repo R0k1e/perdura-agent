@@ -378,7 +378,7 @@ async def test_search_never_infers_another_run_or_descendant_authority() -> None
             caller=CALLER,
             context_id=ContextId("child"),
             query="vendor",
-            plane=SearchPlane.MAILBOX,
+            plane=SearchPlane.MESSAGES,
             limit=10,
         )
 
@@ -479,7 +479,7 @@ async def _search_observations(bodies: dict[int, str], query: str, limit: int = 
         caller=CALLER,
         context_id=CTX,
         query=query,
-        plane=SearchPlane.OBSERVATION,
+        plane=SearchPlane.RESULTS,
         limit=limit,
     )
 
@@ -497,7 +497,7 @@ async def test_evicted_page_is_found_at_its_step_coordinate():
         },
         phrase,
     )
-    assert result["plane"] == "observation"
+    assert result["plane"] == "results"
     assert result["steps"] == [3]
     items = result["items"]
     assert isinstance(items, list) and len(items) == 1
@@ -578,4 +578,4 @@ async def test_unknown_plane_is_refused_before_reading_history():
 
 
 def test_context_search_plane_enum_names_the_accepted_planes():
-    assert {plane.value for plane in SearchPlane} == {"code", "mailbox", "observation"}
+    assert {plane.value for plane in SearchPlane} == {"code", "messages", "results"}

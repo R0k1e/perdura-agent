@@ -60,7 +60,7 @@ from returns.result import Success
 # answered as it was posted can be read without the Run waiting for it.
 _CONFIRM_AND_READ = """
 confirmation = me.dashboard.request_confirmation(
-    title="Proceed with the booking?",
+    question="Proceed with the booking?",
     body="Book the selected room.",
 )
 answer = await confirmation
@@ -97,7 +97,7 @@ _WAIT_FOR_THE_REQUESTER = "I will book the room once you say go ahead."
 _ASK_AND_WAIT = execute_python_turn(
     "Asking a person for a confirmation and waiting for the answer.",
     """confirmation = me.dashboard.request_confirmation(
-    title="Proceed with the booking?",
+    question="Proceed with the booking?",
     body="Book the selected room.",
 )
 mode_read = (await workspace.settings.read())["interaction_mode"]

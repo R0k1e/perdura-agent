@@ -175,10 +175,6 @@ export function activityLine(item: ActivityItem): ActivityLineParts {
   }
 }
 
-export function ActivityLine({ item }: { item: ActivityItem }) {
-  return <ActivityParts parts={activityLine(item)} />;
-}
-
 export function ActivityParts({ parts: { lead, subject, after, meta } }: { parts: ActivityLineParts }) {
   return <span className="activity-line"><span className="activity-line-text">{lead}{subject === undefined ? null : <> <strong>{subject}</strong></>}{after}</span>{meta === undefined ? null : <Text as="small" role="metadata" className="activity-line-meta">{meta}</Text>}</span>;
 }

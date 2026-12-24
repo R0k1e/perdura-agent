@@ -82,7 +82,6 @@ async def test_manual_workspace_control_is_explicit_revocable_and_not_file_acces
 child = next(item for item in listed if item.context_id == {owner!r})
 assert (await child.state())["lifecycle"] == "open"
 report = await work.create("File boundary", done_when="Check isolation")
-await report.start()
 try:
     await report.complete(title="Private bytes", files=[{str(secret)!r}])
 except OperationFailed as error:
@@ -173,7 +172,6 @@ else:
                 code_tool_turn(
                     "Respect revoked control.",
                     f"""again = await work.create("File boundary after revoke", done_when="Check isolation")
-await again.start()
 try:
     await again.complete(title="Private bytes", files=[{str(secret)!r}])
 except OperationFailed as error:

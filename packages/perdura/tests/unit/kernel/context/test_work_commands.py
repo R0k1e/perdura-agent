@@ -22,7 +22,6 @@ from perdura.kernel.context.work.commands import CREATE_WORK, UPDATE_WORK
 from perdura.kernel.context.work.models import (
     CompleteWorkItem,
     CreateWorkItem,
-    StartWorkItem,
     UpdateWorkItem,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
@@ -93,17 +92,8 @@ def test_context_work_completion_does_not_settle_run_or_submit_result() -> None:
             occurred_at=OccurredAt(1),
         ),
     )
-    started = _apply(
-        created,
-        "work.start",
-        StartWorkItem(
-            work_item_id=WorkItemId("plan"),
-            message_id=MessageId("started"),
-            occurred_at=OccurredAt(2),
-        ),
-    )
     completed = _apply(
-        started,
+        created,
         "work.complete",
         CompleteWorkItem(
             work_item_id=WorkItemId("plan"),

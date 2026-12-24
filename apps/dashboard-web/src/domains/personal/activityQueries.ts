@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useMemo } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient, type QueryKey, type InfiniteData } from "@tanstack/react-query";
 import type { ContextTarget, WorkHistorySelection } from "@/app/contextTarget";
 import { dashboardActivityQuery, dashboardContextActivity } from "@/generated/ui/client";
@@ -95,15 +95,6 @@ export function useContextActivity(api: ApiClient | null, target: ContextTarget,
   const query = useActivityPages(keyOf(selection.filter, periodKey(selection)), () => window?.since ?? rangeSince(selection.range), api !== null,
     (cursor: string | null, since, signal) => dashboardContextActivity(target.contextId, { filter: selection.filter, cursor, limit: 50, work_item_id: selection.workItemId, event_id: selection.eventId, since, until: window?.until ?? null }, { signal }, requireApiClient(api, "Work activity").fetch));
   return { ...query, resetSelection: (next: Pick<WorkHistorySelection, "filter" | "range" | "dates">) => client.removeQueries({ queryKey: keyOf(next.filter, periodKey(next)) }) };
-}
-
-/** Every recorded work fact of one job, read page by page until the record is whole. */
-export function useJobActivity(api: ApiClient | null, target: ContextTarget) {
-  const query = useContextActivity(api, { ...target, inferenceId: null }, { filter: "all", range: "all", dates: null, workItemId: null, eventId: null });
-  const { hasNextPage, isFetchingNextPage, isError, fetchNextPage } = query;
-  useEffect(() => { if (hasNextPage && !isFetchingNextPage && !isError) void fetchNextPage(); }, [hasNextPage, isFetchingNextPage, isError, fetchNextPage]);
-  const items = useMemo(() => query.data?.pages.flatMap(page => page.items), [query.data]);
-  return { items, complete: query.isSuccess && !hasNextPage, isPending: query.isPending, isError: query.isError, refetch: query.refetch };
 }
 
 export function useGlobalActivity(api: ApiClient | null, connectionId: string | null, selection: Pick<WorkHistorySelection, "filter" | "range" | "dates">, workspaceId?: string) {

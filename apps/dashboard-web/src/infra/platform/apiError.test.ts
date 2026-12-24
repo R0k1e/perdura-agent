@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   ApiError,
   apiErrorFromResponse,
-  apiProblemCode,
   planeSaturationDetail,
 } from "./apiError";
 
@@ -128,8 +127,8 @@ describe("apiErrorFromResponse", () => {
     );
 
     expect(conflict.status).toBe(idempotencyConflict.status);
-    expect(apiProblemCode(conflict)).toBe("conflict");
-    expect(apiProblemCode(idempotencyConflict)).toBe("idempotency_conflict");
+    expect(conflict.failure).toMatchObject({ kind: "problem", problem: { code: "conflict" } });
+    expect(idempotencyConflict.failure).toMatchObject({ kind: "problem", problem: { code: "idempotency_conflict" } });
   });
 
   it("keeps a non-JSON body as a distinguishable transport failure", async () => {
@@ -147,7 +146,6 @@ describe("apiErrorFromResponse", () => {
       throw new Error("expected an unparsable transport failure");
     }
     expect(error.failure.body).toBe("<html>Bad Gateway</html>");
-    expect(apiProblemCode(error)).toBeNull();
   });
 
   it("keeps JSON that is not a problem envelope as a transport failure rather than a problem", async () => {
@@ -164,7 +162,6 @@ describe("apiErrorFromResponse", () => {
       throw new Error("expected an unparsable transport failure");
     }
     expect(error.failure.body).toBe('{"detail":"plain string detail"}');
-    expect(apiProblemCode(error)).toBeNull();
   });
 
   it("keeps an empty body as a transport failure", async () => {
@@ -191,14 +188,5 @@ describe("apiErrorFromResponse", () => {
 
     expect(error.message).not.toContain("{");
     expect(error.message).toContain("500");
-  });
-});
-
-describe("apiProblemCode", () => {
-  it("returns null for anything that is not a parsed problem", () => {
-    expect(apiProblemCode(new Error("404 Not Found"))).toBeNull();
-    expect(apiProblemCode(null)).toBeNull();
-    expect(apiProblemCode("not_found")).toBeNull();
-    expect(apiProblemCode({ code: "not_found" })).toBeNull();
   });
 });

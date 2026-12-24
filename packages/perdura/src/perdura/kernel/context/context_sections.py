@@ -122,7 +122,7 @@ class MaintenanceRequest(BaseModel):
     reason: str = Field(min_length=1, max_length=MAINTENANCE_REASON_CHARS)
     at: OccurredAt
     # The Agent's own request and budget pressure start Maintenance as soon
-    # as the Context is free; a milestone or source change waits for idle.
+    # as the Context is free; a source change waits for idle.
     urgent: bool = Field(default=False, exclude_if=lambda value: not value)
 
 

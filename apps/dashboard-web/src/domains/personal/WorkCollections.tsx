@@ -16,17 +16,11 @@ import { PreviewCopyMenu } from "@/primitives/dialog/PreviewCopyMenu";
 import type { ReactNode } from "react";
 import { ProductSection } from "@/shell/ProductPage";
 import { SectionEmptyNote } from "@/primitives/SectionEmptyNote";
-import { SurfaceEmptyState } from "@/primitives/SurfaceEmptyState";
-import { DownloadSimple, Package } from "@phosphor-icons/react";
+import { DownloadSimple } from "@phosphor-icons/react";
 import { hint } from "@/primitives/tooltip";
 import { formatAbsoluteInstant, formatClockInstant } from "@/primitives/timeFormat";
 import { formatMeasuredWallTime, formatTokenCount, codeRunDurationMs, codeRunStatusLabel } from "@/domains/workbench/format";
 import { runStatus } from "./pageStatus";
-
-/** A results page with nothing delivered yet: when results will appear, and a recovery where one exists. */
-export function ResultsEmptyState({ title = t("personal.resultsEmptyTitle"), body, action }: { title?: string; body?: string; action?: ReactNode }) {
-  return <SurfaceEmptyState icon={<Package aria-hidden="true" size={24} />} title={title} body={body} action={action} />;
-}
 
 /** A JSON body reads as its named fields; every other body is a document. */
 function SubmissionBody({ text }: { text: string }) {

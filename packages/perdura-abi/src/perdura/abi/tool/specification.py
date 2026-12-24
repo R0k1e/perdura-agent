@@ -18,7 +18,6 @@ from perdura.abi.plugin.interaction_protocol import (
     INTERACTION_REQUEST_HANDLE_TYPES,
     InteractionIntent,
 )
-from perdura.abi.plugin.ownership import OwnerScopeKind, rendered_scope_literal
 from perdura.abi.tool.availability import AVAILABLE, CallableAvailability
 from perdura.abi.tool.bounds import DeclaredBound
 from perdura.abi.tool.effect import ToolEffect
@@ -1011,12 +1010,6 @@ _REQUEST_APPROVAL_DESCRIPTION = (
 )
 
 
-_REQUEST_WRITING_GUIDANCE = (
-    "Use the question as the title. In the body, give only what the person "
-    "needs to decide, in a few lines. Put further detail in a message or result linked from the body."
-)
-
-
 class InteractionEndpointProtocol(BaseModel):
     model_config = ConfigDict(frozen=True)
     kind: Literal[HandleProtocolKind.INTERACTION_ENDPOINT] = (
@@ -1072,12 +1065,11 @@ class InteractionEndpointProtocol(BaseModel):
                 name="request_confirmation",
                 gist=ToolGist.VALUE,
                 description=(
-                    "Ask the person a yes/no question on this channel. The answer changes no "
-                    "permission. "
-                    f"{_REQUEST_WRITING_GUIDANCE} Ask about decisions the instruction leaves open."
+                    "Ask the person a yes/no question on a card; the answer changes no "
+                    "permission. body= adds the few lines they need to decide."
                 ),
                 signature=(
-                    "def request_confirmation(title: str, body: str, *, "
+                    "def request_confirmation(question: str, *, body: str = '', "
                     f"comment_placeholder: str = '') -> {INTERACTION_REQUEST_HANDLE_TYPES[InteractionIntent.CONFIRMATION]}"
                 ),
                 return_kind=ToolReturnKind.ASYNC_HANDLE,
@@ -1089,14 +1081,10 @@ class InteractionEndpointProtocol(BaseModel):
                 result_authority=MessageAuthority.RUNTIME,
                 name="request_input",
                 gist=ToolGist.VALUE,
-                description=(
-                    "Request plain input fields from the person on this channel. "
-                    f"{_REQUEST_WRITING_GUIDANCE} Ask for fields still missing after reading the "
-                    "instruction and observations. Use request_confirmation for a yes/no question."
-                ),
+                description="Ask the person to fill in plain fields on a card.",
                 signature=(
-                    "def request_input(title: str, body: str, "
-                    f"fields: list[{input_field_type}]) -> "
+                    "def request_input(question: str, "
+                    f"fields: list[str | {input_field_type}], *, body: str = '') -> "
                     f"{INTERACTION_REQUEST_HANDLE_TYPES[InteractionIntent.COLLECT_INPUT]}"
                 ),
                 return_kind=ToolReturnKind.ASYNC_HANDLE,
@@ -1109,12 +1097,11 @@ class InteractionEndpointProtocol(BaseModel):
                 name="request_secret",
                 gist=ToolGist.VALUE,
                 description=(
-                    "Request secret values on this channel and return opaque secret refs."
+                    "Ask the person for secret values on a card; returns opaque secret refs."
                 ),
                 signature=(
-                    "def request_secret(title: str, body: str, "
-                    f"fields: list[str | {opaque_ref_field_type}], *, "
-                    f"scope: {rendered_scope_literal(OwnerScopeKind.CONTEXT)}) -> "
+                    "def request_secret(question: str, "
+                    f"fields: list[str | {opaque_ref_field_type}], *, body: str = '') -> "
                     f"{INTERACTION_REQUEST_HANDLE_TYPES[InteractionIntent.COLLECT_SECRET]}"
                 ),
                 return_kind=ToolReturnKind.ASYNC_HANDLE,
@@ -1127,14 +1114,11 @@ class InteractionEndpointProtocol(BaseModel):
                 name="request_choice",
                 gist=ToolGist.VALUE,
                 description=(
-                    "Ask for one option on this channel. "
-                    f"{_REQUEST_WRITING_GUIDANCE} Ask about choices the instruction and "
-                    "observations leave open. The responder may type an answer alongside a "
-                    "selection or on its own."
+                    "Ask the person to pick one option on a card; they may also type an answer."
                 ),
                 signature=(
-                    "def request_choice(title: str, body: str, "
-                    f"question: str, options: list[{choice_option_type}]) -> "
+                    "def request_choice(question: str, "
+                    f"options: list[str | {choice_option_type}], *, body: str = '') -> "
                     f"{INTERACTION_REQUEST_HANDLE_TYPES[InteractionIntent.CHOOSE_ONE]}"
                 ),
                 return_kind=ToolReturnKind.ASYNC_HANDLE,
@@ -1147,14 +1131,11 @@ class InteractionEndpointProtocol(BaseModel):
                 name="request_choices",
                 gist=ToolGist.VALUE,
                 description=(
-                    "Ask for any of several options on this channel. "
-                    f"{_REQUEST_WRITING_GUIDANCE} Ask about choices the instruction and "
-                    "observations leave open. The responder may type an answer alongside "
-                    "selections or on its own."
+                    "Ask the person to pick any of several options on a card; they may also type an answer."
                 ),
                 signature=(
-                    "def request_choices(title: str, body: str, "
-                    f"question: str, options: list[{choice_option_type}]) -> "
+                    "def request_choices(question: str, "
+                    f"options: list[str | {choice_option_type}], *, body: str = '') -> "
                     f"{INTERACTION_REQUEST_HANDLE_TYPES[InteractionIntent.CHOOSE_MANY]}"
                 ),
                 return_kind=ToolReturnKind.ASYNC_HANDLE,
@@ -1248,14 +1229,8 @@ def handle_state_contract(*, operation_backed: bool = False) -> HandleMethodSpec
     return HandleMethodSpec(
         name="state",
         description=(
-            "Return a flat dict of this Handle's declared state fields, with "
-            "reference and session state when applicable. An Agent's or a "
-            "WorkItem's Handle first reads its current committed state from the "
-            "Host, and native result Handles read their current Operation's "
-            "outcome, elapsed_seconds, deadline_seconds and read fields. "
-            "current=False appears only when that authority could not answer "
-            "and the fields are the ones this Handle last received. The call "
-            "returns immediately."
+            "Read this Handle's current state as a dict; returns at once. "
+            "current=False means the fields are the last ones received."
         ),
         signature="async def state() -> dict",
         executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,

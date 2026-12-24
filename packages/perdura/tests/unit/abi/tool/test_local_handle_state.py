@@ -113,7 +113,7 @@ async def test_agent_search_keeps_message_content_with_its_time(
         {
             "step": 1,
             "code": "return 7",
-            "mailbox": [
+            "messages": [
                 {
                     "name": "communication.message_posted",
                     "at": "2026-11-10T00:00:00Z",

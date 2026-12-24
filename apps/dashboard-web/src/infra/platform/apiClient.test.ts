@@ -3,7 +3,7 @@ import { createDashboardTestFetch } from "@/__tests__/dashboardTestFetch";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApiClient, createUnavailableApiClient, resolveBaseUrl } from "./apiClient";
-import { ApiError, apiProblemCode } from "./apiError";
+import { ApiError } from "./apiError";
 
 function problemResponse(status: number, statusText: string): Response {
   return new Response(
@@ -53,7 +53,7 @@ describe("createApiClient", () => {
       throw new Error("expected the transport to reject with an ApiError");
     }
     expect(rejection.status).toBe(404);
-    expect(apiProblemCode(rejection)).toBe("not_found");
+    expect(rejection.failure).toMatchObject({ kind: "problem", problem: { code: "not_found" } });
     expect(rejection.message).toBe("Job job-123 was not found.");
   });
 
