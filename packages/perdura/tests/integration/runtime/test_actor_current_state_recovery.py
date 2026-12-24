@@ -29,6 +29,7 @@ from perdura.abi.plugin.permission import (
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.infra.persistence.context.layout import context_store_path
+from perdura.infra.persistence.message_log.object_rows import stored_row
 from perdura.infra.persistence.message_log.payload_bytes import encode_payload_bytes
 from perdura.infra.runtime.actor_state_recovery import read_instance_rows
 from perdura.kernel.context.models import ContextDeclarations
@@ -410,29 +411,27 @@ async def _change_context_settings(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "damage",
+    ("kind", "key", "body"),
     [
         pytest.param(
-            "UPDATE object SET body = '{\"seed\": \"many\"}' WHERE kind = 'settings'",
-            id="a_body_its_model_refuses",
+            "settings", "singleton", '{"seed": "many"}', id="a_body_its_model_refuses"
         ),
-        pytest.param(
-            "UPDATE object SET kind = 'unknown' WHERE kind = 'settings'",
-            id="a_kind_this_build_does_not_know",
-        ),
-        pytest.param(
-            "UPDATE object SET key = 'another' WHERE kind = 'settings'",
-            id="a_key_that_does_not_name_its_body",
-        ),
+        pytest.param("unknown", "singleton", "{}", id="a_kind_this_build_lacks"),
+        pytest.param("settings", "another", "{}", id="a_key_its_body_does_not_name"),
     ],
 )
-async def test_a_damaged_row_refuses_the_store_and_is_not_rebuilt_from_history(
-    tmp_path: Path, damage: str
+async def test_a_row_that_does_not_read_refuses_the_store_and_is_not_rebuilt(
+    tmp_path: Path, kind: str, key: str, body: str
 ) -> None:
     path = tmp_path / "domain.db"
     await _commit_seed(path, 73)
     with sqlite_transaction(path) as connection:
-        assert connection.execute(damage).rowcount == 1
+        changed = connection.execute(
+            "UPDATE object SET kind = ?, key = ?, body = ?, checksum = ? "
+            "WHERE kind = 'settings'",
+            (kind, key, *stored_row(kind, key, body)),
+        )
+        assert changed.rowcount == 1
     before = _stored_rows(path)
     log = await open_instance_log(path)
     try:

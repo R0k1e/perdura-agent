@@ -56,7 +56,10 @@ from perdura.kernel.context.current_state import (
 )
 from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.actor_state_contracts import ActorStateUpgradeFailed
-from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
+from perdura.kernel.messaging.message_log import (
+    LegacyRuntimeStateDetected,
+    StoredRowInvalid,
+)
 from perdura.primitive.identities import LogPosition
 from pydantic import BaseModel, ConfigDict
 
@@ -712,7 +715,12 @@ def _validate_domain_database(
         (damaged if is_context and unreadable else violations).append(
             _invalid_message_log(relative_path, str(error))
         )
-    except (ActorStateUpgradeFailed, ValueError, sqlite3.DatabaseError) as error:
+    except (
+        ActorStateUpgradeFailed,
+        StoredRowInvalid,
+        ValueError,
+        sqlite3.DatabaseError,
+    ) as error:
         (damaged if is_context else violations).append(
             _invalid_message_log(relative_path, str(error))
         )

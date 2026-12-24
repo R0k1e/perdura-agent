@@ -20,7 +20,10 @@ from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
     compose_effective_message_definition_registry,
 )
-from perdura.kernel.messaging.message_log import ActorCurrentStateInvalid
+from perdura.kernel.messaging.message_log import (
+    ActorCurrentStateInvalid,
+    StoredRowInvalid,
+)
 
 
 async def read_instance_rows(message_log: SQLiteMessageLog) -> InstanceRows:
@@ -37,7 +40,7 @@ async def read_instance_rows(message_log: SQLiteMessageLog) -> InstanceRows:
         rows = await message_log.read_rows(
             partial(InstanceRows.read, host_timezone=host_timezone)
         )
-    except ValueError as error:
+    except (ValueError, StoredRowInvalid) as error:
         raise ActorCurrentStateInvalid(
             path=message_log.path,
             scope=message_log.scope,

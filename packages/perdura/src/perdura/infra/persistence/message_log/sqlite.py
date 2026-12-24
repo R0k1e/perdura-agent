@@ -205,6 +205,7 @@ from .schema import (
     initialize_auxiliary_storage,
     initialize_store,
     readonly_uri,
+    row_owner_on,
     stored_scope_on,
     validate_existing_store,
 )
@@ -630,8 +631,13 @@ class SQLiteMessageLog:
         scope: MessageScope,
         owner_id: ActorStateOwnerId,
         initial_plan: ActorStateInitialPlan | None = None,
+        first_rows: Callable[[RowStore], object] | None = None,
     ) -> SQLiteMessageLog:
-        """Exclusively create one exact current store and return its owner."""
+        """Exclusively create one exact current store and return its owner.
+
+        `first_rows` writes the objects a Context starts with. They commit
+        before the store exists under its name.
+        """
 
         if not isinstance(definitions, EffectiveMessageDefinitionRegistry):
             raise DefinitionRegistryNotClosedError(
@@ -639,7 +645,8 @@ class SQLiteMessageLog:
                 "effective MessageDefinition resolver before filesystem access; "
                 f"path={str(path)!r} scope={scope.value!r}"
             )
-        if (initial_plan is None) is not (scope is MessageScope.INSTANCE):
+        starts = (initial_plan is not None) + (first_rows is not None)
+        if starts != (scope is MessageScope.CONTEXT):
             raise ValueError(
                 "A Context store starts with its provisioned state, "
                 "an Instance store empty"
@@ -667,6 +674,8 @@ class SQLiteMessageLog:
                 await initialize_store(
                     connection,
                     plan=initial_plan,
+                    first_rows=first_rows,
+                    owner_id=owner_id,
                     path=resolved_path,
                 )
                 await connection.close()
@@ -776,7 +785,7 @@ class SQLiteMessageLog:
         )
         if materialization is None:
             await log.close()
-            raise ValueError(f"An Instance store has no root to read; path={path}")
+            raise ValueError(f"A store of rows has no root to read; path={path}")
         return log, materialization
 
     async def _admit_owner(self) -> ActorCurrentStateMaterialization | None:
@@ -794,6 +803,18 @@ class SQLiteMessageLog:
                 reason=f"the store belongs to another scope; stored={stored_scope!r}",
             )
         if self._scope is MessageScope.INSTANCE:
+            return None
+        row_owner = await run_on_connection_thread(self._connection, row_owner_on)
+        if row_owner is not None:
+            if row_owner != self._owner_id:
+                raise ActorCurrentStateInvalid(
+                    path=self._path,
+                    scope=self._scope,
+                    reason=(
+                        "the store belongs to another Context; "
+                        f"requested={self._owner_id!r} stored={row_owner!r}"
+                    ),
+                )
             return None
         materialization = await self.read_current_state()
         root = materialization.root
@@ -1082,7 +1103,7 @@ class SQLiteMessageLog:
                 connection.rollback()
                 return _AttemptOutcome(receipt=prior, commit_pending=False)
             start = self._high_water_on(connection)
-            tx = run(SQLiteRows(connection, start), start)
+            tx = run(SQLiteRows(connection, LogPosition(start + 1)), start)
             positions = self._append_facts_on(connection, command, fingerprint, tx)
             ran.append(tx)
             return _AttemptOutcome(

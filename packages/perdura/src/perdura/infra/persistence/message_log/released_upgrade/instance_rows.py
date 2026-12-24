@@ -15,7 +15,7 @@ from ..record_payload import unpack_record_payload
 
 # The partition each kind's records were stored in.
 _RELEASED_PARTITIONS = {
-    "context": "instance.context_directory_entry",
+    "context_entry": "instance.context_directory_entry",
     "setup": "instance.setup",
     "settings": "instance.settings",
     "model": "instance.settings_model",

@@ -84,7 +84,7 @@ _EMPTY = LogPosition(0)
 
 
 CONTEXT = RowKind[ContextDirectoryEntry | ContextTombstone](
-    "context",
+    "context_entry",
     (ContextDirectoryEntry, ContextTombstone),
     lambda row: (str(directory_record_context_id(row)),),
     annotation=ContextDirectoryRecord,
@@ -257,6 +257,8 @@ class InstanceRows:
         rows that contradict one another refuse the store.
         """
 
+        for name in store.kinds():
+            INSTANCE_KINDS.named(name)
         reader = RowReader(store)
         held = HeldRows.of(
             *(row for kind in INSTANCE_KINDS for row in reader.all(kind))

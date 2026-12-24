@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
@@ -11,11 +12,13 @@ from perdura.abi.notice.message_definition import MessageScope
 from perdura.app.receipt_work_history import ReceiptWorkHistory
 from perdura.kernel.messaging.actor_current_state import (
     ActorStateInitialPlan,
+    ActorStateOwnerId,
     ActorStatePartitionDescriptor,
     digest_partition_descriptors,
 )
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
+from perdura.kernel.messaging.rows import CONTEXT_ROW_KIND, RowStore
 from perdura.primitive.identities import LogPosition
 
 from .format_identity import PERSISTENCE_FORMAT_ID, PERSISTENCE_FORMAT_REVISION
@@ -34,7 +37,7 @@ from .message_index import (
     message_index_row,
     write_message_index_on,
 )
-from .object_rows import OBJECT_SCHEMA_SQL, OBJECT_TABLES
+from .object_rows import OBJECT_SCHEMA_SQL, OBJECT_TABLES, SQLiteRows
 from .operation import run_on_connection_thread, shielded_rollback_after_failure
 from .prompt_sections import PROMPT_SECTION_TABLE, PROMPT_SECTION_TABLE_SQL
 from .receipt_work import (
@@ -162,9 +165,8 @@ _RELEASED_TABLES = (
     "message_log",
 )
 CURRENT_EXPECTED_TABLES = (*_RELEASED_TABLES, *OBJECT_TABLES)
-# An Instance store holds nothing but its objects and its log. That it has no
-# current-state root is what tells it from a Context store.
-_INSTANCE_TABLES = ("message_log", *OBJECT_TABLES)
+# A store of rows holds its objects and its log, next to derived tables.
+_ROW_TABLES = ("message_log", *OBJECT_TABLES)
 # The current revision is this table set. A raw file that carries the current
 # user_version and an older table layout is not this revision. The upgrade
 # creates the object tables, and validates the copy once it has.
@@ -177,10 +179,12 @@ _EXPECTED_TABLES_BY_GENERATION: dict[int, tuple[str, ...]] = {
 async def initialize_store(
     connection: aiosqlite.Connection,
     *,
+    owner_id: ActorStateOwnerId,
     plan: ActorStateInitialPlan | None,
+    first_rows: Callable[[RowStore], object] | None,
     path: Path,
 ) -> None:
-    """Write an empty Instance store, or a Context store with its first state."""
+    """Write an empty Instance store, or a Context store with its first objects."""
 
     await connection.execute("BEGIN IMMEDIATE")
     try:
@@ -191,6 +195,7 @@ async def initialize_store(
             await connection.execute(ACTOR_STATE_ROOT_TABLE_SQL)
             await connection.execute(ACTOR_STATE_PARTITION_TABLE_SQL)
             await connection.execute(ACTOR_STATE_RECORD_TABLE_SQL)
+        if plan is not None or first_rows is not None:
             await connection.execute(RECEIPT_WORK_TABLE_SQL)
             await connection.execute(RECEIPT_BUCKET_TABLE_SQL)
             await connection.execute(PROMPT_SECTION_TABLE_SQL)
@@ -213,6 +218,11 @@ async def initialize_store(
         )
         if plan is not None:
             await _initialize_actor_state(connection, plan)
+        if first_rows is not None:
+            await run_on_connection_thread(
+                connection, partial(_write_first_rows, first_rows, owner_id)
+            )
+        if plan is not None or first_rows is not None:
             await run_on_connection_thread(
                 connection,
                 partial(
@@ -303,11 +313,35 @@ def _record_rows_checked(connection: sqlite3.Connection) -> None:
         record_rows_checked_on(connection, LogPosition(high_water))
 
 
+def _write_first_rows(
+    first_rows: Callable[[RowStore], object],
+    owner_id: ActorStateOwnerId,
+    connection: sqlite3.Connection,
+) -> None:
+    first_rows(SQLiteRows(connection, LogPosition(0)))
+    if row_owner_on(connection) != owner_id:
+        raise ValueError(
+            f"The first rows of a Context must hold its own; context_id={owner_id!r}"
+        )
+
+
+def row_owner_on(connection: sqlite3.Connection) -> ActorStateOwnerId | None:
+    """The Context this store of rows belongs to: the key of its `context` row."""
+
+    owners = connection.execute(
+        "SELECT key FROM object WHERE kind = ? LIMIT 2", (CONTEXT_ROW_KIND,)
+    ).fetchall()
+    if len(owners) > 1:
+        raise ValueError("A store belongs to more than one Context")
+    return ActorStateOwnerId(str(owners[0][0])) if owners else None
+
+
 def stored_scope_on(connection: sqlite3.Connection) -> MessageScope | None:
     """Whose store this is; None for a Context store without its root."""
 
     if "actor_state_root" not in _read_tables(connection):
-        return MessageScope.INSTANCE
+        owned = row_owner_on(connection) is not None
+        return MessageScope.CONTEXT if owned else MessageScope.INSTANCE
     row = connection.execute(
         "SELECT scope FROM actor_state_root WHERE singleton = 1"
     ).fetchone()
@@ -470,8 +504,7 @@ def _validate_store_on_connection(
     if generation == CURRENT_MESSAGE_LOG_GENERATION and (
         "actor_state_root" not in tables
     ):
-        expected_tables = _INSTANCE_TABLES
-    scope = stored_scope_on(connection)
+        expected_tables = _ROW_TABLES
     auxiliary_tables = {
         # Derived rows a released Instance kept; the upgrade drops them.
         "run_projection": (
@@ -520,6 +553,7 @@ def _validate_store_on_connection(
                 f"actual={tables!r} expected={expected_tables!r}"
             ),
         )
+    scope = stored_scope_on(connection)
     for table in tables:
         if table not in auxiliary_tables:
             continue
@@ -936,6 +970,7 @@ __all__ = [
     "initialize_store",
     "read_store_generation",
     "readonly_uri",
+    "row_owner_on",
     "stored_scope_on",
     "validate_existing_store",
     "validate_store_at_generation",

@@ -169,8 +169,9 @@ the values a kind declares for finding rows without their key. A kind names its
 model and derives the key from it, in
 `perdura.kernel.instance.rows.INSTANCE_KINDS`. A row of an unknown kind, a body
 its model refuses, a key its body does not derive, and rows that contradict one
-another refuse the store. Nothing is rebuilt from history. No digest covers the
-rows, so a changed byte that still reads as a valid object is not detected.
+another refuse the store. Nothing is rebuilt from history. A checksum over the
+kind, key and body is written with each row and checked whenever the row is
+read; a row whose bytes no Command wrote is refused by its kind and key.
 
 ## Bounded current-state records of a Context
 

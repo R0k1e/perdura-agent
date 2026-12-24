@@ -16,14 +16,12 @@ from helpers.queued_inference import scripted_inference
 from helpers.sqlite_transaction import sqlite_transaction
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.instance.store_layout import instance_message_log_path
+from perdura.infra.persistence.message_log.object_rows import stored_row
 from perdura.infra.persistence.message_log.payload_bytes import (
     decode_payload_bytes,
     encode_payload_bytes,
 )
-from perdura.infra.persistence.message_log.record_payload import (
-    pack_record_payload,
-    unpack_record_payload,
-)
+from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.state import ContextState
@@ -80,14 +78,14 @@ def _store_as_an_earlier_build_did(instance: Path) -> None:
     """
 
     with sqlite_transaction(instance_message_log_path(instance)) as connection:
-        ((number, body),) = connection.execute(
-            "SELECT number, body FROM object WHERE kind = 'package'"
+        ((key, body),) = connection.execute(
+            "SELECT key, body FROM object WHERE kind = 'package'"
         ).fetchall()
         record = json.loads(unpack_record_payload(body))
         record["manifest"] = _with_removed_field(record["manifest"])
         connection.execute(
-            "UPDATE object SET body = ? WHERE number = ?",
-            (pack_record_payload(canonical_json(record)), number),
+            "UPDATE object SET body = ?, checksum = ? WHERE kind = 'package'",
+            stored_row("package", key, canonical_json(record)),
         )
         ((seq, data_json),) = connection.execute(
             "SELECT seq, data_json FROM message_log "

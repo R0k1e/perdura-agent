@@ -32,6 +32,7 @@ from perdura.infra.persistence.message_log.current_state_record import (
     CURRENT_STATE_RECORD_QUERY,
     stored_record,
 )
+from perdura.infra.persistence.message_log.object_rows import SQLiteRows
 from perdura.infra.persistence.message_log.record_payload import (
     unpack_record_payload,
 )
@@ -47,9 +48,12 @@ from perdura.kernel.messaging.actor_current_state import (
     StoredPayloadDamaged,
 )
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
-from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
-from perdura.kernel.messaging.rows import row_key
-from perdura.primitive.identities import ContextId
+from perdura.kernel.messaging.message_log import (
+    LegacyRuntimeStateDetected,
+    StoredRowInvalid,
+)
+from perdura.kernel.messaging.rows import RowReader, row_key
+from perdura.primitive.identities import ContextId, LogPosition
 from pydantic import ValidationError
 
 _PRIMARY_RESULT_CODE = 0xFF
@@ -130,24 +134,21 @@ def _was_ready(instance_root: Path, context_id: ContextId) -> bool:
             released = connection.execute(
                 "SELECT 1 FROM sqlite_schema WHERE name = 'actor_state_record'"
             ).fetchone()
-            body = (
-                connection.execute(
-                    "SELECT body FROM object WHERE kind = ? AND key = ?",
-                    (CONTEXT.name, key),
-                )
-                if released is None
-                else connection.execute(
+            if released is None:
+                rows = RowReader(SQLiteRows(connection, LogPosition(0)))
+                entry = rows.get(CONTEXT, str(context_id))
+            else:
+                payload = connection.execute(
                     "SELECT payload_json FROM actor_state_record "
                     "WHERE partition = ? AND record_key = ?",
                     (_RELEASED_DIRECTORY_PARTITION, key),
+                ).fetchone()
+                entry = (
+                    None
+                    if payload is None
+                    else CONTEXT.decode(key, unpack_record_payload(payload[0]))
                 )
-            ).fetchone()
-        entry = (
-            None
-            if body is None
-            else CONTEXT.decode(key, unpack_record_payload(body[0]))
-        )
-    except (ValueError, sqlite3.DatabaseError):
+    except (ValueError, StoredRowInvalid, sqlite3.DatabaseError):
         return False
     return (
         isinstance(entry, ContextDirectoryEntry)

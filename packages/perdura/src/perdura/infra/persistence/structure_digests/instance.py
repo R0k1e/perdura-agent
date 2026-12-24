@@ -8,7 +8,7 @@ from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 
 # The body of each kind of row, by the kind's name.
 ROWS: dict[str, PersistedStructure] = {
-    "context": PersistedStructure(
+    "context_entry": PersistedStructure(
         digest="2272763e1f5c005aa34ed9ffe26acc61e9aefd2bc7b54236409a7d498547f621"
     ),
     "setup": PersistedStructure(

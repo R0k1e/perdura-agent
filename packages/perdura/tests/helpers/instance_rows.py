@@ -169,7 +169,7 @@ class InstanceDesk:
 
     @property
     def _store(self) -> SQLiteRows:
-        return SQLiteRows(self._connection, self.position)
+        return SQLiteRows(self._connection, LogPosition(self.position + 1))
 
     @property
     def rows(self) -> InstanceRows:
