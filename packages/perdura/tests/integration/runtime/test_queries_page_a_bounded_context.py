@@ -270,12 +270,12 @@ async def _answers(
         for query in ("log entry 1", "side entry 1")
     ]
     assert all(isinstance(item, Success) for item in found), found
-    period = await services.contexts.receipts_period(
-        _CALL, since=0.0, until=4102444800.0
+    period = await services.contexts.read(
+        _CALL, services.contexts.queries.receipts_period, since=0.0, until=4102444800.0
     )
     assert isinstance(period, Success), period
-    receipts = await services.contexts.workspace_receipts(
-        _CALL, context, include_open=True
+    receipts = await services.contexts.read(
+        _CALL, services.contexts.queries.workspace_receipts, context, include_open=True
     )
     assert isinstance(receipts, Success), receipts
     return {
@@ -300,7 +300,9 @@ async def _receipts(host: LaneHost, context: ContextId) -> object:
     """
 
     contexts = host_server_state(host.app).services.contexts
-    listed = await contexts.workspace_receipts(_CALL, context, include_open=True)
+    listed = await contexts.read(
+        _CALL, contexts.queries.workspace_receipts, context, include_open=True
+    )
     assert isinstance(listed, Success), listed
     view = listed.unwrap()
     assert view.items, "the workspace lists its delegated item"
@@ -308,7 +310,9 @@ async def _receipts(host: LaneHost, context: ContextId) -> object:
 
 
 async def _directory_row(host: LaneHost, context: ContextId) -> dict:
-    directory = await host_server_state(host.app).services.contexts.directory(_CALL)
+    directory = await host_server_state(host.app).services.contexts.read(
+        _CALL, host_server_state(host.app).services.contexts.queries.directory
+    )
     assert isinstance(directory, Success), directory
     (row,) = (item for item in directory.unwrap().items if item.context_id == context)
     return row.model_dump(mode="json")

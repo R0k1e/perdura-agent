@@ -45,6 +45,9 @@ from pydantic import (
 )
 
 ANSWERABLE_RUN_PHASES = frozenset({RunPhase.RUNNING, RunPhase.PAUSING})
+# A Run that ended in one of these may be gone on with: recovered, retried
+# or resumed in a native Inference that reads its input.
+CONTINUABLE_RUN_PHASES = frozenset({RunPhase.FAILED, RunPhase.PAUSED})
 SETTLED_RUN_PHASES = frozenset(
     {
         RunPhase.SUCCEEDED,

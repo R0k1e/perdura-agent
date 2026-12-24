@@ -21,7 +21,7 @@ from perdura.plugins.builtin.browser.locator_members import (
     LocatorMember,
     LocatorMemberKind,
 )
-from perdura.plugins.builtin.browser.locator_surface_generated import (
+from perdura.plugins.builtin.browser.locator_surface import (
     LOCATOR_MEMBERS,
     PAGE_MEMBERS,
     SESSION_MEMBERS,

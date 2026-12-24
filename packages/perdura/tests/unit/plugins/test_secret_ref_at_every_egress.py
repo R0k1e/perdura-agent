@@ -42,7 +42,7 @@ from perdura.plugins.builtin.browser.locator_chain import (
     dump_wire_arguments,
 )
 from perdura.plugins.builtin.browser.locator_replay import call_member
-from perdura.plugins.builtin.browser.locator_surface_generated import LOCATOR_MEMBERS
+from perdura.plugins.builtin.browser.locator_surface import LOCATOR_MEMBERS
 from perdura.primitive.identities import ContextId, RunId, StepId
 
 STORED = "provider-sees-this"  # pragma: allowlist secret

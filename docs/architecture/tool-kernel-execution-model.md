@@ -468,7 +468,6 @@ not supply is never registered because its name resembles a credential.
 - `packages/perdura/tests/integration/runtime/test_browser_scope_public_contract.py`
 - `packages/perdura/tests/integration/runtime/test_tool_browser_lifecycle.py`
 - `packages/perdura/tests/unit/plugins/builtin/test_browser_locator_surface.py`
-- `tools/perdura_development/scripts/generation/generate_browser_locator_surface.py --check`
 
 ## Operations
 

@@ -197,85 +197,6 @@ def _backend_read_error(error: BackendFileReadFailure) -> BoundaryError:
     return ValidationBoundaryError(problem=problem)
 
 
-class FileApplicationService(Protocol):
-    async def open_local_file(
-        self, path: Path, *, call_context: BoundaryCallContext
-    ) -> Result[None, BoundaryError]: ...
-    async def resolve_message_links(
-        self,
-        context_id: ContextId,
-        destinations: tuple[str, ...],
-        *,
-        inference_id: InferenceAddress | None,
-        call_context: BoundaryCallContext,
-    ) -> Result[tuple[DashboardFileLinkView, ...], BoundaryError]: ...
-
-    async def list_backend_directories(
-        self, path: Path | None, *, call_context: BoundaryCallContext
-    ) -> Result[BackendDirectoryLevel, BoundaryError]: ...
-    async def roots(
-        self,
-        context_id: ContextId,
-        inference_id: InferenceAddress | None = None,
-        *,
-        call_context: BoundaryCallContext,
-    ) -> Result[FilesystemRootsView, BoundaryError]: ...
-    async def list_files(
-        self,
-        context_id: ContextId,
-        root: FilesystemRoot,
-        path: str,
-        *,
-        inference_id: InferenceAddress | None = None,
-        call_context: BoundaryCallContext,
-    ) -> Result[FilesystemTreeView, BoundaryError]: ...
-    async def search_context_files(
-        self,
-        context_id: ContextId,
-        query: str,
-        *,
-        exclude: frozenset[Path],
-        limit: int,
-        candidate_limit: int,
-        call_context: BoundaryCallContext,
-    ) -> Result[ContextFileSearch, BoundaryError]: ...
-
-    async def read_file(
-        self,
-        context_id: ContextId,
-        root: FilesystemRoot,
-        path: str,
-        *,
-        inference_id: InferenceAddress | None = None,
-        call_context: BoundaryCallContext,
-    ) -> Result[FileContent, BoundaryError]: ...
-    async def upload_instance(
-        self, request: FileUploadRequest, *, call_context: MutationCallContext
-    ) -> Result[ResourceUploadResponse, BoundaryError]: ...
-    async def upload_context(
-        self,
-        context_id: ContextId,
-        request: FileUploadRequest,
-        *,
-        call_context: MutationCallContext,
-    ) -> Result[ResourceUploadResponse, BoundaryError]: ...
-    async def code_run_files(
-        self,
-        context_id: ContextId,
-        code_run_id: str,
-        *,
-        call_context: BoundaryCallContext,
-    ) -> Result[DashboardCodeRunFilesView, BoundaryError]: ...
-
-    async def read_resource(
-        self,
-        context_id: ContextId,
-        resource_id: ResourceId,
-        *,
-        call_context: BoundaryCallContext,
-    ) -> Result[FileContent, BoundaryError]: ...
-
-
 class FileUseCases:
     def __init__(
         self,
@@ -677,7 +598,6 @@ __all__ = [
     "BackendFileReadFailureKind",
     "ContextFileMatch",
     "ContextFileSearch",
-    "FileApplicationService",
     "FileRuntime",
     "FileUseCases",
 ]

@@ -7,7 +7,9 @@ Context opens without; every read of ended inputs reads those.
 When a consumer has ended:
 
 - a Run recorded before native execution that read the input has ended
-  when it has settled;
+  when it has settled. One that failed or paused keeps its input until the
+  Context first admits an Inference, because a recovery, a retry or a resume
+  goes on with that input in the Inference it admits;
 - a subscription or a routed copy has taken the input for good, but the
   next turn of the model is told who took it, so it ends once a turn that
   ended after it arrived has told it;
@@ -30,7 +32,7 @@ from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
+from perdura.kernel.run.models import CONTINUABLE_RUN_PHASES, SETTLED_RUN_PHASES
 from perdura.primitive.identities import OccurredAt, OperationId, RunId
 
 if TYPE_CHECKING:
@@ -75,9 +77,11 @@ def consumer_ended(state: ContextState, claim: InputClaim) -> bool:
         return True
     if claim.kind is InputClaimKind.RUN:
         position = legacy_runs.run_position(state, RunId(claim.consumer_id))
-        return (
-            position is None
-            or legacy_runs.run_at(state, position).phase in SETTLED_RUN_PHASES
+        if position is None:
+            return True
+        phase = legacy_runs.run_at(state, position).phase
+        return phase in SETTLED_RUN_PHASES and (
+            phase not in CONTINUABLE_RUN_PHASES or bool(state.code_runs.admissions)
         )
     if claim.kind is InputClaimKind.CODE:
         return _code_ended(state, OperationId(claim.consumer_id))

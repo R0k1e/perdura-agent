@@ -46,7 +46,12 @@ from perdura.kernel.run.maintenance_round import (
     idle_maintenance_inference_id,
     is_idle_maintenance,
 )
-from perdura.kernel.run.models import RunFacts, RunInvocation, RunRecord
+from perdura.kernel.run.models import (
+    CONTINUABLE_RUN_PHASES,
+    RunFacts,
+    RunInvocation,
+    RunRecord,
+)
 from perdura.kernel.run.runtime_projection import explicit_run_security, run_flags
 from perdura.primitive.identities import (
     CommandName,
@@ -109,6 +114,29 @@ def inputs_left_by_failed_inferences(
             left.append(entry.message_id)
     # A wake that is no conversation input came after every input held so far.
     return tuple(left)
+
+
+def _held_by_continued_run(
+    state: ContextState, entry: InboxEntry, admission: InferenceAdmission
+) -> bool:
+    """Whether a Run recorded before native execution held this input for it.
+
+    That is the Run the Inference was recorded for, or one that failed or
+    paused, which a recovery, a retry or a resume goes on with.
+    """
+
+    claim = entry.claimed_by
+    if claim is None or claim.kind is not InputClaimKind.RUN:
+        return False
+    if admission.origin.run_id is not None and claim.consumer_id == str(
+        admission.origin.run_id
+    ):
+        return True
+    position = run_position(state, RunId(claim.consumer_id))
+    return (
+        position is not None
+        and legacy_runs.run_at(state, position).phase in CONTINUABLE_RUN_PHASES
+    )
 
 
 def _left_by_failed_inference(state: ContextState, entry: InboxEntry) -> bool:
@@ -508,12 +536,19 @@ def project_inference_admission(
                 )
             predecessors.add(str(continued_from))
             continued_from = prior.continued_from
-        # Inputs an Inference that failed left pass to this one.
+        # Inputs an Inference that failed left pass to this one, and so does
+        # the input of a Run recorded before native execution it goes on with.
         handed_on = frozenset(
             entry.message_id
             for entry in selected
-            if entry.message_id in admission.additional_input_ids
-            and _left_by_failed_inference(state, entry)
+            if (
+                entry.message_id in admission.additional_input_ids
+                and _left_by_failed_inference(state, entry)
+            )
+            or (
+                entry.message_id == input_id
+                and _held_by_continued_run(state, entry, admission)
+            )
         )
         if any(
             entry.claimed

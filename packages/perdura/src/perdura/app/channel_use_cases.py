@@ -266,10 +266,11 @@ def _source_messages(
 ) -> set[MessageId]:
     """The messages of a channel that these inputs brought."""
 
+    # An input names the Message it carries after it settles too.
     return {
-        item.source_message_id
+        source
         for identity in inputs
-        if (item := conversation_input(state, identity)) is not None
+        if (source := state.inbox.source_of(identity)) is not None
     }
 
 
@@ -1077,75 +1078,6 @@ async def _stored_reply_thread_page(
         has_more=page.has_more,
         next_cursor=page.next_cursor,
     )
-
-
-class ChannelApplicationService(Protocol):
-    def invalidate_backend(self) -> None: ...
-
-    async def list_channels(
-        self, context_id: ContextId, *, call_context: BoundaryCallContext
-    ) -> Result[list[Channel], BoundaryError]: ...
-    async def list_messages(
-        self,
-        context_id: ContextId,
-        channel_id: ChannelId,
-        *,
-        limit: int,
-        cursor: MessageId | None,
-        sender: EndpointId | None = None,
-        kind: str | None = None,
-        call_context: BoundaryCallContext,
-    ) -> Result[ChannelMessagePage, BoundaryError]: ...
-    async def send_message(
-        self,
-        context_id: ContextId,
-        channel_id: ChannelId,
-        request: MessageRequest,
-        *,
-        call_context: MutationCallContext,
-    ) -> Result[MessageReceipt, BoundaryError]: ...
-    async def get_reply_thread(
-        self,
-        context_id: ContextId,
-        channel_id: ChannelId,
-        *,
-        anchor: MessageId,
-        limit: int,
-        cursor: MessageId | None,
-        call_context: BoundaryCallContext,
-    ) -> Result[ChannelReplyThreadPage, BoundaryError]: ...
-    async def rename_channel(
-        self,
-        context_id: ContextId,
-        channel_id: ChannelId,
-        name: str,
-        *,
-        call_context: MutationCallContext,
-    ) -> Result[Channel, BoundaryError]: ...
-    async def mark_channel_seen(
-        self,
-        context_id: ContextId,
-        channel_id: ChannelId,
-        request: MarkChannelSeenRequest,
-        *,
-        call_context: MutationCallContext,
-    ) -> Result[ChannelSeen, BoundaryError]: ...
-    async def open_stream(
-        self,
-        context_id: ContextId,
-        channel_id: ChannelId,
-        *,
-        after_cursor: MessageLogCursor | None,
-        call_context: BoundaryCallContext,
-    ) -> Result[AsyncGenerator[ChannelEvent], BoundaryError]: ...
-
-    async def open_projection_stream(
-        self,
-        *,
-        context_id: ContextId | None,
-        after_cursor: MessageLogCursor | None,
-        call_context: BoundaryCallContext,
-    ) -> Result[AsyncGenerator[DashboardProjectionEvent], BoundaryError]: ...
 
 
 class ChannelUseCases:

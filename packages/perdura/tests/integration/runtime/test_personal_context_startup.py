@@ -43,14 +43,15 @@ async def test_public_factory_opens_with_a_usable_personal_context_and_reopens_i
             backend_server_state=build_local_only_backend_server_state(),
         ) as services:
             personal = (
-                await services.contexts.personal(
+                await services.contexts.read(
                     BoundaryCallContext(
                         request_id=RequestId(f"personal-open-{index}"),
                         source_plane=BoundarySourcePlane.DASHBOARD,
                         principal_id=PrincipalId("local-operator"),
                         capabilities=frozenset(),
                         trace_context=BoundaryTraceContext(),
-                    )
+                    ),
+                    services.contexts.queries.personal,
                 )
             ).unwrap()
             assert personal.responsible is not None

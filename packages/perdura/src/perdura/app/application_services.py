@@ -8,42 +8,40 @@ from pathlib import Path
 from typing import Protocol
 
 from perdura.app.backend_dashboard import (
-    BackendApplicationService,
     BackendServerState,
+    BackendSurfaceService,
 )
-from perdura.app.channel_use_cases import ChannelApplicationService
-from perdura.app.code_run_queries import CodeRunApplicationService
+from perdura.app.channel_use_cases import ChannelUseCases
+from perdura.app.code_run_queries import CodeRunQueries
 from perdura.app.context_activity_use_cases import ContextActivityApplicationService
 from perdura.app.context_actor_access import ContextActorAccess
 from perdura.app.context_creation import ContextCreation
 from perdura.app.context_deletion_use_cases import ContextDeletionApplicationService
 from perdura.app.context_exports import ContextExportsApplicationService
-from perdura.app.context_lifecycle_use_cases import (
-    ContextLifecycleApplicationService,
-)
+from perdura.app.context_lifecycle_use_cases import ContextLifecycleUseCases
 from perdura.app.context_plugin_use_cases import ContextPluginApplicationService
 from perdura.app.context_settings_use_cases import ContextSettingsApplicationService
-from perdura.app.context_use_cases import ContextApplicationService
+from perdura.app.context_use_cases import ContextUseCases
 from perdura.app.dashboard_search import DashboardSearchApplicationService
-from perdura.app.diagnostics_queries import DiagnosticsApplicationService
+from perdura.app.diagnostics_queries import DiagnosticsQueries
 from perdura.app.event_use_cases import EventApplicationService
-from perdura.app.file_use_cases import FileApplicationService
+from perdura.app.file_use_cases import FileUseCases
 from perdura.app.health import HealthApplicationService
 from perdura.app.interaction_use_cases import (
     InteractionApplicationService,
     SecretInteractionApplicationService,
 )
-from perdura.app.mcp_oauth_use_cases import McpOAuthApplicationServicePort
+from perdura.app.mcp_oauth_use_cases import McpOAuthApplicationService
 from perdura.app.memory_queries import MemoryApplicationService
 from perdura.app.message_history import MessageHistoryApplicationService
 from perdura.app.plugin.catalog import PluginCatalogRuntime, PluginLibraryRuntime
-from perdura.app.plugin.service import PluginApplicationService
+from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_port_use_cases import PluginPortApplicationService
 from perdura.app.provider_configuration_service import ProviderConfigurationPort
 from perdura.app.runtime_queries import RuntimeQueries
 from perdura.app.settings_use_cases import (
     InstanceSettingsRuntime,
-    SettingsApplicationService,
+    SettingsUseCases,
 )
 from perdura.app.setup_dashboard_service import (
     SetupApplicationServicePort,
@@ -65,15 +63,15 @@ class ApplicationServices:
     runtime: ApplicationRuntime
     context_creation: ContextCreation
     work_items: WorkItemApplicationService
-    contexts: ContextApplicationService
+    contexts: ContextUseCases
     activity: ContextActivityApplicationService
     context_settings: ContextSettingsApplicationService
     context_plugins: ContextPluginApplicationService
-    context_lifecycle: ContextLifecycleApplicationService
+    context_lifecycle: ContextLifecycleUseCases
     context_deletion: ContextDeletionApplicationService
     context_exports: ContextExportsApplicationService
-    code_runs: CodeRunApplicationService
-    diagnostics: DiagnosticsApplicationService
+    code_runs: CodeRunQueries
+    diagnostics: DiagnosticsQueries
     history: MessageHistoryApplicationService
     search: DashboardSearchApplicationService
     events: EventApplicationService
@@ -81,19 +79,19 @@ class ApplicationServices:
     setup: SetupApplicationServicePort
     health: HealthApplicationService
     runtime_queries: RuntimeQueries
-    channels: ChannelApplicationService
+    channels: ChannelUseCases
     interactions: InteractionApplicationService
     secret_interactions: SecretInteractionApplicationService
-    files: FileApplicationService
+    files: FileUseCases
     memory: MemoryApplicationService
     updates: UpdateApplicationService
     webhooks: WebhookApplicationService
     plugin_ports: PluginPortApplicationService
-    plugins: PluginApplicationService
-    settings: SettingsApplicationService
-    backend: BackendApplicationService
+    plugins: PluginUseCases
+    settings: SettingsUseCases
+    backend: BackendSurfaceService
     provider_configuration: ProviderConfigurationPort
-    mcp_oauth: McpOAuthApplicationServicePort
+    mcp_oauth: McpOAuthApplicationService
 
 
 @dataclass(frozen=True)
@@ -118,7 +116,7 @@ class SettingsCommandServices:
     """
 
     provider_configuration: ProviderConfigurationPort
-    settings: SettingsApplicationService
+    settings: SettingsUseCases
     runtime: InstanceSettingsRuntime
 
 

@@ -21,6 +21,7 @@ from perdura.kernel.instance.context_provisioning import (
     mark_contexts_deleted,
     mark_contexts_deleting,
 )
+from perdura.kernel.instance.definition_state import refuse_instance_object_fact_reducer
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -193,33 +194,6 @@ def _decide_acknowledgement(data: BaseModel, state: BaseModel) -> tuple[Message,
     )
 
 
-def _reduce_provision(state: BaseModel, message: Message) -> BaseModel:
-    current = _state(state)
-    payload = require_closed_frozen_model_instance(
-        message.data,
-        model_type=ContextProvisioningIntent,
-        location="Context provisioning fact",
-    )
-    directory = admit_context_intent(current.contexts, payload, message.meta.id)
-    return current.model_copy(update={"contexts": directory})
-
-
-def _reduce_acknowledgement(state: BaseModel, message: Message) -> BaseModel:
-    current = _state(state)
-    payload = require_closed_frozen_model_instance(
-        message.data,
-        model_type=ContextReadyAcknowledged,
-        location="Context readiness fact",
-    )
-    directory = acknowledge_context_ready(
-        current.contexts,
-        payload.context_id,
-        payload.provisioning_message_id,
-        payload.opened_message_id,
-    )
-    return current.model_copy(update={"contexts": directory})
-
-
 def _deleting(data: BaseModel) -> MarkContextsDeleting:
     return require_closed_frozen_model_instance(
         data, model_type=MarkContextsDeleting, location="Context deletion input"
@@ -315,28 +289,6 @@ def _deleted_tombstones(
     return tuple(tombstones)
 
 
-def _reduce_deleting(state: BaseModel, message: Message) -> BaseModel:
-    current = _state(state)
-    payload = require_closed_frozen_model_instance(
-        message.data,
-        model_type=ContextsDeletionMarked,
-        location="Context deletion fact",
-    )
-    directory = mark_contexts_deleting(current.contexts, payload.context_ids)
-    return current.model_copy(update={"contexts": directory})
-
-
-def _reduce_deleted(state: BaseModel, message: Message) -> BaseModel:
-    current = _state(state)
-    payload = require_closed_frozen_model_instance(
-        message.data, model_type=ContextsDeleted, location="Context deleted fact"
-    )
-    directory = mark_contexts_deleted(
-        current.contexts, payload.context_ids, payload.deleted_at
-    )
-    return current.model_copy(update={"contexts": directory})
-
-
 def _reduce_tombstone(state: BaseModel, message: Message) -> BaseModel:
     del state
     raise ValueError(
@@ -402,28 +354,28 @@ def context_provisioning_message_definitions() -> tuple[MessageDefinition, ...]:
             scope=MessageScope.INSTANCE,
             payload=ContextProvisioningIntent,
             schema_version=SchemaVersion(1),
-            reducer=_reduce_provision,
+            reducer=refuse_instance_object_fact_reducer,
         ),
         MessageDefinition(
             name=CONTEXT_READY,
             scope=MessageScope.INSTANCE,
             payload=ContextReadyAcknowledged,
             schema_version=SchemaVersion(1),
-            reducer=_reduce_acknowledgement,
+            reducer=refuse_instance_object_fact_reducer,
         ),
         MessageDefinition(
             name=CONTEXTS_DELETING,
             scope=MessageScope.INSTANCE,
             payload=ContextsDeletionMarked,
             schema_version=SchemaVersion(1),
-            reducer=_reduce_deleting,
+            reducer=refuse_instance_object_fact_reducer,
         ),
         MessageDefinition(
             name=CONTEXTS_DELETED,
             scope=MessageScope.INSTANCE,
             payload=ContextsDeleted,
             schema_version=SchemaVersion(1),
-            reducer=_reduce_deleted,
+            reducer=refuse_instance_object_fact_reducer,
         ),
         MessageDefinition(
             name=CONTEXT_TOMBSTONE,

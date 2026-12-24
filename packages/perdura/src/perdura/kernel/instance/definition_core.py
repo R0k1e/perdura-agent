@@ -11,10 +11,7 @@ from perdura.kernel.instance.context_provisioning_definitions import (
 from perdura.kernel.instance.definition_state import (
     instance_state,
     reduce_instance_observation_only,
-    reduce_secret_remove,
-    reduce_secret_set,
-    reduce_settings,
-    reduce_setup,
+    refuse_instance_object_fact_reducer,
 )
 from perdura.kernel.instance.run_manifest import (
     run_manifest_command_definitions,
@@ -256,28 +253,28 @@ def core_message_definitions() -> tuple[MessageDefinition, ...]:
             scope=MessageScope.INSTANCE,
             payload=SetupPhaseChanged,
             schema_version=SchemaVersion(1),
-            reducer=reduce_setup,
+            reducer=refuse_instance_object_fact_reducer,
         ),
         MessageDefinition(
             name=INSTANCE_SETTINGS_CHANGED_NAME,
             scope=MessageScope.INSTANCE,
             payload=InstanceSettingsChanged,
             schema_version=SchemaVersion(1),
-            reducer=reduce_settings,
+            reducer=refuse_instance_object_fact_reducer,
         ),
         MessageDefinition(
             name=INSTANCE_SECRET_BINDING_SET_NAME,
             scope=MessageScope.INSTANCE,
             payload=InstanceSecretBindingSet,
             schema_version=SchemaVersion(1),
-            reducer=reduce_secret_set,
+            reducer=refuse_instance_object_fact_reducer,
         ),
         MessageDefinition(
             name=INSTANCE_SECRET_BINDING_REMOVED_NAME,
             scope=MessageScope.INSTANCE,
             payload=InstanceSecretBindingRemoved,
             schema_version=SchemaVersion(1),
-            reducer=reduce_secret_remove,
+            reducer=refuse_instance_object_fact_reducer,
         ),
         *run_manifest_message_definitions(reduce_instance_observation_only),
     )
