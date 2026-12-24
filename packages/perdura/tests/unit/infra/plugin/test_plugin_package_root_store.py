@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from contextlib import ExitStack
 from pathlib import Path
 
 from perdura.app.plugin_host.context import PluginContext
@@ -121,22 +122,15 @@ def test_loading_from_an_entry_leaves_it_verifiable(tmp_path: Path) -> None:
 
     with InstanceCache.open(store_root) as cache:
         store = PluginPackageRootStore(cache)
-        with store.hold(canonical) as root:
-            document, module_package = store.declaration_document(canonical)
-            package = PluginPackage(
-                manifest=canonical.manifest,
-                root=root,
-                content=canonical.content,
-                content_digest=canonical.content_digest,
-                declarations=document,
-                lease_lock=module_package.lease_lock,
-            )
+        with ExitStack() as holds:
+            package = store.open(canonical, holds=holds)
+            root = package.root
             status = PluginManager(
                 context, package_loader=lambda: (package,)
             ).load_package(package)
             assert (
                 PLUGIN_MODULE_LOADER.resolve(
-                    module_package, "dev.perdura/plugin.py:LOADED"
+                    package.module, "dev.perdura/plugin.py:LOADED"
                 )
                 is True
             )

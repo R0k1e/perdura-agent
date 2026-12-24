@@ -23,6 +23,12 @@ from helpers.config_service import (
     build_test_config_service,
 )
 from helpers.gateway_plugins import register_builtin_gateway_plugins_for_tests
+from helpers.instance_actor import running_instance
+from helpers.instance_rows import (
+    instance_receipt,
+    instance_rows,
+    run_command,
+)
 from helpers.instance_state import build_empty_instance_state
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.runtime_registries import probe_builtin_plugin_registry
@@ -39,7 +45,6 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.delivery import DeliveryErrorCategory, DeliveryPolicy
@@ -121,7 +126,6 @@ from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.app.setup_dashboard_service import IMProfileSnapshot
 from perdura.contracts.dashboard.plugins import DashboardIMRuntimeProfileView
-from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
@@ -133,7 +137,6 @@ from perdura.infra.setup.gateway_sessions import GatewaySetupSessionRegistry
 from perdura.infra.setup.service import SetupService
 from perdura.kernel.actor.domain_command import ObserverPublishFailure
 from perdura.kernel.actor.instance import InstanceActor
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.communication.messages import (
     CHANNEL_CREATED,
     ENDPOINT_REGISTERED,
@@ -187,32 +190,13 @@ from perdura.kernel.delivery.reducer import (
     reduce_delivery_failed,
     reduce_delivery_succeeded,
 )
-from perdura.kernel.instance.definitions import (
-    build_instance_command_definitions,
-    build_instance_message_definitions,
-)
-from perdura.kernel.instance.gateways import (
-    InstanceGatewayState,
-    RegisterGatewayProfile,
-    RegisterGatewaySession,
-    decide_register_gateway_profile,
-    decide_register_gateway_session,
-    reduce_gateway_message,
-)
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.instance.webhooks import (
-    InstanceWebhookState,
     RegisterWebhookEndpoint,
     WebhookEndpointConfig,
     WebhookEndpointId,
-    decide_register_webhook_endpoint,
-    reduce_webhook_message,
 )
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.definition_installation import (
-    ValidatedMessageDefinitionPublication,
-    compose_effective_message_definition_registry,
-)
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import LocalDeadline
 from perdura.kernel.resource.models import ResourceRecord
@@ -313,30 +297,20 @@ def _receipt(message_id: str) -> AppendReceipt:
 
 @dataclass
 class _InstanceRuntime:
-    instance_state: InstanceState = field(default_factory=build_empty_instance_state)
+    instance_state: InstanceRows = field(default_factory=build_empty_instance_state)
     committed: list[object] = field(default_factory=list)
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self.instance_state
 
     def command_time(self) -> OccurredAt:
         return OccurredAt(9.0)
 
     async def submit_instance(self, command: Command) -> AppendReceipt:
-        data = command.data
-        gateways = self.instance_state.gateways
-        if isinstance(data, RegisterGatewayProfile):
-            message = decide_register_gateway_profile(data, gateways)
-        elif isinstance(data, RegisterGatewaySession):
-            message = decide_register_gateway_session(data, gateways)
-        else:
-            raise AssertionError(f"unexpected instance command; name={command.name!r}")
-        self.committed.append(message)
-        self.instance_state = self.instance_state.model_copy(
-            update={"gateways": reduce_gateway_message(gateways, message)}
-        )
-        return _receipt(str(message.meta.id))
+        self.instance_state, facts = run_command(self.instance_state, command.data)
+        self.committed.extend(facts)
+        return instance_receipt(self.instance_state, facts)
 
 
 class _FakeTransport(EventQueueAdapterMixin):
@@ -510,12 +484,10 @@ async def test_profiles_and_sessions_are_frozen_facts_that_survive_restart() -> 
     await sessions.register_profile(_profile(), operation_id=OperationId("op-profile"))
     await sessions.register(session, operation_id=OperationId("op-session"))
 
-    replayed = InstanceGatewayState()
-    for message in runtime.committed:
-        replayed = reduce_gateway_message(replayed, message)
+    stored = runtime.state.gateways
 
-    assert replayed.profiles == (_profile(),)
-    assert replayed.sessions == (session,)
+    assert stored.profiles == (_profile(),)
+    assert stored.sessions == (session,)
     with pytest.raises(ValueError):
         # Deliberately invalid: `GatewayProfile` is a frozen pydantic model, so
         # this assignment is the test subject, not a mistake. Pydantic raises
@@ -597,7 +569,7 @@ def test_webhook_lifecycle_requires_public_url_and_persists_dynamic_routes() -> 
         occurred_at=OccurredAt(1.0),
     )
     with pytest.raises(ValueError, match="public"):
-        decide_register_webhook_endpoint(command, InstanceWebhookState())
+        run_command(instance_rows(), command)
 
 
 def test_registered_webhook_routes_are_durable_instance_facts() -> None:
@@ -613,14 +585,11 @@ def test_registered_webhook_routes_are_durable_instance_facts() -> None:
         occurred_at=OccurredAt(1.0),
     )
 
-    message = decide_register_webhook_endpoint(command, InstanceWebhookState())
-    persisted = reduce_webhook_message(InstanceWebhookState(), message)
-    replayed = reduce_webhook_message(InstanceWebhookState(), message)
+    rows, _facts = run_command(instance_rows(), command)
 
-    record = persisted.endpoint(endpoint_id)
+    record = rows.webhooks.endpoint(endpoint_id)
     assert record is not None
     assert record.config.provider == _PLATFORM
-    assert replayed == persisted
 
 
 def test_hidden_legacy_im_connect_is_absent_from_the_agent_tool_surface() -> None:
@@ -1346,13 +1315,11 @@ async def test_connections_survive_restart_without_task_ownership_in_profiles() 
     await sessions.register_profile(_profile(), operation_id=OperationId("op-profile"))
     await sessions.register(session, operation_id=OperationId("op-session"))
 
-    replayed = InstanceGatewayState()
-    for message in runtime.committed:
-        replayed = reduce_gateway_message(replayed, message)
+    stored = runtime.state.gateways
 
     owner_fields = {"owner_task_id", "owner_job_id", "task_id", "job_id", "channel_id"}
-    assert replayed.profiles == (_profile(),)
-    assert replayed.sessions == (session,)
+    assert stored.profiles == (_profile(),)
+    assert stored.sessions == (session,)
     assert set(GatewayProfile.model_fields) & owner_fields == set()
     assert set(GatewaySession.model_fields) & owner_fields == set()
 
@@ -1699,17 +1666,6 @@ def _resource_invalid(record: ResourceRecord, state: BaseModel) -> bool:
     return False
 
 
-class _NoPublications:
-    async def load(
-        self, message: Message, state: BaseModel
-    ) -> ValidatedMessageDefinitionPublication:
-        del state
-        raise AssertionError(
-            "test_im_runtime_stop_fact:_NoPublications.load: unexpected "
-            f"publication message_id={message.meta.id!r}"
-        )
-
-
 class _Observer:
     def publish(
         self, through_position: LogPosition
@@ -1726,7 +1682,7 @@ class _BackendAccess:
     clock: float = 100.0
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self.actor.state
 
     def command_time(self) -> OccurredAt:
@@ -1794,37 +1750,13 @@ def _status(access: _BackendAccess, profile_id: GatewayProfileId) -> str:
     return str(GatewaySessionUseCases(access).profile_runtime(profile_id)["status"])
 
 
-async def _running_backend(path: Path):
-    bootstrap = build_instance_message_definitions()
-    definitions, installer = compose_effective_message_definition_registry(bootstrap)
-    message_log = await SQLiteMessageLog.open(
-        path,
-        definitions=definitions,
-        scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
-    )
-    return InstanceActor.running(
-        message_log=message_log,
-        commands=build_instance_command_definitions(
-            message_definitions=definitions,
-            resource_integrity_validator=_resource_invalid,
-        ),
-        message_definitions=definitions,
-        publication_loader=_NoPublications(),
-        publication_installer=installer,
-        initial_state=build_empty_instance_state(),
-        observer=_Observer(),
-        mailbox_capacity=8,
-    )
-
-
 @pytest.mark.anyio
 async def test_disconnecting_a_connected_profile_stops_reporting_ready(
     tmp_path: Path,
 ) -> None:
     """One connection, asked twice, cannot answer ready after it was stopped."""
 
-    async with await _running_backend(tmp_path / "domain.db") as actor:
+    async with running_instance(tmp_path / "domain.db") as actor:
         access = _BackendAccess(actor)
         await GatewaySessionUseCases(access).register_profile(
             _gatrunstofac_profile(), operation_id=OperationId("op-register")
@@ -1855,7 +1787,7 @@ async def test_removing_a_profile_takes_its_runtime_facts_with_it(
 
     ready_profile = _gatrunstofac_profile("ready-one")
     failed_profile = _gatrunstofac_profile("failed-one")
-    async with await _running_backend(tmp_path / "domain.db") as actor:
+    async with running_instance(tmp_path / "domain.db") as actor:
         access = _BackendAccess(actor)
         sessions = GatewaySessionUseCases(access)
         for profile in (ready_profile, failed_profile):

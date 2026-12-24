@@ -53,7 +53,7 @@ def instructions_read(state: ContextState, revision: int) -> SourceRead:
     """The Context's instructions as they were at one revision."""
 
     return SourceRead(
-        source=instructions_entry(state).id,
+        source=instructions_entry(state.record).id,
         version=SourceVersion(kind=SourceVersionKind.REVISION, value=str(revision)),
     )
 
@@ -191,7 +191,7 @@ def cited_reads(
 ) -> tuple[SourceRead, ...]:
     """The versions one reference rests on, empty when none was recorded."""
 
-    if reference == instructions_entry(state).id:
+    if reference == instructions_entry(state.record).id:
         return (instructions_read(state, claim.goal_revision),)
     if is_path(reference) or is_url(reference):
         return latest_read_of(state, reference, claim_id=claim.claim_id)

@@ -154,14 +154,13 @@ retry at later demand. Keep Context- and Run-owned mutable state in the objects
 factories return and release it through the existing scope methods. Module globals
 may contain immutable declarations, but never Context or Run mutable state.
 
-A package declaring Messages supplies `message_definitions(scope=...)` and
-`message_presentations()` during admission. The stored document carries payload
-JSON schemas, visibility data, version migrations and callable references. Bind
-callable instances, including projectors or predicates, to named module attributes
-or to named immutable declaration objects before returning them. Payload model
-classes, reducers and migration functions likewise need stable package-local
-attributes. Metadata reads use the stored schema; actual decoding, reduction,
-presentation and migration acquire code only when invoked.
+A package may still declare Messages with `message_definitions(scope=...)` and
+`message_presentations()`, together with the matching `definitions` entries of its
+manifest, and message guides through `ctx.declare_message_guide_surface`. Admission
+validates them and stores their payload JSON schemas and callable references; the
+Plugin page lists them. The Host writes every Message itself, so it runs no
+reducer, presentation or guide of a package. Return what the Agent should read
+from the tool call.
 
 ## Skills and ports
 

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_execution import bind_responsible, read_responsible
+from helpers.instance_rows import with_views
 from helpers.instance_state import build_empty_instance_state
 from helpers.process_scratch import process_scratch_for_tests
 from perdura.abi.execution.context_operations import ContextCaller
@@ -122,10 +123,9 @@ def _fixture(tmp_path):
         admitted_for=context_id,
     )
     runtime = MagicMock()
-    runtime.state = build_empty_instance_state().model_copy(
-        update={
-            "plugins": InstancePluginState(packages=(catalog_package,)),
-        }
+    runtime.state = with_views(
+        build_empty_instance_state(),
+        plugins=InstancePluginState(packages=(catalog_package,)),
     )
     runtime.command_time.return_value = OccurredAt(3)
     runtime.instance_resource_service.return_value.read.return_value = package.content

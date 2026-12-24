@@ -64,9 +64,9 @@ from perdura.infra.plugin.external_catalog.installed_cli_source import (
 )
 from perdura.infra.process.host_cli import HostCliExecutableUnavailable
 from perdura.infra.runtime.sandbox.held_filesystem_view import HostFilesystemResources
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ChannelId,

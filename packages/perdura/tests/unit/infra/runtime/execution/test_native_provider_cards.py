@@ -90,7 +90,6 @@ from perdura.infra.runtime.provider_delivery import (
 )
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.actor.ref import ActorFaultedError
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
@@ -107,6 +106,7 @@ from perdura.kernel.communication.queries import interaction_response_for
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.security_commands import ChangeContextPermissions
 from perdura.kernel.delivery.models import DeliveryPhase
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
 from perdura.plugins.builtin.feishu import adapter as feishu_adapter
 from perdura.plugins.builtin.feishu.adapter import FeiShuAdapter

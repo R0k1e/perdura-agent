@@ -47,9 +47,9 @@ from perdura.infra.runtime.execution.run_communication_operations import (
     owned_message_command_id,
     required_text,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import ImEndpointDescriptor
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.primitive.identities import ChannelId, ContextId, RunId
 

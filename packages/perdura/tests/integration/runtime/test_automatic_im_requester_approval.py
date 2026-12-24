@@ -35,12 +35,12 @@ from perdura.abi.plugin.permission import (
     MessagingCounterpartPermissionObject,
     PermissionLevel,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import interaction_response_for
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success

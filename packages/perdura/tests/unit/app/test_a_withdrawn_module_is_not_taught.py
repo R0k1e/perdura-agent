@@ -20,6 +20,7 @@ from perdura.abi.tool.module_documentation import ModuleDocs
 from perdura.abi.tool.specification import ModuleTier
 from perdura.abi.tool.taught_passage import SkillTaughtPassages, TaughtPassage
 from perdura.app.plugin_host.context import PluginContext
+from perdura.app.plugin_host.declaration_document import PluginDeclarationCollector
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
@@ -90,15 +91,13 @@ def test_the_snapshot_records_the_withdrawn_set() -> None:
 def test_a_passage_no_declared_text_holds_is_refused() -> None:
     stale = TaughtPassage(module=WORK_TOOL_MODULE, passage="A sentence nowhere.")
 
-    with pytest.raises(ValueError):
-        install_test_document(
-            _context(PluginRegistry()),
-            PluginDeclarationDocument(
-                content_digest=PluginContentDigest("d" * 64),
-                tools=(_declaration(stale),),
-            ),
-            root=Path(__file__).parent,
-        )
+    collector = PluginDeclarationCollector(
+        content_digest=PluginContentDigest("d" * 64), plugin_name="demo"
+    )
+    collector.declare_tool_surface(_declaration(stale))
+
+    with pytest.raises(ValueError, match="A sentence nowhere"):
+        collector.document()
 
 
 def test_plugin_registration_keeps_the_declared_replacement() -> None:
@@ -125,17 +124,21 @@ def test_plugin_registration_keeps_the_declared_replacement() -> None:
 )
 def test_active_skill_uses_the_context_snapshot(role, withdrawn, remaining):
     registry = PluginRegistry()
-    registry.register_skill_taught_passages(
-        (
-            SkillTaughtPassages(
-                skill="example",
-                passages=(
-                    TaughtPassage(module="example", passage="\noptional"),
-                    TaughtPassage(
-                        module="management", passage="\nmanager", availability=OWN_SPACE
+    registry.register_tool_surface(
+        PluginToolSurfaceDocument(
+            skill_taught_passages=(
+                SkillTaughtPassages(
+                    skill="example",
+                    passages=(
+                        TaughtPassage(module="example", passage="\noptional"),
+                        TaughtPassage(
+                            module="management",
+                            passage="\nmanager",
+                            availability=OWN_SPACE,
+                        ),
                     ),
                 ),
-            ),
+            )
         ),
         owner="example-owner",
     )

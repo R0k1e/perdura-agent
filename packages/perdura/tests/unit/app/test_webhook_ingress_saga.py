@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 from helpers.actor_deadline import actor_test_deadline
+from helpers.instance_rows import after_commands, run_command, with_views
 from helpers.instance_state import (
-    build_empty_instance_settings,
     build_empty_instance_state,
 )
 from perdura.abi.execution.deadline import LocalDeadline
@@ -29,7 +29,6 @@ from perdura.app.webhook_ingress_saga import (
     CommittedWebhookIngressSaga,
     WebhookIngressFailureKind,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.communication.models import (
     ChannelDefinition,
     ChannelName,
@@ -47,6 +46,7 @@ from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.scheduling.models import SubscriptionId
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.gateways import InstanceGatewayState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.instance.webhooks import (
     ReceiveWebhookDelivery,
     RecordWebhookTargetOutcome,
@@ -56,10 +56,6 @@ from perdura.kernel.instance.webhooks import (
     WebhookEndpointId,
     WebhookEventTarget,
     WebhookSecretRef,
-    decide_receive_webhook_delivery,
-    decide_record_webhook_target_outcome,
-    decide_register_webhook_endpoint,
-    reduce_webhook_message,
 )
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
@@ -141,21 +137,21 @@ def _committed(
             }
         ),
     )
-    initial = build_empty_instance_state().model_copy(
-        update={"gateways": InstanceGatewayState(profiles=(profile,))}
+    initial = with_views(
+        build_empty_instance_state(), gateways=InstanceGatewayState(profiles=(profile,))
     )
-    registered_message = decide_register_webhook_endpoint(
+    registered = after_commands(
+        initial,
         RegisterWebhookEndpoint(
             config=config,
             message_id=MessageId("registered"),
             occurred_at=OccurredAt(1.0),
         ),
-        initial.webhooks,
     )
-    registered = reduce_webhook_message(initial.webhooks, registered_message)
     binding = config.credential_binding
     assert binding is not None
-    delivery_message = decide_receive_webhook_delivery(
+    delivered, (delivery_message,) = run_command(
+        registered,
         ReceiveWebhookDelivery(
             endpoint_id=config.endpoint_id,
             im_source=None
@@ -180,17 +176,8 @@ def _committed(
             message_id=MessageId("delivery"),
             occurred_at=OccurredAt(2.0),
         ),
-        registered,
     )
-    delivered = reduce_webhook_message(registered, delivery_message)
-    return (
-        InstanceState(
-            settings=build_empty_instance_settings(),
-            gateways=InstanceGatewayState(profiles=(profile,)),
-            webhooks=delivered,
-        ),
-        delivery_message,
-    )
+    return delivered, delivery_message
 
 
 class _Runtime:
@@ -205,12 +192,9 @@ class _Runtime:
     ) -> None:
         self._state, self.committed = _committed(targets, deliver_only=deliver_only)
         if drop_endpoint:
-            self._state = self._state.model_copy(
-                update={
-                    "webhooks": self._state.webhooks.model_copy(
-                        update={"endpoints": ()}
-                    )
-                }
+            self._state = with_views(
+                self._state,
+                webhooks=self._state.webhooks.model_copy(update={"endpoints": ()}),
             )
         self.failing_contexts = failing_contexts
         self.commands: list[tuple[ContextId, Command]] = []
@@ -267,7 +251,7 @@ class _Runtime:
         )
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self._state
 
     def context_ids(self) -> tuple[ContextId, ...]:
@@ -306,17 +290,7 @@ class _Runtime:
     async def submit_instance(self, command: Command) -> AppendReceipt:
         self.instance_commands.append(command)
         if isinstance(command.data, RecordWebhookTargetOutcome):
-            outcome_message = decide_record_webhook_target_outcome(
-                command.data,
-                self._state.webhooks,
-            )
-            self._state = self._state.model_copy(
-                update={
-                    "webhooks": reduce_webhook_message(
-                        self._state.webhooks, outcome_message
-                    )
-                }
-            )
+            self._state = after_commands(self._state, command.data)
         return AppendReceipt(
             first_position=LogPosition(1),
             last_position=LogPosition(1),

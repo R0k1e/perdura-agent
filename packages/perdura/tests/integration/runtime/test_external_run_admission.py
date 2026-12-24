@@ -6,6 +6,7 @@ from shutil import copytree
 import pytest
 from helpers.builtin_plugins import builtin_plugin_package_snapshot
 from helpers.context_plugin_services import _call
+from helpers.instance_rows import views
 from helpers.native_external_runs import native_external_runs
 from perdura.abi.context import ContextControlAction
 from perdura.abi.execution.context import ExecutionSettings
@@ -391,7 +392,7 @@ async def test_completed_external_admission_recovers_and_replays_same_sqlite_fac
             "review",
         )
     async with native_external_runs(tmp_path, recover=True) as reopened:
-        assert reopened.instance.state == committed[0]
+        assert views(reopened.instance.state) == views(committed[0])
         assert await reopened.contexts.snapshot(owner) == committed[1]
         retry = await reopened.client.post(
             "/api/v1/contexts",
@@ -400,7 +401,7 @@ async def test_completed_external_admission_recovers_and_replays_same_sqlite_fac
         )
         assert retry.status_code == 200, retry.text
         assert retry.json() == started
-        assert reopened.instance.state == committed[0]
+        assert views(reopened.instance.state) == views(committed[0])
         assert await reopened.contexts.snapshot(owner) == committed[1]
 
 

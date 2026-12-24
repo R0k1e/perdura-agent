@@ -1285,12 +1285,6 @@ their sole public reply identity is `message_id`. `response()` and the
 item or a Message id, then persist only the canonical MessageId.
 Dictionaries, unrelated Handles, and noncommunication facts are rejected.
 
-The Dashboard's Request UI action sends the exact English wire message
-`Request UI: create a per-job UI for this task.`. This is a protocol value, not
-user-facing copy: Dashboard locale changes must not translate it. The builtin
-plugin owns the exact-match guide that routes this Message to the
-`plugin-authoring` Skill.
-
 ## Verification
 
 - Contract rendering tests must prove signatures are rendered from

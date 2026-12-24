@@ -36,7 +36,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningPhase,
     deletion_subtree,
 )
-from perdura.kernel.instance.context_provisioning_definitions import (
+from perdura.kernel.instance.context_provisioning_commands import (
     MARK_CONTEXTS_DELETED,
     MARK_CONTEXTS_DELETING,
     ContextsDeletionMarked,

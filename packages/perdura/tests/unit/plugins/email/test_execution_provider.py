@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
+from helpers.instance_rows import instance_rows
 from helpers.instance_state import build_empty_instance_state
 from perdura.abi.context import ContextRevision
 from perdura.abi.execution.filesystem_identity import (
@@ -38,11 +39,11 @@ from perdura.abi.plugin.permission import (
 from perdura.abi.plugin.secret_materialization import SecretMaterializationRequest
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.app.email_connection_use_cases import EmailConnectionUseCases
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.instance.gateways import (
     EmailConnection,
     SetEmailBinding,
 )
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.plugins.builtin.email.execution_provider import (
@@ -169,7 +170,7 @@ class _Ctx:
 
 @dataclass
 class _Runtime:
-    state: InstanceState = field(default_factory=build_empty_instance_state)
+    state: InstanceRows = field(default_factory=build_empty_instance_state)
     submitted: list[Command] = field(default_factory=list)
     timeline: list[str] = field(default_factory=list)
 
@@ -298,7 +299,7 @@ def _connection() -> EmailConnection:
 
 def _runtime_with_connection(*, bindings: tuple[EmailBinding, ...] = ()) -> _Runtime:
     return _Runtime(
-        state=InstanceState(
+        state=instance_rows(
             settings=build_empty_instance_state().settings,
             gateways={
                 "email_connections": (_connection(),),

@@ -28,9 +28,9 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.app.settings_use_cases import remember_always_allow
 from perdura.infra.runtime.sandbox.held_filesystem_view import HostFilesystemResources
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import MessageId
 
 pytestmark = [

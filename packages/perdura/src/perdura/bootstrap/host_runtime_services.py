@@ -35,10 +35,6 @@ from perdura.infra.persistence.security.secrets.factory import build_secret_back
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
-from perdura.infra.plugin.declaration_store import (
-    DeclarationReport,
-    DeclarationSource,
-)
 from perdura.infra.plugin.external_catalog.github_marketplace_source import (
     GithubMarketplaceCatalogSource,
     open_github_marketplace_source,
@@ -107,41 +103,22 @@ def _startup_phase(name: RuntimeStartupPhaseName) -> Iterator[None]:
         yield
 
 
-def _admit_builtin_plugin_declarations(
+def admit_builtin_plugin_declarations(
     package_roots: PluginPackageRootStore,
     builtin_sources: tuple[CanonicalPluginPackage, ...],
 ) -> None:
     with _startup_phase(RuntimeStartupPhaseName.PLUGIN_DECLARATION):
         prepare_builtin_plugin_declarations(package_roots, builtin_sources)
-    log_stale_shipped_declarations(
-        package_roots.declarations.report(
-            package.content_digest for package in builtin_sources
+    admitted = package_roots.declarations.admitted_beside_shipped(
+        package.content_digest for package in builtin_sources
+    )
+    if admitted:
+        logger.warning(
+            "[plugin-declarations] shipped Builtin declaration documents do not match "
+            "the installed sources; admitted={admitted}; regenerate them with the "
+            "checkout's prepare step.",
+            admitted=admitted,
         )
-    )
-
-
-def log_stale_shipped_declarations(report: DeclarationReport) -> None:
-    """Name stale shipped Builtin documents once, at the level their cost earns.
-
-    A shipped set that exists but does not match the installed sources means
-    every missing document was taken from the user's shared cache or admitted
-    in its own child. Admission is the slow outcome, so it warns; documents
-    all served from the shared cache cost nothing worth a warning.
-    """
-
-    if not report.shipped_stale:
-        return
-    shared = report.count(DeclarationSource.SHARED)
-    admitted = report.count(DeclarationSource.ADMITTED)
-    emit = logger.warning if admitted else logger.info
-    emit(
-        "[plugin-declarations] shipped Builtin declaration documents do not match "
-        "the installed sources; shared_from_user_cache={shared} admitted={admitted} "
-        "shipped={shipped}; regenerate them with the checkout's prepare step.",
-        shared=shared,
-        admitted=admitted,
-        shipped=report.count(DeclarationSource.SHIPPED),
-    )
 
 
 def _probe_installed_browser() -> PlaywrightProbeResult:
@@ -171,7 +148,7 @@ async def prepare_host_plugin_sources(
     _, probes = await run_both(
         partial(
             to_thread.run_sync,
-            partial(_admit_builtin_plugin_declarations, package_roots, builtin_sources),
+            partial(admit_builtin_plugin_declarations, package_roots, builtin_sources),
         ),
         partial(
             run_both,

@@ -1,6 +1,6 @@
 """A large Command retains its fingerprint and its idempotent receipt.
 
-The public InstanceActor commits JSON containing fractions, large integers,
+A Command commits JSON containing fractions, large integers,
 non-ASCII and non-BMP text. The stored fingerprint matches the frozen fixture
 from the existing canonical representation, and a matching retry returns the
 same receipt without appending another Message.
@@ -12,8 +12,6 @@ from pathlib import Path
 from typing import Annotated
 
 import pytest
-from helpers.actor_deadline import actor_test_deadline
-from helpers.instance_state import build_empty_instance_settings
 from perdura.abi.notice.message import (
     ExternalProtocolData,
     Message,
@@ -25,25 +23,18 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.kernel.actor.domain_command import ObserverPublishFailure
-from perdura.kernel.actor.instance import InstanceActor
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import (
-    ActorScope,
     Command,
-    CommandDefinition,
-    CommandDefinitionRegistry,
     CommandFingerprint,
-    default_fingerprint_projector,
 )
 from perdura.kernel.messaging.definition_installation import (
-    CommittedMessageDefinitionInstaller,
     EffectiveMessageDefinitionRegistry,
-    ValidatedMessageDefinitionPublication,
-    compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
+from perdura.kernel.messaging.message_log import AppendReceipt
+from perdura.kernel.messaging.row_commands import execute_command, row_command
+from perdura.kernel.messaging.rows import KindTable, Transaction
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
@@ -54,7 +45,6 @@ from perdura.primitive.identities import (
     SchemaVersion,
 )
 from pydantic import BaseModel, ConfigDict, JsonValue
-from returns.result import Result, Success
 
 pytestmark = pytest.mark.contract_family("runtime.execution")
 
@@ -76,19 +66,15 @@ class _ResultRecorded(BaseModel):
     result_id: str
 
 
-def _authorize(data: BaseModel, state: BaseModel) -> bool:
-    _RecordResult.model_validate(data)
-    InstanceState.model_validate(state)
-    return True
+class _Results(Transaction):
+    kinds = KindTable()
 
 
-def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
-    command = _RecordResult.model_validate(data)
-    InstanceState.model_validate(state)
-    return (
+def _record(tx: _Results, data: _RecordResult) -> None:
+    tx.append(
         Message(
             meta=MessageMeta(
-                id=MessageId(f"recorded-{command.result_id}"),
+                id=MessageId(f"recorded-{data.result_id}"),
                 name=_RECORDED,
                 source=RuntimeMessageSource(
                     kind=MessageSourceKind.RUNTIME,
@@ -97,71 +83,43 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
                 ),
                 at=OccurredAt(1.0),
             ),
-            data=_ResultRecorded(result_id=command.result_id),
-        ),
-    )
-
-
-def _reduce(state: BaseModel, message: Message) -> BaseModel:
-    _ResultRecorded.model_validate(message.data)
-    return InstanceState.model_validate(state)
-
-
-def _command_definitions() -> CommandDefinitionRegistry:
-    registry = CommandDefinitionRegistry()
-    registry.register(
-        CommandDefinition(
-            name=_RECORD,
-            actor_scope=ActorScope.INSTANCE,
-            input_model=_RecordResult,
-            fingerprint_projector=default_fingerprint_projector(_RecordResult),
-            authorizer=_authorize,
-            decision=_decide,
-            emitted_message_names=(_RECORDED,),
+            data=_ResultRecorded(result_id=data.result_id),
         )
     )
-    registry.close()
-    return registry
 
 
-def _message_definitions() -> tuple[
-    EffectiveMessageDefinitionRegistry,
-    CommittedMessageDefinitionInstaller,
-]:
-    bootstrap = MessageDefinitionRegistry()
-    bootstrap.register(
+_COMMANDS = {_RECORD: row_command(_RecordResult, _record)}
+
+
+async def _open(path: Path) -> SQLiteMessageLog:
+    registry = MessageDefinitionRegistry()
+    registry.register(
         MessageDefinition(
             name=_RECORDED,
             scope=MessageScope.INSTANCE,
             payload=_ResultRecorded,
             schema_version=SchemaVersion(1),
-            reducer=_reduce,
+            reducer=lambda state, _message: state,
         )
     )
-    bootstrap.close()
-    return compose_effective_message_definition_registry(bootstrap)
+    registry.close()
+    definitions = EffectiveMessageDefinitionRegistry(registry)
+    return await SQLiteMessageLog.open(
+        path,
+        definitions=definitions,
+        scope=MessageScope.INSTANCE,
+        owner_id=ActorStateOwnerId("local"),
+    )
 
 
-class _NoPublications:
-    async def load(
-        self,
-        message: Message,
-        state: BaseModel,
-    ) -> ValidatedMessageDefinitionPublication:
-        del state
-        raise AssertionError(
-            "_NoPublications.load: this log commits no publication; "
-            f"message_id={message.meta.id!r}"
-        )
-
-
-class _Observer:
-    def publish(
-        self,
-        through_position: LogPosition,
-    ) -> Result[None, ObserverPublishFailure]:
-        del through_position
-        return Success(None)
+async def _submit(log: SQLiteMessageLog, command: Command) -> AppendReceipt:
+    committed = await execute_command(
+        log,
+        _COMMANDS,
+        command,
+        lambda store, position, _command: _Results(store, position),
+    )
+    return committed.receipt
 
 
 def _large_result(seed: int) -> JsonValue:
@@ -193,36 +151,16 @@ def _command(command_id: str, *, seed: int) -> Command:
 async def test_a_large_result_keeps_its_stored_fingerprint_and_idempotent_receipt(
     tmp_path: Path,
 ) -> None:
-    message_definitions, publication_installer = _message_definitions()
-    log = await SQLiteMessageLog.open(
-        tmp_path / "instance.db",
-        definitions=message_definitions,
-        scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
-    )
+    log = await _open(tmp_path / "instance.db")
     first = _command("result-1", seed=1)
-    async with InstanceActor.running(
-        message_log=log,
-        commands=_command_definitions(),
-        message_definitions=message_definitions,
-        publication_loader=_NoPublications(),
-        publication_installer=publication_installer,
-        initial_state=InstanceState(
-            log_position=LogPosition(0),
-            settings=build_empty_instance_settings(),
-        ),
-        observer=_Observer(),
-        mailbox_capacity=4,
-    ) as actor:
-        committed = await actor.ref.ask(first, deadline=actor_test_deadline())
-        retried = await actor.ref.ask(
-            _command("result-1", seed=1), deadline=actor_test_deadline()
-        )
-        await actor.ref.ask(
-            _command("result-2", seed=2), deadline=actor_test_deadline()
-        )
+    try:
+        committed = await _submit(log, first)
+        retried = await _submit(log, _command("result-1", seed=1))
+        await _submit(log, _command("result-2", seed=2))
         stored = await log.read_command_receipt(first.command_id)
-        assert actor.state.log_position == LogPosition(2)
+        assert await log.high_water() == LogPosition(2)
+    finally:
+        await log.close()
 
     assert retried == committed
     assert stored is not None

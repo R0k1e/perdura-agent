@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from helpers.instance_state import build_empty_instance_state
+from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.abi.plugin.ownership import (
     OwnerScopeKind,
     PluginBinding,
@@ -33,13 +34,13 @@ from perdura.infra.plugin.context_package_materialization import (
     ContextPluginRuntimeView,
 )
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import (
     ContextLineage,
     ResolvedContext,
     resolve_context,
 )
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import (
     CapabilityToken,
@@ -144,7 +145,18 @@ def _fixture(
                 registry,
                 drivers,
                 VFSDispatcher(),
-                () if root is None else ((plugin_binding, root),),
+                ()
+                if root is None
+                else (
+                    (
+                        plugin_binding,
+                        PluginModulePackage(
+                            name=plugin_binding.name,
+                            content_digest=plugin_binding.content_digest,
+                            root=root,
+                        ),
+                    ),
+                ),
             )
 
         def __init__(self) -> None:
@@ -152,7 +164,7 @@ def _fixture(
             self.snapshot_calls = 0
 
         @property
-        def state(self) -> InstanceState:
+        def state(self) -> InstanceRows:
             return build_empty_instance_state()
 
         async def require_context_access(self, context_id: ContextId) -> None:

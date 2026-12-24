@@ -1,15 +1,11 @@
 """The Instance admits Context provisioning through one closed command catalog."""
 
 import pytest
-from perdura.kernel.instance.context_provisioning_definitions import (
+from perdura.kernel.instance.context_provisioning_commands import (
     PROVISION_CONTEXT,
     ProvisionContext,
 )
-from perdura.kernel.instance.definition_core import core_command_definitions
-from perdura.kernel.messaging.command_registry import (
-    CommandDefinitionNotFoundError,
-    CommandDefinitionRegistry,
-)
+from perdura.kernel.instance.definitions import INSTANCE_COMMANDS
 from perdura.primitive.identities import CommandName
 
 
@@ -34,10 +30,5 @@ from perdura.primitive.identities import CommandName
 def test_native_instance_admits_context_creation_and_refuses_retired_job_commands(
     retired_command,
 ):
-    registry = CommandDefinitionRegistry()
-    for definition in core_command_definitions():
-        registry.register(definition)
-    registry.close()
-    assert registry.resolve(PROVISION_CONTEXT).input_model is ProvisionContext
-    with pytest.raises(CommandDefinitionNotFoundError):
-        registry.resolve(CommandName(retired_command))
+    assert INSTANCE_COMMANDS[PROVISION_CONTEXT].data is ProvisionContext
+    assert CommandName(retired_command) not in INSTANCE_COMMANDS

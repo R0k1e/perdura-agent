@@ -5,6 +5,12 @@ from hmac import new as sign
 
 import pytest
 from helpers.config_service import build_test_config_service
+from helpers.instance_rows import (
+    after_commands,
+    instance_receipt,
+    run_command,
+    with_views,
+)
 from helpers.instance_state import build_empty_instance_state
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from perdura.abi.plugin.gateway import (
@@ -33,8 +39,8 @@ from perdura.infra.transport.gateway.webhook.ingress import (
     ConfiguredWebhookIngressAuthenticator,
 )
 from perdura.infra.transport.gateway.webhook.models import WebhookIngressGuard
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.gateways import InstanceGatewayState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.instance.webhooks import (
     ReceiveWebhookDelivery,
@@ -43,14 +49,9 @@ from perdura.kernel.instance.webhooks import (
     WebhookEndpointConfig,
     WebhookEndpointId,
     WebhookSecretRef,
-    decide_receive_webhook_delivery,
-    decide_register_webhook_endpoint,
-    reduce_webhook_message,
 )
-from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.identities import (
     CommandId,
-    LogPosition,
     MessageId,
     OccurredAt,
     RequestId,
@@ -73,16 +74,9 @@ class _Runtime:
 
     async def submit_instance(self, command):
         assert isinstance(command.data, ReceiveWebhookDelivery)
-        fact = decide_receive_webhook_delivery(command.data, self.state.webhooks)
-        self.state = self.state.model_copy(
-            update={"webhooks": reduce_webhook_message(self.state.webhooks, fact)}
-        )
+        self.state, facts = run_command(self.state, command.data)
         self.commands.append(command)
-        return AppendReceipt(
-            first_position=LogPosition(1),
-            last_position=LogPosition(1),
-            message_ids=(fact.meta.id,),
-        )
+        return instance_receipt(self.state, facts)
 
 
 class _Accounts:
@@ -163,31 +157,29 @@ def _authenticator(root, *, mode="valid"):
         im_account=None if mode == "missing_binding" else account,
     )
     state = build_empty_instance_state()
-    state = state.model_copy(
-        update={
-            "settings": state.settings.model_copy(
-                update={
-                    "secret_bindings": (
-                        InstanceSecretBinding(
-                            name=binding.name,
-                            binding_identity=binding.binding_identity,
-                            revision=revision,
-                        ),
-                    )
-                }
-            ),
-            "gateways": InstanceGatewayState(profiles=(profile,)),
-        }
-    )
-    registered = decide_register_webhook_endpoint(
-        RegisterWebhookEndpoint(
-            config=endpoint, message_id=MessageId("endpoint"), occurred_at=OccurredAt(1)
+    state = with_views(
+        state,
+        settings=state.settings.model_copy(
+            update={
+                "secret_bindings": (
+                    InstanceSecretBinding(
+                        name=binding.name,
+                        binding_identity=binding.binding_identity,
+                        revision=revision,
+                    ),
+                )
+            }
         ),
-        state.webhooks,
+        gateways=InstanceGatewayState(profiles=(profile,)),
     )
     runtime = _Runtime(
-        state.model_copy(
-            update={"webhooks": reduce_webhook_message(state.webhooks, registered)}
+        after_commands(
+            state,
+            RegisterWebhookEndpoint(
+                config=endpoint,
+                message_id=MessageId("endpoint"),
+                occurred_at=OccurredAt(1),
+            ),
         )
     )
     boundary = NativeRunOperationBoundary(root / "queries")

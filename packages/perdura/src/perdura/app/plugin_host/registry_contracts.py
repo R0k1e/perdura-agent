@@ -4,16 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from hashlib import sha256
 from pathlib import Path
 
 from perdura.abi.notice.message_definition_schema import MessageDefinitionSchema
 from perdura.abi.plugin.declaration_document import PluginDeclarationDocument
 from perdura.abi.plugin.manifest import PluginManifest
+from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.abi.plugin.surfaces import PluginSurfaceSet
-from perdura.app.plugin_host.activation import (
-    PluginActivationCallback,
-)
 from perdura.app.plugin_host.status import (
     PluginDiagnostic,
 )
@@ -21,27 +18,6 @@ from perdura.app.plugin_host.validation.model import Violation
 from perdura.primitive.identities import PluginContentDigest
 
 type PluginShutdownCallback = Callable[[], object]
-
-
-type PluginActivationCallbackFn = PluginActivationCallback
-
-
-@dataclass
-class PluginRegistrationSnapshot:
-    """Observed plugin registration counts at one point in time."""
-
-    tool_specs: int
-    handle_specs: int
-    gateway_providers: int
-    hooks: int
-    provider_specs: int
-    memory_providers: int
-    ui_contributions: int
-    module_handle_factories: int
-    ports: int
-    port_providers: int
-    data_plane_specs: int
-    message_guide_contributions: int
 
 
 class PluginNotFoundError(LookupError, ValueError):
@@ -53,14 +29,34 @@ class PluginNotFoundError(LookupError, ValueError):
     """
 
 
-@dataclass(frozen=True)
-class PluginPackageRegistration:
-    """One immutable package catalog registration without runtime load state."""
+@dataclass(frozen=True, kw_only=True)
+class PluginPackage:
+    """One package digest as the Host runs it: its bytes, its root, its document."""
 
     manifest: PluginManifest
     root: Path
     content: bytes
     content_digest: PluginContentDigest
+    declarations: PluginDeclarationDocument | None = None
+    lease_lock: Path | None = None
+    admission_warnings: tuple[Violation, ...] = ()
+
+    @property
+    def module(self) -> PluginModulePackage:
+        """The identity executable code of this package is loaded under."""
+
+        return PluginModulePackage(
+            name=self.manifest.name,
+            content_digest=self.content_digest,
+            root=self.root,
+            lease_lock=self.lease_lock,
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class PluginPackageRegistration(PluginPackage):
+    """A loaded package with what its load found."""
+
     provided_surfaces: PluginSurfaceSet
     # The payload shape of each Message the package declares, extracted once at
     # load time. A `MessageDefinition` holds a payload type and a reducer, so it
@@ -68,24 +64,6 @@ class PluginPackageRegistration:
     # of the same kind as the manifest beside it.
     message_definitions: tuple[MessageDefinitionSchema, ...] = ()
     validation_diagnostics: tuple[PluginDiagnostic, ...] = ()
-    admission_warnings: tuple[Violation, ...] = ()
-    declarations: PluginDeclarationDocument | None = None
-
-    def __post_init__(self) -> None:
-        actual_digest = PluginContentDigest(sha256(self.content).hexdigest())
-        if actual_digest != self.content_digest:
-            raise ValueError(
-                "PluginPackageRegistration content digest mismatch; "
-                f"name={self.manifest.name!r} version={self.manifest.version!r} "
-                f"expected={self.content_digest!r} actual={actual_digest!r}"
-            )
-        if (
-            self.declarations is not None
-            and self.declarations.content_digest != actual_digest
-        ):
-            raise ValueError(
-                "Plugin package registration has declarations for another digest"
-            )
 
     def identity(self) -> tuple[PluginManifest, Path, PluginContentDigest]:
         return (self.manifest, self.root, self.content_digest)

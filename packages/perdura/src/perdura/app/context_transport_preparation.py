@@ -10,7 +10,6 @@ from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.communication.messages import (
     EmailDeliveryTarget,
     ImDeliveryTarget,
@@ -18,6 +17,7 @@ from perdura.kernel.communication.messages import (
     delivery_provider_name,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.identities import ContextId, DeliveryId, PluginName
 from pydantic import BaseModel
 
@@ -44,7 +44,7 @@ class ContextTransportPreparation:
     def __init__(
         self,
         *,
-        instance_state: Callable[[], InstanceState],
+        instance_state: Callable[[], InstanceRows],
         instance_policies: Callable[[str], DeliveryPolicy],
         targets: ContextDeliveryTargetPort,
         configurations: ContextRuntimeQueries,

@@ -38,7 +38,6 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.resource_attachment import SubmittedResource
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     ContextEndpointDescriptor,
@@ -74,6 +73,7 @@ from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.models import WorkCompleted, WorkResultVersion
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.actor_current_state import (
     ActorCurrentStateMaterialization,

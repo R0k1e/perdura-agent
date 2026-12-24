@@ -1,45 +1,26 @@
+"""An Instance Command crosses one write transaction, once."""
+
 from __future__ import annotations
 
 from pathlib import Path
 
 import pytest
-from helpers.instance_state import build_empty_instance_settings
+from helpers.actor_deadline import actor_test_deadline
+from helpers.instance_actor import open_instance_log, running_instance
 from helpers.sqlite_transaction import sqlite_transaction
-from perdura.abi.notice.message import (
-    Message,
-    MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
-from perdura.abi.notice.message_definition import (
-    MessageDefinition,
-    MessageScope,
-)
-from perdura.abi.notice.message_name import parse_message_name
+from perdura.abi.notice.message_definition import MessageScope
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.actor.domain_command import ObserverPublishFailure
-from perdura.kernel.actor.instance import InstanceActor
 from perdura.kernel.actor.ref import ActorFaultedError
-from perdura.kernel.actor.state import InstanceState
+from perdura.kernel.instance.settings_models import (
+    CHANGE_INSTANCE_SETTINGS_NAME,
+    ChangeInstanceSettings,
+    InstanceSettingsPatch,
+)
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
-from perdura.kernel.messaging.actor_state_partitions import INSTANCE_STATE_PARTITIONS
-from perdura.kernel.messaging.command import (
-    ActorScope,
-    Command,
-    CommandDefinition,
-    CommandDefinitionRegistry,
-    CommandFingerprint,
-    FingerprintProjector,
-)
+from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
-    CommittedMessageDefinitionInstaller,
     EffectiveMessageDefinitionRegistry,
-    ValidatedMessageDefinitionPublication,
-    compose_effective_message_definition_registry,
-)
-from perdura.kernel.messaging.definition_publication import (
-    MessageDefinitionPublicationLoader,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.message_log import (
@@ -49,132 +30,26 @@ from perdura.kernel.messaging.message_log import (
 )
 from perdura.primitive.identities import (
     CommandId,
-    CommandName,
     LogPosition,
     MessageId,
     OccurredAt,
-    RuntimeComponentId,
-    SchemaVersion,
 )
-from pydantic import BaseModel, ConfigDict
 from returns.result import Result, Success
 
-from packages.perdura.tests.helpers.actor_deadline import actor_test_deadline
-from packages.perdura.tests.helpers.message_log import commit_messages
+pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.storage")]
 
 
-class _CommandData(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    value: int
-
-
-class _MessageData(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    value: int
-
-
-def _fingerprint_data(data: BaseModel) -> BaseModel:
-    return _CommandData.model_validate(data)
-
-
-def _authorize(data: BaseModel, state: BaseModel) -> bool:
-    _CommandData.model_validate(data)
-    InstanceState.model_validate(state)
-    return True
-
-
-def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
-    validated = _CommandData.model_validate(data)
-    InstanceState.model_validate(state)
-    return (_message(f"message-{validated.value}", validated.value),)
-
-
-def _reduce(state: BaseModel, message: Message) -> BaseModel:
-    validated_state = InstanceState.model_validate(state)
-    _MessageData.model_validate(message.data)
-    return validated_state
-
-
-def _message(message_id: str, value: int) -> Message:
-    return Message(
-        meta=MessageMeta(
-            id=MessageId(message_id),
-            name=parse_message_name("instance.recorded"),
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("actor:backend"),
-            ),
-            at=OccurredAt(float(value)),
-        ),
-        data=_MessageData(value=value),
-    )
-
-
-def _command(command_id: str, value: int) -> Command:
+def _command(command_id: str, seed: int) -> Command:
     return Command(
         command_id=CommandId(command_id),
-        name=CommandName("instance.record"),
-        data=_CommandData(value=value),
+        name=CHANGE_INSTANCE_SETTINGS_NAME,
+        data=ChangeInstanceSettings(
+            patch=InstanceSettingsPatch(seed=seed),
+            message_id=MessageId(f"message-{seed}"),
+            occurred_at=OccurredAt(float(seed)),
+            caused_by=None,
+        ),
     )
-
-
-def _message_definitions() -> tuple[
-    EffectiveMessageDefinitionRegistry,
-    CommittedMessageDefinitionInstaller,
-]:
-    bootstrap = MessageDefinitionRegistry()
-    bootstrap.register(
-        MessageDefinition(
-            name=parse_message_name("instance.recorded"),
-            scope=MessageScope.INSTANCE,
-            payload=_MessageData,
-            schema_version=SchemaVersion(1),
-            reducer=_reduce,
-        )
-    )
-    bootstrap.close()
-    return compose_effective_message_definition_registry(bootstrap)
-
-
-class _UnexpectedPublicationLoader:
-    async def load(
-        self,
-        message: Message,
-        state: BaseModel,
-    ) -> ValidatedMessageDefinitionPublication:
-        del state
-        raise AssertionError(
-            "_UnexpectedPublicationLoader.load: core-only integration test received "
-            f"a publication; message_id={message.meta.id!r}"
-        )
-
-
-def _publication_loader() -> MessageDefinitionPublicationLoader:
-    return _UnexpectedPublicationLoader()
-
-
-def _command_definitions() -> CommandDefinitionRegistry:
-    registry = CommandDefinitionRegistry()
-    registry.register(
-        CommandDefinition(
-            name=CommandName("instance.record"),
-            actor_scope=ActorScope.INSTANCE,
-            input_model=_CommandData,
-            fingerprint_projector=FingerprintProjector(
-                projection_model=_CommandData,
-                covered_input_fields=("value",),
-                project=_fingerprint_data,
-            ),
-            authorizer=_authorize,
-            decision=_decide,
-            emitted_message_names=(parse_message_name("instance.recorded"),),
-        )
-    )
-    registry.close()
-    return registry
 
 
 class _RecordingObserver:
@@ -182,37 +57,39 @@ class _RecordingObserver:
         self.positions: list[LogPosition] = []
 
     def publish(
-        self,
-        through_position: LogPosition,
+        self, through_position: LogPosition
     ) -> Result[None, ObserverPublishFailure]:
         self.positions.append(through_position)
         return Success(None)
 
 
-@pytest.mark.anyio
-async def test_backend_command_path_is_exactly_idempotent(tmp_path: Path) -> None:
-    message_definitions, publication_installer = _message_definitions()
-    log = await SQLiteMessageLog.open(
-        tmp_path / "domain.db",
-        definitions=message_definitions,
-        scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
-    )
+def _refuse_facts(path: Path) -> None:
+    """Make SQLite refuse the fact a Command appends after it wrote its rows."""
+
+    with sqlite_transaction(path) as connection:
+        connection.execute(
+            """
+            CREATE TRIGGER refuse_facts BEFORE INSERT ON message_log
+            BEGIN SELECT RAISE(ABORT, 'injected append failure'); END
+            """
+        )
+
+
+def _stored(path: Path) -> tuple[tuple[object, ...], ...]:
+    with sqlite_transaction(path) as connection:
+        return (
+            *connection.execute("SELECT kind, key, body, changed FROM object"),
+            *connection.execute("SELECT seq, message_id FROM message_log"),
+        )
+
+
+async def test_a_retried_command_returns_its_receipt_and_commits_once(
+    tmp_path: Path,
+) -> None:
+    log = await open_instance_log(tmp_path / "domain.db")
     observer = _RecordingObserver()
 
-    async with InstanceActor.running(
-        message_log=log,
-        commands=_command_definitions(),
-        message_definitions=message_definitions,
-        publication_loader=_publication_loader(),
-        publication_installer=publication_installer,
-        initial_state=InstanceState(
-            log_position=LogPosition(0),
-            settings=build_empty_instance_settings(),
-        ),
-        observer=observer,
-        mailbox_capacity=2,
-    ) as actor:
+    async with running_instance(log, observer=observer) as actor:
         first = await actor.ref.ask(
             _command("command-1", 1), deadline=actor_test_deadline()
         )
@@ -226,286 +103,58 @@ async def test_backend_command_path_is_exactly_idempotent(tmp_path: Path) -> Non
         assert await log.high_water() == LogPosition(1)
         committed = await log.read_command_receipt(CommandId("command-1"))
         assert committed is not None
-        assert await log.read_after(LogPosition(0), limit=10) == (
-            (LogPosition(1), SchemaVersion(1), _message("message-1", 1)),
-        )
-
-    with sqlite_transaction(tmp_path / "domain.db") as connection:
-        root = connection.execute(
-            """
-            SELECT scope, owner_id, position
-            FROM actor_state_root
-            WHERE singleton = 1
-            """
-        ).fetchone()
-        descriptors = tuple(
-            connection.execute(
-                """
-                SELECT partition, record_count, last_changed_position
-                FROM actor_state_partition
-                ORDER BY partition
-                """
-            ).fetchall()
-        )
-        records = tuple(
-            connection.execute(
-                """
-                SELECT partition, record_key, last_changed_position
-                FROM actor_state_record
-                ORDER BY partition, record_key
-                """
-            ).fetchall()
-        )
-
-    assert root == ("instance", "local", 1)
-    # A fresh Instance store seeds one descriptor per declared partition. Read
-    # against the live catalog rather than a literal count: the count went stale
-    # the moment a partition was added, and naming the partitions says what the
-    # count only implies.
-    assert tuple(row[0] for row in descriptors) == tuple(
-        partition.value for partition in INSTANCE_STATE_PARTITIONS
-    )
-    assert {(row[0], row[1].split("\0")[0]) for row in records} == {
-        ("instance.directory", "root"),
-        ("instance.settings", "settings"),
-        ("instance.settings", "setup"),
-    }
-    assert all(row[2] == 0 for row in descriptors)
-    assert all(row[2] == 0 for row in records)
+        assert committed.receipt == first
+        (fact,) = await log.read_after(LogPosition(0), limit=10)
+        assert (fact[0], fact[2].meta.id) == (LogPosition(1), MessageId("message-1"))
 
 
-@pytest.mark.anyio
 async def test_store_admission_rejects_command_history_without_definitions(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "domain.db"
-    original_definitions, original_installer = _message_definitions()
-    original_log = await SQLiteMessageLog.open(
-        path,
-        definitions=original_definitions,
-        scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
-    )
-    async with InstanceActor.running(
-        message_log=original_log,
-        commands=_command_definitions(),
-        message_definitions=original_definitions,
-        publication_loader=_publication_loader(),
-        publication_installer=original_installer,
-        initial_state=InstanceState(
-            log_position=LogPosition(0),
-            settings=build_empty_instance_settings(),
-        ),
-        observer=_RecordingObserver(),
-        mailbox_capacity=2,
-    ) as actor:
-        original_receipt = await actor.ref.ask(
-            _command("command-1", 1),
-            deadline=actor_test_deadline(),
-        )
+    async with running_instance(path) as actor:
+        await actor.ref.ask(_command("command-1", 1), deadline=actor_test_deadline())
 
-    del original_receipt
     empty = MessageDefinitionRegistry()
     empty.close()
-    current_definitions, _installer = compose_effective_message_definition_registry(
-        empty
-    )
-    with pytest.raises(MessageLogDecodeFailed, match=r"instance\.recorded"):
+    definitions = EffectiveMessageDefinitionRegistry(empty)
+    with pytest.raises(MessageLogDecodeFailed, match=r"instance\.settings_changed"):
         await SQLiteMessageLog.open(
             path,
-            definitions=current_definitions,
+            definitions=definitions,
             scope=MessageScope.INSTANCE,
             owner_id=ActorStateOwnerId("local"),
         )
 
 
-@pytest.mark.anyio
-async def test_unchanged_state_records_are_not_rewritten_by_later_command(
+async def test_a_refused_append_rolls_back_the_rows_written_before_it(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "domain.db"
-    message_definitions, publication_installer = _message_definitions()
-    log = await SQLiteMessageLog.open(
-        path,
-        definitions=message_definitions,
-        scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
-    )
-
-    async with InstanceActor.running(
-        message_log=log,
-        commands=_command_definitions(),
-        message_definitions=message_definitions,
-        publication_loader=_publication_loader(),
-        publication_installer=publication_installer,
-        initial_state=InstanceState(
-            log_position=LogPosition(0),
-            settings=build_empty_instance_settings(),
-        ),
-        observer=_RecordingObserver(),
-        mailbox_capacity=2,
-    ) as actor:
-        with sqlite_transaction(path) as connection:
-            original_record_positions = tuple(
-                connection.execute(
-                    "SELECT partition, record_key, last_changed_position "
-                    "FROM actor_state_record ORDER BY partition, record_key"
-                ).fetchall()
-            )
-        assert original_record_positions
-        assert all(
-            position == 0 for _partition, _key, position in original_record_positions
-        )
+    async with running_instance(path) as actor:
         await actor.ref.ask(_command("command-1", 1), deadline=actor_test_deadline())
-        await actor.ref.ask(_command("command-2", 2), deadline=actor_test_deadline())
-
-    with sqlite_transaction(path) as connection:
-        root_position = connection.execute(
-            "SELECT position FROM actor_state_root WHERE singleton = 1"
-        ).fetchone()
-        descriptor_positions = tuple(
-            row[0]
-            for row in connection.execute(
-                """
-                SELECT last_changed_position
-                FROM actor_state_partition
-                ORDER BY partition
-                """
-            ).fetchall()
-        )
-        record_positions = tuple(
-            connection.execute(
-                """
-                SELECT partition, record_key, last_changed_position
-                FROM actor_state_record
-                ORDER BY partition, record_key
-                """
-            ).fetchall()
-        )
-
-    assert root_position == (2,)
-    assert descriptor_positions == (0,) * len(INSTANCE_STATE_PARTITIONS)
-    assert record_positions == original_record_positions
-
-
-@pytest.mark.anyio
-async def test_current_state_write_failure_rolls_back_message_batch(
-    tmp_path: Path,
-) -> None:
-    path = tmp_path / "domain.db"
-    message_definitions, publication_installer = _message_definitions()
-    log = await SQLiteMessageLog.open(
-        path,
-        definitions=message_definitions,
-        scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
-    )
-    with sqlite_transaction(path) as connection:
-        connection.execute(
-            """
-            CREATE TRIGGER reject_actor_state_root
-            BEFORE UPDATE ON actor_state_root
-            BEGIN
-                SELECT RAISE(ABORT, 'injected actor state root failure');
-            END
-            """
-        )
-
-    async with InstanceActor.running(
-        message_log=log,
-        commands=_command_definitions(),
-        message_definitions=message_definitions,
-        publication_loader=_publication_loader(),
-        publication_installer=publication_installer,
-        initial_state=InstanceState(
-            log_position=LogPosition(0),
-            settings=build_empty_instance_settings(),
-        ),
-        observer=_RecordingObserver(),
-        mailbox_capacity=2,
-    ) as actor:
-        with sqlite_transaction(path) as connection:
-            original_record_positions = tuple(
-                connection.execute(
-                    "SELECT partition, record_key, last_changed_position "
-                    "FROM actor_state_record ORDER BY partition, record_key"
-                ).fetchall()
-            )
-        assert original_record_positions
-        assert all(
-            position == 0 for _partition, _key, position in original_record_positions
-        )
+        _refuse_facts(path)
+        before = _stored(path)
         with pytest.raises(MessageLogOperationFailed, match="commit_batch"):
             await actor.ref.ask(
-                _command("command-atomic", 1),
-                deadline=actor_test_deadline(),
+                _command("command-atomic", 2), deadline=actor_test_deadline()
             )
 
-    with sqlite_transaction(path) as connection:
-        message_count = connection.execute(
-            "SELECT COUNT(*) FROM message_log"
-        ).fetchone()
-        root = connection.execute(
-            "SELECT position FROM actor_state_root WHERE singleton = 1"
-        ).fetchone()
-        descriptor_positions = tuple(
-            row[0]
-            for row in connection.execute(
-                "SELECT last_changed_position FROM actor_state_partition"
-            ).fetchall()
-        )
-        record_positions = tuple(
-            connection.execute(
-                "SELECT partition, record_key, last_changed_position "
-                "FROM actor_state_record ORDER BY partition, record_key"
-            ).fetchall()
-        )
-    assert message_count == (0,)
-    assert root == (0,)
-    assert descriptor_positions == (0,) * len(INSTANCE_STATE_PARTITIONS)
-    assert record_positions == original_record_positions
+    assert before
+    assert _stored(path) == before
 
 
-@pytest.mark.anyio
 async def test_stale_writer_faults_backend_without_retry_or_notification(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "domain.db"
-    message_definitions, publication_installer = _message_definitions()
-    actor_log = await SQLiteMessageLog.open(
-        path,
-        definitions=message_definitions,
-        scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
-    )
-    competing_log = await SQLiteMessageLog.open(
-        path,
-        definitions=message_definitions,
-        scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
-    )
     observer = _RecordingObserver()
 
-    async with InstanceActor.running(
-        message_log=actor_log,
-        commands=_command_definitions(),
-        message_definitions=message_definitions,
-        publication_loader=_publication_loader(),
-        publication_installer=publication_installer,
-        initial_state=InstanceState(
-            log_position=LogPosition(0),
-            settings=build_empty_instance_settings(),
-        ),
-        observer=observer,
-        mailbox_capacity=2,
-    ) as actor:
-        await commit_messages(
-            competing_log,
-            command_id=CommandId("command-competing"),
-            command_fingerprint=CommandFingerprint("a" * 64),
-            expected_position=LogPosition(0),
-            messages=(_message("message-competing", 1),),
-        )
+    async with running_instance(path, observer=observer) as actor:
+        async with running_instance(path) as competing:
+            await competing.ref.ask(
+                _command("command-competing", 1), deadline=actor_test_deadline()
+            )
 
         with pytest.raises(ConcurrentWriterDetected):
             await actor.ref.ask(
@@ -518,42 +167,21 @@ async def test_stale_writer_faults_backend_without_retry_or_notification(
 
         assert actor.state.log_position == LogPosition(0)
         assert observer.positions == []
-        assert await competing_log.high_water() == LogPosition(1)
-        assert (
-            await competing_log.read_command_receipt(CommandId("command-stale")) is None
-        )
 
-    await competing_log.close()
+    log = await open_instance_log(path)
+    try:
+        assert await log.high_water() == LogPosition(1)
+        assert await log.read_command_receipt(CommandId("command-stale")) is None
+    finally:
+        await log.close()
 
 
-@pytest.mark.anyio
-async def test_concrete_message_log_read_failure_faults_backend(
-    tmp_path: Path,
-) -> None:
-    message_definitions, publication_installer = _message_definitions()
-    log = await SQLiteMessageLog.open(
-        tmp_path / "domain.db",
-        definitions=message_definitions,
-        scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
-    )
-    with sqlite_transaction(tmp_path / "domain.db") as connection:
-        connection.execute("DROP TABLE message_log")
-
-    async with InstanceActor.running(
-        message_log=log,
-        commands=_command_definitions(),
-        message_definitions=message_definitions,
-        publication_loader=_publication_loader(),
-        publication_installer=publication_installer,
-        initial_state=InstanceState(
-            log_position=LogPosition(0),
-            settings=build_empty_instance_settings(),
-        ),
-        observer=_RecordingObserver(),
-        mailbox_capacity=2,
-    ) as actor:
-        with pytest.raises(MessageLogOperationFailed, match="read_command_receipt"):
+async def test_a_store_that_cannot_be_read_faults_the_backend(tmp_path: Path) -> None:
+    path = tmp_path / "domain.db"
+    async with running_instance(path) as actor:
+        with sqlite_transaction(path) as connection:
+            connection.execute("DROP TABLE message_log")
+        with pytest.raises(MessageLogOperationFailed):
             await actor.ref.ask(
                 _command("command-fault", 1), deadline=actor_test_deadline()
             )
@@ -561,6 +189,3 @@ async def test_concrete_message_log_read_failure_faults_backend(
             await actor.ref.ask(
                 _command("command-rejected", 2), deadline=actor_test_deadline()
             )
-
-
-pytestmark = pytest.mark.contract_family("runtime.storage")

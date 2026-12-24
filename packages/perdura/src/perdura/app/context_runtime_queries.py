@@ -11,11 +11,11 @@ from loguru import logger
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.sandbox_policy import HostSecurity
 from perdura.abi.plugin.host_ports import PluginKernelOpRegistrar
+from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.abi.plugin.ownership import ContributionOwnerChain, PluginBinding
 from perdura.app.context_actor_access import ContextAccessDenied, ContextLineageNotOpen
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.native_delivery_reference import NativeDeliveryReference
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.agent.plugin_driver_registry import PluginDriverRegistry
 from perdura.kernel.context.admission import resolve_run_configuration
 from perdura.kernel.context.code_run_state import InferenceExecution
@@ -38,6 +38,7 @@ from perdura.kernel.context.unread_configuration import (
     configuration_digest,
 )
 from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import ResolvedSettings
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunRecord
@@ -120,7 +121,7 @@ class ContextRuntimeView(Protocol):
     @property
     def resource_authority_index(self) -> ResourceAuthorityIndex: ...
 
-    def package_root(self, binding: PluginBinding) -> Path: ...
+    def package(self, binding: PluginBinding) -> PluginModulePackage: ...
 
     @property
     def registry(self) -> PluginRegistry: ...

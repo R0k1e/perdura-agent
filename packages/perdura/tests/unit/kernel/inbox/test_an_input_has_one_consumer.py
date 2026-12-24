@@ -1,0 +1,220 @@
+"""An input is claimed by one consumer, given back unread, and then ended."""
+
+from helpers.context_store import CONTEXT, SOURCE, ContextStore, open_context_store
+from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
+from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationOutcome,
+    OperationPhase,
+    SyscallError,
+    SyscallErrorCategory,
+    SyscallErrorCode,
+    SyscallName,
+    SyscallRequest,
+)
+from perdura.abi.notice.message import Message, MessageAuthority, MessageMeta
+from perdura.abi.notice.message_transform import MESSAGE_POSTED
+from perdura.abi.plugin.endpoint import dashboard_endpoint_id
+from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
+from perdura.kernel.communication.models import (
+    MessageContentKind,
+    PostedCommunicationMessage,
+    TextMessageContent,
+)
+from perdura.kernel.context.code_run_state import CodeRunClaim, CodeRunId
+from perdura.kernel.context.rows import (
+    CODE_RUN_CLAIM,
+    INPUT,
+    OPERATION,
+    ContextTransaction,
+)
+from perdura.kernel.inbox.claims import (
+    claim_input,
+    claimed_answer,
+    end_inputs,
+    receive_input,
+    release_answer,
+    take_awaited_input,
+)
+from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.primitive.identities import (
+    ChannelId,
+    LogPosition,
+    MessageId,
+    OccurredAt,
+    OperationId,
+    SchemaVersion,
+)
+
+_CHANNEL = ChannelId("channel-1")
+_SUBSCRIPTION = InputClaim(kind=InputClaimKind.SUBSCRIPTION, consumer_id="rule-1")
+
+
+def _claim(name: str) -> CodeRunClaim:
+    return CodeRunClaim(
+        code_run_id=CodeRunId(f"run-{name}"),
+        context_id=CONTEXT,
+        claim_id=MessageId(f"claim-{name}"),
+    )
+
+
+def _wait(name: str) -> NativeOperationRecord:
+    """Code that awaits the reply to one sent message."""
+
+    return NativeOperationRecord(
+        operation_id=OperationId(f"wait-{name}"),
+        context_id=CONTEXT,
+        run_id=None,
+        origin=CodeRunOperationOrigin(claim_message_id=MessageId(f"claim-{name}")),
+        request=SyscallRequest(
+            name=SyscallName(AWAIT_MESSAGE_REPLY),
+            result_authority=MessageAuthority.RUNTIME,
+            arguments={"message_id": "question"},
+        ),
+        request_message_id=MessageId(f"wait-{name}:requested"),
+        requested_at=OccurredAt(1.0),
+        deadline_at=None,
+        phase=OperationPhase.EXECUTING,
+        host_handle_source_operation_id=None,
+    )
+
+
+def _receive(tx: ContextTransaction, name: str) -> None:
+    posted = PostedCommunicationMessage(
+        message_id=MessageId(name),
+        channel_id=_CHANNEL,
+        sender_endpoint_id=dashboard_endpoint_id(CONTEXT),
+        content=TextMessageContent(kind=MessageContentKind.TEXT, text="yes"),
+        attachments=(),
+        reply_to=MessageId("question"),
+        occurred_at=OccurredAt(2.0),
+        origin=None,
+    )
+    tx.put(posted)
+    receive_input(
+        tx,
+        Message(
+            meta=MessageMeta(
+                id=posted.message_id,
+                name=MESSAGE_POSTED,
+                source=SOURCE,
+                at=posted.occurred_at,
+            ),
+            data=posted,
+        ),
+        position=LogPosition(9),
+        schema_version=SchemaVersion(1),
+        channel_id=_CHANNEL,
+    )
+
+
+async def _entry(store: ContextStore, name: str) -> InboxEntry:
+    entry = await store.read(lambda rows: rows.get(INPUT, name))
+    assert entry is not None
+    return entry
+
+
+def _failed(wait: NativeOperationRecord) -> NativeOperationRecord:
+    return wait.model_copy(
+        update={
+            "phase": OperationPhase.SETTLED,
+            "outcome": OperationOutcome.CANCELLED,
+            "terminal_message_id": MessageId(f"{wait.operation_id}:ended"),
+            "terminal_at": OccurredAt(3.0),
+            "error": SyscallError(
+                category=SyscallErrorCategory.VALIDATION,
+                code=SyscallErrorCode("cancelled"),
+                developer=DeveloperDiagnostic(summary="cancelled"),
+                agent_sentence="cancelled",
+                details={},
+            ),
+        }
+    )
+
+
+async def test_waiting_code_takes_an_answer_whichever_comes_first(tmp_path) -> None:
+    store = await open_context_store(
+        tmp_path / "domain.db", _claim("a"), _claim("b"), _wait("a")
+    )
+
+    await store.step(lambda tx: _receive(tx, "first"))
+    first = await _entry(store, "first")
+    assert first.claimed_by == InputClaim(
+        kind=InputClaimKind.CODE, consumer_id="wait-a"
+    )
+
+    # The only wait has its answer, so the next one waits for a consumer.
+    await store.step(lambda tx: _receive(tx, "second"))
+    assert (await _entry(store, "second")).claimed_by is None
+
+    def begins(tx: ContextTransaction) -> None:
+        tx.put(_wait("b"))
+        take_awaited_input(tx, _wait("b"))
+
+    await store.step(begins)
+    second = await _entry(store, "second")
+    assert second.claimed_by is not None
+    assert second.claimed_by.consumer_id == "wait-b"
+    await store.log.close()
+
+
+async def test_a_claimed_input_refuses_every_later_consumer(tmp_path) -> None:
+    store = await open_context_store(tmp_path / "domain.db", _claim("a"), _wait("a"))
+    await store.step(lambda tx: _receive(tx, "answer"))
+    taken: list[InboxEntry | None] = []
+
+    await store.step(
+        lambda tx: taken.append(claim_input(tx, MessageId("answer"), _SUBSCRIPTION))
+    )
+
+    assert taken == [None]
+    entry = await _entry(store, "answer")
+    assert entry.claimed_by is not None
+    assert entry.claimed_by.kind is InputClaimKind.CODE
+    await store.log.close()
+
+
+async def test_an_answer_nobody_read_goes_to_the_next_wait(tmp_path) -> None:
+    store = await open_context_store(
+        tmp_path / "domain.db", _claim("a"), _claim("b"), _wait("a")
+    )
+    await store.step(lambda tx: _receive(tx, "answer"))
+
+    def moves(tx: ContextTransaction) -> None:
+        tx.put(_wait("b"))
+        tx.put(_failed(_wait("a")))
+        release_answer(tx, _wait("a"))
+
+    await store.step(moves)
+
+    answer = await store.read(lambda rows: rows.where(INPUT, "claimed_by", "wait-b"))
+    assert [entry.message_id for entry in answer] == ["answer"]
+    await store.log.close()
+
+
+async def test_an_input_ends_with_the_code_that_read_it(tmp_path) -> None:
+    store = await open_context_store(tmp_path / "domain.db", _claim("a"), _wait("a"))
+    await store.step(lambda tx: _receive(tx, "answer"))
+    found: list[PostedCommunicationMessage | None] = []
+
+    def call_ends(tx: ContextTransaction) -> None:
+        found.append(claimed_answer(tx, OperationId("wait-a")))
+        tx.put(_failed(_wait("a")))
+        end_inputs(tx)
+
+    await store.step(call_ends)
+    assert found[0] is not None and found[0].message_id == "answer"
+    # Its code still runs, so its settlement can still give the answer back.
+    assert not (await _entry(store, "answer")).ended
+
+    def code_ends(tx: ContextTransaction) -> None:
+        tx.delete(tx.get(CODE_RUN_CLAIM, "claim-a"))
+        end_inputs(tx)
+
+    await store.step(code_ends)
+    assert (await _entry(store, "answer")).ended
+    assert await store.read(lambda rows: rows.where(INPUT, "live", "1")) == ()
+    assert await store.read(lambda rows: rows.where(OPERATION, "open", "1")) == ()
+    await store.log.close()

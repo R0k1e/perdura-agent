@@ -9,7 +9,8 @@ from perdura.app.plugin_host.provider_registry import (
     ProviderRegistry,
 )
 from perdura.app.plugin_host.registry import PluginRegistry
-from perdura.infra.plugin.manager import PluginManager, PluginPackage
+from perdura.app.plugin_host.registry_contracts import PluginPackage
+from perdura.infra.plugin.manager import PluginManager
 from perdura.infra.plugin.package_archive import CanonicalPluginPackage
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.runtime.builtin_plugin_packages import (

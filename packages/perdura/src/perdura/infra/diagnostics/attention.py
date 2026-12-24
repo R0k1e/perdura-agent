@@ -37,13 +37,17 @@ from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticRecord,
     RuntimeDiagnosticSeverity,
 )
+from perdura.app.archived_code_runs import archived_code_run
 from perdura.app.code_run_fact import CodeRunFact
 from perdura.app.code_run_facts import code_run_facts
 from perdura.app.code_run_views import stated_operations
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.contracts.dashboard.code_runs import DashboardCodeRunStatus
 from perdura.infra.diagnostics.inference_usage import ContextHistoryPort
+from perdura.kernel.context.archived_code_run import ArchivedCodeRun
 from perdura.kernel.context.code_run_state import (
+    FAILED_REQUEST_FINISH_REASON,
+    InferenceTurnRecord,
     inference_public_id,
 )
 from perdura.kernel.context.inference_reading import (
@@ -418,6 +422,10 @@ def _code_run_occurrences(
             code_run_number=fact.number,
             code_run_id=str(fact.code_run_id),
         )
+        archived = archived_code_run(state, str(fact.code_run_id))
+        if archived is not None:
+            found.extend(_released_occurrences(archived, fact.turn, occurrence))
+            continue
         # What its code raised is not listed: the submitting model reads it and
         # answers it.
         found.extend(
@@ -428,14 +436,68 @@ def _code_run_occurrences(
     return found
 
 
+def _released_occurrences(
+    archived: ArchivedCodeRun,
+    turn: InferenceTurnRecord | None,
+    occurrence: _Occurrence,
+) -> tuple[_Occurrence, ...]:
+    """What stood in attention for a Step when its build stopped.
+
+    Its failed calls, or else the error it ended with. What the upgrade itself
+    settled asked for nothing before: a Step it closed holds no error, and the
+    Operations it closed are not among the recorded calls.
+    """
+
+    failed = tuple(
+        replace(occurrence, subject=call.name, summary=call.error)
+        for call in archived.tool_calls
+        if call.error is not None
+    )
+    if failed or archived.error is None:
+        return failed
+    request = (
+        turn
+        if turn is not None and turn.finish_reason == FAILED_REQUEST_FINISH_REASON
+        else None
+    )
+    return (
+        replace(
+            occurrence,
+            kind=AttentionKind.CODE_RUN_ERROR,
+            subject=archived.error.summary,
+            summary=archived.error.summary,
+            error_category=archived.error.category,
+            failure_code=archived.error.failure_code,
+            provider_code=ProviderErrorCode(request.failure_codes[-1])
+            if request is not None and request.failure_codes
+            else None,
+            attempts=None if request is None else len(request.usages),
+        ),
+    )
+
+
 def _inference_occurrences(
     state: ContextState, *, run_names: dict[str, str]
 ) -> list[_Occurrence]:
+    """The native Inferences that failed.
+
+    A released build listed the failed Step of a Run, never the Run itself.
+    """
+
+    released = {
+        inference_public_id(admission.origin)
+        for admission in state.code_runs.admissions
+        if admission.origin.run_id is not None
+    }
     found: list[_Occurrence] = []
     for run in inference_read_facts(state):
         inference_id = run.inference_id
         error = run.error
-        if run.phase is not RunPhase.FAILED or error is None:
+        if (
+            run.phase is not RunPhase.FAILED
+            or error is None
+            or inference_id in released
+        ):
             continue
         failure = error.model_failure
         found.append(

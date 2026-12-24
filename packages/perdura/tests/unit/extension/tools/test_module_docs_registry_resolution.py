@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import pytest
 from helpers.builtin_plugins import register_standard_plugins
+from perdura.abi.plugin.declaration_document import PluginToolSurfaceDocument
+from perdura.abi.plugin.declarations import PluginModuleDocsDeclaration
 from perdura.abi.tool.catalog import project_callable_capabilities
 from perdura.abi.tool.module_documentation import ModuleDocs
 from perdura.abi.tool.specification import ModuleTier
@@ -110,9 +112,15 @@ def test_dotted_module_registration_requires_explicit_direct_parent() -> None:
     registry = PluginRegistry()
 
     with pytest.raises(ValueError, match="explicit direct parent"):
-        registry.register_module_docs(
-            "task.child",
-            ModuleDocs(prompt_summary="x", info_doc="y"),
-            tier=ModuleTier.STANDARD,
+        registry.register_tool_surface(
+            PluginToolSurfaceDocument(
+                module_docs=(
+                    PluginModuleDocsDeclaration(
+                        module_name="task.child",
+                        docs=ModuleDocs(prompt_summary="x", info_doc="y"),
+                        tier=ModuleTier.STANDARD,
+                    ),
+                )
+            ),
             owner="builtin",
         )
