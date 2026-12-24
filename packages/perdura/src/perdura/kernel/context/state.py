@@ -1802,6 +1802,8 @@ _DELEGATION_INPUT_NAMES = frozenset(
         parse_message_name("work.delegation_owner_lost"),
         parse_message_name("work.cancel_requested"),
         parse_message_name("work.idle_reminded"),
+        # A result a released child owed its creator.
+        parse_message_name("context.result_delivered"),
     )
 )
 _MAINTENANCE_CADENCE = frozenset((StepMode.NORMAL, StepMode.MAINTENANCE))
