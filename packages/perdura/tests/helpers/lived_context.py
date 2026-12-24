@@ -5,16 +5,12 @@ and ends: each is the Command the Host sends, on one real store. A test says
 what happened and reads what the Context then holds, so no test decides which
 rows an event leaves.
 
-Three things have no Command on rows yet, and only this file may write them:
-`_open` (the rest of `context.open`), `closes` (`context.finalize_close`) and
-`calls` (the record of a call). Each is replaced here, once, when its Command
-exists.
+The record of a call has no Command on rows yet, and only `calls` may write it.
 """
 
 from collections.abc import Mapping
 from pathlib import Path
 
-from perdura.abi.context import ContextLifecycle
 from perdura.abi.context_resources import ContextResourceGrant
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.file_read_capture import CapturedSourceReads
@@ -81,11 +77,21 @@ from perdura.kernel.context.inference_admission import (
     TerminateInference,
 )
 from perdura.kernel.context.inference_commands import INFERENCE_COMMANDS
-from perdura.kernel.context.lifecycle_commands import CONTEXT_CLOSED, ContextClosed
+from perdura.kernel.context.lifecycle_commands import (
+    FINALIZE_CONTEXT_CLOSE,
+    OPERATOR_LIFECYCLE_COMPONENT,
+    REOPEN_CONTEXT,
+    REQUEST_CONTEXT_CLOSE,
+    FinalizeContextClose,
+    ReopenContext,
+    RequestContextClose,
+)
+from perdura.kernel.context.lifecycle_rows import LIFECYCLE_COMMANDS
 from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
 )
+from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.received_rows import RECEIVED_COMMANDS
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.result_delivered_rows import RESULT_DELIVERED_COMMANDS
@@ -125,6 +131,7 @@ from helpers.python_values import encoded_python_value
 from helpers.stored_context import StoredContext
 
 CONTEXT_COMMANDS: Mapping[CommandName, RowCommand[ContextTransaction]] = {
+    **LIFECYCLE_COMMANDS,
     **CHANNEL_COMMANDS,
     **CREATION_COMMANDS,
     **ROUTING_COMMANDS,
@@ -418,32 +425,50 @@ class LivedContext(StoredContext):
         )
 
     async def closes(self) -> None:
-        """The Context closes. The Command that closes it is not on rows yet."""
+        """The Context stops new work, and closes once nothing runs in it."""
 
-        self.time += 1.0
-        at = OccurredAt(self.time)
+        await self.asked_to_close()
+        await self.happens(
+            FINALIZE_CONTEXT_CLOSE, await self.changes(FinalizeContextClose)
+        )
 
-        def close(tx: ContextTransaction) -> None:
-            context = tx.context
-            tx.put(
-                context.model_copy(
-                    update={
-                        "lifecycle": ContextLifecycle.CLOSED,
-                        "revision": context.revision + 1,
-                    }
-                )
+    async def asked_to_close(self, *, by_a_person: bool = False) -> None:
+        """Closing begins, or a person archives what a reclaim closes."""
+
+        request = await self.changes(RequestContextClose)
+        if by_a_person:
+            source = SOURCE.model_copy(
+                update={"component_id": OPERATOR_LIFECYCLE_COMPONENT}
             )
-            tx.fact(
-                MessageId("context-closed"),
-                CONTEXT_CLOSED,
-                ContextClosed(
-                    context_id=context.context_id, expected_revision=context.revision
-                ),
-                at=at,
-                source=SOURCE,
-            )
+            request = request.model_copy(update={"source": source})
+        await self.happens(REQUEST_CONTEXT_CLOSE, request)
 
-        await self.store.step(close)
+    async def reopens(self, *ancestors: ContextRecord) -> None:
+        """The closed Context opens again under these ancestors."""
+
+        lineage = ContextLineage(
+            nodes=(*ancestors, await self.store.read(context_record))
+        )
+        await self.happens(
+            REOPEN_CONTEXT, await self.changes(ReopenContext, lineage=lineage)
+        )
+
+    async def changes[ChangeT: BaseModel](
+        self, change: type[ChangeT], **fields: object
+    ) -> ChangeT:
+        """The input of one lifecycle Command at the present revision."""
+
+        held = await self.store.read(context_record)
+        return change.model_validate(
+            {
+                "context_id": held.context_id,
+                "expected_revision": held.revision,
+                "message_id": MessageId(f"{change.__name__}-{held.revision}"),
+                "occurred_at": OccurredAt(self.time),
+                "source": SOURCE,
+                **fields,
+            }
+        )
 
     async def is_told(self, instructions: str) -> None:
         """The person replaces the instructions, which ends the work under them."""

@@ -15,6 +15,7 @@ from perdura.kernel.context.declaration_commands import DECLARATION_COMMANDS
 from perdura.kernel.context.events.firing_rows import FIRING_COMMANDS
 from perdura.kernel.context.events.subscription_rows import SUBSCRIPTION_COMMANDS
 from perdura.kernel.context.inference_commands import INFERENCE_COMMANDS
+from perdura.kernel.context.lifecycle_rows import LIFECYCLE_COMMANDS
 from perdura.kernel.context.plugin_rows import plugin_commands
 from perdura.kernel.context.received_rows import RECEIVED_COMMANDS
 from perdura.kernel.context.result_delivered_rows import RESULT_DELIVERED_COMMANDS
@@ -45,6 +46,7 @@ def context_commands(
     table: dict[CommandName, RowCommand[ContextTransaction]] = {}
     for group in (
         CREATION_COMMANDS,
+        LIFECYCLE_COMMANDS,
         ROUTING_COMMANDS,
         RESULT_DELIVERED_COMMANDS,
         DECLARATION_COMMANDS,

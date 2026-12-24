@@ -1,344 +1,327 @@
-"""Context closure is durable only after its own execution has settled."""
+"""A Context closes once its own work has ended, and opens again only when asked."""
+
+from pathlib import Path
 
 import pytest
-from helpers.context_execution import bind_responsible, read_responsible
+from helpers.context_store import CONTEXT, SOURCE
+from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.notice.message import (
-    MessageAuthority,
-    MessageSourceKind,
-    RuntimeMessageSource,
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
+from perdura.abi.plugin.permission import (
+    ContextPermissionObject,
+    ObjectPermissionRule,
+    PermissionLevel,
+    PermissionRuleLifetime,
+    PermissionRuleProvenance,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.context.admission import admit_run
-from perdura.kernel.context.code_run_state import InferencePhase
+from perdura.kernel.context.code_run_state import CodeRunClaim, InferencePhase
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.conversation import InferenceInvocation
+from perdura.kernel.context.current_state_records import ContextWorkspaceGrants
 from perdura.kernel.context.inference_admission import (
-    InferenceAdmitted,
+    TERMINATE_INFERENCE,
     TerminateInference,
-    inference_admission_message_definition,
-    inference_termination_command_definition,
-    inference_termination_message_definition,
-    native_admission_fact,
 )
 from perdura.kernel.context.lifecycle_commands import (
+    FINALIZE_CONTEXT_CLOSE,
+    REOPEN_CONTEXT,
+    REQUEST_CONTEXT_CLOSE,
     FinalizeContextClose,
     ReopenContext,
     RequestContextClose,
-    lifecycle_command_definitions,
-    lifecycle_message_definitions,
 )
+from perdura.kernel.context.lifecycle_rows import LIFECYCLE_COMMANDS
 from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.open_lineage import (
     ContextLifecycleRefusalReason,
     ContextLifecycleRefused,
 )
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.models import RunInvocation
-from perdura.primitive.identities import (
-    ContextId,
-    MessageId,
-    OccurredAt,
-    OperationId,
-    RunId,
-    RuntimeComponentId,
-)
+from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.context.rows import CONTEXT as CONTEXT_KIND
+from perdura.kernel.context.rows import ContextTransaction, context_record
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.primitive.identities import ContextId, MessageId, OccurredAt
 
-OWNER = ContextId("research")
+pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+
+PARENT = ContextId("parent")
+FOREIGN = ContextId("foreign")
 
 
-def _state() -> ContextState:
-    return bind_responsible(
-        ContextState(
-            record=ContextRecord(
-                context_id=OWNER,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title="Research",
-                instructions="",
-                opened_message_id=MessageId("opened"),
-            ),
-        )
-    )
+async def _now(context: LivedContext) -> ContextNow:
+    return await context.read(context_now)
 
 
-def _request(model, *, revision: int = 0, owner: ContextId = OWNER):
-    lineage = (
-        {"lineage": ContextLineage(nodes=(_state().record,))}
-        if model is ReopenContext
-        else {}
-    )
-    return model(
-        context_id=owner,
-        expected_revision=revision,
-        message_id=MessageId(f"{model.__name__}-{revision}"),
-        occurred_at=OccurredAt(10),
-        source=RuntimeMessageSource(
-            kind=MessageSourceKind.RUNTIME,
-            content_authority=MessageAuthority.RUNTIME,
-            component_id=RuntimeComponentId("test.lifecycle"),
-        ),
-        **lineage,
-    )
-
-
-def _apply(state: ContextState, request) -> ContextState:
-    if isinstance(request, ReopenContext) and request.context_id == OWNER:
-        # The reopen use case reads the target's own lineage under the hold.
-        request = request.model_copy(
-            update={"lineage": ContextLineage(nodes=(state.record,))}
-        )
-    definition = next(
-        item
-        for item in lifecycle_command_definitions()
-        if item.input_model is type(request)
-    )
-    (fact,) = definition.decision(request, state)
-    message = next(
-        item for item in lifecycle_message_definitions() if item.name == fact.meta.name
-    )
-    updated = message.reducer(state, fact)
-    assert isinstance(updated, ContextState)
-    return updated
-
-
-def test_close_request_commits_closing_and_preserves_history_and_declarations() -> None:
-    state = _state()
-    updated = _apply(state, _request(RequestContextClose))
-    assert (updated.record.lifecycle, updated.record.revision) == (
-        ContextLifecycle.CLOSING,
-        1,
-    )
-    assert updated.communication == state.communication
-    assert updated.record.declarations == state.record.declarations
-
-
-def test_finalization_requires_closing_and_every_own_run_settled() -> None:
-    state = _state()
-    with pytest.raises(ContextCommandRefused):
-        _apply(state, _request(FinalizeContextClose))
-    lineage = ContextLineage(nodes=(state.record,))
-    state = admit_run(
-        state,
-        RunInvocation(
-            context_id=OWNER,
-            run_id=RunId("one"),
-            operation_id=OperationId("admit"),
-        ),
-        lineage,
-        configuration=resolve_context(lineage),
-        responsible=read_responsible(state),
-        system_recovery_ceiling=3,
-    )
-    closing = _apply(state, _request(RequestContextClose))
-    with pytest.raises(ContextCommandRefused):
-        _apply(closing, _request(FinalizeContextClose, revision=1))
-
-
-def test_empty_context_finalizes_without_deleting_owned_history() -> None:
-    closing = _apply(_state(), _request(RequestContextClose))
-    closed = _apply(closing, _request(FinalizeContextClose, revision=1))
-    assert (closed.record.lifecycle, closed.record.revision) == (
-        ContextLifecycle.CLOSED,
-        2,
-    )
-    assert closed.communication == closing.communication
-
-
-@pytest.mark.parametrize(
-    "model", (RequestContextClose, FinalizeContextClose, ReopenContext)
-)
-def test_foreign_owner_and_stale_revision_are_refused(model) -> None:
-    state = _state()
-    if model is FinalizeContextClose:
-        state = _apply(state, _request(RequestContextClose))
-    elif model is ReopenContext:
-        state = _apply(
-            _apply(state, _request(RequestContextClose)),
-            _request(FinalizeContextClose, revision=1),
-        )
-    for request in (
-        _request(model, owner=ContextId("foreign"), revision=state.record.revision),
-        _request(model, revision=state.record.revision + 1),
-    ):
-        with pytest.raises(ContextCommandRefused):
-            _apply(state, request)
-
-
-def test_requesting_close_again_requires_the_original_command_receipt() -> None:
-    closing = _apply(_state(), _request(RequestContextClose))
-    with pytest.raises(ContextCommandRefused):
-        _apply(closing, _request(RequestContextClose, revision=1))
-
-
-@pytest.mark.parametrize("model,expected", ((ReopenContext, ContextLifecycle.OPEN),))
-def test_closed_transition_preserves_recorded_owner_contents(model, expected) -> None:
-    closing = _apply(_state(), _request(RequestContextClose))
-    closed = _apply(closing, _request(FinalizeContextClose, revision=1))
-    changed = _apply(closed, _request(model, revision=2))
-    assert (changed.record.lifecycle, changed.record.revision) == (expected, 3)
-    assert changed.communication == closed.communication
-    assert changed.record.declarations == closed.record.declarations
-    assert changed.runs == closed.runs
-    assert tuple(head for item in changed.work.items for head in item.results) == tuple(
-        head for item in closed.work.items for head in item.results
-    )
-
-
-@pytest.mark.parametrize(
-    "lifecycle",
-    (ContextLifecycle.OPEN, ContextLifecycle.CLOSING),
-)
-def test_reopen_accepts_only_closed_owners(lifecycle) -> None:
-    original = _state()
-    state = original.model_copy(
-        update={"record": original.record.model_copy(update={"lifecycle": lifecycle})}
-    )
-    with pytest.raises(ContextCommandRefused):
-        _apply(state, _request(ReopenContext))
-
-
-def test_reopen_refuses_unsettled_run_state() -> None:
-    initial = _state()
-    lineage = ContextLineage(nodes=(initial.record,))
-    admitted = admit_run(
-        initial,
-        RunInvocation(
-            context_id=OWNER,
-            run_id=RunId("pending"),
-            operation_id=OperationId("pending-admission"),
-        ),
-        lineage,
-        configuration=resolve_context(lineage),
-        responsible=read_responsible(initial),
-        system_recovery_ceiling=3,
-    )
-    state = admitted.model_copy(
-        update={
-            "record": admitted.record.model_copy(
-                update={"lifecycle": ContextLifecycle.CLOSED}
-            )
-        }
-    )
-    with pytest.raises(ContextCommandRefused):
-        _apply(state, _request(ReopenContext))
-
-
-def test_close_cannot_finalize_an_active_native_inference() -> None:
-    initial = _state()
-    endpoint = initial.record.responsible_endpoint_id
-    assert endpoint is not None
-    request = _request(RequestContextClose)
-    invocation = InferenceInvocation(
-        context_id=OWNER,
-        operation_id=OperationId("pending-inference"),
-        wake_message_id=initial.record.opened_message_id,
-    )
-    fact = native_admission_fact(
-        initial,
-        invocation=invocation,
-        configuration=resolve_context(ContextLineage(nodes=(initial.record,))),
-        model_id="fake-model",
-        endpoint_id=endpoint,
-        skills=(),
-        message_id=MessageId("inference-admitted"),
-        occurred_at=request.occurred_at,
-        source=request.source,
-    )
-    assert isinstance(fact.data, InferenceAdmitted)
-    active = inference_admission_message_definition().reducer(initial, fact)
-    assert isinstance(active, ContextState)
-    assert active.code_runs.active_inference() is not None
-    assert not active.runs
-    closing = _apply(active, request)
-    close = _request(FinalizeContextClose, revision=1)
-    with pytest.raises(ContextCommandRefused):
-        _apply(closing, close)
-    (terminal,) = inference_termination_command_definition().decision(
-        TerminateInference(
-            context_id=OWNER,
-            inference_id=invocation.operation_id,
-            phase=InferencePhase.CANCELLED,
-            message_id=MessageId("cancelled-inference"),
-            occurred_at=OccurredAt(11),
-            source=request.source,
-        ),
-        closing,
-    )
-    settled = inference_termination_message_definition().reducer(closing, terminal)
-    assert isinstance(settled, ContextState)
-    closed = _apply(settled, close)
-    assert closed.record.lifecycle is ContextLifecycle.CLOSED
-    assert closed.code_runs.admissions == settled.code_runs.admissions
-
-
-def test_lifecycle_has_no_archive_state_or_command() -> None:
-    assert {phase.value for phase in ContextLifecycle} == {
-        "open",
-        "closing",
-        "closed",
-    }
-    assert {item.name for item in lifecycle_command_definitions()} == {
-        "context.request_close",
-        "context.finalize_close",
-        "context.reopen",
-    }
-
-
-def _child_under(parent: ContextLifecycle) -> tuple[ContextRecord, ContextState]:
-    ancestor = ContextRecord(
-        context_id=ContextId("parent"),
+def _parent(lifecycle: ContextLifecycle) -> ContextRecord:
+    return ContextRecord(
+        context_id=PARENT,
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Parent",
         instructions="",
-        lifecycle=parent,
+        lifecycle=lifecycle,
     )
-    original = _state()
-    closed = original.model_copy(
-        update={
-            "record": original.record.model_copy(
-                update={
-                    "parent_context_id": ancestor.context_id,
-                    "lifecycle": ContextLifecycle.CLOSED,
-                    "revision": 2,
-                }
+
+
+async def test_a_close_ends_what_was_granted_for_the_work_and_keeps_the_rest(
+    tmp_path: Path,
+) -> None:
+    context = await open_lived_context(tmp_path / "context.db")
+
+    def rule(name: str, lifetime: PermissionRuleLifetime) -> ObjectPermissionRule:
+        for_a_task = lifetime is PermissionRuleLifetime.TASK
+        return ObjectPermissionRule(
+            id=name,
+            object=ContextPermissionObject(
+                instance_id=LOCAL_INSTANCE_ID, context_id=FOREIGN
+            ),
+            level=PermissionLevel.READ,
+            lifetime=lifetime,
+            owner_context_id=CONTEXT,
+            goal_epoch=0 if for_a_task else None,
+            provenance=PermissionRuleProvenance.APPROVED_REQUEST
+            if for_a_task
+            else PermissionRuleProvenance.OPERATOR_EDIT,
+            approval_message_id=MessageId("approved") if for_a_task else None,
+        )
+
+    grant = AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target="/srv/notes")
+    lasting = rule("lasting", PermissionRuleLifetime.CONTINUING)
+
+    def granted(tx: ContextTransaction) -> None:
+        tx.put(
+            ContextWorkspaceGrants(entries=(grant,)),
+            rule("task", PermissionRuleLifetime.TASK),
+            lasting,
+        )
+
+    await context.store.step(granted)
+    await context.hears("Keep this")
+
+    await context.asked_to_close()
+    closing = await _now(context)
+    assert closing.record.lifecycle is ContextLifecycle.CLOSING
+    assert closing.record.revision == 1
+    assert closing.workspace_grants == (grant,)
+    assert len(closing.record.declarations.permissions.rules) == 2
+
+    before = await context.store.everything()
+    await context.happens(
+        FINALIZE_CONTEXT_CLOSE, await context.changes(FinalizeContextClose)
+    )
+    closed = await _now(context)
+    assert closed.record.lifecycle is ContextLifecycle.CLOSED
+    assert closed.record.revision == 2
+    assert closed.record.permission_goal_epoch == 1
+    assert closed.workspace_grants == ()
+    assert closed.record.declarations.permissions.rules == (lasting,)
+    after = await context.store.everything()
+    assert after["message"] == before["message"]
+    assert after["input"] == before["input"]
+    await context.close()
+
+
+async def test_a_close_waits_for_the_inference_and_for_its_code(
+    tmp_path: Path,
+) -> None:
+    context = await open_lived_context(tmp_path / "context.db")
+
+    async def finalizes() -> None:
+        await context.happens(
+            FINALIZE_CONTEXT_CLOSE, await context.changes(FinalizeContextClose)
+        )
+
+    with pytest.raises(ContextCommandRefused, match="Only a closing Context"):
+        await finalizes()
+    inference = await context.answers(await context.hears("Work"))
+    claim: CodeRunClaim = await context.runs("code", inference)
+    await context.asked_to_close()
+    with pytest.raises(ContextCommandRefused, match="every submitted CodeRun"):
+        await finalizes()
+    await context.ends(claim)
+    with pytest.raises(ContextCommandRefused, match="every owned execution"):
+        await finalizes()
+    await context.happens(
+        TERMINATE_INFERENCE,
+        TerminateInference(
+            context_id=CONTEXT,
+            inference_id=inference.origin.operation_id,
+            phase=InferencePhase.CANCELLED,
+            message_id=MessageId("cancelled"),
+            occurred_at=OccurredAt(context.time),
+            source=SOURCE,
+        ),
+    )
+    await finalizes()
+    assert (await _now(context)).record.lifecycle is ContextLifecycle.CLOSED
+    await context.close()
+
+
+@pytest.mark.parametrize("wrong", ("context", "revision"))
+async def test_a_change_meant_for_something_else_is_refused(
+    tmp_path: Path, wrong: str
+) -> None:
+    context = await open_lived_context(tmp_path / "context.db")
+
+    async def refuses(name, change, **fields) -> None:
+        held = (await _now(context)).record
+        misplaced = (
+            {"context_id": FOREIGN}
+            if wrong == "context"
+            else {"expected_revision": held.revision + 1}
+        )
+        with pytest.raises(ContextCommandRefused, match=r"another Context|is stale"):
+            await context.happens(
+                name, await context.changes(change, **fields, **misplaced)
             )
-        }
+        assert (await _now(context)).record == held
+
+    await refuses(REQUEST_CONTEXT_CLOSE, RequestContextClose)
+    await context.asked_to_close()
+    await refuses(FINALIZE_CONTEXT_CLOSE, FinalizeContextClose)
+    await context.happens(
+        FINALIZE_CONTEXT_CLOSE, await context.changes(FinalizeContextClose)
     )
-    return ancestor, closed
+    lineage = ContextLineage(nodes=(await context.read(context_record),))
+    await refuses(REOPEN_CONTEXT, ReopenContext, lineage=lineage)
+    await context.close()
 
 
-@pytest.mark.parametrize("parent", (ContextLifecycle.CLOSING, ContextLifecycle.CLOSED))
-def test_reopen_under_a_non_open_ancestor_is_refused_naming_it(parent) -> None:
-    ancestor, closed = _child_under(parent)
-    request = _request(ReopenContext, revision=2).model_copy(
-        update={"lineage": ContextLineage(nodes=(ancestor, closed.record))}
+async def test_only_a_closed_context_opens_again(tmp_path: Path) -> None:
+    context = await open_lived_context(tmp_path / "context.db")
+    with pytest.raises(ContextCommandRefused, match="Only a closed Context"):
+        await context.reopens()
+    await context.asked_to_close()
+    with pytest.raises(ContextCommandRefused, match="Only a closed Context"):
+        await context.reopens()
+    await context.happens(
+        FINALIZE_CONTEXT_CLOSE, await context.changes(FinalizeContextClose)
     )
-    definition = next(
-        item
-        for item in lifecycle_command_definitions()
-        if item.input_model is ReopenContext
-    )
+    declared = (await _now(context)).record.declarations
+    await context.reopens()
+    opened = (await _now(context)).record
+    assert (opened.lifecycle, opened.revision) == (ContextLifecycle.OPEN, 3)
+    assert opened.declarations == declared
+    await context.close()
+
+
+@pytest.mark.parametrize(
+    "lifecycle", (ContextLifecycle.CLOSING, ContextLifecycle.CLOSED)
+)
+async def test_a_context_stays_closed_under_an_ancestor_that_is_not_open(
+    tmp_path: Path, lifecycle: ContextLifecycle
+) -> None:
+    child = await open_lived_context(tmp_path / "child.db", parent=PARENT)
+    await child.closes()
     with pytest.raises(ContextLifecycleRefused) as refused:
-        definition.decision(request, closed)
+        await child.reopens(_parent(lifecycle))
     assert refused.value.reason is ContextLifecycleRefusalReason.ANCESTOR_NOT_OPEN
-    assert (refused.value.context_id, refused.value.lifecycle) == (
-        ancestor.context_id,
-        parent,
-    )
+    assert (refused.value.context_id, refused.value.lifecycle) == (PARENT, lifecycle)
+    await child.reopens(_parent(ContextLifecycle.OPEN))
+    assert (await _now(child)).record.lifecycle is ContextLifecycle.OPEN
+    await child.close()
 
 
-def test_reopen_under_open_ancestors_reopens_only_its_own_context() -> None:
-    ancestor, closed = _child_under(ContextLifecycle.OPEN)
-    request = _request(ReopenContext, revision=2).model_copy(
-        update={"lineage": ContextLineage(nodes=(ancestor, closed.record))}
+async def test_a_reopen_checks_the_lineage_and_a_retry_does_not_ask_for_it(
+    tmp_path: Path,
+) -> None:
+    child = await open_lived_context(tmp_path / "child.db", parent=PARENT)
+    before_close = await child.read(context_record)
+    await child.closes()
+    parent = _parent(ContextLifecycle.OPEN)
+    stale = await child.changes(
+        ReopenContext, lineage=ContextLineage(nodes=(parent, before_close))
     )
-    definition = next(
-        item
-        for item in lifecycle_command_definitions()
-        if item.input_model is ReopenContext
+    with pytest.raises(ContextCommandRefused, match="lineage is stale"):
+        await child.happens(REOPEN_CONTEXT, stale)
+
+    held = await child.read(context_record)
+    asked = await child.changes(
+        ReopenContext, lineage=ContextLineage(nodes=(parent, held))
     )
-    (fact,) = definition.decision(request, closed)
-    assert fact.data.model_dump() == {"context_id": OWNER, "expected_revision": 2}
+    first = await child.store.run(
+        LIFECYCLE_COMMANDS, REOPEN_CONTEXT, asked, command_id="reopen"
+    )
+    renamed = parent.model_copy(update={"title": "Renamed", "revision": 4})
+    retried = await child.store.run(
+        LIFECYCLE_COMMANDS,
+        REOPEN_CONTEXT,
+        asked.model_copy(update={"lineage": ContextLineage(nodes=(renamed, held))}),
+        command_id="reopen",
+    )
+    assert retried.transaction is None
+    assert retried.receipt == first.receipt
+    await child.close()
+
+
+@pytest.mark.parametrize("finished", (False, True))
+async def test_a_person_archives_once_what_a_reclaim_closes(
+    tmp_path: Path, finished: bool
+) -> None:
+    context = await open_lived_context(tmp_path / "context.db")
+    if finished:
+        await context.closes()
+    else:
+        await context.asked_to_close()
+    reclaimed = await _now(context)
+    assert not reclaimed.reclaim_archived
+    with pytest.raises(ContextCommandRefused, match="Context is not open"):
+        await context.asked_to_close()
+
+    await context.asked_to_close(by_a_person=True)
+    archived = await _now(context)
+    assert archived.reclaim_archived
+    assert archived.record == reclaimed.record
+    with pytest.raises(ContextCommandRefused, match="does not match"):
+        await context.asked_to_close(by_a_person=True)
+
+    if not finished:
+        await context.happens(
+            FINALIZE_CONTEXT_CLOSE, await context.changes(FinalizeContextClose)
+        )
+        assert (await _now(context)).reclaim_archived
+    await context.reopens()
+    assert not (await _now(context)).reclaim_archived
+    await context.close()
+
+
+@pytest.mark.parametrize(
+    "expected,taken", ((0, True), (1, True), (2, True), (3, False))
+)
+async def test_an_archive_names_a_revision_of_the_close_it_saw(
+    tmp_path: Path, expected: int, taken: bool
+) -> None:
+    context = await open_lived_context(tmp_path / "context.db")
+    await context.closes()
+    request = (await _archives(context)).model_copy(
+        update={"expected_revision": expected}
+    )
+    if taken:
+        await context.happens(REQUEST_CONTEXT_CLOSE, request)
+    else:
+        with pytest.raises(ContextCommandRefused, match="does not match"):
+            await context.happens(REQUEST_CONTEXT_CLOSE, request)
+    assert (await _now(context)).reclaim_archived is taken
+    await context.close()
+
+
+async def test_a_context_that_never_opened_does_not_close(
+    tmp_path: Path,
+) -> None:
+    context = await open_lived_context(tmp_path / "context.db")
+
+    def never_opened(tx: ContextTransaction) -> None:
+        held = tx.get(CONTEXT_KIND, str(CONTEXT))
+        assert held is not None
+        tx.put(held.model_copy(update={"opened_message_id": None}))
+
+    await context.store.step(never_opened)
+    with pytest.raises(ContextCommandRefused, match="has not opened"):
+        await context.asked_to_close()
+    await context.close()
+
+
+async def _archives(context: LivedContext) -> RequestContextClose:
+    person = SOURCE.model_copy(update={"component_id": "context.lifecycle.operator"})
+    return await context.changes(RequestContextClose, source=person)

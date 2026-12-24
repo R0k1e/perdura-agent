@@ -14,7 +14,7 @@ from perdura.abi.notice.message_definition import MessageDefinition, MessageScop
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.inference_reading import historical_open_runs
-from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.open_lineage import require_open_ancestors
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.state import ContextState
@@ -108,7 +108,7 @@ def _state(value: BaseModel) -> ContextState:
     )
 
 
-def close_open_revision(record: ContextRecord) -> int | None:
+def close_open_revision(record: ContextMetadata) -> int | None:
     """Open revision that began the current close cascade."""
     if record.lifecycle is ContextLifecycle.CLOSING and record.revision >= 1:
         return record.revision - 1
