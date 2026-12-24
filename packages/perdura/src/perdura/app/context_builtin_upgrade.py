@@ -46,7 +46,6 @@ from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.registry_contracts import PluginPackageRegistration
 from perdura.kernel.context.code_run_state import InferenceExecution
 from perdura.kernel.context.models import (
-    ContextDefinitionPin,
     ContextMetadata,
     ContextPluginConfiguration,
 )
@@ -78,7 +77,6 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
-    PluginContentDigest,
     PluginName,
     RuntimeComponentId,
 )
@@ -93,7 +91,6 @@ class ContextBuiltinSnapshot:
     bindings: tuple[PluginBinding, ...]
     configurations: tuple[ContextPluginConfiguration, ...]
     disabled_plugins: tuple[PluginName, ...]
-    definition_pins: tuple[ContextDefinitionPin, ...]
     unfinished_runs: tuple[RunRecord, ...]
     unfinished_inference: InferenceExecution | None = None
 
@@ -228,12 +225,9 @@ class ContextBuiltinRepin:
                 or name in local_names
                 or name in state.disabled_plugins
                 or original.config.content_digest == package.content_digest
-                or not _inherits_repin(
-                    state.metadata.parent_context_id,
-                    name,
-                    original.config.content_digest,
-                    package,
-                    owners,
+                or _saved_for_a_package(original, catalog)
+                or not _inherits_shipped(
+                    state.metadata.parent_context_id, name, package, owners
                 )
             ):
                 continue
@@ -559,13 +553,14 @@ def _saved_for_a_package(
     )
 
 
-def _inherits_repin(
+def _inherits_shipped(
     parent_id: ContextId | None,
     name: PluginName,
-    previous_digest: PluginContentDigest,
     package: PluginPackageRegistration,
     owners: dict[ContextId, ContextBuiltinSnapshot],
 ) -> bool:
+    """Whether the nearest owner that binds `name` binds the shipped Builtin."""
+
     while parent_id is not None:
         owner = owners.get(parent_id)
         if owner is None:
@@ -580,10 +575,6 @@ def _inherits_repin(
             return (
                 binding.content_digest == package.content_digest
                 and binding.version == package.manifest.version
-                and any(
-                    pin.name == name and pin.content_digest == previous_digest
-                    for pin in owner.definition_pins
-                )
             )
         parent_id = owner.metadata.parent_context_id
     return False

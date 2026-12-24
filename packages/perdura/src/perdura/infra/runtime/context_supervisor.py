@@ -100,7 +100,6 @@ from perdura.kernel.context.partitions.configuration import (
     CONTEXT_RUN_CONFIGURATION_PART,
 )
 from perdura.kernel.context.partitions.declaration import (
-    CONTEXT_DEFINITION_PIN,
     CONTEXT_PERMISSION_RULE,
     CONTEXT_PLUGIN_BINDING,
     CONTEXT_PLUGIN_CONFIGURATION,
@@ -780,7 +779,6 @@ class ContextSupervisor:
                     CONTEXT_PLUGIN_BINDING.partition,
                     CONTEXT_PLUGIN_CONFIGURATION.partition,
                     CONTEXT_PLUGIN_DISABLEMENT.partition,
-                    CONTEXT_DEFINITION_PIN.partition,
                     CONTEXT_RUN.partition,
                     CONTEXT_INFERENCE_ADMISSION.partition,
                 ),
@@ -820,7 +818,6 @@ class ContextSupervisor:
                 item.name
                 for item in CONTEXT_PLUGIN_DISABLEMENT.payloads(materialization)
             ),
-            definition_pins=CONTEXT_DEFINITION_PIN.payloads(materialization),
             unfinished_runs=tuple(
                 run.hydrate(configurations[run.configuration_ref.sha256])
                 for run in unfinished
