@@ -400,6 +400,16 @@ def _scope_of(run: CodeRunTask) -> SubmissionScope | None:
     return _SCOPES.get(run.token)
 
 
+def last_code_to_run() -> SubmissionScope | None:
+    """The scope of the running CodeRun whose code ran most recently, if any."""
+
+    return max(
+        (scope for scope in tuple(_SCOPES.values()) if scope.in_agent_exec),
+        key=lambda scope: scope.last_turn,
+        default=None,
+    )
+
+
 def _code_run_host(ctx: SandboxProcessContext) -> CodeRunHost:
     host = getattr(ctx, "code_run_host", None)
     if not isinstance(host, CodeRunHost):
@@ -555,6 +565,9 @@ async def _evaluate(compiled: types.CodeType, ns: dict[str, Any]) -> object:
     evaluator = builtins.__dict__["eval"]
     result = evaluator(compiled, ns)
     if compiled.co_flags & inspect.CO_COROUTINE:
+        scope = CURRENT_SUBMISSION_SCOPE.get()
+        if scope is not None:
+            scope.code_coroutine = result
         return await result
     return result
 
