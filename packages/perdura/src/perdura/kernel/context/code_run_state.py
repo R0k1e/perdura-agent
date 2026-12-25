@@ -69,7 +69,7 @@ from pydantic import (
 )
 
 if TYPE_CHECKING:
-    from perdura.kernel.context.resolution import ResolvedContext
+    from perdura.kernel.context.resolution import BuiltContext
 
 CodeRunId = NewType("CodeRunId", str)
 SUBMIT_CODE_RUN = CommandName("code_run.submit")
@@ -229,7 +229,7 @@ class InferenceExecution:
     """The admitted request and its resolved content while the Host dispatches it."""
 
     admission: InferenceAdmission
-    configuration: ResolvedContext
+    configuration: BuiltContext
 
 
 class InferenceContextFull(BaseModel):

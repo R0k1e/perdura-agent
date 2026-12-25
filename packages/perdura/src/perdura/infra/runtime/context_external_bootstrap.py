@@ -37,7 +37,7 @@ from perdura.kernel.context.plugin_commands import (
     ContextPluginBound,
     ContextPluginConfigured,
 )
-from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.resolution import BuiltContext, ResolvedContext
 from perdura.kernel.messaging.definition_publication_names import CONTEXT_PLUGIN_BOUND
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -253,7 +253,7 @@ class ExternalContextBootstrap:
 
     async def _configuration(
         self, call: MutationCallContext, context_id: ContextId
-    ) -> ResolvedContext:
+    ) -> BuiltContext:
         async with self.runtime.hold():
             state = await self.runtime.snapshot(call.call, context_id)
             await self.runtime.require_context_access_held(context_id)

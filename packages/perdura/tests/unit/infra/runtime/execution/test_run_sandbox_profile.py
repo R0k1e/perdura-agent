@@ -149,6 +149,7 @@ def test_native_profile_uses_exact_projection_without_instance_memory_floor(
     )
     compiled = resolver(
         activation=activation,
+        configuration=activation.run.configuration,
         projection=projection,
         runtime_root=tmp_path / "runtime",
         environment_root=tmp_path / "runtime",
@@ -218,6 +219,7 @@ def test_native_profile_uses_exact_projection_without_instance_memory_floor(
         )
         next_profile = resolver(
             activation=next_activation,
+            configuration=next_activation.run.configuration,
             projection=projection.model_copy(update={"run_id": next_run_id}),
             runtime_root=tmp_path / "runtime",
             environment_root=tmp_path / "runtime",
@@ -337,6 +339,7 @@ def test_media_inputs_are_writable_inside_protected_run_runtime(
 
     profile = resolver(
         activation=activation,
+        configuration=activation.run.configuration,
         projection=projection,
         runtime_root=runtime_root,
         environment_root=runtime_root,
@@ -511,6 +514,7 @@ def test_runtime_staging_symlink_cannot_export_a_protected_write_grant(
     with pytest.raises(ValueError, match=refusal):
         resolver(
             activation=activation,
+            configuration=activation.run.configuration,
             projection=projection,
             runtime_root=runtime_root,
             environment_root=runtime_root,

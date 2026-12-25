@@ -50,7 +50,7 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.resolution import BuiltContext
 from perdura.primitive.identities import ContextId, InstanceId
 
 
@@ -138,7 +138,7 @@ class SubscriptionShellLaunchFactory:
         self,
         *,
         owner: ContextShellLaunchOwner,
-        configuration: ResolvedContext,
+        configuration: BuiltContext,
         projection: ContextFilesystemProjection,
         file_policy_resolver: CurrentFilePolicyResolver,
         network_egress: NetworkEgressPort | None,

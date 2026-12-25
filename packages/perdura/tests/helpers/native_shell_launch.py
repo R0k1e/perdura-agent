@@ -155,6 +155,7 @@ def native_shell_launch(
             settings=settings,
             file_policy=policy,
         ),
+        configuration=run.configuration,
         projection=projection,
         runtime_root=runtime,
         environment_root=environment,

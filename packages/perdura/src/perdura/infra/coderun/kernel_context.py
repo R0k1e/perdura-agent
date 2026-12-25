@@ -52,7 +52,7 @@ from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.operation_source import calling_code
-from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.resolution import BuiltContext, ResolvedContext
 from perdura.kernel.run.runtime_projection import with_run_security
 from perdura.primitive.identities import ContextId, PluginName
 
@@ -119,7 +119,7 @@ async def code_run_kernel_context(
     request: SyscallRequest,
     operations: RunOwnedOperationExecutor,
     contexts: ContextOperationPort,
-    configuration: ResolvedContext,
+    configuration: BuiltContext,
     policy: CurrentFilePolicy,
     security: RequestFlags,
     filesystem: ContextFilesystemProjection,

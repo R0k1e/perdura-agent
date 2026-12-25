@@ -332,7 +332,7 @@ from perdura.kernel.actor.log_advance import CombinedLogAdvanceObserver, LogAdva
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.resolution import BuiltContext
 from perdura.kernel.execution.profile_config import OTelConfig
 from perdura.kernel.resource.models import ResourceScope
 from perdura.primitive.identities import (
@@ -1481,13 +1481,13 @@ class _ContextPluginPortRuntime:
 
     async def plugin_configuration(
         self, context_id: ContextId, inference_id: InferenceAddress | None
-    ) -> ResolvedContext:
+    ) -> BuiltContext:
         return await self.configurations.plugin_configuration(context_id, inference_id)
 
     async def require_context_access(self, context_id: ContextId) -> None:
         await self.configurations.require_context_access(context_id)
 
-    def runtime_for(self, configuration: ResolvedContext) -> ContextRuntimeView:
+    def runtime_for(self, configuration: BuiltContext) -> ContextRuntimeView:
         return self.configurations.runtime_for(configuration)
 
 

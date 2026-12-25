@@ -44,7 +44,7 @@ from perdura.app.plugin.configuration import (
 )
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.registry_contracts import PluginPackageRegistration
-from perdura.kernel.context.code_run_state import InferenceExecution
+from perdura.kernel.context.code_run_state import InferenceAdmission
 from perdura.kernel.context.models import (
     ContextDefinitionPin,
     ContextMetadata,
@@ -86,6 +86,14 @@ from perdura.primitive.identities import (
 UPGRADE_CONTEXT_BUILTIN_PLUGINS = CommandName("context.upgrade_builtin_plugins")
 
 
+@dataclass(frozen=True)
+class UnfinishedInference:
+    """A queued Inference as its store holds it: no view is built for it."""
+
+    admission: InferenceAdmission
+    configuration: ResolvedContext
+
+
 @dataclass(frozen=True, slots=True)
 class ContextBuiltinSnapshot:
     metadata: ContextMetadata
@@ -95,7 +103,7 @@ class ContextBuiltinSnapshot:
     disabled_plugins: tuple[PluginName, ...]
     definition_pins: tuple[ContextDefinitionPin, ...]
     unfinished_runs: tuple[RunRecord, ...]
-    unfinished_inference: InferenceExecution | None = None
+    unfinished_inference: UnfinishedInference | None = None
 
 
 class ContextBuiltinRepinRuntime(Protocol):
@@ -340,7 +348,7 @@ class ContextBuiltinRepin:
 
     def _inference_upgrade(
         self,
-        inference: InferenceExecution,
+        inference: UnfinishedInference,
         context_id: ContextId,
         shipped: dict[PluginName, PluginPackageRegistration],
         message_id: MessageId,
