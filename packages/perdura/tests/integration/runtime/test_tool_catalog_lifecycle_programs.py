@@ -53,7 +53,6 @@ from perdura.abi.plugin.permission import (
     ObjectPermissionRuleDraft,
     PermissionRuleLifetime,
     PermissionRulesDraft,
-    PluginBindingPermissionObject,
     PluginCatalogPermissionObject,
 )
 from perdura.infra.plugin.external_catalog.github_marketplace_source import (
@@ -645,6 +644,13 @@ _WEATHER_RETURN_PROGRAM = execute_python_turn(
 )
 
 
+def _allows_weather(entries) -> bool:
+    return any(
+        entry.kind is EscalationKind.PLUGIN_CHANGE and entry.target == "weather"
+        for entry in entries
+    )
+
+
 @pytest.mark.anyio
 async def test_a_context_keeps_its_plugin_permission_across_restart_and_removes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -692,6 +698,7 @@ async def test_a_context_keeps_its_plugin_permission_across_restart_and_removes_
                     what="the installation execution to park",
                 )
                 first_inferences = parked.inference_facts
+                first_allowed = first_state.services.runtime.state.settings.always_allow
         second_app = create_test_http_app(store_root)
         async with second_app.router.lifespan_context(second_app):
             second_state = host_server_state(second_app)
@@ -703,30 +710,12 @@ async def test_a_context_keeps_its_plugin_permission_across_restart_and_removes_
                 # Disable before restarting so the removing Run does not select
                 # the package it is about to remove from the shared Catalog.
                 assert "weather" in parked.record.declarations.disabled_plugins
-                expected_binding = PluginBindingPermissionObject(
-                    instance_id=str(LOCAL_INSTANCE_ID),
-                    context_id=str(owner),
-                    package_name="weather",
-                ).model_dump(mode="json")
-                [binding_rule] = [
-                    rule
-                    for rule in parked.record.declarations.permissions.rules
-                    if rule.object.model_dump(mode="json") == expected_binding
-                ]
-                assert binding_rule.level.value == "read_write"
-                assert binding_rule.lifetime.value == "continuing"
                 restored = await view_context(second_state.services.runtime, owner)
-                # Startup copies a leaving rule into always-allow and does not
-                # keep that rule as a second authority. Removal still uses the
-                # stored plugin-change grant.
-                assert all(
-                    rule.object.model_dump(mode="json") != expected_binding
-                    for rule in restored.record.declarations.permissions.rules
-                )
-                assert any(
-                    entry.kind is EscalationKind.PLUGIN_CHANGE
-                    and entry.target == "weather"
-                    for entry in second_state.services.runtime.state.settings.always_allow
+                # The person allowed changing this Plugin once, as an
+                # always-allow entry of Settings; a restart keeps it.
+                assert _allows_weather(first_allowed)
+                assert _allows_weather(
+                    second_state.services.runtime.state.settings.always_allow
                 )
                 assert "weather" in restored.record.declarations.disabled_plugins
                 sent = await client.channels.send_message(
