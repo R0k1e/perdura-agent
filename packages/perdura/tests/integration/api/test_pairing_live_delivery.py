@@ -28,6 +28,7 @@ from perdura.infra.transport.remote_access.tailscale_funnel import (
     TailscaleFunnelState,
     TailscaleFunnelTarget,
 )
+from sse_starlette.sse import AppStatus
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
 
@@ -345,6 +346,9 @@ async def test_signal_shutdown_closes_an_open_dashboard_stream_before_draining(
 
     monkeypatch.setattr(server, "startup", startup)
     monkeypatch.setattr(server, "capture_signals", nullcontext)
+    # `handle_exit` tells the SSE library that this process ends, for good: every
+    # stream a later test of this worker serves would close at once.
+    monkeypatch.setattr(AppStatus, "should_exit", False)
 
     async def run():
         try:

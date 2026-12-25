@@ -302,7 +302,7 @@ def _current_context_resolver(runtime, backend):
         )
     )
     return ConfiguredContextSecretResolvers(
-        configuration, backend, SameRunSecretWrites(runtime.resident_state, backend)
+        configuration, backend, SameRunSecretWrites(runtime.now_at_once, backend)
     )(context_id=ContextId("leaf"), run_id=None)
 
 

@@ -135,7 +135,9 @@ async def test_a_refused_append_rolls_back_the_rows_written_before_it(
         await actor.ref.ask(_command("command-1", 1), deadline=actor_test_deadline())
         _refuse_facts(path)
         before = _stored(path)
-        with pytest.raises(MessageLogOperationFailed, match="commit_batch"):
+        with pytest.raises(
+            MessageLogOperationFailed, match=r"SQLiteMessageLog\.execute"
+        ):
             await actor.ref.ask(
                 _command("command-atomic", 2), deadline=actor_test_deadline()
             )

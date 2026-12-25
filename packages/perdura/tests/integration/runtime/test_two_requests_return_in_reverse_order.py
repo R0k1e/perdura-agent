@@ -17,8 +17,13 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.inference_phases import SETTLED_PHASES
 from helpers.queued_inference import configure_local_provider, execute_python_turn
+from perdura.abi.notice.message_name import MessageName
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import InferenceAdmission
+from perdura.kernel.context.delegation import (
+    DELEGATION_OWNER_STOPPED,
+    DELEGATION_SETTLED,
+)
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -62,10 +67,14 @@ def _receipts(state: ContextView, request: str) -> list[str]:
     ]
 
 
-def _settlement_turns(state: ContextView) -> int:
-    """The turns of Personal no message of the person started."""
+def _read(state: ContextView, name: MessageName) -> list[int]:
+    """How many turns read each input of this name."""
 
-    return sum(item.communication_origin is None for item in _inferences(state))
+    return [
+        len(state.inferences_reading(item.message_id))
+        for item in state.inputs
+        if item.name == name
+    ]
 
 
 async def _personal_when(
@@ -75,7 +84,9 @@ async def _personal_when(
         host_server_state(host.app),
         context_id=personal_id,
         predicate=lambda state: _quiet(state)
-        and _settlement_turns(state) == returned
+        and _read(state, DELEGATION_SETTLED) == [1] * returned
+        # The invoice workspace once went idle with its task open.
+        and _read(state, DELEGATION_OWNER_STOPPED) == [1]
         and sum(row.outcome is not None for row in state.delegations) == returned,
         what=f"Personal to hold {returned} returned tasks and go idle",
     )

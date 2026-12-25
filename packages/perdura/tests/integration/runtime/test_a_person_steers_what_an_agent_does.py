@@ -359,6 +359,7 @@ async def test_a_killed_host_pauses_the_trigger_whose_command_has_no_known_end(
         await configure_local_provider(store, script.port, monkeypatch)
         script.when("Watch the door", _WATCH_AND_CALL)
         context = (await kill_host_at_cut(_host_until_both_run, store, "")).decode()
+        killed_at = time()
         async with open_lane_host(store) as host:
             person = Person(host)
 
@@ -377,14 +378,17 @@ async def test_a_killed_host_pauses_the_trigger_whose_command_has_no_known_end(
                 predicate=lambda _: True,
                 what="the Context",
             )
-            # The lost firing is the only one of it that ever ran.
-            [lost] = [
-                state.code_run_end(run.code_run_id)
+            # Firings may overlap, so a later one may have run beside the lost
+            # one before the kill. The new Host ran none.
+            lost, *beside = (
+                run
                 for run in state.code_runs
                 if str(run.subscription_id) == bell["event_id"]
-            ]
-            assert lost is not None
-            assert lost.outcome is CodeRunOutcome.INTERRUPTED
+            )
+            ended = state.code_run_end(lost.code_run_id)
+            assert ended is not None
+            assert ended.outcome is CodeRunOutcome.INTERRUPTED
+            assert all(run.submitted_at < killed_at for run in beside), beside
 
 
 async def _goes_on(person: Person, context: str, name: str) -> None:

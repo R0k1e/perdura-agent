@@ -644,7 +644,7 @@ def _describe_last_message(payload: object) -> str:
     return f"[{last.get('role')}] {text[:_LAST_OBSERVATION_CHARACTERS]}...{reason}"
 
 
-def _input_text(payload: object) -> str:
+def input_text(payload: object) -> str:
     """What a request asks the model to answer, JSON-escaped.
 
     That is the `[Input]` of the newest user message carrying one, which later
@@ -1469,7 +1469,7 @@ class QueuedInferenceServer:
         if not self._marked_answers:
             return None
         # A marker in any language matches the text the request carries.
-        asked = _input_text(payload)
+        asked = input_text(payload)
         with self._marked_answers_lock:
             for index, (marker, turn) in enumerate(self._marked_answers):
                 if marker in asked:
@@ -1482,7 +1482,7 @@ class QueuedInferenceServer:
 
         Two Contexts ask concurrently once a CodeRun hands work to another, so
         their turns have no order a script can name; the marker names what the
-        answered inference works on (see `_input_text`), never what its history
+        answered inference works on (see `input_text`), never what its history
         or instructions show. A marked answer is spent once and outside the
         script. `load` drops any not yet spent.
         """
@@ -1860,6 +1860,7 @@ __all__ = [
     "StalledInferenceServer",
     "configure_local_provider",
     "execute_python_turn",
+    "input_text",
     "opening_work_reference",
     "reserve_local_port",
     "return_expression",

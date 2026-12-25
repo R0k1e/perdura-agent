@@ -13,6 +13,7 @@ from helpers.queued_inference import (
     QueuedInferenceServer,
     ScriptedTurn,
     execute_python_turn,
+    input_text,
 )
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -27,11 +28,10 @@ _OPENING_INPUT = re.compile(
 
 
 class DelegatedWorkInference(QueuedInferenceServer):
-    """Answers the first request that shows each task marker with its program.
+    """Answers the first request whose input holds a task marker with its program.
 
-    In the program ``item`` is the WorkItem that request newly shows. A marker
-    must reach only the receiver's requests: the delegating code joins it from
-    two literals.
+    In the program ``item`` is the WorkItem that request newly shows. The
+    delegating code joins a marker from two literals, so its result shows none.
 
     ``openings`` answer the opening request of an Agent whose instructions show
     the marker; in the program ``opening`` is the id that request's input names.
@@ -64,8 +64,11 @@ class DelegatedWorkInference(QueuedInferenceServer):
                     "Look at the opening.",
                     f"opening = {opening.group(1)!r}\n{program}",
                 )
+        # A delegator's prompt lists the tasks it handed over: only the receiver
+        # is asked to answer one.
+        asked = input_text(request.payload)
         for marker, program in tuple(self._tasks.items()):
-            if marker in text:
+            if marker in asked:
                 del self._tasks[marker]
                 (item,) = set(_WORK_ITEM_ID.findall(text)) - self._settled
                 self._settled.add(item)

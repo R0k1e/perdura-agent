@@ -158,7 +158,7 @@ async def test_an_installed_frame_survives_its_park(
                 host_server_state(host.app),
                 context_id=created.context_id,
                 predicate=lambda snapshot: any(
-                    note.text == "Read the frame." for note in snapshot.code_runs.notes
+                    note.text == "Read the frame." for note in snapshot.notes
                 ),
                 what="the timer-woken inference to read the frame",
             )

@@ -42,7 +42,6 @@ async def _initialize_current_instance_log(path: Path) -> None:
         await initialize_store(
             connection,
             owner_id=LogOwnerId("local"),
-            plan=None,
             first_rows=None,
             path=path,
         )

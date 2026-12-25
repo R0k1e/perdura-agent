@@ -98,10 +98,7 @@ def _fail_opening(monkeypatch: pytest.MonkeyPatch, workspace: str) -> None:
     monkeypatch.setattr(context_artifacts, "require_context_packages", require)
 
 
-_UNAVAILABLE = (
-    "Agent {workspace} is unavailable: its stored records failed validation "
-    "when it opened. It stays unavailable until Perdura restarts."
-)
+_UNAVAILABLE = "Agent {workspace} is unavailable: a stored record it needs is damaged."
 
 
 def _expected_detail(workspace: str, failure: str) -> dict[str, object]:

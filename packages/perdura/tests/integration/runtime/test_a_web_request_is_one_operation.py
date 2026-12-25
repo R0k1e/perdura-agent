@@ -19,7 +19,11 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app
-from helpers.queued_inference import execute_python_turn
+from helpers.queued_inference import (
+    WAIT_FOR_RESULT_SECONDS,
+    code_tool_turn,
+    execute_python_turn,
+)
 from helpers.recorded_run import RecordedRun, run_and_record
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.infra.persistence.context.layout import context_store_path
@@ -132,7 +136,11 @@ True  # perdura-test: report returned
         run = await run_and_record(
             tmp_path / "instance",
             monkeypatch,
-            (execute_python_turn("Stop requests in every way.", code),),
+            (
+                code_tool_turn(
+                    "Stop requests in every way.", code, wait=WAIT_FOR_RESULT_SECONDS
+                ),
+            ),
             task="stop web requests",
         )
     requests = [

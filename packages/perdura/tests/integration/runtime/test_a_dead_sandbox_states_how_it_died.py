@@ -257,11 +257,16 @@ async def test_code_after_a_death_never_reaches_the_dead_process(
         tmp_path / "instance",
         monkeypatch,
         (
-            execute_python_turn("Binding a value.", "import os\nkept = os.getpid()"),
+            execute_python_turn(
+                "Binding a value and marking this process.",
+                "import sys\nkept = 'bound'\nsys.marked_before_the_death = True",
+            ),
             _dies_by("SIGKILL"),
             execute_python_turn(
                 "Reading the committed value in a fresh process.",
-                "import os\nkept != os.getpid()  # perdura-test: report returned",
+                "import sys\n"
+                "[kept, hasattr(sys, 'marked_before_the_death')]"
+                "  # perdura-test: report returned",
             ),
         ),
         task="continue in a fresh process",
@@ -269,7 +274,9 @@ async def test_code_after_a_death_never_reaches_the_dead_process(
 
     assert held
     assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
-    assert run.result.output is True
+    # The value came back from the store. A mark on the interpreter is stored
+    # nowhere, so it would show here had this code reached the old process.
+    assert run.result.output == ["bound", False]
     assert [item.outcome for item in _code_runs(run)] == [
         CodeRunOutcome.SUCCEEDED,
         CodeRunOutcome.INTERRUPTED,
