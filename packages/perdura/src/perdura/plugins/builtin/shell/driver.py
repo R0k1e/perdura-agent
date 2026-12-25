@@ -972,8 +972,21 @@ class ShellSessionHandle(SessionHandle):
         custom_methods=(
             handle_method_contract(
                 "spawn",
-                description="shell.spawn in this session: its cwd and "
-                "environment, one command at a time.",
+                description=(
+                    "shell.spawn in this session: its cwd and environment, one "
+                    "command at a time. An executable, and any command given "
+                    "env or input, runs in its own process group (timeout counts "
+                    "from start and ends only this invocation, leaving the "
+                    "session and queued commands untouched); a builtin or "
+                    "function (cd, export, source) given neither runs in the "
+                    "session's own bash so it can change the session, and its "
+                    "timeout settles the Handle without stopping it. env sets "
+                    "per-invocation subprocess environment variables and input "
+                    "feeds stdin, resolving secret references without ever "
+                    "placing them on argv. After set -e or set -u, a failure "
+                    "inside a sourced script, eval, or function ends the "
+                    "session; any other failing command only reports its exit code."
+                ),
                 signature=(
                     f"def spawn({SHELL_SPAWN_PARAMETERS}) -> ShellInvocationHandle"
                 ),
