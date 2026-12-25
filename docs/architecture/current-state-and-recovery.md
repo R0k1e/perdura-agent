@@ -147,12 +147,6 @@ complete state commits by appending too: its Message index is carried to the
 state the commit installs, so a commit on it does not index every Message
 again.
 
-A Dashboard or API query over a current view reads the Messages it lacks
-through `ContextSupervisor.stored_messages`
-(`perdura.kernel.communication.stored_messages`): explicit paged reads bounded
-to the Messages the served state knows; search and receipts walk stored records
-a page at a time.
-
 The page of a Channel asks the rows of its Context in one question
 (`perdura.kernel.communication.channel_reads`), so a Message, its thread, its
 card and the Inferences it reached are shown at one position. A page reads its

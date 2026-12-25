@@ -17,15 +17,10 @@ from perdura.infra.persistence.message_log.generation_materialization import (
     plan_message_log_generation,
     publish_message_log_upgrade,
 )
-from perdura.infra.persistence.message_log.held_messages import (
-    StoredMessageQueries,
-    read_stored_messages,
-)
 from perdura.infra.persistence.message_log.record_payload import (
     unpack_record_payload,
 )
 from perdura.kernel.context.partitions.message import CONTEXT_COMMUNICATION_MESSAGE
-from perdura.primitive.identities import ChannelId
 
 pytestmark = [pytest.mark.no_dashboard_release_input]
 
@@ -101,23 +96,4 @@ def test_the_upgrade_keeps_every_message_and_open_request(
         message["message_id"] for message in before
     ]
 
-    def read(queries: StoredMessageQueries) -> tuple[list[str], dict[str, list[str]]]:
-        listed = [
-            str(stored.message.message_id)
-            for stored in queries.page(
-                after=-1, limit=len(after) + 1, channel_ids=None, with_attachments=False
-            )
-        ]
-        return listed, {
-            channel: [
-                str(stored.message.message_id)
-                for stored in queries.open_requests(ChannelId(channel))
-            ]
-            for channel in expected
-        }
-
-    listed, open_requests = read_stored_messages(
-        database, owner_id=_owner(database), through=len(after), read=read
-    )
-    assert listed == [str(message["message_id"]) for message in after]
-    assert open_requests == expected
+    assert _open_requests(after) == expected

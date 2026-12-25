@@ -58,6 +58,7 @@ from perdura.infra.diagnostics.diagnostic_bundle_sandbox import (
 from perdura.infra.diagnostics.message_log_access import (
     DiagnosticsMessageRecord,
     SqliteDiagnosticsMessageLogReader,
+    code_run_ids,
     inference_ids,
     iter_context_roots,
     run_ids,
@@ -437,9 +438,11 @@ def _message_lines(source: DiagnosticMessageSource) -> Iterator[bytes]:
         for record in reader.iter_records(
             through=context.through, owner_id=context.context_id
         ):
-            if source.run_id is not None and source.run_id not in (
-                *run_ids((record,)),
-                *inference_ids((record,)),
+            if (
+                source.run_id is not None
+                and source.run_id
+                not in (*run_ids((record,)), *inference_ids((record,)))
+                and context.code_run_ids.isdisjoint(code_run_ids(record))
             ):
                 continue
             yield (
@@ -1185,6 +1188,11 @@ def build_diagnostic_bundle(
                 path=context_root / "domain.db",
                 context_id=selected_context_id,
                 through=context.position,
+                code_run_ids=frozenset(
+                    code_run_id
+                    for code_run_id, execution in context.execution_of.items()
+                    if execution == run_id
+                ),
             )
         )
         evidence, context_profiles, context_core_dumps, context_diagnostics = (

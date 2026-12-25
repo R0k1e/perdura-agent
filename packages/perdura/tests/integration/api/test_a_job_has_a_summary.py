@@ -582,4 +582,8 @@ async def test_work_items_each_have_a_receipt_and_reconcile_workspace_totals(
                     f"/ui-api/v1/contexts/{context_id}/receipts/{row['work_item_id']}"
                 )
                 assert receipt.status_code == 200, receipt.text
-                assert receipt.json()["item"] == row
+                shown = receipt.json()["item"]
+                # Each page states the moment it was read at.
+                for view in (shown, row):
+                    view["summary"].pop("observed_at")
+                assert shown == row

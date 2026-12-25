@@ -91,7 +91,6 @@ from perdura.app.gateway_ingress_use_cases import (
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.app.webhook_ingress_saga import CommittedWebhookIngressSaga
 from perdura.infra.runtime.gateway.im_adapter_coordinator import IMAdapterRuntime
-from perdura.kernel.communication.attention_queries import pending_attention
 from perdura.kernel.communication.interaction_commands import (
     RESOLVE_INTERACTION,
     ResolveInteraction,
@@ -130,7 +129,7 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.policy import requested_sends
-from perdura.kernel.communication.queries import message_by_id
+from perdura.kernel.communication.queries import interaction_response_for, message_by_id
 from perdura.kernel.communication.reducer import (
     CommunicationState,
     CommunicationTransitionError,
@@ -1255,38 +1254,6 @@ async def test_provider_callback_resolves_only_an_explicit_request_reference() -
     assert _posted(runtime, 0).reply_to == MessageId("approval-request")
 
 
-def test_pending_interaction_selection_is_fifo_within_one_session_scope() -> None:
-    main_endpoint = _session_endpoint()
-    backup_endpoint = _session_endpoint(connection="backup")
-    state = _bound_communication(endpoint_id=main_endpoint)
-    state = _with_context_owned_channel(
-        state, channel_id=ChannelId("channel-backup"), at=2.0
-    )
-    state = _with_im_member(
-        state,
-        endpoint_id=backup_endpoint,
-        channel_id=ChannelId("channel-backup"),
-        at=2.2,
-    )
-    state = _with_interaction_request(
-        state,
-        request_id="request-old",
-        request=_INTERACTION_REQUEST.validate_python(_approval_request()),
-        at=3.0,
-    )
-    state = _with_interaction_request(
-        state,
-        request_id="request-new",
-        request=_INTERACTION_REQUEST.validate_python(_collect_input_request()),
-        at=3.5,
-    )
-
-    selected = pending_attention(state, main_endpoint)
-    assert selected is not None
-    assert selected.message_id == MessageId("request-old")
-    assert pending_attention(state, backup_endpoint) is None
-
-
 @pytest.mark.anyio
 async def test_mismatched_missing_and_resolved_responses_are_refused() -> None:
     state = _with_interaction_request(
@@ -1329,8 +1296,10 @@ async def test_mismatched_missing_and_resolved_responses_are_refused() -> None:
         ),
     )
     assert (
-        pending_attention(runtime.contexts[_CONTEXT].communication, _session_endpoint())
-        is None
+        interaction_response_for(
+            runtime.contexts[_CONTEXT].communication, MessageId("approval-request")
+        )
+        is not None
     )
 
     with pytest.raises(InboundEventRefused) as resolved:
@@ -1370,11 +1339,12 @@ async def test_unreferenced_plain_text_remains_ordinary_inbound_content() -> Non
     assert isinstance(posted.content, TextMessageContent)
     assert posted.content.text == "just chatting"
     assert posted.reply_to is None
-    pending = pending_attention(
-        runtime.contexts[_CONTEXT].communication, _session_endpoint()
+    assert (
+        interaction_response_for(
+            runtime.contexts[_CONTEXT].communication, MessageId("approval-request")
+        )
+        is None
     )
-    assert pending is not None
-    assert pending.message_id == MessageId("approval-request")
 
 
 # --- GATEWAY-SALVAGE-011: isolated connection event stream ---------------

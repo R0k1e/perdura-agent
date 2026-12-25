@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import pytest
 from helpers.communication_state import context_endpoint, dashboard_endpoint
-from hypothesis import given
-from hypothesis import strategies as st
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -17,37 +15,20 @@ from perdura.abi.plugin.endpoint import (
     context_endpoint_id,
     dashboard_endpoint_id,
 )
-from perdura.abi.plugin.interaction_protocol import (
-    ApprovalRequest,
-    InteractionIntent,
-)
-from perdura.abi.plugin.permission import (
-    ContextPermissionObject,
-    PermissionLevel,
-    PermissionRequest,
-    PermissionRequirement,
-)
-from perdura.kernel.communication.attention_queries import (
-    attention_by_channel,
-    attention_summary,
-)
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.messages import (
     CHANNEL_CLOSED,
     CHANNEL_CREATED,
     ENDPOINT_REGISTERED,
     MEMBER_ADDED,
-    READ_CURSOR_ADVANCED,
     ChannelClosed,
     ChannelCreated,
     EndpointRegistered,
     MemberAdded,
     MessagePosted,
-    ReadCursorAdvanced,
 )
 from perdura.kernel.communication.models import (
     ChannelDefinition,
-    InteractionRequestContent,
     MessageContentKind,
     TextMessageContent,
 )
@@ -66,17 +47,11 @@ from perdura.kernel.communication.reducer import (
     CommunicationState,
     reduce_communication,
 )
-from perdura.kernel.communication.reply_queries import (
-    CommunicationReplyThreadPage,
-    reply_thread_for_channel,
-)
-from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
     MessageId,
     OccurredAt,
-    RunId,
     RuntimeComponentId,
 )
 from pydantic import BaseModel
@@ -326,183 +301,6 @@ def test_message_pagination_uses_canonical_identity_position_not_timestamp() -> 
         )
 
 
-def _reply_state() -> tuple[CommunicationState, ChannelId]:
-    state, primary, _secondary = _state()
-    sender = context_endpoint_id("context-1")
-    replies = (
-        ("reply-1", MessageId("primary-1")),
-        ("reply-2", MessageId("reply-1")),
-        ("reply-3", MessageId("primary-1")),
-        ("reply-4", MessageId("reply-2")),
-    )
-    current = state
-    for index, (message_id, parent_id) in enumerate(replies, start=20):
-        current = reduce_communication(
-            current,
-            _message(
-                message_id,
-                MESSAGE_POSTED,
-                MessagePosted(
-                    origin=None,
-                    channel_id=primary,
-                    sender_endpoint_id=sender,
-                    content=TextMessageContent(
-                        kind=MessageContentKind.TEXT,
-                        text=message_id,
-                    ),
-                    attachments=(),
-                ),
-                at=float(index),
-                reply_to=parent_id,
-            ),
-        )
-    return current, primary
-
-
-def test_reply_thread_resolves_nested_anchor_and_branch_oldest_first() -> None:
-    state, primary = _reply_state()
-
-    page = reply_thread_for_channel(
-        state,
-        primary,
-        MessageId("reply-4"),
-        limit=50,
-    )
-
-    assert isinstance(page, CommunicationReplyThreadPage)
-    assert page.root.message_id == MessageId("primary-1")
-    assert tuple(message.message_id for message in page.replies) == (
-        MessageId("reply-1"),
-        MessageId("reply-2"),
-        MessageId("reply-3"),
-        MessageId("reply-4"),
-    )
-    assert tuple(message.reply_to for message in page.replies) == (
-        MessageId("primary-1"),
-        MessageId("reply-1"),
-        MessageId("primary-1"),
-        MessageId("reply-2"),
-    )
-    assert page.has_more is False
-    assert page.next_cursor is None
-
-
-@given(
-    st.data(),
-    st.integers(min_value=1, max_value=12),
-)
-def test_reply_thread_properties_hold_for_generated_reply_forests(
-    data: st.DataObject,
-    message_count: int,
-) -> None:
-    state, primary, _secondary = _state()
-    sender = context_endpoint_id("context-1")
-    parent_indexes: list[int] = []
-    current = state
-    for index in range(message_count):
-        parent_index = data.draw(st.integers(min_value=-1, max_value=index - 1))
-        parent_indexes.append(parent_index)
-        parent_id = (
-            MessageId("primary-1")
-            if parent_index < 0
-            else MessageId(f"generated-{parent_index}")
-        )
-        current = reduce_communication(
-            current,
-            _message(
-                f"generated-{index}",
-                MESSAGE_POSTED,
-                MessagePosted(
-                    origin=None,
-                    channel_id=primary,
-                    sender_endpoint_id=sender,
-                    content=TextMessageContent(
-                        kind=MessageContentKind.TEXT,
-                        text=f"generated-{index}",
-                    ),
-                    attachments=(),
-                ),
-                at=float(100 + index),
-                reply_to=parent_id,
-            ),
-        )
-
-    def root_index(index: int) -> int:
-        parent_index = parent_indexes[index]
-        if parent_index < 0:
-            return -1
-        return root_index(parent_index)
-
-    full_page = reply_thread_for_channel(
-        current,
-        primary,
-        MessageId("generated-0"),
-        limit=message_count + 1,
-    )
-    assert full_page.root.message_id == MessageId("primary-1")
-    expected_ids = tuple(
-        MessageId(f"generated-{index}")
-        for index in range(message_count)
-        if root_index(index) == -1
-    )
-    assert tuple(message.message_id for message in full_page.replies) == expected_ids
-    assert len({message.message_id for message in full_page.replies}) == len(
-        expected_ids
-    )
-
-    for index in range(message_count):
-        anchored = reply_thread_for_channel(
-            current,
-            primary,
-            MessageId(f"generated-{index}"),
-            limit=message_count + 1,
-        )
-        assert anchored.root.message_id == full_page.root.message_id
-        assert tuple(message.message_id for message in anchored.replies) == expected_ids
-
-
-def test_reply_thread_paginates_replies_and_rejects_foreign_cursor() -> None:
-    state, primary = _reply_state()
-
-    first = reply_thread_for_channel(state, primary, MessageId("primary-1"), limit=2)
-    assert tuple(message.message_id for message in first.replies) == (
-        MessageId("reply-1"),
-        MessageId("reply-2"),
-    )
-    assert first.has_more is True
-    assert first.next_cursor == MessageId("reply-2")
-
-    second = reply_thread_for_channel(
-        state,
-        primary,
-        MessageId("primary-1"),
-        limit=2,
-        cursor=first.next_cursor,
-    )
-    assert tuple(message.message_id for message in second.replies) == (
-        MessageId("reply-3"),
-        MessageId("reply-4"),
-    )
-    assert second.has_more is False
-    assert second.next_cursor is None
-
-    with pytest.raises(CommunicationQueryError, match="outside this reply thread"):
-        reply_thread_for_channel(
-            state,
-            primary,
-            MessageId("primary-1"),
-            limit=2,
-            cursor=MessageId("secondary-1"),
-        )
-    with pytest.raises(CommunicationQueryError, match="does not exist"):
-        messages_for_channel(
-            state,
-            primary,
-            limit=2,
-            before_message_id=MessageId("missing"),
-        )
-
-
 def test_a_channel_summary_derives_from_the_state() -> None:
     state, primary, _ = _state()
 
@@ -511,231 +309,3 @@ def test_a_channel_summary_derives_from_the_state() -> None:
     assert primary_summary.message_count == 3
     assert primary_summary.last_message_id == MessageId("primary-3")
     assert len(primary_summary.members) == 2
-
-
-def test_unread_info_count_counts_unseen_non_request_messages_and_respects_cursor() -> (
-    None
-):
-    state, primary, _secondary = _state()
-    reader = dashboard_endpoint_id("context-1")
-
-    # Three TEXT messages are visible to the reader with no cursor and no requests.
-    attention = attention_summary(state, reader, unanswerable_runs=frozenset())
-    assert attention.unread_info_message_count == 3
-    assert attention.first_unread_info_message_id == MessageId("primary-1")
-    assert attention.pending_request_count == 0
-
-    seen_through_second = reduce_communication(
-        state,
-        _message(
-            "cursor-primary",
-            READ_CURSOR_ADVANCED,
-            ReadCursorAdvanced(
-                channel_id=primary,
-                reader_endpoint_id=reader,
-                through_message_id=MessageId("primary-2"),
-            ),
-            at=20.0,
-        ),
-    )
-
-    # Only the message posted after the cursor remains unread.
-    seen_attention = attention_summary(
-        seen_through_second, reader, unanswerable_runs=frozenset()
-    )
-    assert seen_attention.unread_info_message_count == 1
-    assert seen_attention.first_unread_info_message_id == MessageId("primary-3")
-
-
-def test_pending_request_count_counts_requests_and_excludes_them_from_info() -> None:
-    state, primary, _secondary = _state()
-    reader = dashboard_endpoint_id("context-1")
-    sender = context_endpoint_id("context-1")
-
-    with_request = reduce_communication(
-        state,
-        _message(
-            "request-1",
-            MESSAGE_POSTED,
-            MessagePosted(
-                origin=None,
-                channel_id=primary,
-                sender_endpoint_id=sender,
-                content=InteractionRequestContent(
-                    kind=MessageContentKind.INTERACTION_REQUEST,
-                    context_id=ContextId("context-1"),
-                    run_id=RunId("run-1"),
-                    request=ApprovalRequest(
-                        goal_epoch=0,
-                        intent=InteractionIntent.APPROVAL,
-                        title="Approve",
-                        permissions=(
-                            PermissionRequest(
-                                requirements=(
-                                    PermissionRequirement(
-                                        object=ContextPermissionObject(
-                                            instance_id=LOCAL_INSTANCE_ID,
-                                            context_id=ContextId("context-1"),
-                                        ),
-                                        level=PermissionLevel.READ,
-                                    ),
-                                ),
-                                reason="Inspect the participating Context",
-                            ),
-                        ),
-                    ),
-                ),
-                attachments=(),
-            ),
-            at=30.0,
-        ),
-    )
-
-    # The request is pending, and it is not folded into the unread-info count.
-    attention = attention_summary(with_request, reader, unanswerable_runs=frozenset())
-    assert attention.pending_request_count == 1
-    assert attention.first_pending_request_message_id == MessageId("request-1")
-    assert attention.unread_info_message_count == 3
-
-
-def _reader_in_both_channels() -> tuple[CommunicationState, ChannelId, ChannelId]:
-    """The base fixture leaves the reader out of `secondary`; attention per channel
-    is only observable once one reader can see more than one channel."""
-
-    state, primary, secondary = _state()
-    joined = reduce_communication(
-        state,
-        _message(
-            "member-secondary-reader",
-            MEMBER_ADDED,
-            MemberAdded(
-                channel_id=secondary,
-                endpoint_id=dashboard_endpoint_id("context-1"),
-            ),
-            at=8.0,
-        ),
-    )
-    return joined, primary, secondary
-
-
-def test_attention_per_channel_sums_to_the_reader_total() -> None:
-    state, primary, secondary = _reader_in_both_channels()
-    reader = dashboard_endpoint_id("context-1")
-
-    by_channel = attention_by_channel(
-        state, frozenset({reader}), unanswerable_runs=frozenset()
-    )
-    total = attention_summary(state, reader, unanswerable_runs=frozenset())
-
-    assert by_channel[primary].unread_info_message_count == 3
-    assert by_channel[secondary].unread_info_message_count == 1
-    assert total.unread_info_message_count == sum(
-        item.unread_info_message_count for item in by_channel.values()
-    )
-    # The Context-level target stays the earliest across channels, not the earliest of
-    # whichever channel happens to be enumerated first.
-    assert total.first_unread_info_message_id == MessageId("primary-1")
-    assert by_channel[secondary].first_unread_info_message_id == MessageId(
-        "secondary-1"
-    )
-
-
-def test_a_read_cursor_clears_one_channel_and_leaves_the_other() -> None:
-    state, primary, secondary = _reader_in_both_channels()
-    reader = dashboard_endpoint_id("context-1")
-
-    seen_primary = reduce_communication(
-        state,
-        _message(
-            "cursor-primary",
-            READ_CURSOR_ADVANCED,
-            ReadCursorAdvanced(
-                channel_id=primary,
-                reader_endpoint_id=reader,
-                through_message_id=MessageId("primary-3"),
-            ),
-            at=21.0,
-        ),
-    )
-
-    by_channel = attention_by_channel(
-        seen_primary, frozenset({reader}), unanswerable_runs=frozenset()
-    )
-    total = attention_summary(seen_primary, reader, unanswerable_runs=frozenset())
-
-    assert by_channel[primary].unread_info_message_count == 0
-    assert by_channel[secondary].unread_info_message_count == 1
-    assert total.unread_info_message_count == 1
-    assert total.first_unread_info_message_id == MessageId("secondary-1")
-
-
-@given(
-    data=st.data(),
-    message_count=st.integers(min_value=0, max_value=12),
-)
-def test_channel_attention_always_partitions_the_reader_total(
-    data: st.DataObject,
-    message_count: int,
-) -> None:
-    """The reader total is the sum of its Channel terms, and each target is the
-    earliest Message of its kind in the scope it reports for."""
-
-    state, primary, secondary = _reader_in_both_channels()
-    reader = dashboard_endpoint_id("context-1")
-    sender = context_endpoint_id("context-1")
-    current = state
-    for index in range(message_count):
-        channel_id = data.draw(st.sampled_from([primary, secondary]))
-        current = reduce_communication(
-            current,
-            _message(
-                f"generated-{index}",
-                MESSAGE_POSTED,
-                MessagePosted(
-                    origin=None,
-                    channel_id=channel_id,
-                    sender_endpoint_id=sender,
-                    content=TextMessageContent(
-                        kind=MessageContentKind.TEXT,
-                        text=f"generated-{index}",
-                    ),
-                    attachments=(),
-                ),
-                at=float(100 + index),
-            ),
-        )
-
-    by_channel = attention_by_channel(
-        current, frozenset({reader}), unanswerable_runs=frozenset()
-    )
-    total = attention_summary(current, reader, unanswerable_runs=frozenset())
-
-    assert total.unread_info_message_count == sum(
-        item.unread_info_message_count for item in by_channel.values()
-    )
-    assert total.pending_request_count == sum(
-        item.pending_request_count for item in by_channel.values()
-    )
-    targets = {
-        item.first_unread_info_message_id
-        for item in by_channel.values()
-        if item.first_unread_info_message_id is not None
-    }
-    if total.unread_info_message_count == 0:
-        assert total.first_unread_info_message_id is None
-        assert targets == set()
-        return
-    # The reader-wide target is one of the Channel targets — never a Message that
-    # no Channel reported, and never absent while a term is non-empty.
-    assert total.first_unread_info_message_id in targets
-
-
-def test_a_channel_the_reader_cannot_see_reports_no_attention() -> None:
-    state, _primary, secondary = _state()
-    reader = dashboard_endpoint_id("context-1")
-
-    by_channel = attention_by_channel(
-        state, frozenset({reader}), unanswerable_runs=frozenset()
-    )
-
-    assert secondary not in by_channel

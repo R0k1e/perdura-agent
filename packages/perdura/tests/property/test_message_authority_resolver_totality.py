@@ -1,6 +1,6 @@
 """MESSAGE-AUTHORITY-002/004: the
 descriptor-to-authority resolver is total over the closed
-`EndpointDescriptor` union, and `channel_use_cases.endpoint_identity`
+`EndpointDescriptor` union, and `sender_identity`
 derives `is_user` from that same resolver rather than a second decision.
 """
 
@@ -18,8 +18,7 @@ from perdura.abi.plugin.endpoint import (
     context_endpoint_id,
     email_endpoint_id,
 )
-from perdura.abi.tool.availability import AgentRole
-from perdura.app.channel_use_cases import endpoint_identity
+from perdura.app.channel_views import sender_identity
 from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     EmailEndpointDescriptor,
@@ -28,10 +27,7 @@ from perdura.kernel.communication.models import (
     ImportedEndpointDescriptor,
     resolve_endpoint_authority,
 )
-from perdura.kernel.communication.reducer import CommunicationState, EndpointProjection
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.state import ContextState
-from perdura.primitive.identities import ContextId, EndpointId, OccurredAt
+from perdura.primitive.identities import ContextId, EndpointId
 
 _SEGMENT = st.text(
     alphabet=string.ascii_lowercase + string.digits, min_size=1, max_size=8
@@ -118,23 +114,10 @@ def _assert_endpoint_identity_agrees(
     descriptor: EndpointDescriptor,
 ) -> None:
     """MESSAGE-AUTHORITY-004: no second decision of `is_user` exists --
-    `channel_use_cases.endpoint_identity` must equal the shared resolver."""
+    `sender_identity` must equal the shared resolver."""
 
     endpoint = CommunicationEndpoint(endpoint_id=endpoint_id, descriptor=descriptor)
-    projection = EndpointProjection(endpoint=endpoint, registered_at=OccurredAt(0.0))
-
-    owner = ContextId("authority-property")
-    state = ContextState(
-        record=ContextRecord(
-            context_id=owner,
-            parent_context_id=None,
-            layer=AgentRole.PERSONAL,
-            title="Authority property",
-            instructions="",
-        ),
-        communication=CommunicationState(endpoints=(projection,)),
-    )
-    identity = endpoint_identity(state, endpoint_id)
+    identity = sender_identity(endpoint)
 
     assert identity.is_user == (
         resolve_endpoint_authority(descriptor) is MessageAuthority.USER

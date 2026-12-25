@@ -29,21 +29,14 @@ from perdura.abi.plugin.permission import (
     PermissionRequest,
     PermissionRequirement,
 )
-from perdura.kernel.communication.attention_queries import (
-    AttentionKind,
-    attention_for,
-    pending_attention,
-)
 from perdura.kernel.communication.messages import (
     CHANNEL_CREATED,
     ENDPOINT_REGISTERED,
     MEMBER_ADDED,
-    READ_CURSOR_ADVANCED,
     ChannelCreated,
     EndpointRegistered,
     MemberAdded,
     MessagePosted,
-    ReadCursorAdvanced,
 )
 from perdura.kernel.communication.models import (
     ChannelDefinition,
@@ -192,68 +185,11 @@ def test_im_reconnect_reduces_history_without_duplicate_message_identity() -> No
     assert len({item.message_id for item in page.messages}) == len(page.messages)
 
 
-def test_im_sender_does_not_receive_attention_for_its_own_message() -> None:
+def test_im_message_keeps_its_sender() -> None:
     state, endpoint_id, channel_id = _topology()
     state = _post_text(state, endpoint_id, channel_id, "message-1", "one", 4)
 
     assert state.all_messages()[0].sender_endpoint_id == endpoint_id
-    assert attention_for(state, endpoint_id, unanswerable_runs=frozenset()) is None
-
-
-def test_im_reader_attention_tracks_another_member_until_seen() -> None:
-    state, reader_endpoint_id, channel_id = _topology()
-    sender_context_id = ContextId("context-2")
-    sender_endpoint_id = context_endpoint_id(str(sender_context_id))
-    sender = CommunicationEndpoint(
-        endpoint_id=sender_endpoint_id,
-        descriptor=responsible_descriptor(sender_context_id),
-    )
-    state = reduce_communication(
-        state,
-        _message(
-            "endpoint-2",
-            ENDPOINT_REGISTERED,
-            EndpointRegistered(endpoint=sender),
-            4,
-        ),
-    )
-    state = reduce_communication(
-        state,
-        _message(
-            "member-2",
-            MEMBER_ADDED,
-            MemberAdded(channel_id=channel_id, endpoint_id=sender_endpoint_id),
-            5,
-        ),
-    )
-    state = _post_text(state, sender_endpoint_id, channel_id, "message-1", "one", 6)
-
-    attention = attention_for(state, reader_endpoint_id, unanswerable_runs=frozenset())
-    if attention is None:
-        raise AssertionError(
-            "test_im_reader_attention_tracks_another_member_until_seen: "
-            "another member's unread Message must produce attention; "
-            f"reader_endpoint_id={reader_endpoint_id!r} channel_id={channel_id!r}"
-        )
-    assert attention.message_id == MessageId("message-1")
-    assert attention.kind is AttentionKind.UNREAD
-
-    state = reduce_communication(
-        state,
-        _message(
-            "cursor-1",
-            READ_CURSOR_ADVANCED,
-            ReadCursorAdvanced(
-                channel_id=channel_id,
-                reader_endpoint_id=reader_endpoint_id,
-                through_message_id=MessageId("message-1"),
-            ),
-            7,
-        ),
-    )
-    assert (
-        attention_for(state, reader_endpoint_id, unanswerable_runs=frozenset()) is None
-    )
 
 
 def test_im_interaction_response_correlates_only_to_request_message() -> None:
@@ -333,7 +269,6 @@ def test_im_interaction_response_correlates_only_to_request_message() -> None:
             4,
         ),
     )
-    assert pending_attention(request, endpoint_id) is not None
     response = reduce_communication(
         request,
         _message(
@@ -357,10 +292,6 @@ def test_im_interaction_response_correlates_only_to_request_message() -> None:
         ),
     )
     assert interaction_response_for(response, MessageId("request-1")) is not None
-    assert pending_attention(response, endpoint_id) is None
-    attention = attention_for(response, endpoint_id, unanswerable_runs=frozenset())
-    assert attention is not None
-    assert attention.kind is AttentionKind.UNREAD
 
 
 def test_im_duplicate_message_identity_is_rejected_during_reconnect() -> None:

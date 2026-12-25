@@ -32,7 +32,6 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
 )
 from perdura.app.interaction_use_cases import interaction_request_lifecycle
-from perdura.kernel.communication.attention_queries import attention_summary
 from perdura.kernel.communication.channel_commands import MemberAdded
 from perdura.kernel.communication.endpoint_commands import EndpointRegistered
 from perdura.kernel.communication.messages import (
@@ -255,28 +254,3 @@ def test_an_answer_given_before_the_run_failed_still_reads_as_answered() -> None
 
     # It really was answered; the Run failing afterwards does not unmake that.
     assert lifecycle.state is InteractionRequestLifecycleState.ANSWERED
-
-
-def test_attention_drops_a_request_with_unavailable_owner() -> None:
-    summary = attention_summary(
-        _state_with_open_request(),
-        dashboard_endpoint_id(str(_CONTEXT)),
-        unanswerable_runs=frozenset({(_CONTEXT, _RUN)}),
-    )
-
-    assert summary.pending_request_count == 0
-    assert summary.first_pending_request_message_id is None
-
-
-@pytest.mark.parametrize("phase", RECORDED_PHASES)
-def test_attention_keeps_a_request_that_can_still_be_acted_on(
-    phase: RunPhase,
-) -> None:
-    summary = attention_summary(
-        _state_with_open_request(),
-        dashboard_endpoint_id(str(_CONTEXT)),
-        unanswerable_runs=frozenset(),
-    )
-
-    assert summary.pending_request_count == 1
-    assert summary.first_pending_request_message_id == _REQUEST

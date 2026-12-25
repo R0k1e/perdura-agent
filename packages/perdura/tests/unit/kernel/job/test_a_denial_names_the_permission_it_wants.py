@@ -11,6 +11,7 @@ Structural shell failures still retain process output.
 from pathlib import Path
 
 import pytest
+from helpers.history_rows import HeldRows
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.run_phase import RunPhase
@@ -40,12 +41,7 @@ from perdura.app.interaction_use_cases import interaction_request_lifecycle
 from perdura.infra.runtime.effects.outcomes import (
     normalize_vfs_error,
 )
-from perdura.kernel.communication.attention_queries import (
-    attention_summary,
-    pending_attention,
-    pending_requests_for_reader,
-)
-from perdura.kernel.communication.queries import channel_dashboard_reader_endpoint
+from perdura.kernel.communication.pending_requests import unanswered_requests
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import OperationId
 
@@ -239,19 +235,10 @@ async def test_approval_never_is_not_pending_attention_or_a_waiting_operation(
     assert content.request.waits_for_decision is False
     assert content.request.always_allow[0].kind.value == "network"
     communication = boundary.state.communication
-    reader = channel_dashboard_reader_endpoint(communication, posted.channel_id)
-    assert reader is not None
-    readers = frozenset({reader})
-    pending = pending_requests_for_reader(
-        communication, readers, unanswerable_runs=frozenset()
-    )
+    pending = HeldRows.of(boundary.state).ask(unanswered_requests)
     assert posted.message_id not in {message.message_id for message in pending}
     assert len(pending) == 1
     assert not isinstance(pending[0].content.request, ApprovalRequest)
-    summary = attention_summary(communication, reader, unanswerable_runs=frozenset())
-    assert summary.pending_request_count == 1
-    assert summary.first_pending_request_message_id == pending[0].message_id
-    assert pending_attention(communication, reader) == pending[0]
     assert boundary.state.runs[-1].phase is RunPhase.RUNNING
     lifecycle = interaction_request_lifecycle(
         communication=communication,

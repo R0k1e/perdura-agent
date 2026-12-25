@@ -1,11 +1,12 @@
 """When a Context's reader was sent something and answered, and results came."""
 
+from typing import NamedTuple
+
 from perdura.kernel.communication.models import (
     ContextEndpointDescriptor,
     ImEndpointDescriptor,
     MessageFigures,
 )
-from perdura.kernel.communication.stored_messages import ExchangeTimes
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
     ENDPOINT,
@@ -14,6 +15,14 @@ from perdura.kernel.context.rows import (
     RESULT_VERSION,
 )
 from perdura.kernel.context.work.publications import ResultFigures
+from perdura.primitive.identities import OccurredAt
+
+
+class ExchangeTimes(NamedTuple):
+    """When the Agent sent a reader text or media, and when the reader answered."""
+
+    received: tuple[OccurredAt, ...]
+    answered: tuple[OccurredAt, ...]
 
 
 def exchange_times(rows: ContextRows) -> ExchangeTimes:

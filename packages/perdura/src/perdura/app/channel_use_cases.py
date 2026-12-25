@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator
 from contextlib import AbstractAsyncContextManager
 from functools import partial
 from typing import Protocol
@@ -13,7 +13,6 @@ from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.channel import (
     ChannelMessageView,
     ChannelReplyThreadPage,
-    ChannelSenderIdentity,
 )
 from perdura.app.application_boundary import (
     BoundaryCallContext,
@@ -26,7 +25,6 @@ from perdura.app.channel_views import (
     channel_list,
     channel_reader,
     message_views,
-    sender_identity,
 )
 from perdura.app.context_actor_access import (
     ContextChangeSubscription,
@@ -66,10 +64,6 @@ from perdura.contracts.public.channels.views import (
     Channel,
 )
 from perdura.kernel.actor.log_advance import ContextChanges
-from perdura.kernel.communication.attention_queries import (
-    CommunicationAttentionSummary,
-    attention_by_channel,
-)
 from perdura.kernel.communication.channel_commands import RENAME_CHANNEL, RenameChannel
 from perdura.kernel.communication.channel_reads import channel_messages, reply_thread
 from perdura.kernel.communication.message_commands import (
@@ -78,8 +72,6 @@ from perdura.kernel.communication.message_commands import (
 )
 from perdura.kernel.communication.models import (
     ChannelName,
-    ImEndpointDescriptor,
-    InteractionRequestContent,
     MessageContentKind,
     PostedCommunicationMessage,
     TextMessageContent,
@@ -102,9 +94,6 @@ from perdura.kernel.context.inference_admission import (
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import READ_CURSOR
-from perdura.kernel.context.state import (
-    ContextState,
-)
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
@@ -225,54 +214,6 @@ class ContextCommunicationRuntime(OperatorRowReads, Protocol):
     def context_resource_service(
         self, context_id: ContextId
     ) -> ResourceApplicationService: ...
-
-
-def reader_endpoints(state: ContextState) -> frozenset[EndpointId]:
-    return frozenset(
-        endpoint.endpoint.endpoint_id
-        for endpoint in state.communication.endpoints
-        if isinstance(endpoint.endpoint.descriptor, ImEndpointDescriptor)
-        and endpoint.endpoint.descriptor.platform == "dashboard"
-        and endpoint.endpoint.descriptor.owner_context_id == state.record.context_id
-    )
-
-
-def reader_channel_ids(state: ContextState) -> frozenset[ChannelId]:
-    """The Channels the Dashboard shows: those its reader Endpoint is in."""
-
-    readers = reader_endpoints(state)
-    return frozenset(
-        projection.definition.channel_id
-        for projection in state.communication.channels
-        if any(
-            state.communication.is_member(projection.definition.channel_id, reader)
-            for reader in readers
-        )
-    )
-
-
-def channel_attention(
-    state: ContextState, pending: tuple[PostedCommunicationMessage, ...]
-) -> Mapping[ChannelId, CommunicationAttentionSummary]:
-    """The operator's attention per Channel; `pending` is the requests still answerable."""
-
-    pending_ids = frozenset(message.message_id for message in pending)
-    unanswerable = frozenset(
-        (message.content.context_id, message.content.run_id)
-        for message in state.communication.all_messages()
-        if isinstance(message.content, InteractionRequestContent)
-        and message.content.run_id is not None
-        and message.message_id not in pending_ids
-    )
-    return attention_by_channel(
-        state.communication, reader_endpoints(state), unanswerable_runs=unanswerable
-    )
-
-
-def endpoint_identity(
-    state: ContextState, endpoint_id: EndpointId
-) -> ChannelSenderIdentity:
-    return sender_identity(state.communication.endpoint(endpoint_id).endpoint)
 
 
 class ChannelUseCases:

@@ -15,19 +15,15 @@ from perdura.infra.persistence.message_log.codec import (
     stored_row,
 )
 from perdura.infra.persistence.message_log.current_state_record import (
-    CURRENT_STATE_ROOT_QUERY,
     HIGH_WATER_QUERY,
-    read_current_state_on,
 )
 from perdura.infra.persistence.message_log.object_rows import SQLiteRows
 from perdura.infra.persistence.message_log.schema import (
     readonly_uri,
     validate_existing_store,
 )
-from perdura.kernel.context.current_state import assemble_context_state
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import context_of
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.actor_current_state import (
     ActorStateOwnerId,
 )
@@ -74,25 +70,6 @@ class SqliteDiagnosticsMessageLogReader:
             rows = ContextRows(SQLiteRows(connection, position), position)
             owner = ActorStateOwnerId(str(context_of(rows).context_id))
             return question(rows, self._records_on(connection, named(rows), owner))
-
-    def read_state(self) -> ContextState:
-        validate_existing_store(self._path)
-        with closing(sqlite3.connect(readonly_uri(self._path), uri=True)) as connection:
-            connection.execute("PRAGMA query_only = ON")
-            connection.execute("BEGIN")
-            identity = connection.execute(CURRENT_STATE_ROOT_QUERY).fetchone()
-            if identity is None:
-                raise ValueError(
-                    f"Diagnostics current-state root is absent: {self._path}"
-                )
-            scope = MessageScope(identity[0])
-            if scope is not MessageScope.CONTEXT:
-                raise ValueError("Diagnostics requires a native Context store")
-            materialization = read_current_state_on(
-                connection, path=self._path, scope=scope
-            )
-            state = assemble_context_state(materialization)
-        return state
 
     def _records_on(
         self,
@@ -175,6 +152,12 @@ def inference_ids(records: tuple[DiagnosticsMessageRecord, ...]) -> tuple[str, .
     return tuple(sorted(found))
 
 
+def code_run_ids(record: DiagnosticsMessageRecord) -> frozenset[str]:
+    found: set[str] = set()
+    _collect_ids(record.data, "code_run_id", found)
+    return frozenset(found)
+
+
 def _collect_origins(value: JsonValue, key: str, found: set[str]) -> None:
     if isinstance(value, dict):
         origin = value.get(key)
@@ -205,6 +188,7 @@ def _collect_ids(value: JsonValue, key: str, found: set[str]) -> None:
 __all__ = [
     "DiagnosticsMessageRecord",
     "SqliteDiagnosticsMessageLogReader",
+    "code_run_ids",
     "inference_ids",
     "iter_context_roots",
     "run_ids",

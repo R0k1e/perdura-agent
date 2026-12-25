@@ -78,11 +78,22 @@ async def _state(host: LaneHost, context: str) -> ContextView:
 
 
 async def _turns(host: LaneHost, context: str, run_id: str) -> list[dict[str, object]]:
-    page = await host.http.get(
-        f"/ui-api/v1/contexts/{context}/inferences/{run_id}/turns"
-    )
-    assert page.status_code == 200, page.text
-    return page.json()["items"]
+    """Every turn of the Inference, read two at a time."""
+
+    turns: list[dict[str, object]] = []
+    after: dict[str, int] = {}
+    while True:
+        response = await host.http.get(
+            f"/ui-api/v1/contexts/{context}/inferences/{run_id}/turns",
+            params={"limit": 2, **after},
+        )
+        assert response.status_code == 200, response.text
+        page = response.json()
+        assert 0 < len(page["items"]) <= 2
+        turns.extend(page["items"])
+        if page["next_after"] is None:
+            return turns
+        after = {"after": page["next_after"]}
 
 
 def _phases(state: ContextView) -> list[InferencePhase]:

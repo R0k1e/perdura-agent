@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Callable, Mapping
 from functools import partial
 from typing import NamedTuple, Protocol
@@ -404,12 +405,21 @@ def _turn_page(
     rows: ContextRows, *, inference_id: InferenceAddress, after: int | None, limit: int
 ) -> _TurnsShown:
     origin = require_inference(rows, inference_id).origin
-    recorded = [
+    lookup = ("inference", str(origin.operation_id))
+
+    def follows(entry: tuple[int, tuple[str, ...]]) -> bool:
+        turn = rows.get(TURN, *entry[1])
+        return after is None or (turn is not None and turn.turn > after)
+
+    recorded = rows.keys(TURN, *lookup)
+    start = bisect_left(recorded, True, key=follows)
+    begun = None if start == 0 else recorded[start - 1][0]
+    turns = tuple(
         turn
-        for turn in rows.where(TURN, "inference", str(origin.operation_id))
-        if after is None or turn.turn > after
-    ]
-    turns = recorded[:limit]
+        for _number, turn in rows.page(
+            TURN, RowPage(lookup=lookup, after=begun, limit=limit)
+        )
+    )
     archived: dict[MessageId, str | None] = {}
     for turn in turns:
         kept = (
@@ -426,7 +436,7 @@ def _turn_page(
             cursor=encode_message_log_cursor(rows.position),
             observed_at=OccurredAt(0),
             items=tuple(_turn_view(rows, turn) for turn in turns),
-            next_after=turns[-1].turn if len(recorded) > limit else None,
+            next_after=turns[-1].turn if len(recorded) > start + limit else None,
         ),
         tuple(turn.message_id for turn in turns),
         archived,

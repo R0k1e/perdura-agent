@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import pytest
 from helpers.long_context_history import long_context
-from hypothesis import given
-from hypothesis import strategies as st
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.syscall import (
     OperationOutcome,
@@ -29,9 +27,6 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.usage import (
     ModelPrices,
     job_spend,
-    run_compute_ms,
-    step_execution_ms,
-    step_inference_ms,
 )
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
 from perdura.kernel.run.projections import StepProjection
@@ -204,128 +199,6 @@ def _tool_call(*, name: str, failed: bool = False) -> ToolCallRecord:
         duration_ms=5.0,
         error="boom" if failed else None,
     )
-
-
-def test_compute_of_a_run_sums_inference_and_execution_of_every_step() -> None:
-    state = _state(
-        (
-            _step(step_index=0, execution_ms=40.0),
-            _step(step_index=1, execution_ms=60.0),
-        ),
-        (
-            _decision(step_index=0, requested_at=1.0, terminal_at=1.25),
-            _decision(step_index=1, requested_at=2.0, terminal_at=2.5),
-        ),
-    )
-
-    assert run_compute_ms(state, _RUN_ID) == 250 + 500 + 40 + 60
-
-
-def test_compute_is_absent_only_when_no_step_measured_anything() -> None:
-    unmeasured = _state(
-        (_step(step_index=0, executed=False),),
-        (_decision(step_index=0, terminal_at=None),),
-    )
-
-    assert run_compute_ms(unmeasured, _RUN_ID) is None
-
-
-def test_a_measured_zero_is_zero_and_never_absent() -> None:
-    measured_zero = _state(
-        (_step(step_index=0, execution_ms=0.0),),
-        (_decision(step_index=0, terminal_at=None),),
-    )
-
-    assert step_execution_ms(measured_zero.steps[0]) == 0
-    assert run_compute_ms(measured_zero, _RUN_ID) == 0
-
-
-def test_a_step_that_never_executed_code_has_no_execution_duration() -> None:
-    assert step_execution_ms(_step(step_index=0, executed=False)) is None
-
-
-def test_compute_keeps_steps_that_were_measured_when_others_were_not() -> None:
-    state = _state(
-        (
-            _step(step_index=0, executed=False),
-            _step(step_index=1, execution_ms=75.0),
-        ),
-        (
-            _decision(step_index=0, requested_at=1.0, terminal_at=1.1),
-            _decision(step_index=1, terminal_at=None),
-        ),
-    )
-
-    assert run_compute_ms(state, _RUN_ID) == 100 + 75
-
-
-def test_a_step_that_never_asked_for_inference_has_no_inference_duration() -> None:
-    state = _state((_step(step_index=0),))
-
-    assert state.operations.decision_of(StepId(f"{_RUN_ID}:step-0")) is None
-    assert step_inference_ms(state, StepId(f"{_RUN_ID}:step-0")) is None
-
-
-@st.composite
-def _measured_steps(draw: st.DrawStep) -> list[tuple[int | None, float | None]]:
-    return draw(
-        st.lists(
-            st.tuples(
-                st.one_of(st.none(), st.integers(min_value=0, max_value=5_000)),
-                st.one_of(
-                    st.none(),
-                    st.floats(
-                        min_value=0.0,
-                        max_value=5_000.0,
-                        allow_nan=False,
-                        allow_infinity=False,
-                    ),
-                ),
-            ),
-            max_size=8,
-        )
-    )
-
-
-@given(measurements=_measured_steps())
-def test_run_compute_equals_the_measured_durations_of_its_own_steps(
-    measurements: list[tuple[int | None, float | None]],
-) -> None:
-    steps = tuple(
-        _step(
-            step_index=index,
-            execution_ms=0.0 if execution_ms is None else execution_ms,
-            executed=execution_ms is not None,
-        )
-        for index, (_inference_ms, execution_ms) in enumerate(measurements)
-    )
-    operations = tuple(
-        _decision(
-            step_index=index,
-            requested_at=0.0,
-            terminal_at=None if inference_ms is None else inference_ms / 1000,
-        )
-        for index, (inference_ms, _execution_ms) in enumerate(measurements)
-    )
-    state = _state(steps, operations)
-
-    expected = tuple(
-        duration
-        for inference_ms, execution_ms in measurements
-        for duration in (
-            inference_ms,
-            None if execution_ms is None else round(execution_ms),
-        )
-        if duration is not None
-    )
-    total = run_compute_ms(state, _RUN_ID)
-
-    if not expected:
-        assert total is None
-        return
-    assert total is not None
-    assert total == sum(expected)
-    assert total >= 0
 
 
 def test_a_job_priced_by_the_table_is_billed_the_sum_of_its_requests() -> None:

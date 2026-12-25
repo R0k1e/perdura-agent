@@ -9,7 +9,6 @@ from helpers.work_rows import queued_inference
 from perdura.app.code_run_facts import (
     code_run_operations,
     find_code_run,
-    inference_code_runs,
     require_code_run,
     require_inference,
 )
@@ -20,7 +19,6 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
 )
 from perdura.primitive.identities import (
-    InferenceAddress,
     MessageId,
     OccurredAt,
     OperationId,
@@ -57,11 +55,13 @@ async def test_running_and_ended_code_is_read_with_its_calls(tmp_path: Path) -> 
         call,
     )
     try:
-        runs = await store.read(
-            lambda rows: inference_code_runs(rows, InferenceAddress("inference"))
+        ended = await store.read(
+            lambda rows: require_code_run(rows, str(second.code_run_id))
         )
-        assert [run.number for run in runs] == [0, 1]
-        ended, running = runs
+        running = await store.read(
+            lambda rows: require_code_run(rows, str(first.code_run_id))
+        )
+        assert (ended.number, running.number) == (0, 1)
         assert (ended.status, ended.error) == (
             DashboardCodeRunStatus.FAILED,
             "It broke.",

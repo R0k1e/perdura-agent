@@ -28,11 +28,6 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
 )
 from perdura.abi.resource_attachment import ResourceAttachment
-from perdura.kernel.communication.attention_queries import (
-    AttentionKind,
-    attention_for,
-    pending_attention,
-)
 from perdura.kernel.communication.messages import (
     CHANNEL_CLOSED,
     CHANNEL_CREATED,
@@ -276,11 +271,7 @@ def test_pending_interaction_precedes_unread_and_reply_resolves_by_identity() ->
         ),
     )
     requested = reduce_communication(state, request)
-    assert pending_attention(requested, reader).message_id == MessageId("request-1")
-    attention = attention_for(requested, reader, unanswerable_runs=frozenset())
-    assert attention is not None
-    assert attention.kind is AttentionKind.PENDING_INTERACTION
-    assert attention.message_id == MessageId("request-1")
+    assert interaction_response_for(requested, MessageId("request-1")) is None
 
     response = _message(
         "response-1",
@@ -301,7 +292,6 @@ def test_pending_interaction_precedes_unread_and_reply_resolves_by_identity() ->
         reply_to="request-1",
     )
     responded = reduce_communication(requested, response)
-    assert pending_attention(responded, reader) is None
     assert interaction_response_for(responded, MessageId("request-1")) is not None
 
     with pytest.raises(ValueError, match="already resolved"):

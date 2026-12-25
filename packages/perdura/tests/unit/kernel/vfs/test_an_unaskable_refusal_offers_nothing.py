@@ -11,6 +11,7 @@ instead of waiting for an answer.
 from pathlib import Path
 
 import pytest
+from helpers.history_rows import HeldRows
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
@@ -29,10 +30,7 @@ from perdura.app.interaction_use_cases import interaction_request_lifecycle
 from perdura.infra.runtime.effects.outcomes import (
     normalize_vfs_error,
 )
-from perdura.kernel.communication.attention_queries import (
-    pending_requests_for_reader,
-)
-from perdura.kernel.communication.queries import channel_dashboard_reader_endpoint
+from perdura.kernel.communication.pending_requests import unanswered_requests
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import OperationId
 
@@ -133,15 +131,7 @@ async def test_native_admission_exposes_only_an_effective_approval_route(
         assert isinstance(request, ApprovalRequest)
         assert request.waits_for_decision is False
         assert request.always_allow[0].kind.value == "network"
-        reader = channel_dashboard_reader_endpoint(
-            boundary.state.communication, posted.channel_id
-        )
-        assert reader is not None
-        pending = pending_requests_for_reader(
-            boundary.state.communication,
-            frozenset({reader}),
-            unanswerable_runs=frozenset(),
-        )
+        pending = HeldRows.of(boundary.state).ask(unanswered_requests)
         assert posted.message_id not in {message.message_id for message in pending}
         lifecycle = interaction_request_lifecycle(
             communication=boundary.state.communication,

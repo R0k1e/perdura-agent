@@ -44,7 +44,7 @@ from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.run.display_name import InferenceDisplays, RunDisplay
 from perdura.kernel.run.failure import RunFailure
 from perdura.kernel.run.name_record import RunNameRecord
-from perdura.primitive.identities import InferenceAddress, OccurredAt, OperationId
+from perdura.primitive.identities import InferenceAddress, OccurredAt
 
 _FAILURE_LINE_CHARS = 320
 
@@ -57,27 +57,12 @@ def inference_list(
 ) -> DashboardInferenceListView:
     """Every Inference, the newest first, in the order they were admitted."""
 
-    begun: dict[OperationId, TurnFigures] = {}
-    for turn in rows.figures(TURN, TurnFigures):
-        held = begun.get(turn.inference_id)
-        if held is None or turn.seq < held.seq:
-            begun[turn.inference_id] = turn
-    displays = InferenceDisplays(rows)
-    summaries = [
-        _summary(
-            admission,
-            displays.of(admission),
-            begun.get(admission.origin.operation_id),
-            redact,
-        )
-        for admission in rows.all(INFERENCE)
-        if admission.lifecycle is not None
-    ]
+    admitted = [item for item in rows.all(INFERENCE) if item.lifecycle is not None]
     return DashboardInferenceListView(
         context_id=rows.context.context_id,
         cursor=encode_message_log_cursor(rows.position),
         observed_at=observed_at,
-        items=tuple(reversed(summaries)),
+        items=inference_summaries(rows, reversed(admitted), redact=redact),
     )
 
 

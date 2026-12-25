@@ -1,14 +1,11 @@
-"""Dashboard and API queries over a bounded Context read the store, not its history.
+"""Every Dashboard page answers the same after its Host started again.
 
-Personal leaves a card nobody answers, sends a file with an alert, and posts
-more Messages than its current view holds per Channel, while a child it
-delegated to posts as many on the Channel they share; the person replies to
-the oldest log entry. After a restart the Context opens bounded. Its Channel
-lists and history pages, reply thread, search, receipts, directory row and
-attention are answered from the current view and paged store reads, with no
-history load, and each answer equals what the complete state gives once the
-history is loaded. After another restart an inference on the bounded Context
-materializes the file only its history names.
+Personal leaves a card nobody answers, sends a file with an alert, and posts a
+log longer than a page, while a child it delegated to posts as long a one on the
+Channel they share; the person replies to the oldest log entry. The Channel
+lists and history pages, the reply thread, the search, the receipts and the
+directory row then state what was stored, and state it again after a restart.
+An Inference after that restart is handed the file only an old Message names.
 """
 
 from __future__ import annotations
@@ -38,44 +35,15 @@ from perdura.app.application_boundary import (
     BoundarySourcePlane,
     BoundaryTraceContext,
 )
-from perdura.app.channel_use_cases import reader_endpoints
-from perdura.app.stored_message_views import (
-    agent_endpoints,
-    read_through,
-    readers_channels,
-    stored_attention_facts,
-    stored_channel_attention,
-    stored_delivered,
-)
-from perdura.infra.runtime.context_host import ContextHostRuntime
-from perdura.kernel.communication.attention_queries import (
-    attention_by_channel,
-    delivered_messages_for_reader,
-    pending_requests_for_reader,
-    stored_pending_requests,
-    stored_unread_alerts,
-    unread_alerts_for_reader,
-)
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import (
-    InteractionRequestContent,
     MessageContentKind,
     TextMessageContent,
 )
-from perdura.kernel.communication.queries import messages_for_channel
-from perdura.kernel.communication.reply_queries import (
-    reply_descendant_counts,
-    reply_thread_for_channel,
-    stored_reply_counts,
-    stored_reply_thread,
-)
 from perdura.kernel.context.code_run_state import InferencePhase
-from perdura.kernel.context.held_messages import RECENT_MESSAGES_PER_CHANNEL
-from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
-    EndpointId,
     MessageId,
     PrincipalId,
     RequestId,
@@ -89,7 +57,8 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
 
-_POSTED = RECENT_MESSAGES_PER_CHANNEL + 5
+# More than one page of the queries below.
+_POSTED = 30
 _REPORT = "report.md"
 # Personal leaves a card nobody answers, sends a file with an alert, hands a
 # child a task on their own Channel, and posts its log meanwhile.
@@ -205,30 +174,6 @@ def _unclocked(value: object) -> object:
     return value
 
 
-def _differences(held: object, complete: object, at: str = "") -> list[str]:
-    """Where two answers part, by path."""
-
-    if isinstance(held, dict) and isinstance(complete, dict):
-        return [
-            difference
-            for key in sorted({*held, *complete}, key=str)
-            for difference in _differences(
-                held.get(key), complete.get(key), f"{at}.{key}"
-            )
-        ]
-    if (
-        isinstance(held, list)
-        and isinstance(complete, list)
-        and len(held) == len(complete)
-    ):
-        return [
-            difference
-            for index, pair in enumerate(zip(held, complete, strict=True))
-            for difference in _differences(*pair, f"{at}[{index}]")
-        ]
-    return [] if held == complete else [f"{at}: {held!r} != {complete!r}"]
-
-
 async def _answers(
     host: LaneHost,
     context: ContextId,
@@ -302,7 +247,7 @@ async def _receipts(host: LaneHost, context: ContextId) -> object:
     """A workspace's receipts.
 
     Opening one item's receipt reads its whole activity record, its history,
-    so only the list is read over the current view.
+    so only the list is read here.
     """
 
     contexts = host_server_state(host.app).services.contexts
@@ -328,7 +273,7 @@ async def _directory_row(host: LaneHost, context: ContextId) -> dict:
     LaunchEffect.DATA_ONLY,
     reason="The fixed Agent scripts post a log, a file and a child's log, and the test restarts the Host to query them without dependency acquisition.",
 )
-async def test_queries_over_a_bounded_context_page_the_store(
+async def test_every_page_states_the_same_after_a_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "instance"
@@ -396,185 +341,37 @@ async def test_queries_over_a_bounded_context_page_the_store(
                 predicate=lambda state: _took(state, reply) and _idle(state),
                 what="Personal to read the reply and go idle",
             )
+            channels = (channel, side)
             context = ContextId(personal_id)
-            said = await _answers(host, context, (channel, side), oldest.message_id)
-            said_of_child = await _receipts(host, child)
-            said_in_directory = await _directory_row(host, context)
+            stated = await _answers(host, context, channels, oldest.message_id)
+            stated_child = await _receipts(host, child)
+            stated_row = await _directory_row(host, context)
+
+    # The card nobody answered is listed, and every entry of the log is paged.
+    assert stated["requests"]["messages"]
+    assert stated_row["pending_request_count"] == 1
+    shown = str(stated["pages"])
+    assert all(f"log entry {index}" in shown for index in range(_POSTED))
+    assert [item["message_id"] for item in stated["thread"]["replies"]] == [str(reply)]
+    # The work of the child is in its receipt and in the sums of the Instance.
+    assert stated_child["items"][0]["summary"]["code_run_count"] >= 1
+    assert stated["period"]["code_run_count"] >= 2
     (report,) = _report_copies(root)
     report.unlink()
 
-    async with scripted_inference(root, monkeypatch, ()):
-        async with open_lane_host(root) as host:
-            runtime = host_server_state(host.app).services.runtime
-            assert isinstance(runtime, ContextHostRuntime)
-            context = ContextId(personal_id)
-            current = await runtime.current(context)
-            assert isinstance(current, CurrentContextState)
-            assert not current.communication.is_complete
-            assert runtime.contexts.history_loads(context) == 0
-            channels = (channel, side)
-
-            held = await _answers(host, context, channels, oldest.message_id)
-            # The child's Channel with Personal holds more than its view does.
-            child_current = await runtime.current(child)
-            assert isinstance(child_current, CurrentContextState)
-            assert not child_current.communication.is_complete
-            held_child = await _receipts(host, child)
-            assert runtime.contexts.history_loads(child) == 0
-            held_row = await _directory_row(host, context)
-            # A restart changes no answer.
-            assert not _differences(said, held), _differences(said, held)
-            assert held_child == said_of_child
-            assert not _differences(said_in_directory, held_row), _differences(
-                said_in_directory, held_row
-            )
-            reads = await runtime.contexts.stored_messages(
-                context, through=current.communication.message_count
-            )
-            readers = reader_endpoints(current)
-            facts = await stored_attention_facts(reads, current, readers)
-            pending = stored_pending_requests(facts)
-            stored = {
-                "attention": await stored_channel_attention(reads, facts, pending),
-                "pending": pending,
-                "alerts": stored_unread_alerts(facts),
-                "delivered": await stored_delivered(reads, current, readers),
-                "counts": {
-                    item: stored_reply_counts(await reads.reply_edges(item))
-                    for item in channels
-                },
-                "thread": stored_reply_thread(
-                    await reads.reply_edges(channel), oldest.message_id, limit=10
-                ),
-                "exchange": await reads.exchange_times(
-                    readers_channels(current, readers),
-                    agents=agent_endpoints(current),
-                    readers=readers,
-                ),
-                "through": read_through(current, readers),
-            }
-            # Every answer above came from the current view and the store.
-            assert isinstance(await runtime.current(context), CurrentContextState)
-            assert runtime.contexts.history_loads(context) == 0
-
-            complete = await runtime.contexts.snapshot(context)
-            assert complete.communication.held is None
-            assert runtime.contexts.history_loads(context) == 1
-            answered = await _answers(host, context, channels, oldest.message_id)
-            assert not _differences(held, answered), _differences(held, answered)
-            assert (await runtime.contexts.snapshot(child)).communication.held is None
-            assert await _receipts(host, child) == held_child
-
-            messages = complete.communication.all_messages()
-            lacking = {}
-            for item in channels:
-                in_channel = [m for m in messages if m.channel_id == item]
-                assert len(in_channel) > RECENT_MESSAGES_PER_CHANNEL + 1
-                lacking[item] = sum(
-                    not current.communication.holds_message(m.message_id)
-                    for m in in_channel
-                )
-            # The view lacks some of the person's Channel, which the queries read.
-            assert lacking[channel], lacking
-            # The card nobody answered is still listed among the requests.
-            (card,) = (
-                message
-                for message in messages
-                if isinstance(message.content, InteractionRequestContent)
-            )
-            assert str(card.message_id) in str(held["requests"])
-            answer = pending_requests_for_reader(
-                complete.communication, readers, unanswerable_runs=frozenset()
-            )
-            assert stored["pending"] == answer
-            pending_ids = frozenset(message.message_id for message in answer)
-            unanswerable = frozenset(
-                (message.content.context_id, message.content.run_id)
-                for message in messages
-                if isinstance(message.content, InteractionRequestContent)
-                and message.content.run_id is not None
-                and message.message_id not in pending_ids
-            )
-            attention = attention_by_channel(
-                complete.communication, readers, unanswerable_runs=unanswerable
-            )
-            assert stored["attention"] == attention
-            alerts = unread_alerts_for_reader(complete.communication, readers)
-            assert alerts
-            assert stored["alerts"] == alerts
-            assert stored["delivered"] == delivered_messages_for_reader(
-                complete.communication, readers, owner=context
-            )
-            for item in channels:
-                assert stored["counts"][item] == reply_descendant_counts(
-                    complete.communication, item
-                )
-            thread = reply_thread_for_channel(
-                complete.communication, channel, oldest.message_id, limit=10
-            )
-            assert stored["thread"].root == thread.root.message_id
-            assert stored["thread"].replies == tuple(
-                reply.message_id for reply in thread.replies
-            )
-            assert stored["through"] == {
-                cursor.channel_id: cursor.through_index
-                for cursor in complete.communication.channel_read_cursors
-                if cursor.reader_endpoint_id in readers
-            }
-
-            # Paging newest first by kind and sender equals the complete pages.
-            person = next(iter(readers))
-            for item, sender, kind in (
-                *((item, None, None) for item in channels),
-                (channel, person, None),
-                (side, context_endpoint_id(child), None),
-                (channel, None, MessageContentKind.TEXT),
-                (channel, EndpointId("no-such-endpoint"), None),
-            ):
-                before = None
-                while True:
-                    page = messages_for_channel(
-                        complete.communication,
-                        item,
-                        limit=7,
-                        before_message_id=None
-                        if before is None
-                        else before.message.message_id,
-                        sender_endpoint_id=sender,
-                        content_kind=kind,
-                    )
-                    rows = await reads.channel_page(
-                        item,
-                        before=None if before is None else before.order,
-                        limit=8,
-                        sender=sender,
-                        kind=kind,
-                    )
-                    assert tuple(row.message for row in rows[:7]) == page.messages
-                    assert (len(rows) > 7) is page.has_more
-                    if not page.has_more:
-                        break
-                    before = rows[6]
-
-            assert await _directory_row_matches(host, context, held_row, complete)
-
-    # An inference on the reopened, bounded Context materializes an
-    # attachment that only its history names.
     async with scripted_inference(root, monkeypatch, ("Noted.",)):
         async with open_lane_host(root) as host:
-            observed = host_server_state(host.app)
-            runtime = observed.services.runtime
-            assert isinstance(runtime, ContextHostRuntime)
-            context = ContextId(personal_id)
-            current = await runtime.current(context)
-            assert isinstance(current, CurrentContextState)
-            assert not current.communication.holds_message(sent.message_id)
-            assert runtime.contexts.history_loads(context) == 0
+            answered = await _answers(host, context, channels, oldest.message_id)
+            assert answered == stated
+            assert await _receipts(host, child) == stated_child
+            row = await _directory_row(host, context)
+            assert _unclocked(row) == _unclocked(stated_row)
+
             asked = MessageId(
                 await post_directed_message(host, personal_id, "Read the report")
             )
             state = await wait_for_context_state(
-                observed,
+                host_server_state(host.app),
                 context_id=personal_id,
                 predicate=lambda state: _took(state, asked) and _idle(state),
                 what="Personal to read the report and go idle",
@@ -588,32 +385,3 @@ async def test_queries_over_a_bounded_context_page_the_store(
             assert took.lifecycle is not None
             assert took.lifecycle.phase is InferencePhase.SUCCEEDED
             assert len(_report_copies(root)) == 1
-
-
-async def _directory_row_matches(
-    host: LaneHost, context: ContextId, held_row: dict, complete: ContextState
-) -> bool:
-    """The row read over the current view states what the complete state does."""
-
-    readers = reader_endpoints(complete)
-    pending = pending_requests_for_reader(
-        complete.communication, readers, unanswerable_runs=frozenset()
-    )
-    attention = attention_by_channel(
-        complete.communication, readers, unanswerable_runs=frozenset()
-    )
-    assert held_row["pending_request_count"] == len(pending)
-    assert held_row["unread_count"] == sum(
-        summary.unread_info_message_count for summary in attention.values()
-    )
-    first_unread = min(
-        (
-            summary.first_unread_info_message_id
-            for summary in attention.values()
-            if summary.first_unread_info_message_id is not None
-        ),
-        key=lambda identity: complete.communication.message_order(identity),
-    )
-    assert held_row["first_unread"]["message_id"] == str(first_unread)
-    # Loading history leaves the row's answer as it was.
-    return await _directory_row(host, context) == held_row

@@ -18,7 +18,6 @@ from perdura.abi.notice.message_transform import (
 from perdura.abi.plugin.delivery import DeliveryErrorCategory
 from perdura.abi.plugin.endpoint import context_endpoint_id, parse_endpoint_id
 from perdura.abi.plugin.im_operation import IMOperation
-from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.handle_ready import IMActivationDelivery, IMActivationIdentity
 from perdura.kernel.communication.messages import (
     EmailDeliveryTarget,
@@ -30,7 +29,7 @@ from perdura.kernel.communication.models import (
     InteractionRequestContent,
 )
 from perdura.kernel.communication.queries import message_by_id
-from perdura.kernel.delivery.sends import Send, send_of, sends
+from perdura.kernel.delivery.sends import Send, send_of
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.primitive.identities import EndpointId, MessageId, OperationId
 from pydantic import BaseModel, ConfigDict, JsonValue
@@ -159,25 +158,6 @@ def notice_of(
     return _ABANDONED, visible
 
 
-def unread_failed_sends(state: ContextState) -> tuple[Send, ...]:
-    """Each failed send of a workspace or child that no consumer read, oldest first."""
-
-    if state.record.layer is AgentRole.PERSONAL:
-        return ()
-    return tuple(
-        sorted(
-            (
-                send
-                for send in sends(state.current_operations).values()
-                if send.settled
-                and not send.delivered
-                and not send.delivery.failure_read
-            ),
-            key=lambda send: float(send.operation.terminal_at or 0),
-        )
-    )
-
-
 def mark_failed_sends_read(state: ContextState) -> ContextState:
     """This state with each failed send whose end was claimed marked as read.
 
@@ -302,5 +282,4 @@ __all__ = [
     "refused_before_inbound",
     "send_notice",
     "tells_its_sender",
-    "unread_failed_sends",
 ]

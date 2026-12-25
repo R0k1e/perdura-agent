@@ -57,19 +57,6 @@ def require_inference(
     return admission
 
 
-def inference_code_runs(
-    rows: RowReader, inference_id: InferenceAddress | RunId
-) -> tuple[CodeRunFact, ...]:
-    """The CodeRuns one Inference submitted, by number."""
-
-    origin = require_inference(rows, inference_id).origin
-    records = rows.where(CODE_RUN_RECORD, "inference", str(origin.operation_id))
-    return tuple(
-        code_run_fact(rows, record)
-        for record in sorted(records, key=lambda record: record.seq)
-    )
-
-
 def code_run_figures(
     rows: RowReader, work_item_id: WorkItemId | None
 ) -> tuple[CodeRunFigures, ...]:
@@ -146,7 +133,6 @@ __all__ = [
     "code_run_figures",
     "code_run_operations",
     "find_code_run",
-    "inference_code_runs",
     "require_code_run",
     "require_inference",
 ]

@@ -47,9 +47,6 @@ from perdura.kernel.execution.operation_history_index import (
     recorded_model_id,
 )
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
-from perdura.kernel.legacy import steps as legacy_steps
-from perdura.kernel.legacy.runs import run_position
-from perdura.kernel.legacy.steps import StepProjection
 from perdura.kernel.run.name_record import RunNameRecord
 from perdura.primitive.identities import (
     ContextId,
@@ -726,65 +723,6 @@ def operation_duration_ms(operation: OperationRecord) -> int | None:
     return max(0, round((operation.terminal_at - operation.requested_at) * 1000))
 
 
-def step_inference_ms(state: ContextState, step_id: StepId) -> int | None:
-    """Return how long one Step's inference took, or None when unmeasured."""
-    operation = state.operations.decision_of(step_id)
-    if operation is None:
-        return None
-    return operation_duration_ms(operation)
-
-
-def step_execution_ms(step: StepProjection) -> int | None:
-    """Return the measured duration of one Step's code block, if recorded."""
-    execution = step.execution
-    if execution is None:
-        return None
-    return round(execution.execution_ms)
-
-
-def run_compute_ms(state: ContextState, run_id: InferenceAddress | RunId) -> int | None:
-    """Return the time one Task spent inferring and executing.
-
-    CodeRuns that ran side by side each count in full. None means nothing of
-    the Task measured anything, which differs from measuring zero.
-    """
-    admission = state.code_runs.inference_for_public_id(run_id)
-    if admission is None:
-        turns = state.code_runs.turns_of(run_id)
-        records = state.code_runs.records_of(run_id)
-        historical_run_id = RunId(str(run_id))
-    else:
-        turns = state.code_runs.turns_for_inference(admission.origin.operation_id)
-        records = state.code_runs.records_for_inference(admission.origin.operation_id)
-        historical_run_id = admission.origin.run_id
-    native = (
-        *(turn_duration_ms(turn) for turn in turns),
-        *(
-            round((record.settled_at - record.started_at) * 1000)
-            for record in records
-            if record.started_at is not None and record.settled_at is not None
-        ),
-    )
-    historical_steps = (
-        ()
-        if historical_run_id is None
-        or (admission is not None and run_position(state, historical_run_id) is None)
-        else legacy_steps.steps_of(state, historical_run_id)
-    )
-    measured = tuple(duration for duration in native if duration is not None) + tuple(
-        duration
-        for step in historical_steps
-        for duration in (
-            step_inference_ms(state, step.step_id),
-            step_execution_ms(step),
-        )
-        if duration is not None
-    )
-    if not measured:
-        return None
-    return sum(measured)
-
-
 __all__ = [
     "InferenceUsageRecord",
     "JobSpend",
@@ -803,10 +741,7 @@ __all__ = [
     "operation_duration_ms",
     "price_recorded_usage",
     "recorded_requests",
-    "run_compute_ms",
     "spend_of",
-    "step_execution_ms",
-    "step_inference_ms",
     "sum_failed_calls",
     "total_usage",
     "turn_calls",
