@@ -523,11 +523,10 @@ text in one content-addressed store under `resources/sha256`. A writer puts
 the bytes first; the value index (`kernel/context/value_index.py`, stored in
 `context.history_blob`) records each body with its kind in the commit of the
 fact that first names it. The first history load of each open discards any
-stored file that neither a Resource record nor the index names. Cleanup
-deletes only Python-value entries that no settled CodeRun result, code Handle
-value or retired Step result names, and only while no CodeRun is committing
-and no Operation of the Context is unsettled; long text and result bodies stay
-while the Context exists. A Context written before values were
+stored file that neither a Resource record nor the index names and that was put
+a day or more before this Host started, so bytes whose fact is about to commit
+stay. An indexed body is never deleted while the Context exists. A Context
+written before values were
 content-addressed adopts its `python-values/` directory on its first open:
 the bytes join the store, one `value.adopted` fact indexes them, and the
 directory is removed. A reference recorded without a digest is read through

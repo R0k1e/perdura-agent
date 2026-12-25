@@ -110,31 +110,6 @@ def test_python_value_repository_persists_one_immutable_value_graph(
     )
 
 
-def test_discard_removes_only_the_named_bytes(tmp_path: Path) -> None:
-    repository = FilesystemPythonValueRepository(tmp_path)
-    kept = repository.write(
-        _Order(symbol="BTC", usd=59_900),
-        producer=_producer(),
-        slot=PythonValueSlot.CONTEXT_ARGUMENTS,
-        created_at=OccurredAt(1_753_776_000.0),
-    )
-    discarded = repository.write(
-        _Order(symbol="ETH", usd=2_900),
-        producer=_producer(),
-        slot=PythonValueSlot.CODE_ARGUMENTS,
-        created_at=OccurredAt(1_753_776_001.0),
-    )
-    assert discarded.digest is not None
-
-    assert repository.discard(frozenset({discarded.digest})) == (discarded.digest,)
-    assert repository.discard(frozenset({discarded.digest})) == ()
-    assert materialize_python_value(repository.read(kept)) == _Order(
-        symbol="BTC", usd=59_900
-    )
-    with pytest.raises(PythonValueUnavailable):
-        repository.read(discarded)
-
-
 def test_a_read_names_missing_and_corrupt_values(tmp_path: Path) -> None:
     """PVB-002: the integrity read refuses a corrupt or missing graph."""
 

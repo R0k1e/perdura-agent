@@ -10,7 +10,6 @@ from perdura.abi.execution.python_value import (
     PythonValueId,
     PythonValueRef,
 )
-from perdura.abi.plugin.resource import ResourceDigest
 from perdura.primitive.identities import OccurredAt, OperationId
 from pydantic import (
     BaseModel,
@@ -185,10 +184,6 @@ class PythonValueRepository(Protocol):
     def read(self, reference: PythonValueRef) -> PythonValueGraph: ...
 
     def read_text(self, reference: PythonValueRef) -> str: ...
-
-    def discard(
-        self, digests: frozenset[ResourceDigest]
-    ) -> tuple[ResourceDigest, ...]: ...
 
 
 __all__ = [
