@@ -17,10 +17,11 @@ from dataclasses import dataclass, field
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
-from helpers.context_execution import bind_responsible, read_responsible
+from helpers.context_execution import bind_responsible
 from helpers.im_delivery import prepared_im_delivery_binding
 from helpers.instance_rows import instance_rows
 from helpers.instance_state import build_empty_instance_settings
+from helpers.native_work import with_inference
 from helpers.outbound_sends import outbound_send, outbound_sends
 from loguru import logger
 from perdura.abi.execution.deadline import LocalDeadline
@@ -54,10 +55,8 @@ from perdura.kernel.communication.reducer import (
     CommunicationState,
     EndpointProjection,
 )
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.models import (
     ProviderReceipt,
@@ -69,7 +68,6 @@ from perdura.kernel.instance.gateways import (
 from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ChannelId,
@@ -77,13 +75,10 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
-    OperationId,
     ResourceId,
-    RunId,
 )
 
 _CONTEXT = ContextId("context-1")
-_RUN = RunId("run-1")
 _CHANNEL = ChannelId("channel-1")
 _ENDPOINT = im_session_endpoint_id("telegram", "main", "chat-1")
 
@@ -182,19 +177,7 @@ def _admitted_context() -> ContextState:
             ),
         )
     )
-    lineage = ContextLineage(nodes=(state.record,))
-    return admit_run(
-        state,
-        RunInvocation(
-            context_id=_CONTEXT,
-            run_id=_RUN,
-            operation_id=OperationId("inbound-addressing-invocation"),
-        ),
-        lineage,
-        configuration=resolve_context(lineage),
-        responsible=read_responsible(state),
-        system_recovery_ceiling=3,
-    )
+    return with_inference(state)
 
 
 def _runtime(
