@@ -35,6 +35,7 @@ from perdura.contracts.public.context_creation import (
 )
 from perdura.kernel.context.code_run_state import (
     CodeRunOutcome,
+    CodeRunSettlement,
     InferenceAdmission,
     InferencePhase,
 )
@@ -160,6 +161,28 @@ async def _settled(host: LaneHost, context_id: str, count: int) -> str | None:
         what=f"CodeRun {count} and its request to end",
     )
     ended = state.code_run_ends[count - 1]
+    assert ended.outcome is CodeRunOutcome.SUCCEEDED, ended.traceback
+    return ended.value_excerpt
+
+
+async def _ended_as(host: LaneHost, context_id: str, title: str) -> str | None:
+    """What the CodeRun of this title returned, whenever it ran."""
+
+    def ends(state: ContextView) -> list[CodeRunSettlement]:
+        return [
+            end
+            for run in state.code_runs
+            if run.title == title
+            and (end := state.code_run_end(run.code_run_id)) is not None
+        ]
+
+    state = await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=context_id,
+        predicate=lambda current: bool(ends(current)) and _all_ended(current),
+        what=f"CodeRun {title!r} and its request to end",
+    )
+    [ended] = ends(state)
     assert ended.outcome is CodeRunOutcome.SUCCEEDED, ended.traceback
     return ended.value_excerpt
 
@@ -391,16 +414,21 @@ async def test_a_timer_works_under_the_flags_of_the_request_that_set_it(
             (
                 execute_python_turn("Set the timers.", _FIRES),
                 "They are set.",
-                execute_python_turn("Write it.", _write("fired.txt")),
                 "Noted.",
             ),
-        ),
+        ) as inference,
         open_lane_host(root) as host,
     ):
+        # Either timer may fire while the code that set it still settles, so
+        # what each one started is named, not counted.
+        inference.answer_when(
+            "event.fired",
+            code_tool_turn("Write it.", _write("fired.txt"), title="Write it"),
+        )
         context_id = await _request(host, folder, instance_sandbox, requested)
-        assert await _settled(host, context_id, 2) == str(refused)
+        assert await _ended_as(host, context_id, "Ledger") == str(refused)
         assert (folder / "action.txt").exists() is not refused
-        assert await _settled(host, context_id, 3) == str(refused)
+        assert await _ended_as(host, context_id, "Write it") == str(refused)
         assert (folder / "fired.txt").exists() is not refused
 
 
