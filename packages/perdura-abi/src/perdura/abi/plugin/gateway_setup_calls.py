@@ -62,6 +62,20 @@ def gateway_setup_begin_expression(
     return f"await {begin}(name={name!r}, scope={scope.value!r}, **fields)"
 
 
+def gateway_setup_platform(qualified_name: str) -> str | None:
+    """Read back the platform a registered onboarding callable onboards."""
+
+    segments = qualified_name.split(".")
+    if len(segments) != 4:
+        return None
+    root, platform, leaf, member = segments
+    if root != IM_MODULE_ROOT or leaf != SETUP_MODULE_LEAF:
+        return None
+    if member not in frozenset(item.value for item in GatewaySetupMember):
+        return None
+    return platform
+
+
 __all__ = [
     "IM_MODULE_ROOT",
     "SETUP_MODULE_LEAF",
@@ -69,5 +83,6 @@ __all__ = [
     "gateway_module",
     "gateway_setup_begin_expression",
     "gateway_setup_module",
+    "gateway_setup_platform",
     "gateway_setup_tool",
 ]

@@ -1,0 +1,51 @@
+# Released public ABI symbols without an in-repo production consumer.
+#
+# One explicit list shared by `.github/ci/checks/check_unused_callables.py` and
+# `tools/perdura_development/scripts/audits/audit_abi_reachability.py`.
+#
+# Rules:
+# - No wildcards are allowed.
+# - Each entry is `<repo-relative path>:<Symbol>` for a module-level public ABI
+#   symbol or `<repo-relative path>:<Class.member>` for a class/Protocol member.
+# - Both checks parse the target file's AST and fail if any listed entry is
+#   missing or renamed.
+
+[[group]]
+release = "v0.1.4"
+reason = "Public v0.1.4 ABI symbols retained for installed plugin compatibility"
+names = [
+  "packages/perdura-abi/src/perdura/abi/notice/message_transform.py:MessageGuideContribution",
+  "packages/perdura-abi/src/perdura/abi/notice/message_transform.py:MessageGuideContributor",
+  "packages/perdura-abi/src/perdura/abi/plugin/capability.py:REQUESTABLE_ALTERNATIVES_KEY",
+  "packages/perdura-abi/src/perdura/abi/plugin/capability.py:REQUESTABLE_PERMISSIONS_KEY",
+  "packages/perdura-abi/src/perdura/abi/plugin/capability.py:published_requestable_alternatives",
+  "packages/perdura-abi/src/perdura/abi/plugin/capability.py:published_requestable_permissions",
+  "packages/perdura-abi/src/perdura/abi/plugin/endpoint.py:is_dashboard_endpoint_id",
+  "packages/perdura-abi/src/perdura/abi/plugin/events.py:CodeActionSpec",
+  "packages/perdura-abi/src/perdura/abi/plugin/events.py:EventActionKind",
+  "packages/perdura-abi/src/perdura/abi/plugin/events.py:EventActionSpec",
+  "packages/perdura-abi/src/perdura/abi/plugin/events.py:MsgActionSpec",
+  "packages/perdura-abi/src/perdura/abi/plugin/events.py:SpawnActionSpec",
+  "packages/perdura-abi/src/perdura/abi/plugin/events.py:SpawnHoldReason",
+  "packages/perdura-abi/src/perdura/abi/plugin/events.py:event_firing_facts",
+  "packages/perdura-abi/src/perdura/abi/plugin/gateway_setup_calls.py:gateway_setup_platform",
+  "packages/perdura-abi/src/perdura/abi/plugin/host_ports.py:FrozenExecutionRegistrarSource",
+  "packages/perdura-abi/src/perdura/abi/plugin/host_ports.py:FrozenExecutionRegistrarSource.resolve_frozen_execution_registrar",
+  "packages/perdura-abi/src/perdura/abi/plugin/im_setup_session.py:IM_SETUP_SESSION_SETTLED",
+  "packages/perdura-abi/src/perdura/abi/plugin/im_setup_session.py:IMSetupSessionSettled",
+  "packages/perdura-abi/src/perdura/abi/plugin/permission.py:PermissionWaitDeferredError",
+  "packages/perdura-abi/src/perdura/abi/plugin/shell_runtime.py:StepShellLaunchOwner",
+  "packages/perdura-abi/src/perdura/abi/plugin/show_guide.py:truncated_show_guide",
+  "packages/perdura-abi/src/perdura/abi/plugin/tool_result.py:ESCALATION_CONTRACT",
+  "packages/perdura-abi/src/perdura/abi/plugin/tool_result.py:PERMISSION_DENIAL_CONTRIBUTOR_ID",
+  "packages/perdura-abi/src/perdura/abi/plugin/tool_result.py:PLUGIN_TOOL_RESULT_VISIBILITY",
+  "packages/perdura-abi/src/perdura/abi/plugin/tool_result.py:PluginToolResultPermissionDenialGuide",
+  "packages/perdura-abi/src/perdura/abi/plugin/tool_result.py:TOOL_RESULT_ADMIT",
+  "packages/perdura-abi/src/perdura/abi/plugin/tool_result.py:build_plugin_tool_result_definition",
+  "packages/perdura-abi/src/perdura/abi/plugin/tool_result.py:build_plugin_tool_result_permission_denial_guide_contribution",
+  "packages/perdura-abi/src/perdura/abi/plugin/tool_result.py:build_plugin_tool_result_presentation",
+  "packages/perdura-abi/src/perdura/abi/plugin/tool_result.py:build_plugin_tool_result_presentation_registration",
+  "packages/perdura-abi/src/perdura/abi/plugin/tool_result.py:plugin_tool_result_permission_denial_guides",
+  "packages/perdura-abi/src/perdura/abi/plugin/tool_result.py:repeats_what_the_code_holds",
+  "packages/perdura-abi/src/perdura/abi/plugin/tool_result.py:request_approval_call",
+]

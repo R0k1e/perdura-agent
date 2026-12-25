@@ -849,6 +849,10 @@ class PermissionCancelledError(PermissionDeniedError):
     """The operator cancelled this authorization before its effect started."""
 
 
+class PermissionWaitDeferredError(PermissionCancelledError):
+    """v0.1.4 deferred authorization-wait error; deferred waits are retired so nothing raises this on current hosts."""
+
+
 class PermissionUnavailableReason(StrEnum):
     NON_INTERACTIVE = "non_interactive"
     SOURCE_NOT_LIVE = "source_not_live"

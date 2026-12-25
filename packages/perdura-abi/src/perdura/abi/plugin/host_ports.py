@@ -282,6 +282,19 @@ class PluginKernelOpRuntimeOwner(Protocol):
 
 
 @runtime_checkable
+class FrozenExecutionRegistrarSource(Protocol):
+    """The registrar a source Run's frozen contribution chain already acquired.
+
+    Runs are retired, so nothing implements this Protocol on current hosts;
+    retained for v0.1.4 plugin import compatibility.
+    """
+
+    def resolve_frozen_execution_registrar(
+        self, source_run_id: RunId, operation_name: str
+    ) -> PluginKernelOpRegistrar | None: ...
+
+
+@runtime_checkable
 class ContextExecutionRegistrarSource(Protocol):
     """Every registrar the calling Context's Plugin views already acquired.
 
@@ -392,6 +405,7 @@ __all__ = [
     "ContextExecutionRegistrarSource",
     "ContextReleaseIntent",
     "EffectPreparation",
+    "FrozenExecutionRegistrarSource",
     "KernelMethodBinding",
     "KernelOperationAdmission",
     "KernelOperationRegistration",

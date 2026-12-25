@@ -599,6 +599,54 @@ class MessagePresentationRegistration(BaseModel):
     tool_result_plugin: PluginName | None = None
 
 
+@runtime_checkable
+class MessageGuideContributor(Protocol):
+    """One synchronous pure instruction projection for a canonical Message."""
+
+    def __call__(
+        self,
+        message: Message,
+        context: AgentViewContext,
+    ) -> tuple[str, ...]: ...
+
+
+class MessageGuideContribution(BaseModel):
+    """One named guide contribution targeting an exact canonical Message."""
+
+    model_config = ConfigDict(
+        frozen=True,
+        extra="forbid",
+        arbitrary_types_allowed=True,
+    )
+
+    target: MessageName
+    contributor_id: str
+    contributor: MessageGuideContributor
+    injection_rule: str
+
+    @model_validator(mode="after")
+    def _require_contributor_id(self) -> Self:
+        normalized = self.contributor_id.strip()
+        if not normalized or normalized != self.contributor_id:
+            raise ValueError(
+                "MessageGuideContribution.contributor_id must be non-empty "
+                "normalized text"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _require_injection_rule(self) -> Self:
+        normalized = self.injection_rule.strip()
+        if not normalized or normalized != self.injection_rule:
+            raise ValueError(
+                "MessageGuideContribution.injection_rule must be non-empty "
+                "normalized text; "
+                f"target={self.target!r} contributor_id={self.contributor_id!r} "
+                f"actual={self.injection_rule!r}"
+            )
+        return self
+
+
 __all__ = [
     "MAILBOX_META_SHAPE",
     "MESSAGE_POSTED",
@@ -619,6 +667,8 @@ __all__ = [
     "IMActivationUserActionBinding",
     "MailboxItemKind",
     "MediaRefBlock",
+    "MessageGuideContribution",
+    "MessageGuideContributor",
     "MessagePresentation",
     "MessagePresentationRegistration",
     "MessageProjector",

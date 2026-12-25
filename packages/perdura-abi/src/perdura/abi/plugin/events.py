@@ -11,11 +11,13 @@ from perdura.abi.execution.agent_failure import OperationRefused
 from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.done_when import CelCondition, referenced_names
 from perdura.abi.execution.filesystem_identity import FilesystemIdentity
+from perdura.abi.execution.python_value import PythonValueRef
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, RequestFlags
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import ExternalProtocolData
 from perdura.abi.plugin.data_plane import DataPlaneContentRoot
 from perdura.abi.plugin.webhook import WebhookHeaders
+from perdura.abi.tool.shell_arguments import ShellSpawnArguments
 from perdura.primitive.identities import (
     CommandName,
     ContextId,
@@ -197,6 +199,14 @@ class EventExecutionKind(StrEnum):
     CODE = "code"
 
 
+class EventActionKind(StrEnum):
+    """v0.1.4 event action discriminator; superseded by EventFunctionAction."""
+
+    MSG = "msg"
+    SPAWN = "spawn"
+    CODE = "code"
+
+
 class EventSubscriptionOrigin(StrEnum):
     """Who set a subscription up: an Agent's own call, or the runtime for it."""
 
@@ -222,6 +232,9 @@ class SubscriptionHoldReason(StrEnum):
 
     CONSECUTIVE_FAILURES = "consecutive_failures"
     OUTCOME_UNKNOWN = "outcome_unknown"
+
+
+SpawnHoldReason = SubscriptionHoldReason
 
 
 class EventSourceRuntimeStatus(StrEnum):
@@ -527,6 +540,50 @@ class EventFunctionAction(DeferredBoundaryModel, frozen=True):
         return self
 
 
+class MsgActionSpec(InertEventSpec, DeferredBoundaryModel, frozen=True):
+    """v0.1.4 message event action spec; retained for plugin import compatibility."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    kind: Literal[EventActionKind.MSG] = EventActionKind.MSG
+    text: str
+
+    @model_validator(mode="after")
+    def _validate_msg_action(self) -> MsgActionSpec:
+        if not self.text:
+            raise ValueError("MsgActionSpec.text must be non-empty")
+        return self
+
+
+class CodeActionSpec(DeferredBoundaryModel, frozen=True):
+    """v0.1.4 code event action spec; retained for plugin import compatibility."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    kind: Literal[EventActionKind.CODE] = EventActionKind.CODE
+    name: str
+    program: str
+    arguments_ref: PythonValueRef
+    arguments_excerpt: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_code_action(self) -> CodeActionSpec:
+        if not self.name:
+            raise ValueError("CodeActionSpec.name must be non-empty")
+        if not self.program:
+            raise ValueError("CodeActionSpec.program must be non-empty")
+        return self
+
+
+class SpawnActionSpec(InertEventSpec, DeferredBoundaryModel, frozen=True):
+    """v0.1.4 shell-spawn event action spec; retained for plugin import compatibility."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    kind: Literal[EventActionKind.SPAWN] = EventActionKind.SPAWN
+    call: ShellSpawnArguments
+
+
+EventActionSpec = MsgActionSpec | SpawnActionSpec | CodeActionSpec
+
+
 class FilesystemWatchSource(DeferredBoundaryModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     identity: FilesystemIdentity
@@ -672,6 +729,12 @@ def event_task_argument(source: EventSourceValue) -> JsonObject:
     return _FIRING_JSON.validate_python(source.model_dump(mode="json"))
 
 
+def event_firing_facts(source: EventSourceValue) -> JsonObject:
+    """One firing as its owner's ``event.fired`` item states it."""
+
+    return event_task_argument(source)
+
+
 class RegisterEventSubscription(DeferredBoundaryModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -761,6 +824,9 @@ __all__ = [
     "UPDATE_EVENT_SUBSCRIPTION",
     "WEBHOOK_ENDPOINT_NOT_REGISTERED",
     "CancelEventSubscription",
+    "CodeActionSpec",
+    "EventActionKind",
+    "EventActionSpec",
     "EventActivityKind",
     "EventExecutionKind",
     "EventFunctionAction",
@@ -778,11 +844,14 @@ __all__ = [
     "FireOrdinal",
     "MessageEventSource",
     "MessageEventValue",
+    "MsgActionSpec",
     "RecordExternalEventFire",
     "RecurringTimerEventSource",
     "RegisterEventSubscription",
     "ResumeEventSubscription",
     "RuntimeEventSourceSpec",
+    "SpawnActionSpec",
+    "SpawnHoldReason",
     "SubscriptionHoldReason",
     "SubscriptionId",
     "TimerAtSource",
@@ -798,6 +867,7 @@ __all__ = [
     "WorkItemEventPhase",
     "WorkItemEventSource",
     "WorkItemEventValue",
+    "event_firing_facts",
     "event_task_argument",
     "registered_subscription_id",
     "watched_patterns",

@@ -935,9 +935,17 @@ class IMSetupContract(BaseModel):
     setup_mode: IMSetupMode
     startup_supported: bool
     fields: tuple[IMSetupField, ...] = ()
+    instructions: tuple[str, ...] = ()
+    agent_guidance: tuple[str, ...] = ()
     setup_steps: tuple[IMSetupStep, ...] = ()
+    credential_sources: tuple[IMCredentialSource, ...] = ()
+    runtime_checks: tuple[IMRuntimeCheck, ...] = ()
+    capabilities: tuple[IMCapability, ...] = ()
+    supported_media: tuple[IMMediaKind, ...] = ()
     ingress_mechanisms: tuple[IMIngressMechanism, ...] = ()
     known_limitations: tuple[str, ...] = ()
+    qr_flow: IMQRFlow | None = None
+    post_connect: tuple[IMPostConnectStep, ...] = ()
     inbound_supported: bool = False
     outbound_supported: bool = False
     attachment_supported: bool = False
@@ -1026,6 +1034,41 @@ type VerifyConnectivity = Callable[
     [dict[str, object]],
     Awaitable[Result[IMConnectivityProof, str]],
 ]
+
+
+class IMCredentialSource(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    field: str
+    source: str
+    secret: bool = False
+    required: bool = False
+
+
+class IMRuntimeCheck(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    command: str
+    expected: str
+    required: bool = True
+
+
+class IMQRFlow(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    start_endpoint: str
+    status_endpoint: str
+    qr_content_field: str
+    ready_state: str
+
+
+class IMPostConnectStep(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    title: str
+    action: str
+    expected_result: str
 
 
 type BuildStartupAdapter = Callable[

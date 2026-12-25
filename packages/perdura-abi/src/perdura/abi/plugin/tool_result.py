@@ -12,16 +12,33 @@ from perdura.abi.notice.message import (
     Message,
     revalidate_closed_frozen_model,
 )
+from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.abi.notice.message_transform import (
     AgentViewContext,
     AgentVisibleMessageProjection,
+    MessageGuideContribution,
+    MessagePresentation,
+    MessagePresentationRegistration,
     normalize_agent_visible_data,
 )
+from perdura.abi.notice.message_visibility import (
+    MessageVisibility,
+    MessageVisibilityCondition,
+    MessageVisibilityContext,
+    WakeNever,
+)
+from perdura.abi.plugin.capability import (
+    published_requestable_alternatives,
+    published_requestable_permissions,
+)
+from perdura.abi.plugin.permission import PermissionRequest
 from perdura.abi.tool.documentation_snapshot import (
+    ToolDocsSnapshot,
+    resolve_callable_contract,
     resolve_recorded_call_name,
 )
-from perdura.primitive.identities import OperationId, PluginName
+from perdura.primitive.identities import OperationId, PluginName, SchemaVersion
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -35,6 +52,9 @@ from pydantic import (
 # docs snapshot resolves it to the method's contract, and the Agent calls it on
 # a Handle of that type it holds. `IMSessionHandle` shares this contract
 # (`contract_shared_with`).
+ESCALATION_CONTRACT = "UserChannelHandle.request_approval"
+PERMISSION_DENIAL_CONTRIBUTOR_ID = "permission-denial-next-call"
+_HANDLE_NOT_READY_EXCEPTION = "HandleNotReady"
 
 
 class PluginToolResultPayload(BaseModel):
@@ -190,13 +210,276 @@ def _project_handle_node(node: dict[str, JsonValue]) -> JsonValue:
     return projected
 
 
+@dataclass(frozen=True)
+class PluginToolResultPermissionDenialGuide:
+    """The one call a refusal that published a permission already determines."""
+
+    name: PluginName
+
+    def __call__(
+        self,
+        message: Message,
+        context: AgentViewContext,
+    ) -> tuple[str, ...]:
+        if message.meta.name != plugin_tool_result_message_name(self.name):
+            return ()
+        payload = revalidate_closed_frozen_model(
+            message.data,
+            model_type=PluginToolResultPayload,
+            location=f"PluginToolResultPermissionDenialGuide[{self.name}].payload",
+        )
+        return plugin_tool_result_permission_denial_guides(payload, context)
+
+
+def build_plugin_tool_result_permission_denial_guide_contribution(
+    name: PluginName,
+) -> MessageGuideContribution:
+    """Declare the permission-denial guide for one Plugin's tool-result fact."""
+
+    return MessageGuideContribution(
+        target=plugin_tool_result_message_name(name),
+        contributor_id=PERMISSION_DENIAL_CONTRIBUTOR_ID,
+        contributor=PluginToolResultPermissionDenialGuide(name),
+        injection_rule=(
+            f"Runs when a plugin.{name}.tool_result Message is projected to "
+            "the Agent. Canonical object refusals distinguish retained approval "
+            "requests from explicit none and unavailable authority. A pending "
+            "answer never replays the failed invocation; after approval the "
+            "Agent must issue a new call. Model-configuration refusals disclose "
+            "no endpoint, credential, or reconstructed permission request. "
+            "For other refusals whose error published a non-empty "
+            "requestable_permissions, adds the one request_approval call that "
+            "asks for every permission it published; for one that published "
+            "alternatives instead, adds one call per alternative. States that "
+            "granting it is the user's action. Adds nothing to an outcome that "
+            "published none."
+        ),
+    )
+
+
+def _render_next_call_guide(
+    snapshot: ToolDocsSnapshot | None,
+    target: str,
+    reason: str,
+) -> tuple[str, ...]:
+    if snapshot is None:
+        return ()
+    normalized_reason = " ".join(reason.split())
+    if not normalized_reason:
+        return ()
+    contract = resolve_callable_contract(snapshot, target)
+    if contract is None:
+        return ()
+    introduction = "Call on the Handle" if contract.kind == "handle_method" else "Call"
+    disclosed = contract.name if contract.signature_is_resident else contract.signature
+    return (f"{normalized_reason} {introduction}: {disclosed}",)
+
+
+def plugin_tool_result_permission_denial_guides(
+    payload: PluginToolResultPayload,
+    context: AgentViewContext,
+) -> tuple[str, ...]:
+    """The escalation one tool outcome's own published permission determines."""
+
+    error = payload.error
+    if error is not None and error.code == "object_permission_denied":
+        return ("Change the operation or report the blocker.",)
+    if error is not None and error.code == "object_permission_unavailable":
+        return (
+            "No approval request was created. You can change the operation or report "
+            "the blocker to your Requester.",
+        )
+    snapshot = context.tool_docs_snapshot
+    permissions = published_requestable_permissions(error=payload.error)
+    if error is not None and error.code == "object_permission_required":
+        return (
+            "An approval answer will wake you; after approval, call again. "
+            "While the answer is pending, a repeat of the refused effect is refused "
+            "again and another permission question reuses the pending card. Independent work can continue.",
+        )
+    if snapshot is None:
+        return ()
+    if not permissions:
+        alternatives = published_requestable_alternatives(error=payload.error)
+        if not alternatives:
+            return ()
+        calls = "; or ".join(
+            request_approval_call((permission,)) for permission in alternatives
+        )
+        return _render_next_call_guide(
+            snapshot,
+            ESCALATION_CONTRACT,
+            (
+                f"{_resolved_tool_name(payload.tool_name, context)} was refused "
+                "because this Context holds no permission for it, and the refusal "
+                "does not show which access was denied. Ask for the one that "
+                f"matches what the call was doing: {calls}. Granting it is the "
+                "user's action. You can change the operation, "
+                "request the matching permission, or report the blocker to your Requester."
+            ),
+        )
+    call = request_approval_call(permissions)
+    return _render_next_call_guide(
+        snapshot,
+        ESCALATION_CONTRACT,
+        (
+            f"{_resolved_tool_name(payload.tool_name, context)} was refused "
+            "because this Context holds no permission for it, and the refusal "
+            "published the permission that would lift it. Asking is one "
+            f"method call on a user channel Handle this Context holds: {call}. "
+            "Granting it is the user's action. "
+            "You can change the operation, request "
+            "permission, or report the blocker to your Requester."
+        ),
+    )
+
+
+def request_approval_call(permissions: tuple[PermissionRequest, ...]) -> str:
+    """The one ``request_approval`` call that asks for every listed permission."""
+
+    literal = [permission.model_dump(mode="json") for permission in permissions]
+    return f"{ESCALATION_CONTRACT}(permissions={literal!r})"
+
+
 def plugin_tool_result_message_name(name: PluginName) -> MessageName:
     return parse_message_name(f"plugin.{name}.tool_result")
 
 
+def build_plugin_tool_result_definition(
+    name: PluginName,
+    *,
+    scope: MessageScope,
+) -> MessageDefinition:
+    """Build the pinned package's one exact tool-result fact definition."""
+
+    return MessageDefinition(
+        name=plugin_tool_result_message_name(name),
+        scope=scope,
+        payload=PluginToolResultPayload,
+        schema_version=SchemaVersion(1),
+        reducer=_no_state_authority,
+    )
+
+
+def build_plugin_tool_result_presentation(name: PluginName) -> MessagePresentation:
+    presenter = PluginToolResultPresentation(name)
+    return MessagePresentation(projector=presenter)
+
+
+def repeats_what_the_code_holds(payload: PluginToolResultPayload) -> bool:
+    """Whether this tool result only repeats what the calling code already holds."""
+
+    if payload.error is not None:
+        details = payload.error.details
+        return (
+            isinstance(details, dict)
+            and details.get("exception_type") == _HANDLE_NOT_READY_EXCEPTION
+        )
+    if payload.result is None:
+        return False
+    value = payload.result.value
+    if not isinstance(value, dict) or value.get("_is_handle") is not True:
+        return False
+    states = value.get("handle_states")
+    return isinstance(states, dict) and states.get("result") == "pending"
+
+
+def _admits_what_the_code_does_not_hold(
+    message: Message,
+    context: MessageVisibilityContext,
+) -> bool:
+    del context
+    data = message.data
+    payload = (
+        data
+        if isinstance(data, PluginToolResultPayload)
+        else revalidate_closed_frozen_model(
+            data,
+            model_type=PluginToolResultPayload,
+            location="plugin.tool_result.admit",
+        )
+    )
+    return not repeats_what_the_code_holds(payload)
+
+
+_ACKNOWLEDGEMENT_RULE = (
+    "Admits every tool result except one whose value is a single Handle still "
+    "pending with nothing published beside it, and one that failed with "
+    "HandleNotReady: the calling code already holds both."
+)
+
+TOOL_RESULT_ADMIT = MessageVisibilityCondition(
+    predicate=_admits_what_the_code_does_not_hold,
+    rule=_ACKNOWLEDGEMENT_RULE,
+)
+
+
+@dataclass(frozen=True)
+class _BothAdmit:
+    plugin_admit: MessageVisibilityCondition
+
+    def __call__(self, message: Message, context: MessageVisibilityContext) -> bool:
+        return _admits_what_the_code_does_not_hold(
+            message, context
+        ) and self.plugin_admit.predicate(message, context)
+
+
+PLUGIN_TOOL_RESULT_VISIBILITY = MessageVisibility(
+    inbox=False,
+    admit=TOOL_RESULT_ADMIT,
+    wake=WakeNever(),
+)
+
+
+def build_plugin_tool_result_presentation_registration(
+    name: PluginName,
+    *,
+    admit: MessageVisibilityCondition | None = None,
+) -> MessagePresentationRegistration:
+    """Build one Plugin's tool-result registration."""
+
+    visibility = (
+        PLUGIN_TOOL_RESULT_VISIBILITY
+        if admit is None
+        else PLUGIN_TOOL_RESULT_VISIBILITY.model_copy(
+            update={
+                "admit": MessageVisibilityCondition(
+                    predicate=_BothAdmit(admit),
+                    rule=f"{_ACKNOWLEDGEMENT_RULE} {admit.rule}",
+                )
+            }
+        )
+    )
+    return MessagePresentationRegistration(
+        target=plugin_tool_result_message_name(name),
+        presentation=build_plugin_tool_result_presentation(name),
+        visibility=visibility,
+        tool_result_plugin=name,
+    )
+
+
+def _no_state_authority(state: BaseModel, message: Message) -> BaseModel:
+    """Visible projections never become a second operation-state authority."""
+
+    del message
+    return state
+
+
 __all__ = [
+    "ESCALATION_CONTRACT",
+    "PERMISSION_DENIAL_CONTRIBUTOR_ID",
+    "PLUGIN_TOOL_RESULT_VISIBILITY",
+    "TOOL_RESULT_ADMIT",
     "PluginToolResultAgentView",
     "PluginToolResultPayload",
+    "PluginToolResultPermissionDenialGuide",
     "PluginToolResultPresentation",
+    "build_plugin_tool_result_definition",
+    "build_plugin_tool_result_permission_denial_guide_contribution",
+    "build_plugin_tool_result_presentation",
+    "build_plugin_tool_result_presentation_registration",
     "plugin_tool_result_message_name",
+    "plugin_tool_result_permission_denial_guides",
+    "repeats_what_the_code_holds",
+    "request_approval_call",
 ]

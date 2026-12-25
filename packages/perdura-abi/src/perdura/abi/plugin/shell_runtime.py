@@ -220,6 +220,9 @@ class AgentShellLaunchOwner:
     run_id: RunId | None
 
 
+StepShellLaunchOwner = AgentShellLaunchOwner
+
+
 ContextShellLaunchOwner = AppPortOperationOrigin
 ShellLaunchOwner = AgentShellLaunchOwner | ContextShellLaunchOwner
 
@@ -364,4 +367,5 @@ __all__ = [
     "ShellInvocationPort",
     "ShellRunningAs",
     "ShellSessionEndedItself",
+    "StepShellLaunchOwner",
 ]

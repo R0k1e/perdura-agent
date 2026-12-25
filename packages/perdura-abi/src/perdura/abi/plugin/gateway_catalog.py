@@ -9,14 +9,19 @@ from perdura.abi.plugin.gateway import (
     GatewayStartupAdapterContext,
     IMAdapter,
     IMCapability,
+    IMCredentialSource,
     IMIngressMechanism,
+    IMPostConnectStep,
     IMProviderSpec,
+    IMQRFlow,
+    IMRuntimeCheck,
     IMSetupContract,
     IMSetupField,
     IMSetupMode,
     IMSetupStep,
     IngressQueuesConfig,
 )
+from perdura.abi.plugin.localized_text import resolve_localized_text
 from perdura.abi.plugin.security import (
     SecretResolverPort,
 )
@@ -69,8 +74,23 @@ def build_setup_contract(spec: IMProviderSpec) -> IMSetupContract:
         setup_mode=IMSetupMode(spec.setup_mode.value),
         startup_supported=_startup_supported(spec),
         fields=setup_fields,
+        instructions=spec.user_instructions,
+        agent_guidance=spec.agent_actions,
         setup_steps=_build_setup_steps(spec),
+        credential_sources=_build_credential_sources(setup_fields),
+        runtime_checks=_build_runtime_checks(spec, setup_fields),
+        qr_flow=_build_qr_flow(spec),
+        post_connect=_build_post_connect_steps(spec),
         known_limitations=spec.known_limitations,
+        capabilities=tuple(
+            sorted(
+                (IMCapability(item.value) for item in spec.capabilities),
+                key=lambda item: item.value,
+            )
+        ),
+        supported_media=tuple(
+            sorted(spec.supported_media, key=lambda item: item.value)
+        ),
         ingress_mechanisms=_build_ingress_mechanisms(spec),
         inbound_supported=_supports_inbound(spec),
         outbound_supported=_supports_outbound(spec),
@@ -116,6 +136,102 @@ def _build_setup_steps(spec: IMProviderSpec) -> tuple[IMSetupStep, ...]:
         IMSetupStep(title=f"Step {index}", detail=instruction)
         for index, instruction in enumerate(spec.user_instructions, start=1)
     )
+
+
+def _build_credential_sources(
+    fields: tuple[IMSetupField, ...],
+) -> tuple[IMCredentialSource, ...]:
+    return tuple(
+        IMCredentialSource(
+            field=field.key,
+            source=field.source_url
+            or resolve_localized_text(field.helper)
+            or "Provider setup surface",
+            secret=field.secret,
+            required=field.required,
+        )
+        for field in fields
+    )
+
+
+def _build_runtime_checks(
+    spec: IMProviderSpec,
+    fields: tuple[IMSetupField, ...],
+) -> tuple[IMRuntimeCheck, ...]:
+    setup_mode = IMSetupMode(spec.setup_mode.value)
+    checks: list[IMRuntimeCheck] = [
+        IMRuntimeCheck(
+            name="Profile contract",
+            command="load IM profile and build adapter",
+            expected="The configured provider can be materialized from its profile.",
+        )
+    ]
+    required_fields = tuple(field.key for field in fields if field.required)
+    if required_fields:
+        checks.append(
+            IMRuntimeCheck(
+                name="Required fields",
+                command="validate non-empty fields: " + ", ".join(required_fields),
+                expected="Every required field is present before saving.",
+            )
+        )
+    if setup_mode is IMSetupMode.LOCAL_DAEMON:
+        checks.append(
+            IMRuntimeCheck(
+                name="Local daemon",
+                command="open configured host and port before connect",
+                expected="The local daemon accepts requests from Perdura.",
+            )
+        )
+    if setup_mode is IMSetupMode.LOCAL_DB:
+        checks.append(
+            IMRuntimeCheck(
+                name="Local state",
+                command=(
+                    "validate configured local path exists when the provider requires one"
+                ),
+                expected="The local database or profile is readable by the runtime.",
+            )
+        )
+    if setup_mode is IMSetupMode.QR:
+        checks.append(
+            IMRuntimeCheck(
+                name="QR session",
+                command=(
+                    "POST /ui-api/v1/plugins/{name}/im/sessions and watch "
+                    "the session status"
+                ),
+                expected=(
+                    "A real qr_content value is returned and eventually reaches ready."
+                ),
+            )
+        )
+    return tuple(checks)
+
+
+def _build_qr_flow(spec: IMProviderSpec) -> IMQRFlow | None:
+    if IMSetupMode(spec.setup_mode.value) is not IMSetupMode.QR:
+        return None
+    return IMQRFlow(
+        start_endpoint="/ui-api/v1/plugins/{name}/im/sessions",
+        status_endpoint=("/ui-api/v1/plugins/{name}/im/sessions/{session_id}"),
+        qr_content_field="qr_content",
+        ready_state="ready",
+    )
+
+
+def _build_post_connect_steps(
+    spec: IMProviderSpec,
+) -> tuple[IMPostConnectStep, ...]:
+    if spec.post_connect_discovery:
+        return (
+            IMPostConnectStep(
+                title="Discover connected session",
+                action=spec.post_connect_discovery,
+                expected_result="The target session is visible to the agent.",
+            ),
+        )
+    return ()
 
 
 def persist_runtime_im_config(

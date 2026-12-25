@@ -16,6 +16,7 @@ from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
     MessageId,
+    RunId,
 )
 from pydantic import (
     AliasChoices,
@@ -139,6 +140,11 @@ class PluginPortContext(BaseModel):
             raise ValueError("Plugin Port request scope fields must be non-empty")
         return normalized
 
+    @property
+    def run_id(self) -> RunId | None:
+        """v0.1.4 compatibility view; Runs are retired so current hosts pass None unless scoped."""
+        return None if self.inference_id is None else RunId(str(self.inference_id))
+
 
 @runtime_checkable
 class PluginPortHandler(Protocol):
@@ -203,6 +209,11 @@ class PluginPortBinding(BaseModel):
             raise ValueError("PluginPortBinding text fields must be non-empty")
         return normalized
 
+    @property
+    def run_id(self) -> RunId | None:
+        """v0.1.4 compatibility view; Runs are retired so current hosts pass None unless scoped."""
+        return None if self.inference_id is None else RunId(str(self.inference_id))
+
     @classmethod
     def create(
         cls,
@@ -210,14 +221,22 @@ class PluginPortBinding(BaseModel):
         instance_key: PluginInstanceKey,
         activation_message_id: MessageId,
         context_id: ContextId | None,
-        inference_id: InferenceAddress | None,
+        inference_id: InferenceAddress | None = None,
+        run_id: RunId | None = None,
     ) -> PluginPortBinding:
+        if inference_id is not None and run_id is not None:
+            raise ValueError("Pass either inference_id or run_id, not both")
+        target_id = (
+            inference_id
+            if inference_id is not None
+            else (None if run_id is None else InferenceAddress(str(run_id)))
+        )
         material = ":".join(
             (
                 instance_key.registry_key,
                 str(activation_message_id),
                 "" if context_id is None else str(context_id),
-                "" if inference_id is None else str(inference_id),
+                "" if target_id is None else str(target_id),
             )
         )
         binding_id = CapabilityToken(
@@ -228,7 +247,7 @@ class PluginPortBinding(BaseModel):
             instance_key=instance_key,
             activation_message_id=activation_message_id,
             context_id=context_id,
-            inference_id=inference_id,
+            inference_id=target_id,
         )
 
 
