@@ -64,7 +64,7 @@ from perdura.infra.runtime.execution.eager_mcp_activation import (
 )
 from perdura.infra.runtime.execution.memory_runtimes import BoundMemory
 from perdura.infra.runtime.sandbox.boundary_notice import agent_boundary_notice
-from perdura.infra.runtime.sandbox.workdir_traversal import walk_workdir
+from perdura.infra.runtime.sandbox.workdir_traversal import list_workdir
 from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
@@ -83,10 +83,7 @@ from perdura.kernel.execution.inference_prompt import (
     is_first_inference,
 )
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
-from perdura.kernel.execution.workdir_listing import (
-    WorkdirListing,
-    bound_workdir_listing,
-)
+from perdura.kernel.execution.workdir_listing import WorkdirListing
 from perdura.kernel.inbox.claims import is_opening_input
 from perdura.kernel.memory.message_recall import recall_text_memory
 from perdura.kernel.messaging.rows import RowReader
@@ -260,13 +257,8 @@ class ContextInferenceFacts:
         )
         initial_workspace: WorkdirListing | None = None
         if not maintenance and held.first_inference:
-            snapshot = await to_thread.run_sync(
-                walk_workdir, str(authority.filesystem.workdir)
-            )
-            initial_workspace = bound_workdir_listing(
-                files=snapshot.files.keys(),
-                directories=snapshot.directories,
-                truncated=snapshot.truncated,
+            initial_workspace = await to_thread.run_sync(
+                list_workdir, str(authority.filesystem.workdir)
             )
         await to_thread.run_sync(
             partial(

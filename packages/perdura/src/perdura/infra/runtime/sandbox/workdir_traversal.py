@@ -15,6 +15,11 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 
+from perdura.kernel.execution.workdir_listing import (
+    WORKDIR_LISTING_DIRECTORY_LIMIT,
+    WorkdirListing,
+    bound_workdir_listing,
+)
 from perdura.kernel.execution.workspace_changes import (
     WORKDIR_TRAVERSAL_ENTRY_CEILING,
     WORKDIR_TRAVERSAL_SKIPPED_DIRECTORY_NAMES,
@@ -22,6 +27,11 @@ from perdura.kernel.execution.workspace_changes import (
     WorkdirChangeKind,
     WorkdirSnapshotDelta,
 )
+
+# Per-directory scandir caps for the two-level opening listing: never walk a
+# huge directory beyond what is needed to sort and display its bounded slice.
+WORKDIR_LISTING_ROOT_SCAN_CEILING = 256
+WORKDIR_LISTING_CHILD_SCAN_CEILING = 64
 
 
 @dataclass(frozen=True)
@@ -31,6 +41,82 @@ class WorkdirSnapshot:
     files: dict[str, tuple[int, int]] = field(default_factory=dict)
     directories: frozenset[str] = frozenset()
     truncated: bool = False
+
+
+def _scan_one_level(
+    directory: str,
+    *,
+    relative_prefix: str,
+    entry_ceiling: int,
+) -> tuple[list[str], list[str], bool]:
+    """Read at most ``entry_ceiling`` entries from one directory without stat()."""
+
+    files: list[str] = []
+    directories: list[str] = []
+    seen = 0
+    truncated = False
+    try:
+        with os.scandir(directory) as iterator:
+            for entry in iterator:
+                if seen >= entry_ceiling:
+                    truncated = True
+                    break
+                seen += 1
+                try:
+                    is_dir = entry.is_dir(follow_symlinks=False)
+                except OSError:
+                    continue
+                if is_dir and entry.name in WORKDIR_TRAVERSAL_SKIPPED_DIRECTORY_NAMES:
+                    continue
+                relative = (
+                    f"{relative_prefix}/{entry.name}" if relative_prefix else entry.name
+                )
+                if is_dir:
+                    directories.append(relative)
+                else:
+                    files.append(relative)
+    except OSError:
+        return [], [], False
+    return files, directories, truncated
+
+
+def list_workdir(root: str) -> WorkdirListing:
+    """Build the bounded two-level workspace listing without walking deep or huge folders."""
+
+    if not root:
+        return WorkdirListing()
+    resolved_root = os.path.realpath(root)
+    if not os.path.isdir(resolved_root):
+        return WorkdirListing()
+    top_files, top_dirs, truncated = _scan_one_level(
+        resolved_root,
+        relative_prefix="",
+        entry_ceiling=WORKDIR_LISTING_ROOT_SCAN_CEILING,
+    )
+    top_listing = bound_workdir_listing(
+        files=top_files, directories=top_dirs, truncated=truncated
+    )
+    listed_dirs = [
+        entry.path.removesuffix("/")
+        for entry in top_listing.entries
+        if entry.path.endswith("/")
+    ][:WORKDIR_LISTING_DIRECTORY_LIMIT]
+    all_files = list(top_files)
+    all_dirs = list(top_dirs)
+    for directory in listed_dirs:
+        child_files, child_dirs, child_truncated = _scan_one_level(
+            os.path.join(resolved_root, directory),
+            relative_prefix=directory,
+            entry_ceiling=WORKDIR_LISTING_CHILD_SCAN_CEILING,
+        )
+        all_files.extend(child_files)
+        all_dirs.extend(child_dirs)
+        truncated = truncated or child_truncated
+    return bound_workdir_listing(
+        files=all_files,
+        directories=all_dirs,
+        truncated=truncated,
+    )
 
 
 def walk_workdir(root: str) -> WorkdirSnapshot:
@@ -164,7 +250,10 @@ def workdir_snapshot_delta(
 
 
 __all__ = [
+    "WORKDIR_LISTING_CHILD_SCAN_CEILING",
+    "WORKDIR_LISTING_ROOT_SCAN_CEILING",
     "WorkdirSnapshot",
+    "list_workdir",
     "walk_workdir",
     "workdir_snapshot_delta",
 ]
