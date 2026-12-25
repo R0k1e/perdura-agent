@@ -27,6 +27,19 @@ class RowsRead:
 
         return len(self._read[database.resolve(), kind.name])
 
+    def take(self, database: Path) -> dict[str, int]:
+        """How many different rows of each kind were read; counting starts anew."""
+
+        store = database.resolve()
+        taken = {
+            kind: len(numbers)
+            for (path, kind), numbers in self._read.items()
+            if path == store and numbers
+        }
+        for key in [key for key in self._read if key[0] == store]:
+            del self._read[key]
+        return taken
+
 
 def record_rows_read(monkeypatch: pytest.MonkeyPatch) -> RowsRead:
     """Watch every store of this process from now on."""
