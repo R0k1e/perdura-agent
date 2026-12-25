@@ -17,8 +17,10 @@ from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOutcome,
+    OperationOutcomeCertainty,
     operation_outcome_certainty,
 )
+from perdura.abi.execution.syscall_wait import WAIT_ONLY_SYSCALLS
 from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneNamespaceObservation,
@@ -29,6 +31,7 @@ from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_
 from perdura.abi.plugin.events import SubscriptionHoldReason
 from perdura.abi.plugin.provider import ModelCompletion
 from perdura.abi.tool.availability import AgentRole
+from perdura.abi.tool.effect import ToolEffect
 from perdura.kernel.communication.context_opening import (
     operator_channel_id,
     parent_context_channel_id,
@@ -75,7 +78,9 @@ from perdura.kernel.context.context_tail import (
     settlement_entry,
 )
 from perdura.kernel.context.events.firing_rows import (
+    firing_chain,
     hold_subscription,
+    last_judged_firing,
     take_pending_firing,
 )
 from perdura.kernel.context.inference_commands import (
@@ -138,7 +143,13 @@ from perdura.kernel.inbox.claims import (
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.primitive.identities import CommandId, CommandName, MessageId, WorkItemId
+from perdura.primitive.identities import (
+    CommandId,
+    CommandName,
+    MessageId,
+    SubscriptionId,
+    WorkItemId,
+)
 
 _FINISHED = frozenset({CodeRunOutcome.SUCCEEDED, CodeRunOutcome.NEEDS_DECISION})
 
@@ -255,7 +266,11 @@ def settle_code_run(tx: ContextTransaction, data: SettleCodeRun) -> None:
         )
     if submission.subscription_id is not None and fact.progress_limited:
         hold_subscription(
-            tx, submission.subscription_id, reason=SubscriptionHoldReason.NO_PROGRESS
+            tx,
+            submission.subscription_id,
+            reason=SubscriptionHoldReason.OUTCOME_UNKNOWN
+            if fact.progress is None
+            else SubscriptionHoldReason.CONSECUTIVE_FAILURES,
         )
     if fact.wakes:
         receive_own_fact(tx)
@@ -384,7 +399,11 @@ def _settlement(
     )
     fact = with_refusals(_ended_by_change(tx, fact), operations)
     chain, progress = _progress(tx, submission, fact, operations)
-    limited = progress is not None and progress.streak >= data.progress_limit
+    limited = (
+        submission.subscription_id is not None and _effect_unknown(fact, operations)
+        if progress is None
+        else progress.streak >= data.progress_limit
+    )
     # An Inference that ended, or stopped waiting, leaves the result to wake
     # the Agent as background code does.
     inline = data.awaited and _still_awaits(tx, submission, admission)
@@ -472,11 +491,12 @@ def _progress(
 
     origin = submission.inference_origin
     if submission.subscription_id is not None:
-        chain = f"subscription:{submission.subscription_id}"
-    elif origin is not None:
-        chain = inference_chain(tx, origin)
-    else:
+        return firing_chain(submission.subscription_id), _firing_progress(
+            tx, submission.subscription_id, fact, operations
+        )
+    if origin is None:
         return None, None
+    chain = inference_chain(tx, origin)
     if fact.outcome is CodeRunOutcome.CANCELLED:
         return chain, None
     succeeded = fact.outcome in _FINISHED
@@ -500,6 +520,61 @@ def _progress(
             operations=operations,
         ),
         earlier=chain_progress(tx, chain),
+    )
+
+
+def _firing_progress(
+    tx: ContextTransaction,
+    subscription_id: SubscriptionId,
+    fact: CodeRunSettlement,
+    operations: tuple[NativeOperationRecord, ...],
+) -> StepProgress | None:
+    """A firing's verdict: only failures in a row since the last pause add up.
+
+    None for one that was cancelled or that the Host stopped, which count as
+    nothing, and for one with an unknown effect, which pauses by itself.
+    """
+
+    if (
+        fact.outcome is CodeRunOutcome.CANCELLED
+        or fact.stopped_by_host
+        or _effect_unknown(fact, operations)
+    ):
+        return None
+    last = last_judged_firing(tx, subscription_id)
+    failures = (
+        0
+        if last is None or last.progress is None or last.progress_limited
+        else last.progress.streak
+    )
+    return StepProgress(
+        observation_digest=text_sha256(fact.outcome.value),
+        new_input=False,
+        state_changed=False,
+        streak=0 if fact.outcome in _FINISHED else failures + 1,
+    )
+
+
+def _effect_unknown(
+    fact: CodeRunSettlement, operations: tuple[NativeOperationRecord, ...]
+) -> bool:
+    """Whether lost code left a call that may have changed something.
+
+    An orderly stop of the Host ended the code and its calls itself. A call that
+    only observes or waits can run again without harm, and one with a recorded
+    end is known.
+    """
+
+    return (
+        fact.outcome is CodeRunOutcome.INTERRUPTED
+        and not fact.stopped_by_host
+        and any(
+            operation_outcome_certainty(operation.phase, operation.outcome)
+            is OperationOutcomeCertainty.MAY_HAVE_RUN
+            and operation.request.tool_effect is not ToolEffect.OBSERVE
+            and operation.request.name not in WAIT_ONLY_SYSCALLS
+            for operation in operations
+        )
     )
 
 

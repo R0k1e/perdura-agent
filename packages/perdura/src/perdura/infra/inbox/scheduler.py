@@ -94,6 +94,8 @@ from perdura.kernel.context.code_run_definitions import (
 )
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_GOAL_CHANGED,
+    FIRING_CODE_FOLLOWS,
+    FIRING_EVENT_FOLLOWS,
     CodeRunClaim,
     CodeRunLimit,
     CodeRunOrigin,
@@ -861,10 +863,10 @@ class ContextLanes:
                 # The model submitted no such code in its work, so only this
                 # says what the firing was to do, and for which event.
                 event = await self._event_of(submission)
-                told = "" if event is None else f". Its event was: {event}"
+                told = "" if event is None else f"{FIRING_EVENT_FOLLOWS}{event}"
                 settlement = settlement.model_copy(
                     update={
-                        "detail": f"{settlement.detail}{told}. Its code was:\n"
+                        "detail": f"{settlement.detail}{told}{FIRING_CODE_FOLLOWS}"
                         f"{submission.canonical_code}"
                     }
                 )
@@ -1309,6 +1311,7 @@ class ContextLanes:
                                         claim=claim,
                                         outcome=CodeRunOutcome.INTERRUPTED,
                                         detail=_start_failure_detail(error),
+                                        started=False,
                                     )
                                 )
                                 break
@@ -1417,6 +1420,8 @@ class ContextLanes:
                         "exception_type": None,
                     }
                 )
+            elif interrupted and provider_stop_marked():
+                settlement = settlement.model_copy(update={"stopped_by_host": True})
             if interrupted:
                 # The process that ran this code stopped: the next CodeRun
                 # starts a new one from the committed namespace.
@@ -1633,6 +1638,7 @@ class ContextLanes:
                         claim=active.claim,
                         outcome=CodeRunOutcome.CANCELLED,
                         detail=active.cancellation_detail or "",
+                        started=False,
                     )
                 )
                 return

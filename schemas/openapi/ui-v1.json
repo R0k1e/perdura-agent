@@ -5415,6 +5415,17 @@
             "title": "Owner Context Id",
             "type": "string"
           },
+          "pause_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pause Error"
+          },
           "pause_reason": {
             "anyOf": [
               {
@@ -24575,7 +24586,8 @@
       "SubscriptionHoldReason": {
         "description": "Why a subscription stopped firing until it is resumed.",
         "enum": [
-          "no_progress"
+          "consecutive_failures",
+          "outcome_unknown"
         ],
         "title": "SubscriptionHoldReason",
         "type": "string"

@@ -515,6 +515,11 @@ class CodeRunStillRunning(BaseModel):
     )
 
 
+# After what interrupted a firing's code, its detail states the event and the code.
+FIRING_EVENT_FOLLOWS = ". Its event was: "
+FIRING_CODE_FOLLOWS = ". Its code was:\n"
+
+
 class CodeRunSettlement(BaseModel):
     """The one fact that ends a CodeRun.
 
@@ -576,9 +581,14 @@ class CodeRunSettlement(BaseModel):
     stopped_at: CodeRunStopPoint | None = None
     operations: tuple[CodeRunOperationSummary, ...] = ()
     progress: StepProgress | None = None
-    # Whether this settlement reached the consecutive no-progress limit.
+    # False for a CodeRun that ended before any of its code could run.
+    started: bool = Field(default=True, exclude_if=lambda value: value)
+    # The Host ended this CodeRun and its calls itself, in an orderly stop.
+    stopped_by_host: bool = Field(default=False, exclude_if=lambda value: not value)
+    # Whether this settlement reached the consecutive limit, or paused its
+    # subscription because its outcome is unknown.
     progress_limited: bool = False
-    # The chain the no-progress limit counts within: one subscription, or the
+    # The chain the limit counts within: one subscription's failures, or the
     # CodeRuns one inference submitted.
     progress_chain: str | None = None
     # Whether the submitting inference was still waiting for this CodeRun and

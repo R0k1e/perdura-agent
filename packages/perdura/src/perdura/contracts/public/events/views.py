@@ -108,6 +108,8 @@ class ContextEvent(BaseModel, frozen=True):
     last_fired_at: float | None = None
     name: SubscriptionName = None
     pause_reason: SubscriptionHoldReason | None = None
+    # How the run that paused it failed.
+    pause_error: str | None = None
 
 
 class EventScheduleOccurrenceView(BaseModel, frozen=True):

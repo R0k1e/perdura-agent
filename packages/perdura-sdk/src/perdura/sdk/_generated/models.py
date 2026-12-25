@@ -1685,7 +1685,8 @@ class SubscriptionHoldReason(StrEnum):
     Why a subscription stopped firing until it is resumed.
     """
 
-    NO_PROGRESS = "no_progress"
+    CONSECUTIVE_FAILURES = "consecutive_failures"
+    OUTCOME_UNKNOWN = "outcome_unknown"
 
 
 class SubscriptionSourceKind(StrEnum):
@@ -2133,6 +2134,7 @@ class ContextEvent(BaseModel):
     notify: CodeRunNotify = CodeRunNotify.ON_FAILURE
     origin: EventSubscriptionOrigin
     owner_context_id: Annotated[str, Field(min_length=1, title="Owner Context Id")]
+    pause_error: Annotated[str | None, Field(title="Pause Error")] = None
     pause_reason: SubscriptionHoldReason | None = None
     registered_at: Annotated[float, Field(title="Registered At")]
     source: Annotated[

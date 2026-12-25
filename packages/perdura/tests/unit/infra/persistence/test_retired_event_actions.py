@@ -13,7 +13,7 @@ from types import FunctionType, SimpleNamespace
 import anyio
 import pytest
 from perdura.abi.json import JsonObject
-from perdura.abi.plugin.events import EventSubscriptionStatus
+from perdura.abi.plugin.events import EventSubscriptionStatus, SubscriptionHoldReason
 from perdura.abi.plugin.security import OpaqueSecretRef
 from perdura.abi.tool.shell_arguments import bind_shell_spawn
 from perdura.infra.persistence.message_log.record_payload import (
@@ -222,6 +222,18 @@ def test_a_cancelled_code_action_is_named_with_its_schedule() -> None:
     assert stated["action"] == action
 
 
+@pytest.mark.parametrize("reason", list(SubscriptionHoldReason))
+def test_a_paused_message_stays_paused_for_its_reason(
+    reason: SubscriptionHoldReason,
+) -> None:
+    # A released subscription kept its pause when its command became a message.
+    record = _upgraded(
+        {"kind": "msg", "text": "Look at the door"}, spawn_hold=reason.value
+    )
+    assert record.status is EventSubscriptionStatus.PAUSED
+    assert record.hold is reason
+
+
 @pytest.mark.parametrize(
     "facts", [{"fire_count": 2}, {"cancelled": True}], ids=["used", "cancelled"]
 )
@@ -295,14 +307,18 @@ def test_a_failed_command_fails_its_firing() -> None:
         _fire(record, exit_code=3)
 
 
-def test_a_paused_command_stays_paused() -> None:
+@pytest.mark.parametrize("reason", list(SubscriptionHoldReason))
+def test_a_paused_command_stays_paused_for_its_reason(
+    reason: SubscriptionHoldReason,
+) -> None:
     record = _upgraded(
         _SPAWN,
         fire_count=5,
         spawn_failure_streak=3,
-        spawn_hold="consecutive_failures",
+        spawn_hold=reason.value,
     )
     assert record.status is EventSubscriptionStatus.PAUSED
+    assert record.hold is reason
     assert record.subscription.action is not None
 
 

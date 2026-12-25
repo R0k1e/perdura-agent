@@ -43,7 +43,10 @@ from perdura.abi.plugin.events import (
     WorkItemEventValue,
 )
 from perdura.kernel.communication.transform import MESSAGE_PREVIEW_CHARS
-from perdura.kernel.context.code_run_state import CodeRunSubmission
+from perdura.kernel.context.code_run_state import (
+    CodeRunSettlement,
+    CodeRunSubmission,
+)
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.events.commands import (
     derive_event_schedule_id,
@@ -68,6 +71,7 @@ from perdura.kernel.context.routing import (
     ClaimMessageForSubscription,
 )
 from perdura.kernel.context.rows import (
+    CODE_RUN_SETTLEMENT,
     INPUT,
     PENDING_FIRING,
     SCHEDULE,
@@ -89,7 +93,7 @@ from perdura.kernel.inbox.claims import (
 )
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
-from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
     CommandName,
     MessageId,
@@ -99,6 +103,9 @@ from perdura.primitive.identities import (
 )
 from perdura.primitive.text import clip_cell
 from returns.result import Failure
+
+# Firings read at a time to find the latest that counted.
+_JUDGED_PAGE = 8
 
 
 def event_source(
@@ -482,6 +489,30 @@ def drop_unowned_firings(tx: ContextTransaction) -> None:
             tx.get(SUBSCRIPTION, str(firing.subscription_id)), owner=owner
         ):
             tx.delete(firing)
+
+
+def firing_chain(subscription_id: SubscriptionId) -> str:
+    """The chain in which the failures of one subscription's firings add up."""
+
+    return f"subscription:{subscription_id}"
+
+
+def last_judged_firing(
+    rows: RowReader, subscription_id: SubscriptionId
+) -> CodeRunSettlement | None:
+    """The latest firing that counted: not one cancelled or stopped by the Host."""
+
+    chain = ("chain", firing_chain(subscription_id))
+    before = None
+    while page := rows.page(
+        CODE_RUN_SETTLEMENT,
+        RowPage(lookup=chain, before=before, limit=_JUDGED_PAGE, newest_first=True),
+    ):
+        before = page[-1][0]
+        for _number, settlement in page:
+            if settlement.progress is not None or settlement.progress_limited:
+                return settlement
+    return None
 
 
 def hold_subscription(

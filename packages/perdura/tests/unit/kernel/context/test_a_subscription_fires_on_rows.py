@@ -325,7 +325,7 @@ async def test_a_firing_waits_for_its_code_until_it_is_submitted(tmp_path) -> No
     # Held, it keeps the firing and starts nothing; resumed, it goes on.
     await store.step(
         lambda tx: hold_subscription(
-            tx, _WATCH, reason=SubscriptionHoldReason.NO_PROGRESS
+            tx, _WATCH, reason=SubscriptionHoldReason.CONSECUTIVE_FAILURES
         )
     )
     assert await store.read(dispatchable_firings) == ()
@@ -402,7 +402,7 @@ async def test_an_updated_timer_waits_for_its_new_time_only(tmp_path) -> None:
     # A pause does not shift the rhythm.
     await store.step(
         lambda tx: hold_subscription(
-            tx, _WATCH, reason=SubscriptionHoldReason.NO_PROGRESS
+            tx, _WATCH, reason=SubscriptionHoldReason.CONSECUTIVE_FAILURES
         )
     )
     assert await _times(store) == {}

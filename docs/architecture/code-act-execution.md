@@ -951,7 +951,9 @@ error of the CodeRun also states a stable location; a Host stop, a cancellation
 and a stop at a declared limit record none. The next CodeRun runs in a fresh process
 restored from the latest commit; it waits only until the interrupted CodeRuns
 have left the ended process. Repeated failures with one signature from the
-same source are repeated observations and reach the no-progress ceiling. A
+same inference are repeated observations and reach the no-progress ceiling; a
+firing lost with its process or a killed Host pauses its subscription at once if
+a call that may change something has no known end. A
 process exit caused by Host shutdown is cleanup, not a request to restart the
 whole backend. Every interrupted settlement records its cause in its detail:
 a settlement the Runtime could not record names the error that stopped it

@@ -127,16 +127,16 @@ async def _submit(
     )
 
 
-async def _settle(context: LivedContext, claim: CodeRunClaim) -> None:
+async def _settle(
+    context: LivedContext, claim: CodeRunClaim, outcome: CodeRunOutcome
+) -> None:
     await context.happens(
         SETTLE_CODE_RUN,
         SettleCodeRun(
             message_id=MessageId(f"settle-{claim.code_run_id}"),
             occurred_at=OccurredAt(context.time),
             source=SOURCE,
-            settlement=CodeRunSettlement(
-                claim=claim, outcome=CodeRunOutcome.SUCCEEDED, value_excerpt="42"
-            ),
+            settlement=CodeRunSettlement(claim=claim, outcome=outcome),
             progress_limit=1,
         ),
     )
@@ -172,15 +172,15 @@ async def test_held_firing_waits_while_another_subscription_dispatches(
         await _register(context, tmp_path, "active")
         await _register(context, tmp_path, "replaced")
         first = await _fire(context, "held", "first")
-        await _settle(context, await _submit(context, first))
+        await _settle(context, await _submit(context, first), CodeRunOutcome.SUCCEEDED)
         second = await _fire(context, "held", "second")
         # Exercise the retained identity from before CodeRuns acquired short IDs.
         running = await _submit(context, second, legacy=True)
         held = await _fire(context, "held", "third")
-        await _settle(context, running)
+        await _settle(context, running, CodeRunOutcome.FAILED)
         assert (
             await _subscribed(context, "held")
-        ).hold is SubscriptionHoldReason.NO_PROGRESS
+        ).hold is SubscriptionHoldReason.CONSECUTIVE_FAILURES
         active = await _fire(context, "active", "fourth")
         assert await _pending(context) == (held, active)
         assert await _dispatchable(context) == (active,)

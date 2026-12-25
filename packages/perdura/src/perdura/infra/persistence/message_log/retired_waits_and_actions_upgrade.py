@@ -71,14 +71,7 @@ _RETIRED_SUBSCRIPTION_FIELDS = (
     "active_spawn_fired_at",
     "spawn_failure_streak",
 )
-_KEPT_HOLDS = frozenset({"no_progress"})
-# Why v0.1.4 paused a command (`spawn_hold`), as the reason it stays paused for.
-# This revision pauses a subscription for one reason only.
-_RELEASED_HOLDS = {
-    "consecutive_failures": SubscriptionHoldReason.NO_PROGRESS.value,
-    "outcome_unknown": SubscriptionHoldReason.NO_PROGRESS.value,
-}
-_OUTCOME_UNKNOWN = "outcome_unknown"
+_OUTCOME_UNKNOWN = SubscriptionHoldReason.OUTCOME_UNKNOWN.value
 # The end of a failed command's error output that its failure states.
 _FAILURE_CHARS = 2000
 # The length a NeedsDecision reason may have, and the part of a webhook
@@ -153,9 +146,7 @@ def _subscription(started: frozenset[str], record: _Payload) -> _Payload | None:
         }
     if cancels:
         rewritten["cancelled"] = True
-    elif isinstance(hold, str) and hold in _RELEASED_HOLDS:
-        rewritten["hold"] = _RELEASED_HOLDS[hold]
-    elif hold in _KEPT_HOLDS:
+    elif hold is not None:
         rewritten["hold"] = hold
     return rewritten
 

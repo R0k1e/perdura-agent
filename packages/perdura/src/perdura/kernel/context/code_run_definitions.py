@@ -1272,7 +1272,9 @@ def _hold_stalled_subscription(
     return state.model_copy(
         update={
             "events": state.events.replace(
-                record.model_copy(update={"hold": SubscriptionHoldReason.NO_PROGRESS})
+                record.model_copy(
+                    update={"hold": SubscriptionHoldReason.CONSECUTIVE_FAILURES}
+                )
             ),
             "schedules": schedules,
         }

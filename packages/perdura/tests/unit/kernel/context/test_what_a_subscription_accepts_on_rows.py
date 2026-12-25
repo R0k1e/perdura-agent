@@ -297,7 +297,9 @@ async def test_a_resumed_timer_without_a_firing_left_is_over(tmp_path: Path) -> 
     await register(store, "watch", TimerEverySource(seconds=5.0, max_fires=3))
 
     def spent(tx) -> None:
-        hold_subscription(tx, _WATCH, reason=SubscriptionHoldReason.NO_PROGRESS)
+        hold_subscription(
+            tx, _WATCH, reason=SubscriptionHoldReason.CONSECUTIVE_FAILURES
+        )
         record = tx.get(SUBSCRIPTION, str(_WATCH))
         tx.put(record.model_copy(update={"fire_count": 3}))
 

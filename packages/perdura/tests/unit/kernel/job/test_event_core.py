@@ -365,7 +365,7 @@ def test_every_subscription_status_is_reachable_from_one_record() -> None:
         EventSubscriptionRecord(
             subscription=_subscription(_ACTION),
             registered_message_id=MessageId("registered-held"),
-            hold=SubscriptionHoldReason.NO_PROGRESS,
+            hold=SubscriptionHoldReason.CONSECUTIVE_FAILURES,
         ).status
     )
 
@@ -431,7 +431,7 @@ def _held_timer(*, fire_count: int, max_fires: int) -> tuple[EventState, Schedul
                 subscription=subscription,
                 registered_message_id=MessageId("registered"),
                 fire_count=fire_count,
-                hold=SubscriptionHoldReason.NO_PROGRESS,
+                hold=SubscriptionHoldReason.CONSECUTIVE_FAILURES,
             ),
         )
     )

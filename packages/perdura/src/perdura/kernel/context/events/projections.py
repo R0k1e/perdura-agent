@@ -21,11 +21,13 @@ from perdura.abi.plugin.events import (
     SubscriptionHoldReason,
 )
 from perdura.kernel.context.code_run_state import (
+    FIRING_CODE_FOLLOWS,
+    FIRING_EVENT_FOLLOWS,
     CodeRunOutcome,
     code_run_id_forms,
     event_code_command_id,
 )
-from perdura.kernel.context.events.firing_rows import pending_timers
+from perdura.kernel.context.events.firing_rows import last_judged_firing, pending_timers
 from perdura.kernel.context.events.messages import (
     EVENT_FIRED,
     EVENT_SOURCE_CONDITION_FAILED,
@@ -75,6 +77,8 @@ class AgentEventRecord(BaseModel, frozen=True):
     last_fired_at: float | None = None
     name: str | None = None
     pause_reason: SubscriptionHoldReason | None = None
+    # How the run that paused it failed.
+    pause_error: str | None = None
 
 
 class EventWakeExecutionRecord(BaseModel, frozen=True):
@@ -170,6 +174,7 @@ class _Subscriptions(NamedTuple):
     position: LogPosition
     records: tuple[EventSubscriptionRecord, ...]
     next_fire_at: dict[SubscriptionId, float]
+    pause_errors: dict[SubscriptionId, str]
 
 
 def _subscriptions(rows: ContextRows) -> _Subscriptions:
@@ -187,7 +192,27 @@ def _subscriptions(rows: ContextRows) -> _Subscriptions:
             )
             is not None
         },
+        {
+            subscription_id: error
+            for record in records
+            if record.hold is not None
+            and (
+                error := _pause_error(
+                    rows, subscription_id := record.subscription.subscription_id
+                )
+            )
+        },
     )
+
+
+def _pause_error(rows: RowReader, subscription_id: SubscriptionId) -> str | None:
+    """How the run that paused this subscription failed."""
+
+    last = last_judged_firing(rows, subscription_id)
+    if last is None or not last.progress_limited:
+        return None
+    failed = last.detail.partition(FIRING_CODE_FOLLOWS)[0]
+    return failed.partition(FIRING_EVENT_FOLLOWS)[0] or None
 
 
 async def build_context_events(
@@ -243,6 +268,7 @@ async def build_context_events(
                 last_fired_at=last_fired_at,
                 name=subscription.name,
                 pause_reason=record.hold,
+                pause_error=held.pause_errors.get(subscription.subscription_id),
             )
         )
     records.sort(
