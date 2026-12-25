@@ -323,3 +323,21 @@ async def open_unattended_code_call_context(root: Path) -> CodeCallContext:
     inference = await held.answers(await held.hears("Do it"))
     claim = await held.runs("code", inference)
     return CodeCallContext(root, held, inference, claim)
+
+
+async def run_interaction(
+    executor: RunOwnedOperationExecutor, operation: object, arguments: JsonObject
+) -> object:
+    """Prepare one interaction of code and run it as the Host does."""
+
+    ctx = CodeCallProviderContext(executor)
+    prepared = await executor.prepare_interaction(operation, arguments, ctx)
+    try:
+        await ctx.require_permissions(
+            prepared.requirements,
+            ownership=prepared.ownership,
+            refusal_aliases=prepared.refusal_aliases,
+        )
+        return await prepared.invoke(ctx)
+    finally:
+        prepared.close()
