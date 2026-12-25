@@ -1,0 +1,185 @@
+"""The Host operations of one recorded call of code, on a stored Context.
+
+The executor is the product's own; its Context ports are one real store. Every
+collaborator a test does not state fails on first use.
+"""
+
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import cast
+
+import anyio
+from perdura.abi.execution.process_boundary import SandboxMode
+from perdura.abi.execution.sandbox_policy import ApprovalPolicy
+from perdura.abi.execution.syscall import OperationPhase
+from perdura.abi.json import JsonObject
+from perdura.app.context_admission import ContextAdmissionCoordinator
+from perdura.app.context_live_permissions import ContextLivePermissions
+from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
+from perdura.infra.persistence.security.secrets.operation_backend import (
+    SecretOperationBackend,
+)
+from perdura.infra.runtime.execution.operation_executor import (
+    RunOperationServices,
+    RunOwnedOperationExecutor,
+)
+from perdura.kernel.context.code_run_state import CodeRunClaim, InferenceAdmission
+from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.message_log import AppendReceipt
+from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.primitive.identities import ContextId, LogPosition, OccurredAt
+
+from helpers.actor_deadline import actor_test_deadline
+from helpers.lived_context import LivedContext, open_lived_context
+from helpers.permission_call import CallLineage
+from helpers.stored_context import StoredContext
+
+
+class _Unused:
+    """A collaborator the test does not reach."""
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+
+    def __getattr__(self, member: str) -> object:
+        raise AssertionError(f"Unexpected use of {self._name}.{member}")
+
+
+class _NoAdvance:
+    """Nothing else writes here, so a wait ends only when its own code does."""
+
+    async def receive(self) -> LogPosition:
+        await anyio.sleep_forever()
+        raise AssertionError("A wait without an advance cannot resume")
+
+    async def aclose(self) -> None:
+        pass
+
+
+class CodeCallContext:
+    """One Context whose code is running, and the ports its calls act through."""
+
+    def __init__(
+        self,
+        root: Path,
+        held: LivedContext,
+        inference: InferenceAdmission,
+        claim: CodeRunClaim,
+    ) -> None:
+        self.root, self.held = root, held
+        self.inference, self.claim = inference, claim
+        self.coordinator = ContextAdmissionCoordinator()
+        self.commands: list[Command] = []
+        self.sandbox = SandboxMode.WORKSPACE_WRITE
+        self.approval = ApprovalPolicy.ON_REQUEST
+        self.before_commit: Callable[[Command], object] | None = None
+        self.backend = SecretOperationBackend(LocalSecretBackend(root / "secrets.json"))
+
+    @property
+    def context_id(self) -> ContextId:
+        return self.held.store.context_id
+
+    async def rows[AnswerT](
+        self, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        return await self.held.store.read(question)
+
+    # The ports of the executor.
+
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        return await self.held.read(context_id, question)
+
+    async def now(self, context_id: ContextId) -> ContextNow:
+        return await self.held.now(context_id)
+
+    async def read_command_receipt(self, *asked: object) -> object:
+        return await self.held.read_command_receipt(*asked)
+
+    async def get_message(self, *asked: object) -> object:
+        return await self.held.get_message(*asked)
+
+    async def preparation_state(self, caller) -> ContextNow:
+        return await self.held.now(caller.context_id)
+
+    async def snapshot(self, caller) -> ContextNow:
+        self.coordinator.require_held()
+        return await self.held.now(caller.context_id)
+
+    async def submit(self, caller, command: Command) -> AppendReceipt:
+        self.coordinator.require_held()
+        if self.before_commit is not None:
+            await self.before_commit(command)
+        self.commands.append(command)
+        return await StoredContext.submit(self.held, caller.context_id, command)
+
+    async def submit_held(
+        self, context_id: ContextId, command: Command, **_deadline: object
+    ) -> AppendReceipt:
+        self.coordinator.require_held()
+        return await StoredContext.submit(self.held, context_id, command)
+
+    def subscribe(self, context_id: ContextId) -> "_NoAdvance":
+        assert context_id == self.context_id
+        return _NoAdvance()
+
+    async def records_call(
+        self,
+        name: str,
+        arguments: JsonObject | None = None,
+        *,
+        phase: OperationPhase = OperationPhase.REQUEST_COMMITTED,
+        claim: CodeRunClaim | None = None,
+    ) -> NativeOperationRecord:
+        return await self.held.calls(
+            claim or self.claim, name, arguments or {}, phase=phase
+        )
+
+    def executor(
+        self,
+        call: NativeOperationRecord,
+        *,
+        services: Mapping[str, object] | None = None,
+    ) -> RunOwnedOperationExecutor:
+        stated = dict(services or {})
+        collaborators = {
+            name: stated.get(name, _Unused(name))
+            for name in RunOperationServices.__dataclass_fields__
+        }
+        collaborators["configurations"] = stated.get("configurations")
+        collaborators["live_permissions"] = stated.get(
+            "live_permissions",
+            ContextLivePermissions(
+                self.context_id,
+                CallLineage(self.held, self.sandbox, self.approval, True),
+            ),
+        )
+        return RunOwnedOperationExecutor(
+            contexts=self,
+            access=self,
+            commands=self,
+            coordinator=self.coordinator,
+            context_id=self.context_id,
+            operation_id=call.operation_id,
+            operation_origin=call.origin,
+            instance_root=self.root,
+            clock=lambda: OccurredAt(self.held.time),
+            deadline_factory=actor_test_deadline,
+            user_timezone="UTC",
+            secret_backend=self.backend,
+            services=RunOperationServices(**cast("dict[str, object]", collaborators)),
+        )
+
+
+async def open_code_call_context(
+    root: Path,
+) -> CodeCallContext:
+    """A Context in which the person asked and the Agent's code started."""
+
+    held = await open_lived_context(root / "domain.db")
+    inference = await held.answers(await held.hears("Do it"))
+    claim = await held.runs("code", inference)
+    return CodeCallContext(root, held, inference, claim)

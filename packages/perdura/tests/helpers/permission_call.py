@@ -57,7 +57,7 @@ class _Call:
         return await StoredContext.submit(self._held, command)
 
 
-class _Lineage:
+class CallLineage:
     def __init__(
         self,
         held: LivedContext,
@@ -113,7 +113,7 @@ async def check_call_permissions(
         communication=_Unused(),
         interaction_support=_Unused(),
         live_permissions=ContextLivePermissions(
-            held.context_id, _Lineage(context, sandbox, approval, network)
+            held.context_id, CallLineage(context, sandbox, approval, network)
         ),
         requester_targets=_Unused(),
     )
