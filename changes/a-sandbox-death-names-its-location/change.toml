@@ -1,0 +1,25 @@
+[change]
+schema_version = 2
+id = "a-sandbox-death-names-its-location"
+
+[change.source]
+kind = "human_direction"
+summary = "TODO record the requested outcome and relevant basis; reference retained sources."
+
+[change.contract]
+version = 1
+approved_base = "6210b11b768c2c08aa32f21e1e790bc059e68a54" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "TODO describe one independently verifiable outcome."
+acceptance = ["TODO name observable positive and negative evidence."]
+
+[change.contract.autonomy]
+allowed = []
+requires_confirmation = []
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "TODO extend one owner; choose risk-based tests and reconcile current authorities."
