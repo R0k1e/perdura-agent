@@ -32,11 +32,11 @@ from perdura.infra.runtime.python_value_repository import (
 from perdura.kernel.context.code_run_state import CodeRunClaim, InferenceAdmission
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.syscall.commands import (
-    RECORD_SYSCALL_EXECUTION_STARTED,
-    RECORD_SYSCALL_REQUEST,
+    RecordOperation,
     RecordSyscallExecutionStarted,
     RecordSyscallRequest,
 )
+from perdura.kernel.syscall.operation_rows import RECORD_OPERATION
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -113,29 +113,30 @@ class NativeCreationScenario:
             context_id=self.context_id, run_id=self.run_id, operation_id=operation_id
         )
         await self.command(
-            RECORD_SYSCALL_REQUEST,
-            RecordSyscallRequest(
-                host_handle_source_operation_id=None,
-                context_id=self.context_id,
-                run_id=None,
+            RECORD_OPERATION,
+            RecordOperation(
                 operation_id=operation_id,
-                origin=CodeRunOperationOrigin(claim_message_id=self.claim.claim_id),
-                request=SyscallRequest(
-                    name=SyscallName(name),
-                    result_authority=MessageAuthority.RUNTIME,
-                    arguments=arguments,
-                ),
-                message_id=MessageId(f"{operation_id}:requested"),
-                occurred_at=OccurredAt(8),
-                deadline_at=OccurredAt(60),
-            ),
-        )
-        await self.command(
-            RECORD_SYSCALL_EXECUTION_STARTED,
-            RecordSyscallExecutionStarted(
-                operation_id=operation_id,
-                message_id=MessageId(f"{operation_id}:executing"),
                 occurred_at=OccurredAt(9),
+                request=RecordSyscallRequest(
+                    host_handle_source_operation_id=None,
+                    context_id=self.context_id,
+                    run_id=None,
+                    operation_id=operation_id,
+                    origin=CodeRunOperationOrigin(claim_message_id=self.claim.claim_id),
+                    request=SyscallRequest(
+                        name=SyscallName(name),
+                        result_authority=MessageAuthority.RUNTIME,
+                        arguments=arguments,
+                    ),
+                    message_id=MessageId(f"{operation_id}:requested"),
+                    occurred_at=OccurredAt(8),
+                    deadline_at=OccurredAt(60),
+                ),
+                started=RecordSyscallExecutionStarted(
+                    operation_id=operation_id,
+                    message_id=MessageId(f"{operation_id}:executing"),
+                    occurred_at=OccurredAt(9),
+                ),
             ),
         )
         return caller
@@ -143,7 +144,7 @@ class NativeCreationScenario:
     async def command(self, name, data):
         return await self.opened.commands.submit(
             self.context_id,
-            Command(command_id=CommandId(str(data.message_id)), name=name, data=data),
+            Command(command_id=CommandId(str(data.operation_id)), name=name, data=data),
             deadline=actor_test_deadline(),
         )
 
@@ -160,9 +161,8 @@ class NativeCreationScenario:
         return caller, receipt, target.record
 
     async def projection(self):
-        state = await self.opened.contexts.snapshot(self.context_id)
         execution = await self.opened.configurations.inference_execution(
-            state, self.inference.origin.operation_id
+            self.context_id, self.inference.origin.operation_id
         )
         configuration = execution.configuration
         async with self.coordinator.hold():

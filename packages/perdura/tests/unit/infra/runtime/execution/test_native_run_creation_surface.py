@@ -38,6 +38,11 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.runtime.sandbox.bootstrap_builtins import invoke_visible_tool_async
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.infra.runtime.sandbox.syscall_bus import SandboxCtxBus
+from perdura.kernel.context.rows import (
+    CODE_RUN,
+    CODE_RUN_CLAIM,
+    CODE_RUN_SETTLEMENT,
+)
 from perdura.kernel.context.security_commands import ChangeContextResourceGrants
 from perdura.kernel.messaging.command import Command
 from perdura.plugins.builtin.context.tools import AgentCreateTool
@@ -66,19 +71,30 @@ async def test_creation_refuses_an_undeclared_option_before_admission(tmp_path):
         assert scenario.opened.instance.state.contexts == before
 
 
+async def _code_of(scenario):
+    """The code of the calling Context: what was submitted, runs and ended."""
+
+    return await scenario.opened.contexts.read(
+        scenario.context_id,
+        lambda rows: tuple(
+            rows.all(kind) for kind in (CODE_RUN, CODE_RUN_CLAIM, CODE_RUN_SETTLEMENT)
+        ),
+    )
+
+
 async def test_descendant_operations_use_the_exact_authorized_context(tmp_path):
     async with _scenario(tmp_path) as scenario:
         _, receipt, _ = await scenario.invoke(scenario.requested())
-        source_before = await scenario.opened.contexts.snapshot(scenario.context_id)
+        source_before = await _code_of(scenario)
         result = await scenario.cancel(receipt)
-        target = await scenario.opened.contexts.snapshot(receipt.context_id)
-        source_after = await scenario.opened.contexts.snapshot(scenario.context_id)
+        target = await scenario.opened.contexts.now(receipt.context_id)
+        source_after = await _code_of(scenario)
         assert result == {
             "context_id": receipt.context_id,
             "paused": False,
         }
         assert target.record.control_revision == 1
-        assert source_after.code_runs == source_before.code_runs
+        assert source_after == source_before
 
 
 async def test_agent_controls_commit_in_actor_order_without_an_observed_revision(
@@ -87,9 +103,9 @@ async def test_agent_controls_commit_in_actor_order_without_an_observed_revision
     async with _scenario(tmp_path) as scenario:
         _, receipt, _ = await scenario.invoke(scenario.requested())
         await scenario.cancel(receipt)
-        before = await scenario.opened.contexts.snapshot(receipt.context_id)
+        before = await scenario.opened.contexts.now(receipt.context_id)
         await scenario.cancel(receipt)
-        after = await scenario.opened.contexts.snapshot(receipt.context_id)
+        after = await scenario.opened.contexts.now(receipt.context_id)
         assert after.record.control_revision == before.record.control_revision + 1
         assert after.record.instructions == before.record.instructions
 
@@ -97,7 +113,7 @@ async def test_agent_controls_commit_in_actor_order_without_an_observed_revision
 async def test_context_control_rechecks_a_revoked_target_grant(tmp_path):
     async with _scenario(tmp_path) as scenario:
         _, receipt, _ = await scenario.invoke(scenario.requested())
-        target = await scenario.opened.contexts.snapshot(receipt.context_id)
+        target = await scenario.opened.contexts.now(receipt.context_id)
         await scenario.opened.commands.submit(
             receipt.context_id,
             Command(
@@ -118,10 +134,10 @@ async def test_context_control_rechecks_a_revoked_target_grant(tmp_path):
             ),
             deadline=actor_test_deadline(),
         )
-        before = await scenario.opened.contexts.snapshot(receipt.context_id)
+        before = await scenario.opened.contexts.now(receipt.context_id)
         with pytest.raises(ContextAccessDenied):
             await scenario.cancel(receipt)
-        assert await scenario.opened.contexts.snapshot(receipt.context_id) == before
+        assert await scenario.opened.contexts.now(receipt.context_id) == before
 
 
 class _InputProcess(SandboxProcessContext):
@@ -212,10 +228,10 @@ async def _unrelated(scenario):
 async def test_unrelated_context_control_fails_without_a_target_write(tmp_path):
     async with _scenario(tmp_path) as scenario:
         unrelated = await _unrelated(scenario)
-        before = await scenario.opened.contexts.snapshot(unrelated.context_id)
+        before = await scenario.opened.contexts.now(unrelated.context_id)
         with pytest.raises(ContextAccessDenied):
             await scenario.cancel(unrelated)
-        assert await scenario.opened.contexts.snapshot(unrelated.context_id) == before
+        assert await scenario.opened.contexts.now(unrelated.context_id) == before
 
 
 async def test_created_contexts_keep_isolated_directories_and_user_bytes_after_restart(
@@ -231,7 +247,7 @@ async def test_created_contexts_keep_isolated_directories_and_user_bytes_after_r
             (first_id, b"first-workspace", b"first-private"),
             (second_id, b"second-workspace", b"second-private"),
         ):
-            state = await scenario.opened.contexts.snapshot(context_id)
+            state = await scenario.opened.contexts.now(context_id)
             instructions[context_id] = state.record.instructions
             workspace = context_workspace_root(tmp_path, context_id)
             private_root = context_shared_root(tmp_path, context_id)
@@ -244,7 +260,7 @@ async def test_created_contexts_keep_isolated_directories_and_user_bytes_after_r
             (first_id, b"first-workspace", b"first-private"),
             (second_id, b"second-workspace", b"second-private"),
         ):
-            state = await recovered.contexts.snapshot(context_id)
+            state = await recovered.contexts.now(context_id)
             assert state.record.instructions == instructions[context_id]
             assert (
                 context_workspace_root(tmp_path, context_id) / "user.txt"
@@ -275,7 +291,7 @@ async def test_search_rejects_an_undocumented_plane_before_querying(tmp_path, pl
 
 
 async def _close_settled_target(scenario, receipt):
-    current = await scenario.opened.contexts.snapshot(receipt.context_id)
+    current = await scenario.opened.contexts.now(receipt.context_id)
     result = await ContextLifecycleUseCases(
         scenario.opened.bootstrap.runtime, wait_timeout_seconds=1
     ).request_close(
@@ -294,7 +310,7 @@ async def _close_settled_target(scenario, receipt):
         begin_settlement=_no_run_settlement,
         closed=_no_run_settlement,
     ).finalize(receipt.context_id, closing.revision)
-    return await scenario.opened.contexts.snapshot(receipt.context_id)
+    return await scenario.opened.contexts.now(receipt.context_id)
 
 
 async def _no_run_settlement(_context_id: ContextId) -> None:
@@ -307,7 +323,7 @@ async def test_closed_target_refuses_context_control_without_a_write(tmp_path):
         closed = await _close_settled_target(scenario, receipt)
         with pytest.raises(ContextLineageNotOpen):
             await scenario.cancel(receipt)
-        assert await scenario.opened.contexts.snapshot(receipt.context_id) == closed
+        assert await scenario.opened.contexts.now(receipt.context_id) == closed
 
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
