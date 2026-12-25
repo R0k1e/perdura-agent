@@ -661,8 +661,13 @@ class RunInteractionOperations:
 
         def unspent(
             rows: RowReader,
-        ) -> tuple[ContextMetadata, NativeOperationRecord, tuple[MessageId, ...]]:
-            context, call = context_of(rows), self._operation(rows)
+        ) -> tuple[
+            ContextMetadata, NativeOperationRecord | None, tuple[MessageId, ...]
+        ]:
+            context = context_of(rows)
+            call = rows.get(OPERATION, str(self.source.operation_id))
+            if call is None:
+                return context, None, ()
             cards = tuple(
                 card
                 for requirement in self._admit_own_answers(rows, decision).missing
@@ -673,7 +678,7 @@ class RunInteractionOperations:
             return context, call, tuple(dict.fromkeys((*own, *cards)))
 
         context, call, cards = await self.context.read(unspent)
-        if cards:
+        if call is not None and cards:
             await note_authorization(
                 self.context.submit,
                 operation=call,
@@ -916,7 +921,9 @@ class RunInteractionOperations:
         reason: str,
         display: RequestDisplay | None = None,
     ) -> None:
-        if await self.context.read(partial(_pending_ids, requirements=vector)):
+        if await self.context.read(
+            partial(_pending_ids, requirements=vector)
+        ) or not await self.context.read(self._acts_for_its_code):
             return
         kind_names = ", ".join(
             kind_boundary(entry.kind) for entry in decision.remediations
@@ -977,10 +984,18 @@ class RunInteractionOperations:
             raise PermissionError("The code that made this call has ended")
         return claim.code_run_id, operation
 
+    def _acts_for_its_code(self, rows: RowReader) -> bool:
+        """Whether this is a recorded call of code, which alone proves a card."""
+
+        operation = rows.get(OPERATION, str(self.source.operation_id))
+        return operation is not None and calling_code(rows, operation) is not None
+
     def _require_live_call(self, rows: RowReader) -> None:
         require_live_call(
             rows, self._operation(rows), goal_epoch=self.source.goal_epoch
         )
+        if not self._acts_for_its_code(rows):
+            raise ContextCommandRefused("The code that made this call has ended")
 
     async def _notices_of(
         self,

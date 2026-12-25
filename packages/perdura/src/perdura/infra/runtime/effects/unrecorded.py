@@ -113,11 +113,19 @@ class UnrecordedCall:
         command: Command,
         submit: Callable[[ContextId, Command], Awaitable[object]],
     ) -> None:
-        """Write the request before anything else this call commits."""
+        """Write the request before anything else this call commits.
 
-        if self.recorded or command.name == RECORD_OPERATION:
+        The stage that carries the request is the first of its call. A stage of
+        this call without one, such as the note of an approval, stands on a
+        request before it. A stage of another call says nothing about this one.
+        """
+
+        operation_id, stages = self.request.operation_id, command.data
+        if self.recorded or (
+            isinstance(stages, RecordOperation)
+            and (stages.request is not None or stages.operation_id != operation_id)
+        ):
             return
-        operation_id = self.request.operation_id
         await submit(
             self.request.context_id,
             Command(

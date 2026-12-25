@@ -195,6 +195,13 @@ def _approval_goal(row: PostedCommunicationMessage) -> str | None:
     )
 
 
+def _goal_of_noted_cards(row: NativeOperationRecord) -> str | None:
+    """The goal of the cards a call noted; few calls ever ask a person."""
+
+    noted = row.authorization
+    return None if noted is None else str(noted.goal_epoch)
+
+
 def _connects_to(row: NativeOperationRecord) -> str | None:
     """The MCP server a call of code connects; the prompt tells how it went."""
 
@@ -478,6 +485,7 @@ OPERATION = RowKind(
         ),
         # The Message a call posted, which another Agent's store may keep alone.
         "sent": _sent_message,
+        "noted_cards_in": _goal_of_noted_cards,
         "connects_to": _connects_to,
         "changes_work": changed_work_item,
         "figures": operation_figures,

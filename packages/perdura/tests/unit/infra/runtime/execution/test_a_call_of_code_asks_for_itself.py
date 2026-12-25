@@ -9,6 +9,7 @@ import pytest
 from helpers.code_call_operations import CodeCallContext, open_code_call_context
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.sandbox import AuthorizationWaitSuspended
+from perdura.abi.execution.sandbox_policy import ApprovalPolicy
 from perdura.abi.execution.syscall import (
     OperationAuthorizationState,
     OperationOutcome,
@@ -24,10 +25,12 @@ from perdura.abi.plugin.interaction_protocol import (
 )
 from perdura.abi.plugin.permission import (
     FilesystemPermissionObject,
+    PermissionDeniedError,
     PermissionLevel,
     PermissionRequiredError,
     PermissionRequirement,
     PermissionUnavailableError,
+    PermissionUnavailableReason,
 )
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.infra.runtime.execution.operation_executor import (
@@ -215,6 +218,29 @@ async def test_code_that_ended_cannot_ask(context: CodeCallContext) -> None:
     async with context.coordinator.hold():
         with pytest.raises(PermissionUnavailableError):
             await executor.require_permissions((_FOLDER,), reason="Write there")
+    assert await _messages(context) == before
+
+
+@pytest.mark.parametrize("policy", [ApprovalPolicy.ON_REQUEST, ApprovalPolicy.NEVER])
+async def test_a_call_of_cancelled_work_gets_no_card(
+    context: CodeCallContext, policy: ApprovalPolicy
+) -> None:
+    _, executor = await _code_call(context)
+    await context.held.stops()
+    context.approval = policy
+    before = await _messages(context)
+    async with context.coordinator.hold():
+        with pytest.raises(
+            (PermissionUnavailableError, PermissionDeniedError)
+        ) as refused:
+            await executor.require_permissions((_FOLDER,), reason="Write there")
+    if policy is ApprovalPolicy.NEVER:
+        # Nobody is asked, so the policy is what refuses.
+        assert isinstance(refused.value, PermissionDeniedError)
+    else:
+        assert isinstance(refused.value, PermissionUnavailableError)
+        assert refused.value.reason is PermissionUnavailableReason.SOURCE_NOT_LIVE
+    assert refused.value.requirements == (_FOLDER,)
     assert await _messages(context) == before
 
 
