@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "an-approved-command-runs-or-reports"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24: an approved command had no command record on one machine and no output on another after its sandbox was narrowed."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Covered by the approved architecture consolidation plan as a repair; no separate approval was recorded."
+
+[change.contract]
+version = 1
+approved_base = "71ca0686902862a419842549a007a2dcce210814" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A command approved after a narrower sandbox ended the code that asked runs once, in the sandbox of that moment."
+acceptance = ["One command is recorded and its output is kept.", "A write the narrower sandbox forbids does not happen."]
+
+[change.contract.autonomy]
+allowed = ["Choose names", "Extend shared test doubles"]
+requires_confirmation = ["Running an approved command in another sandbox than the one of that moment"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Force the end of the code between the card and its answer, and keep that order as a test."
