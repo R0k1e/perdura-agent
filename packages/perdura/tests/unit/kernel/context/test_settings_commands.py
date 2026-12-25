@@ -1,7 +1,9 @@
 """Local settings edits are versioned declarations whose reset releases inheritance."""
 
+from pathlib import Path
+
 import pytest
-from helpers.context_definitions import context_commands
+from helpers.context_store import ContextStore, open_context_store
 from hypothesis import given
 from hypothesis import strategies as st
 from perdura.abi.execution.context import (
@@ -31,26 +33,29 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_agent_settings import agent_settings_patch
 from perdura.app.context_permission_rules import materialize_permission_rules
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.definitions import (
-    context_message_definitions,
-)
+from perdura.kernel.context.declaration_commands import DECLARATION_COMMANDS
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.rows import context_of, context_record
 from perdura.kernel.context.security_commands import (
+    CHANGE_CONTEXT_PERMISSIONS,
+    CHANGE_CONTEXT_SECRET,
+    ChangeContextPermissions,
     ChangeContextSecret,
-    security_command_definitions,
-    security_message_definitions,
 )
 from perdura.kernel.context.settings_commands import (
+    CHANGE_CONTEXT_SETTINGS,
     CONTEXT_SETTINGS_CHANGED,
     ChangeContextSettings,
     ContextSettingsChanged,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
-from perdura.kernel.messaging.idempotency import derive_secret_binding_id
+from perdura.kernel.messaging.idempotency import (
+    derive_intent_digest,
+    derive_secret_binding_id,
+)
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -63,21 +68,29 @@ from perdura.primitive.identities import (
 from pydantic import ValidationError
 
 
-def state():
-    owner = ContextId("child")
-    return ContextState(
-        record=ContextRecord(
-            context_id=owner,
-            parent_context_id=ContextId("root"),
-            layer=AgentRole.WORKSPACE,
-            title="Child",
-            instructions="Work",
-            opened_message_id=MessageId("opened"),
-            declarations=ContextDeclarations(
-                settings=ExecutionSettings(user_timezone="Europe/Paris")
-            ),
-        ),
+async def _opened(tmp_path: Path, settings: ExecutionSettings) -> ContextStore:
+    """A child Context of the root, holding these local settings."""
+
+    store = await open_context_store(
+        tmp_path / "domain.db", context_id=ContextId("child")
     )
+
+    def child(tx) -> None:
+        tx.put(
+            context_of(tx).model_copy(
+                update={
+                    "parent_context_id": ContextId("root"),
+                    "layer": AgentRole.WORKSPACE,
+                    "title": "Child",
+                    "instructions": "Work",
+                }
+            )
+        )
+
+    await store.step(child)
+    if settings != ExecutionSettings():
+        await _edit(store, settings)
+    return store
 
 
 def change(revision, settings):
@@ -95,24 +108,14 @@ def change(revision, settings):
     )
 
 
-def test_reset_removes_local_declaration_and_resolves_current_parent():
-    initial = state()
-    definition = next(
-        item
-        for item in context_commands()
-        if str(item.name) == "context.change_settings"
-    )
-    command = change(0, ExecutionSettings())
-    assert definition.authorizer(command, initial)
-    (message,) = definition.decision(command, initial)
-    reducer = next(
-        item.reducer
-        for item in context_message_definitions()
-        if item.name == message.meta.name
-    )
-    updated = reducer(initial, message)
-    assert isinstance(updated, ContextState)
-    assert updated.record.revision == 1
+@pytest.mark.anyio
+async def test_reset_removes_local_declaration_and_resolves_current_parent(
+    tmp_path: Path,
+):
+    store = await _opened(tmp_path, ExecutionSettings(user_timezone="Europe/Paris"))
+    revision = (await store.read(context_record)).revision
+    _, _, updated = await _edit(store, ExecutionSettings())
+    assert updated.revision == revision + 1
     parent = ContextRecord(
         context_id=ContextId("root"),
         parent_context_id=None,
@@ -123,34 +126,26 @@ def test_reset_removes_local_declaration_and_resolves_current_parent():
             settings=ExecutionSettings(user_timezone="Asia/Tokyo")
         ),
     )
-    resolved = resolve_context(ContextLineage(nodes=(parent, updated.record)))
+    resolved = resolve_context(ContextLineage(nodes=(parent, updated)))
     assert resolved.settings.user_timezone == "Asia/Tokyo"
     assert resolved.origin_for("user_timezone").context_id == parent.context_id
+    held = await store.everything()
     with pytest.raises(ContextCommandRefused):
-        definition.decision(change(0, ExecutionSettings(user_timezone="UTC")), updated)
+        await store.run(
+            dict(DECLARATION_COMMANDS),
+            CHANGE_CONTEXT_SETTINGS,
+            change(revision, ExecutionSettings(user_timezone="UTC")),
+            command_id="stale",
+        )
+    assert await store.everything() == held
 
 
-def test_partial_settings_intent_releases_only_named_field():
-    original = state()
-    request = ChangeContextSettings(
-        context_id=original.record.context_id,
-        expected_revision=0,
-        settings=ExecutionSettings(),
-        fields=("user_timezone",),
-        message_id=MessageId("partial"),
-        occurred_at=OccurredAt(2),
-        source=RuntimeMessageSource(
-            kind=MessageSourceKind.RUNTIME,
-            content_authority=MessageAuthority.RUNTIME,
-            component_id=RuntimeComponentId("operator"),
-        ),
+@pytest.mark.anyio
+async def test_partial_settings_intent_releases_only_named_field(tmp_path: Path):
+    store = await _opened(tmp_path, ExecutionSettings(user_timezone="Europe/Paris"))
+    request, fact, _ = await _edit(
+        store, ExecutionSettings(), fields=("user_timezone",)
     )
-    definition = next(
-        item
-        for item in context_commands()
-        if str(item.name) == "context.change_settings"
-    )
-    (fact,) = definition.decision(request, original)
     assert fact.data.settings.user_timezone is None
     with pytest.raises(ValueError, match="Unknown"):
         request.model_validate({**request.model_dump(), "fields": ("fabricated",)})
@@ -181,38 +176,25 @@ def _resolve(parent, child=None, *, defaults=None):
     ).settings
 
 
-def _edit(original, settings, *, fields=None):
+async def _edit(store: ContextStore, settings, *, fields=None):
+    revision = (await store.read(context_record)).revision
     request = ChangeContextSettings(
-        context_id=original.record.context_id,
-        expected_revision=original.record.revision,
+        context_id=store.context_id,
+        expected_revision=revision,
         settings=settings,
         fields=fields,
-        message_id=MessageId(f"settings-{original.record.revision}"),
+        message_id=MessageId(f"settings-{revision}"),
         occurred_at=OccurredAt(2),
         source=change(0, ExecutionSettings()).source,
     )
-    definition = next(
-        item
-        for item in context_commands()
-        if str(item.name) == "context.change_settings"
+    committed = await store.run(
+        dict(DECLARATION_COMMANDS),
+        CHANGE_CONTEXT_SETTINGS,
+        request,
+        command_id=f"settings-{revision}",
     )
-    assert definition.authorizer(request, original)
-    (fact,) = definition.decision(request, original)
-    reducer = next(
-        item.reducer
-        for item in context_message_definitions()
-        if item.name == fact.meta.name
-    )
-    updated = reducer(original, fact)
-    assert isinstance(updated, ContextState)
-    return request, fact, updated
-
-
-def _settings_state(settings):
-    record = _record("child", settings, parent=ContextId("root"))
-    return ContextState(
-        record=record,
-    )
+    (fact,) = committed.transaction.facts
+    return request, fact, await store.read(context_record)
 
 
 def test_settings_patch_requires_one_concrete_change() -> None:
@@ -230,62 +212,71 @@ def test_settings_patch_normalizes_text_at_the_boundary() -> None:
     )
 
 
-def test_change_commands_build_canonical_messages() -> None:
+@pytest.mark.anyio
+async def test_change_commands_build_canonical_messages(tmp_path: Path) -> None:
     settings = ExecutionSettings(
         default_model_id="model-primary", user_timezone="Asia/Shanghai"
     )
-    request, fact, updated = _edit(_settings_state(ExecutionSettings()), settings)
+    store = await _opened(tmp_path, ExecutionSettings())
+    request, fact, updated = await _edit(store, settings)
     assert fact.meta.name == CONTEXT_SETTINGS_CHANGED
     assert fact.meta.id == request.message_id
     assert fact.meta.at == request.occurred_at
     assert fact.data == ContextSettingsChanged(
         context_id=request.context_id, expected_revision=0, settings=settings
     )
-    assert updated.record.declarations.settings == settings
+    assert updated.declarations.settings == settings
 
 
-def test_reducer_keeps_complete_context_state_across_partial_changes() -> None:
-    _, _, with_model = _edit(
-        _settings_state(ExecutionSettings()),
+@pytest.mark.anyio
+async def test_reducer_keeps_complete_context_state_across_partial_changes(
+    tmp_path: Path,
+) -> None:
+    store = await _opened(tmp_path, ExecutionSettings())
+    await _edit(
+        store,
         ExecutionSettings(default_model_id="model-primary"),
         fields=("default_model_id",),
     )
-    _, _, updated = _edit(
-        with_model,
+    _, _, updated = await _edit(
+        store,
         ExecutionSettings(user_timezone="Asia/Shanghai"),
         fields=("user_timezone",),
     )
-    assert updated.record.declarations.settings == ExecutionSettings(
+    assert updated.declarations.settings == ExecutionSettings(
         default_model_id="model-primary", user_timezone="Asia/Shanghai"
     )
-    assert updated.record.revision == 2
+    assert updated.revision == 2
 
 
-def test_explicit_reset_releases_only_the_local_override() -> None:
-    initial = _settings_state(
-        ExecutionSettings(default_model_id="local", user_timezone="Asia/Shanghai")
+@pytest.mark.anyio
+async def test_explicit_reset_releases_only_the_local_override(tmp_path: Path) -> None:
+    store = await _opened(
+        tmp_path,
+        ExecutionSettings(default_model_id="local", user_timezone="Asia/Shanghai"),
     )
     settings, fields = agent_settings_patch(
         ExecutionContextSettingsPatch(
             reset_fields=(ExecutionSettingField.USER_TIMEZONE,)
         )
     )
-    _, _, updated = _edit(initial, settings, fields=fields)
-    assert updated.record.declarations.settings == ExecutionSettings(
-        default_model_id="local"
-    )
+    _, _, updated = await _edit(store, settings, fields=fields)
+    assert updated.declarations.settings == ExecutionSettings(default_model_id="local")
     assert (
         _resolve(
             ExecutionSettings(user_timezone="UTC"),
-            updated.record.declarations.settings,
+            updated.declarations.settings,
             defaults=ExecutionSettings(user_timezone="Asia/Singapore"),
         ).user_timezone
         == "UTC"
     )
 
 
-def test_context_secret_binding_reducer_persists_only_opaque_revision() -> None:
-    initial = _settings_state(ExecutionSettings())
+@pytest.mark.anyio
+async def test_context_secret_binding_reducer_persists_only_opaque_revision(
+    tmp_path: Path,
+) -> None:
+    store = await _opened(tmp_path, ExecutionSettings())
     binding = InstanceSecretBinding(
         binding_identity=derive_secret_binding_id(
             CommandId("snapshot-fixture:test_settings_commands.py"),
@@ -295,7 +286,7 @@ def test_context_secret_binding_reducer_persists_only_opaque_revision() -> None:
         revision=SecretRevision("revision-1"),
     )
     request = ChangeContextSecret(
-        context_id=initial.record.context_id,
+        context_id=store.context_id,
         expected_revision=0,
         name=binding.name,
         decision=SecretLocalDecision.BIND,
@@ -304,20 +295,11 @@ def test_context_secret_binding_reducer_persists_only_opaque_revision() -> None:
         occurred_at=OccurredAt(2),
         source=change(0, ExecutionSettings()).source,
     )
-    definition = next(
-        item
-        for item in security_command_definitions()
-        if str(item.name) == "context.change_secret"
+    await store.run(
+        dict(DECLARATION_COMMANDS), CHANGE_CONTEXT_SECRET, request, command_id="bound"
     )
-    (fact,) = definition.decision(request, initial)
-    reducer = next(
-        item.reducer
-        for item in security_message_definitions()
-        if item.name == fact.meta.name
-    )
-    bound = reducer(initial, fact)
-    assert isinstance(bound, ContextState)
-    assert bound.record.declarations.secret_bindings == (binding,)
+    bound = await store.read(context_record)
+    assert bound.declarations.secret_bindings == (binding,)
     release = request.model_copy(
         update={
             "expected_revision": 1,
@@ -326,32 +308,30 @@ def test_context_secret_binding_reducer_persists_only_opaque_revision() -> None:
             "message_id": MessageId("released"),
         }
     )
-    (released_fact,) = definition.decision(release, bound)
-    removed = reducer(bound, released_fact)
-    assert isinstance(removed, ContextState)
-    assert removed.record.declarations.secret_bindings == ()
+    await store.run(
+        dict(DECLARATION_COMMANDS), CHANGE_CONTEXT_SECRET, release, command_id="free"
+    )
+    removed = await store.read(context_record)
+    assert removed.declarations.secret_bindings == ()
 
 
-def test_child_override_tracks_later_parent_changes() -> None:
+@pytest.mark.anyio
+async def test_child_override_tracks_later_parent_changes(tmp_path: Path) -> None:
     """Model and timezone still inherit. Sandbox is not a context field."""
 
-    parent = _settings_state(
-        ExecutionSettings(
-            default_model_id="model-primary",
-            user_timezone="UTC",
-        )
-    )
+    stated = ExecutionSettings(default_model_id="model-primary", user_timezone="UTC")
+    parent = await _opened(tmp_path, stated)
     child = ExecutionSettings(default_model_id="model-child")
-    assert _resolve(parent.record.declarations.settings, child) == ExecutionSettings(
+    assert _resolve(stated, child) == ExecutionSettings(
         default_model_id="model-child",
         user_timezone="UTC",
     )
-    _, _, changed = _edit(
+    _, _, changed = await _edit(
         parent,
         ExecutionSettings(user_timezone="Europe/London"),
         fields=("user_timezone",),
     )
-    assert _resolve(changed.record.declarations.settings, child) == ExecutionSettings(
+    assert _resolve(changed.declarations.settings, child) == ExecutionSettings(
         default_model_id="model-child",
         user_timezone="Europe/London",
     )
@@ -369,7 +349,10 @@ def test_sandbox_approval_and_network_are_not_context_settings() -> None:
     )
 
 
-def test_a_settings_patch_cannot_disturb_the_policy_owned_settings() -> None:
+@pytest.mark.anyio
+async def test_a_settings_patch_cannot_disturb_the_policy_owned_settings(
+    tmp_path: Path,
+) -> None:
     """An agent model edit leaves the stored sandbox in place.
 
     access_level and sandbox_mode collapsed into sandbox. The agent patch
@@ -380,8 +363,9 @@ def test_a_settings_patch_cannot_disturb_the_policy_owned_settings() -> None:
     settings, fields = agent_settings_patch(
         ExecutionContextSettingsPatch(default_model_id="model-primary")
     )
-    _, _, updated = _edit(_settings_state(owned), settings, fields=fields)
-    patched = updated.record.declarations.settings
+    store = await _opened(tmp_path, owned)
+    _, _, updated = await _edit(store, settings, fields=fields)
+    patched = updated.declarations.settings
     assert patched.sandbox is owned.sandbox
     assert patched.default_model_id == "model-primary"
 
@@ -492,32 +476,39 @@ def test_a_child_override_replaces_only_the_field_it_states() -> None:
     )
 
 
-def test_clearing_a_stored_sandbox_does_not_restore_a_parent_sandbox() -> None:
+@pytest.mark.anyio
+async def test_clearing_a_stored_sandbox_does_not_restore_a_parent_sandbox(
+    tmp_path: Path,
+) -> None:
     """A context-stated sandbox is not resolved, so clearing it restores nothing.
 
     evidence change: sandbox_mode inheritance was a context override.
     """
 
-    initial = _settings_state(ExecutionSettings(sandbox=SandboxMode.FULL_ACCESS))
-    _, _, released = _edit(initial, ExecutionSettings(), fields=("sandbox",))
-    assert released.record.declarations.settings.sandbox is None
+    store = await _opened(tmp_path, ExecutionSettings(sandbox=SandboxMode.FULL_ACCESS))
+    _, _, released = await _edit(store, ExecutionSettings(), fields=("sandbox",))
+    assert released.declarations.settings.sandbox is None
     assert (
         _resolve(
             ExecutionSettings(sandbox=SandboxMode.READ_ONLY),
-            released.record.declarations.settings,
+            released.declarations.settings,
         ).sandbox
         is None
     )
 
 
-def test_a_mode_edit_does_not_replace_operator_permission_rules() -> None:
+@pytest.mark.anyio
+async def test_a_mode_edit_does_not_replace_operator_permission_rules(
+    tmp_path: Path,
+) -> None:
     """Editing sandbox stores that field and leaves permission declarations in place.
 
     A non-filesystem object is not a leaving, so the decision is not missing
     and not denied whether or not a stored grant exists.
     """
 
-    initial = _settings_state(ExecutionSettings(sandbox=SandboxMode.FULL_ACCESS))
+    store = await _opened(tmp_path, ExecutionSettings(sandbox=SandboxMode.FULL_ACCESS))
+    initial = await store.read(context_record)
     permissions = materialize_permission_rules(
         PermissionRulesDraft(
             rules=(
@@ -528,23 +519,27 @@ def test_a_mode_edit_does_not_replace_operator_permission_rules() -> None:
                 ),
             )
         ),
-        context_id=initial.record.context_id,
-        goal_epoch=initial.record.permission_goal_epoch,
+        context_id=initial.context_id,
+        goal_epoch=initial.permission_goal_epoch,
         command_id=CommandId("grant-all-before-mode-edit"),
     )
-    initial = initial.model_copy(
-        update={
-            "record": initial.record.model_copy(
-                update={
-                    "declarations": initial.record.declarations.model_copy(
-                        update={"permissions": permissions}
-                    )
-                }
-            )
-        }
+    await store.run(
+        dict(DECLARATION_COMMANDS),
+        CHANGE_CONTEXT_PERMISSIONS,
+        ChangeContextPermissions(
+            context_id=store.context_id,
+            expected_revision=initial.revision,
+            permissions=permissions,
+            edit_intent_digest=derive_intent_digest("grant-all"),
+            message_id=MessageId("permitted"),
+            occurred_at=OccurredAt(2),
+            source=change(0, ExecutionSettings()).source,
+        ),
+        command_id="permitted",
     )
-    _, _, edited = _edit(
-        initial,
+    initial = await store.read(context_record)
+    _, _, edited = await _edit(
+        store,
         ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE),
         fields=("sandbox",),
     )
@@ -555,7 +550,7 @@ def test_a_mode_edit_does_not_replace_operator_permission_rules() -> None:
         level=PermissionLevel.READ,
     )
     parent = _record("parent", ExecutionSettings())
-    for record in (initial.record, edited.record):
+    for record in (initial, edited):
         lineage = ContextLineage(
             nodes=(
                 parent,
@@ -566,7 +561,7 @@ def test_a_mode_edit_does_not_replace_operator_permission_rules() -> None:
             lineage, (requirement,), goal_epoch=record.permission_goal_epoch
         )
         assert not decision.denied and not decision.missing
-    assert edited.record.declarations.permissions == permissions
+    assert edited.declarations.permissions == permissions
 
 
 def test_a_context_states_interaction_mode_and_an_unstated_value_is_interactive() -> (
@@ -592,16 +587,19 @@ def test_a_context_states_interaction_mode_and_an_unstated_value_is_interactive(
     )
 
 
-def test_a_settings_patch_keeps_the_interaction_mode_the_context_states() -> None:
-    initial = _settings_state(
-        ExecutionSettings(interaction_mode=RunInteractionMode.NON_INTERACTIVE)
+@pytest.mark.anyio
+async def test_a_settings_patch_keeps_the_interaction_mode_the_context_states(
+    tmp_path: Path,
+) -> None:
+    store = await _opened(
+        tmp_path, ExecutionSettings(interaction_mode=RunInteractionMode.NON_INTERACTIVE)
     )
     settings, fields = agent_settings_patch(
         ExecutionContextSettingsPatch(default_model_id="next-model")
     )
-    _, _, updated = _edit(initial, settings, fields=fields)
+    _, _, updated = await _edit(store, settings, fields=fields)
     assert (
-        updated.record.declarations.settings.interaction_mode
+        updated.declarations.settings.interaction_mode
         is RunInteractionMode.NON_INTERACTIVE
     )
-    assert updated.record.declarations.settings.default_model_id == "next-model"
+    assert updated.declarations.settings.default_model_id == "next-model"
