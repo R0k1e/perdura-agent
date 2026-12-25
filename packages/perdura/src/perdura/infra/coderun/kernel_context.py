@@ -8,7 +8,11 @@ from typing import Never
 from perdura.abi.execution.context_operations import ContextOperationPort
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.network import NetworkEgressPort
-from perdura.abi.execution.process_boundary import ResolvedProcessBoundary, SandboxMode
+from perdura.abi.execution.process_boundary import (
+    ProcessBoundaryKind,
+    ResolvedProcessBoundary,
+    SandboxMode,
+)
 from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.execution.syscall import SyscallRequest
 from perdura.abi.execution.workdir import FileAccess
@@ -162,6 +166,13 @@ async def code_run_kernel_context(
     def compiled(
         policy: CurrentFilePolicy, *, publication_only: bool = False
     ) -> CompiledRunSandboxProfile:
+        boundary = boundary_under(policy.lineage.sandbox)
+        # A command joins the private home and temporary directory of its
+        # Context, as the code process does.
+        private_view = (
+            boundary.kind is ProcessBoundaryKind.BWRAP
+            and not boundary.isolation_released
+        )
         return runtime.profile.compile_for_owner(
             policy=policy,
             configuration=configuration,
@@ -169,12 +180,11 @@ async def code_run_kernel_context(
             runtime_root=runtime_root,
             environment_root=environment_root,
             media_inputs_root=media_inputs_root,
-            constructor_private_tmp=False,
+            constructor_private_tmp=private_view and not publication_only,
             runtime_ipc_root=None,
-            isolation_released=not publication_only
-            and boundary_under(policy.lineage.sandbox).isolation_released,
+            isolation_released=not publication_only and boundary.isolation_released,
             publication_only=publication_only,
-            constructs_process_home=publication_only,
+            constructs_process_home=publication_only or private_view,
         )
 
     async def runtime_config(plugin_name: str) -> ToolRuntimeConfigServicePort:
