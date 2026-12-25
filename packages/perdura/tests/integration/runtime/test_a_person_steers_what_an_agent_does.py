@@ -12,11 +12,15 @@ from pathlib import Path
 from time import time
 
 import pytest
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.person_at_the_host import AgentScript, Json, Person, member
 from helpers.queued_inference import configure_local_provider
 from helpers.sandbox_killing_inference import write_runtime_overlay
 from loguru import logger
+from perdura.abi.execution.syscall import OperationPhase
+from perdura.kernel.context.state import ContextState
 from perdura.sdk import ContextId, IdempotencyKey
 from returns.pipeline import is_successful
 
@@ -67,6 +71,22 @@ async def posts(event):
     await me.dashboard.send("Still here.")
 
 for name, action in [("door", look), ("quiet", quiet), ("posts", posts)]:
+    await events.subscribe(
+        source=events.source.timer.every(1), action=action, name=name
+    )
+await me.dashboard.send("Watching.")"""
+
+# Two triggers that a stop of the Host interrupts: one waits, one has a command run.
+_WATCH_AND_CALL = """import asyncio
+
+async def look(event):
+    if event["fire_ordinal"] == 1:
+        await asyncio.Event().wait()
+
+async def call(event):
+    await shell.spawn(["sleep", "600"], timeout=None)
+
+for name, action in [("door", look), ("bell", call)]:
     await events.subscribe(
         source=events.source.timer.every(1), action=action, name=name
     )
@@ -267,6 +287,48 @@ async def test_only_a_trigger_that_keeps_failing_pauses_until_it_is_resumed(
 
             await person.until(worked, "ten firings that worked", context=context)
         assert "subscription_paused" in script.asked()
+
+
+async def test_a_host_stop_pauses_only_a_trigger_whose_command_has_no_known_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = tmp_path / "instance"
+    with AgentScript() as script:
+        await configure_local_provider(store, script.port, monkeypatch)
+        async with open_lane_host(store) as host:
+            person = Person(host)
+            context = await person.workspace("Archive")
+            script.when("Watch the door", _WATCH_AND_CALL)
+            await person.write(context, "Watch the door")
+            await person.told(context, "Watching.")
+            state = host_server_state(host.app)
+            await wait_for_context_state(
+                state,
+                context_id=context,
+                predicate=_both_run,
+                what="both triggers to run",
+            )
+        async with open_lane_host(store) as host:
+            person = Person(host, may_fail="door")
+
+            async def goes_on() -> Json | None:
+                row = await _trigger(person, context, "door")
+                assert row["status"] == "active", row
+                return row if _count(row) >= 3 else None
+
+            await person.until(goes_on, "later firings", context=context)
+            bell = await _trigger(person, context, "bell")
+            assert bell["status"] == "paused", bell
+            assert bell["pause_reason"] == "outcome_unknown"
+
+
+def _both_run(state: ContextState) -> bool:
+    """The waiting trigger's code runs, and so does the other one's command."""
+
+    return len(state.code_runs.running) == 2 and any(
+        operation.phase is OperationPhase.EXECUTING
+        for operation in state.current_operations.operations
+    )
 
 
 def _shown(card: Json) -> str:

@@ -339,9 +339,12 @@ A subscription pauses after as many failed firings in a row as the no-progress
 ceiling allows (`runtime.execution.max_code_runs_without_progress`, five by
 default). A firing that could not start counts as failed. A successful firing
 resets the count, whatever it printed: a watch that finds nothing for days does
-its work. A firing whose code started and was interrupted, by a lost process or
-a stopped Host, has an unknown outcome and pauses the subscription at once,
-because the next one could repeat an effect nobody has checked. A cancelled
+its work. A firing that a lost process or a stopped Host interrupted is judged by
+the calls it recorded. If one that may change something was started and has no
+known end, the outcome is unknown and the subscription pauses at once, because
+the next firing could repeat an effect nobody has checked. Otherwise the firing
+counts as failed, and the next one runs at its time: an update of the Host does
+not end a watch. A cancelled
 firing changes nothing. The settlement that pauses wakes the Agent whatever
 `notify` says and names the subscription and the count; the Dashboard shows the
 reason and the error beside the subscription. Resuming starts a new count.

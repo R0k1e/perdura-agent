@@ -934,7 +934,8 @@ with a stable location and summary that carry no return code,
 pending-future list or stderr. The next CodeRun runs in a fresh process
 restored from the latest commit. Repeated failures with one signature from the
 same inference are repeated observations and reach the no-progress ceiling; an
-interrupted firing pauses its subscription at once. A
+interrupted firing pauses its subscription at once if a call that may change
+something has no known end. A
 process exit caused by Host shutdown is cleanup, not a request to restart the
 whole backend. Every interrupted settlement records its cause in its detail:
 a settlement the Runtime could not record names the error that stopped it

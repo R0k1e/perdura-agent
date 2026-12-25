@@ -888,8 +888,7 @@ def _subscription_pause(
             "failures_in_a_row": None
             if settlement.progress is None
             else settlement.progress.streak,
-            "outcome_unknown": settlement.started
-            and settlement.outcome is CodeRunOutcome.INTERRUPTED,
+            "outcome_unknown": settlement.progress is None,
         }
     }
 

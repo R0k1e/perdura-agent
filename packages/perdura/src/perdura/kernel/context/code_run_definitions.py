@@ -9,9 +9,11 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOutcome,
+    OperationOutcomeCertainty,
     OperationRecord,
     operation_outcome_certainty,
 )
+from perdura.abi.execution.syscall_wait import WAIT_ONLY_SYSCALLS
 from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneNamespaceObservation,
@@ -34,6 +36,7 @@ from perdura.abi.plugin.provider import (
     ProviderErrorCode,
 )
 from perdura.abi.tool.availability import AgentRole
+from perdura.abi.tool.effect import ToolEffect
 from perdura.abi.tool.object_reference import OBJECT_GET
 from perdura.kernel.communication.context_opening import (
     operator_channel_id,
@@ -1241,7 +1244,6 @@ def _hold_failing_subscription(
     if (
         submission is None
         or submission.subscription_id is None
-        or settlement.progress is None
         or not settlement.progress_limited
     ):
         return state
@@ -1268,7 +1270,7 @@ def _hold_failing_subscription(
                 record.model_copy(
                     update={
                         "hold": SubscriptionHoldReason.OUTCOME_UNKNOWN
-                        if _outcome_unknown(settlement)
+                        if settlement.progress is None
                         else SubscriptionHoldReason.CONSECUTIVE_FAILURES
                     }
                 )
@@ -1435,22 +1437,38 @@ def _judged_request(
     )
 
 
-def _outcome_unknown(settlement: CodeRunSettlement) -> bool:
-    """Whether code that ran ended without saying what it did."""
+def _effect_unknown(
+    settlement: CodeRunSettlement, operations: tuple[OperationRecord, ...]
+) -> bool:
+    """Whether interrupted code left a call that may have changed something.
 
-    return settlement.started and settlement.outcome is CodeRunOutcome.INTERRUPTED
+    A call that only observes or waits can run again without harm, and one with
+    a recorded end is known.
+    """
+
+    return settlement.outcome is CodeRunOutcome.INTERRUPTED and any(
+        operation_outcome_certainty(operation.phase, operation.outcome)
+        is OperationOutcomeCertainty.MAY_HAVE_RUN
+        and operation.request.tool_effect is not ToolEffect.OBSERVE
+        and operation.request.name not in WAIT_ONLY_SYSCALLS
+        for operation in operations
+    )
 
 
 def _firing_progress(
     state: ContextState, chain: str, settlement: CodeRunSettlement, *, succeeded: bool
 ) -> StepProgress:
-    """A firing's verdict: only failures in a row since the last pause add up."""
+    """A firing's verdict: only failures in a row since the last pause add up.
+
+    A firing with an unknown effect has none, and pauses by itself.
+    """
 
     last = next(
         (
             item
             for item in reversed(state.code_runs.settled)
-            if item.progress_chain == chain and item.progress is not None
+            if item.progress_chain == chain
+            and (item.progress is not None or item.progress_limited)
         ),
         None,
     )
@@ -1485,6 +1503,8 @@ def _settled_progress(
         CodeRunOutcome.NEEDS_DECISION,
     }
     if submission.subscription_id is not None:
+        if _effect_unknown(settlement, operations):
+            return chain, None
         return chain, _firing_progress(state, chain, settlement, succeeded=succeeded)
     digest = code_run_observation_digest(
         code=submission.canonical_code,
@@ -1603,13 +1623,12 @@ def _settlement_fact(
             }
         )
     chain, progress = _settled_progress(state, submission, fact, operations)
-    limited = progress is not None and (
-        progress.streak >= data.progress_limit
-        or (
-            submission is not None
-            and submission.subscription_id is not None
-            and _outcome_unknown(fact)
-        )
+    limited = (
+        submission is not None
+        and submission.subscription_id is not None
+        and _effect_unknown(fact, operations)
+        if progress is None
+        else progress.streak >= data.progress_limit
     )
     # A window that closed, or an inference that ended (a Host stop, a
     # Context cancel), leaves the result to wake the Agent as background code.
