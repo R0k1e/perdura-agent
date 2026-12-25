@@ -66,8 +66,10 @@ from perdura.kernel.context.rows import (
     SECTIONS,
     SETTINGS,
     SOURCE_READERS,
+    SOURCE_VERSION_READER,
     SUBSCRIPTION,
     TURN,
+    VALUE,
     WORK_ITEM,
     WORKSPACE_GRANTS,
     context_of,
@@ -128,7 +130,9 @@ _RECORDS = frozenset(
         RESOURCE_EXPORT,
         REFERENCE,
         SOURCE_READERS,
+        SOURCE_VERSION_READER,
         GROUNDED_WRITE_VERSION,
+        VALUE,
     )
 )
 

@@ -15,6 +15,8 @@ from helpers.row_commands import commit
 from helpers.work_rows import queued_inference, subscribes, work_item
 from perdura.abi.context import ContextControlAction, ContextLifecycle
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
+from perdura.abi.execution.python_value import PythonValueId
+from perdura.abi.execution.source_version import SourceVersion, SourceVersionKind
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
@@ -23,6 +25,7 @@ from perdura.abi.execution.syscall import (
     SyscallErrorCode,
 )
 from perdura.abi.plugin.events import FireOrdinal
+from perdura.abi.plugin.resource import ResourceDigest
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
@@ -31,6 +34,7 @@ from perdura.kernel.communication.message_commands import (
 from perdura.kernel.communication.message_rows import MESSAGE_COMMANDS
 from perdura.kernel.context.code_run_state import (
     INFERENCE_CONTEXT_FULL,
+    CodeRunId,
     InferenceContextFull,
     InferenceLifecycle,
     InferencePhase,
@@ -42,6 +46,7 @@ from perdura.kernel.context.context_sections import (
     MaintenanceRequest,
     StoredContextEntry,
 )
+from perdura.kernel.context.current_state_records import SourceVersionReader
 from perdura.kernel.context.delegation_records import (
     DelegationOutcome,
     DelegationRecord,
@@ -58,6 +63,7 @@ from perdura.kernel.context.scheduling.models import (
     SchedulePurpose,
     ScheduleRecord,
 )
+from perdura.kernel.context.value_index import StoredValue, ValueKind
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.operation.records import NativeOperationRecord
@@ -209,6 +215,24 @@ async def test_what_has_not_ended_needs_an_owner(
     assert await _work(store) == kind
     await store.step(
         lambda tx: tx.delete(unfinished) if finished is None else tx.put(finished)
+    )
+    assert await _work(store) is None
+    await store.log.close()
+
+
+async def test_what_code_left_behind_needs_no_owner(tmp_path: Path) -> None:
+    store = await _open(
+        tmp_path,
+        StoredValue(
+            kind=ValueKind.PYTHON_VALUE,
+            python_value_id=PythonValueId("2" * 64),
+            digest=ResourceDigest("0" * 64),
+        ),
+        SourceVersionReader(
+            source="notes.md",
+            version=SourceVersion(kind=SourceVersionKind.DIGEST, value="1" * 64),
+            code_run_id=CodeRunId("one"),
+        ),
     )
     assert await _work(store) is None
     await store.log.close()
