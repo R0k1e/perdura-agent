@@ -460,7 +460,7 @@ class RunInteractionOperations:
         await self.context.read(partial(_require_person, channel_id=channel_id))
         _operator_channel, reader = await self.context.read(_operator)
         if not isinstance(request, ApprovalRequest):
-            await self.communication._ensure_member(
+            await self.communication.ensure_member(
                 channel_id=channel_id, endpoint_id=reader.endpoint_id
             )
         code_run_id, operation = await self.context.read(self._call)

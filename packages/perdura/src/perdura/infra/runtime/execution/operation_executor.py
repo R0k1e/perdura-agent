@@ -883,14 +883,13 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         return state
 
     def _communication(
-        self, files: tuple[ResourceId, ...] = (), *, goal_epoch: int | None = None
+        self, *, goal_epoch: int | None = None
     ) -> RunCommunicationOperations:
         return RunCommunicationOperations(
             self,
             self.services.filesystem_projection,
-            files,
             self.services.im_admission,
-            operation_origin=self._call_source(goal_epoch),
+            self._call_source(goal_epoch),
         )
 
     def _call_source(self, goal_epoch: int | None) -> CodeRunOperationSource:
