@@ -18,6 +18,7 @@ Command the provider submitted, and the runtime reading a Context's rows.
 from __future__ import annotations
 
 import math
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -231,6 +232,7 @@ class SyscallCeilingScope:
         available_deadline: float,
     ) -> None:
         self._scope = scope
+        self._thread = threading.get_ident()
         self._ceiling_deadline = scope.deadline
         self._available_deadline = available_deadline
         self._waits = 0
@@ -240,6 +242,11 @@ class SyscallCeilingScope:
         self._person_waits = 0
         self._person_started_at = 0.0
         self._open = True
+
+    def runs_here(self) -> bool:
+        """Whether this is the thread of the call, whose loop keeps its time."""
+
+        return self._thread == threading.get_ident()
 
     def close(self) -> None:
         """End the call: a task it started that asks later moves nothing."""
@@ -337,10 +344,13 @@ def outside_the_syscall_ceiling_for_a_person() -> Iterator[None]:
 
 @contextmanager
 def outside_the_syscall_ceiling() -> Iterator[None]:
-    """Run a runtime admission or Actor reply wait outside a provider's ceiling."""
+    """Run a runtime admission or Actor reply wait outside a provider's ceiling.
+
+    On a worker thread of the call it leaves the ceiling as it is.
+    """
 
     ceiling = _ACTIVE_CEILING.get()
-    if ceiling is None:
+    if ceiling is None or not ceiling.runs_here():
         yield
         return
     with ceiling.runtime_record():

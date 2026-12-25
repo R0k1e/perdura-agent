@@ -195,6 +195,26 @@ async def test_reading_rows_takes_nothing_from_the_time_of_a_call(tmp_path) -> N
     await store.log.close()
 
 
+async def test_a_read_at_once_takes_nothing_from_the_time_of_a_call(tmp_path) -> None:
+    store, contexts = await _context(tmp_path)
+    with held_loop_clock() as clock:
+
+        def slowly(rows: ContextRows) -> str | None:
+            clock.advance(3 * _CALL_SECONDS)
+            return _title(rows)
+
+        with _call_of_a_plugin(clock) as scope:
+            for _ in range(2):
+                contexts.read_at_once(CONTEXT, slowly)
+                await anyio.sleep(0)
+            assert scope.deadline == pytest.approx(clock() + _CALL_SECONDS)
+            # A thread of the call reads too, and moves no limit from there.
+            await anyio.to_thread.run_sync(contexts.read_at_once, CONTEXT, _title)
+            assert scope.deadline == pytest.approx(clock() + _CALL_SECONDS)
+        assert not scope.cancelled_caught
+    await store.log.close()
+
+
 async def test_rows_read_at_the_same_time_are_left_out_once(tmp_path) -> None:
     store, contexts = await _context(tmp_path)
     with held_loop_clock() as clock:

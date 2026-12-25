@@ -637,8 +637,8 @@ class ContextSupervisor:
         answer = partial(self._answer_here, entry, question)
         context_id = entry.intent.context_id
         try:
-            # Every read of rows passes here. It waits for the runtime's own
-            # threads and store, so a call that causes it has its limit whole.
+            # A read of rows waits for the runtime's own threads and store, so a
+            # call that causes it has its limit whole, as in `read_at_once`.
             with outside_the_syscall_ceiling():
                 if reads_are_abandonable():
                     return await self._abandoned_reads.run(context_id, answer)
@@ -720,7 +720,8 @@ class ContextSupervisor:
         entry = self._entry(context_id)
         if context_id in self._quiescing:
             raise ContextRuntimeUnavailableError(context_id)
-        return self._answer_here(entry, question)
+        with outside_the_syscall_ceiling():
+            return self._answer_here(entry, question)
 
     async def receipt_message_positions(
         self,
