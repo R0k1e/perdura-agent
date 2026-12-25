@@ -358,3 +358,32 @@ def test_the_result_of_a_native_report_ends_the_inference_off_the_script() -> No
     assert delta["content"] == queued_inference.NATIVE_REPORT_RETURN_REPLY
     assert not delta.get("tool_calls")
     assert server.exhausted_requests == 0
+
+
+@pytest.mark.parametrize(
+    ("beside", "answered_off_the_script"),
+    [
+        ([], True),
+        ([{"code_run_settled": "r_other"}], False),
+        ([{"message_id": "m_1", "channel_id": "c_1"}], False),
+    ],
+    ids=["the-report-alone", "beside-other-code", "beside-a-message"],
+)
+def test_a_report_ending_after_its_window_spends_no_turn_of_another_agent(
+    beside: list[dict[str, object]], answered_off_the_script: bool
+) -> None:
+    """On a slow machine its Agent asks once more, whenever the code ends."""
+
+    report = queued_inference.written_report_return()
+    current: dict[str, object] = {"code_run_settled": "r_report"}
+    if beside:
+        current["claimed"] = beside
+    prompt = (
+        f"[Tail]\n[e_1 code]\nr_report\n{report}\n\n"
+        "[e_2 code]\nr_other\nprint(1)\n\n"
+        f"[Input]\n{json.dumps(current)}"
+    )
+    with QueuedInferenceServer(("for another Agent",)) as server:
+        status, _ = _post_turn(server.port, prompt)
+        assert status == 200
+        assert server.unserved_turns == (1 if answered_off_the_script else 0)

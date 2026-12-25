@@ -1106,17 +1106,29 @@ async def test_graph_acceptance_before_host_kill_is_never_resent(
             imap_port=imap.port,
             graph_response=record_unexpected_resend,
         )
-        with QueuedInferenceServer(()) as inference:
+        with _MailboxInference(()) as inference:
             await configure_local_provider(root, inference.port, monkeypatch)
-            async with _open_host(root) as (_, _, state):
+            async with _open_host(root) as (_, operator, state):
+                # The new Host tells the Agent that the outcome is unknown. Only
+                # once it was told can nothing more send the message again.
                 recovered = await wait_for_context_state(
                     state,
                     context_id=evidence["context_id"],
-                    predicate=lambda snapshot: any(
-                        item.progress == "abandoned" for item in snapshot.sends
+                    predicate=lambda snapshot: (
+                        any(item.progress == "abandoned" for item in snapshot.sends)
+                        and len(snapshot.inferences) == 2
+                        and snapshot.active_inference is None
                     ),
-                    what="the interrupted Graph delivery to become uncertain",
+                    what="the Agent to be told of the uncertain Graph delivery",
                 )
+                (told,) = inference.received_payloads
+                assert "communication.delivery_abandoned" in json.dumps(told)
+                saved = await _saved_mailbox(
+                    operator, ContextId(evidence["context_id"])
+                )
+                assert [
+                    profile["name"] for profile in saved["local_values"]["profiles"]
+                ] == ["outlook"]
                 (record,) = recovered.sends
                 assert record.error is not None
                 assert record.error.possibly_delivered

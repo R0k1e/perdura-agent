@@ -10,7 +10,6 @@ second session, because a Step does not sleep.
 from __future__ import annotations
 
 from dataclasses import replace
-from functools import partial
 from pathlib import Path
 
 import httpx
@@ -303,9 +302,8 @@ async def _shell_invocation_observation(
 
     store_root = module_temp_root / "shell-invocation" / "instance"
     store_root.mkdir(parents=True, exist_ok=True)
-    # The server starts empty so a scenario that must hold the first response
-    # can arm that hold before its turn is enqueued. A later scenario reloads
-    # the server first: the previous run has already claimed the first response.
+    # Each program answers the Agent opened with its task. Code may outlive its
+    # window on a slow machine, and its Agent then asks again at any later time.
     with QueuedInferenceServer(()) as inference:
         await configure_local_provider(store_root, inference.port, monkeypatch)
         app = create_test_http_app(store_root)
@@ -325,14 +323,8 @@ async def _shell_invocation_observation(
             ):
                 reports: JsonObject = {}
                 for scenario, (program, task) in _SHELL_INVOCATION_SCENARIOS.items():
-                    configure_created = (
-                        partial(preauthorize_host_execution, dashboard=dashboard)
-                        if scenario == "output"
-                        else None
-                    )
-                    if configure_created is not None:
-                        inference.load(())
-                        inference.hold_first_response()
+                    if scenario == "output":
+                        await preauthorize_host_execution(dashboard)
                     if scenario == "ordinary":
                         program = replace(
                             program,
@@ -341,13 +333,12 @@ async def _shell_invocation_observation(
                                 str(store_root / "_instance" / "db" / "domain.db"),
                             ),
                         )
-                    inference.enqueue_response(program)
+                    inference.answer_when(task, program)
                     run = await execute_agent_program(
                         client,
                         task,
                         permissions=owned_context_permissions(),
                         inference=inference,
-                        configure_created=configure_created,
                     )
                     reports[scenario] = await read_written_json_object(
                         store_root,

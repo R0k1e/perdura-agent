@@ -868,6 +868,48 @@ def _answers_a_report_return(payload: object) -> bool:
     return False
 
 
+def _wakes_for_reports_alone(payload: object) -> bool:
+    """Whether a request only tells that report code ended after its window.
+
+    Code still running when its window closes ends as an input of its own, at a
+    time no script can place. The input names the CodeRun, and the CodeRun's
+    code shows whether it was a report. A message read beside it keeps the
+    request in the script: that one needs an answer of its own.
+    """
+
+    asked = _prompt_texts(payload, ("user",))
+    if not asked or not _ends_with_a_user_message(payload):
+        return False
+    _, _, woken_by = asked[-1].rpartition("[Input]\n")
+    try:
+        current, _ = json.JSONDecoder().raw_decode(woken_by.lstrip())
+    except ValueError:
+        return False
+    if not isinstance(current, dict):
+        return False
+    reports = {
+        body.partition("\n")[0]
+        for header, body in _entries("\n\n".join(asked))
+        if header.endswith(" code]") and NATIVE_REPORT_RETURN_MARKER in body
+    }
+    return all(
+        isinstance(item, dict) and item.get("code_run_settled") in reports
+        for item in (current, *current.get("claimed", ()))
+    )
+
+
+def _ends_with_a_user_message(payload: object) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    messages = payload.get("messages") or payload.get("input")
+    return (
+        isinstance(messages, list)
+        and bool(messages)
+        and isinstance(messages[-1], dict)
+        and messages[-1].get("role") == "user"
+    )
+
+
 def requested_execute_python_tool(payload: object) -> bool:
     return _requested_python_tool(payload) == "execute_python"
 
@@ -1459,7 +1501,9 @@ class QueuedInferenceServer:
         the client leaving, and answer whichever request it recognises. `None`
         leaves the request to the script, which is every request by default.
         """
-        if _answers_a_report_return(request.payload):
+        if _answers_a_report_return(request.payload) or _wakes_for_reports_alone(
+            request.payload
+        ):
             return NATIVE_REPORT_RETURN_REPLY
         return self._marked_answer(request.payload)
 
