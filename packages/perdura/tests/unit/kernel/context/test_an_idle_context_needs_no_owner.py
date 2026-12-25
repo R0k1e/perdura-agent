@@ -54,6 +54,7 @@ from perdura.kernel.context.delegation_records import (
 from perdura.kernel.context.idle_rows import (
     RECORD_KINDS,
     UNFINISHED_ROWS,
+    awaits_nothing,
     work_at_hand,
 )
 from perdura.kernel.context.maintenance_rows import (
@@ -61,7 +62,6 @@ from perdura.kernel.context.maintenance_rows import (
     maintenance_to_start,
 )
 from perdura.kernel.context.rows import (
-    CODE_RUN,
     CODE_RUN_CLAIM,
     CONTEXT_KINDS,
     MESSAGE,
@@ -191,7 +191,11 @@ async def _work(store: ContextStore, *, wakes: bool = False) -> str | None:
     ("kind", "unfinished", "finished"),
     [
         ("inference", queued_inference("one"), _ended("one")),
-        ("code_run", running_code("one")[0], None),
+        (
+            "code_run_record",
+            running_code("one")[2],
+            running_code("one")[2].model_copy(update={"settled_at": OccurredAt(5.0)}),
+        ),
         (
             "operation",
             code_call("one", "web.fetch", {}),
@@ -239,9 +243,19 @@ def test_every_kind_of_row_is_a_record_or_can_be_work() -> None:
     """A kind named nowhere would keep each Context that holds one awake."""
 
     # Any row of these is work: it is deleted once an owner has finished it.
-    always_work = {CODE_RUN.name, CODE_RUN_CLAIM.name, PENDING_FIRING.name}
+    always_work = {CODE_RUN_CLAIM.name, PENDING_FIRING.name}
     named = [*RECORD_KINDS, *UNFINISHED_ROWS, *always_work]
     assert sorted(named) == sorted(kind.name for kind in CONTEXT_KINDS)
+
+
+async def test_a_submission_of_settled_code_needs_no_owner(tmp_path: Path) -> None:
+    submission, _claim, record = running_code("one")
+    settled = record.model_copy(update={"settled_at": OccurredAt(5.0)})
+    store = await _open(tmp_path, submission, settled)
+
+    assert await _work(store) is None
+    assert await store.read(awaits_nothing)
+    await store.log.close()
 
 
 async def test_what_code_left_behind_needs_no_owner(tmp_path: Path) -> None:

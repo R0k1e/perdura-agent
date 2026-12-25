@@ -89,10 +89,10 @@ from perdura.kernel.context.delegation_records import Delegation
 from perdura.kernel.context.flag_rows import code_call_flags, posted_flags
 from perdura.kernel.context.maintenance_rows import maintenance_to_start
 from perdura.kernel.context.now import ContextNow, context_now
+from perdura.kernel.context.open_code import open_code_run
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.routing import DeliveryBasis, DeliveryRouting
 from perdura.kernel.context.rows import (
-    CODE_RUN,
     DELEGATION,
     MEMBERSHIP,
     MESSAGE,
@@ -214,7 +214,7 @@ def _delegation_anchor(
     own = rows.context.context_id
     if request.parent is not None or rows.context.layer is not AgentRole.PERSONAL:
         return None
-    submission = rows.get(CODE_RUN, str(call.claim.code_run_id))
+    submission = open_code_run(rows, call.claim.code_run_id)
     if submission is None:
         return None
     candidate = submission.claimed_message_id

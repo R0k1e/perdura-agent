@@ -25,6 +25,7 @@ from perdura.kernel.communication.pending_requests import (
 )
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.failed_inference import failed_inference
+from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.rows import (
     CHANNEL,
     CODE_RUN,
@@ -86,6 +87,7 @@ from perdura.kernel.messaging.rows import RowPage, RowReader
 # subscription fires nothing until a commit resumes it.
 UNFINISHED_ROWS: dict[str, tuple[str, str]] = {
     INFERENCE.name: ("live", "1"),
+    CODE_RUN_RECORD.name: ("live", "1"),
     OPERATION.name: ("open", "1"),
     SCHEDULE.name: ("live", "1"),
     SUBSCRIPTION.name: ("live", "1"),
@@ -94,7 +96,7 @@ UNFINISHED_ROWS: dict[str, tuple[str, str]] = {
 }
 
 # Kinds that state what is, or what was: none of their rows waits for anything.
-# An input is judged by whether it wakes the Agent.
+# The record of a CodeRun says whether it has settled, not its submission. An input is judged by whether it wakes the Agent.
 RECORD_KINDS = frozenset(
     kind.name
     for kind in (
@@ -124,8 +126,8 @@ RECORD_KINDS = frozenset(
         CONFIGURATION_PART,
         NOTE,
         TURN,
+        CODE_RUN,
         CODE_RUN_SETTLEMENT,
-        CODE_RUN_RECORD,
         CODE_RUN_ARCHIVE,
         RESULT_VERSION,
         RESULT_PUBLICATION,
@@ -193,7 +195,7 @@ def awaits_nothing(
         if waits_for is not None and not waits_for(record.subscription)
     }
     return not (
-        rows.page(CODE_RUN, RowPage(limit=1))
+        has_open_code(rows)
         # A paused trigger keeps its firings until a person resumes it.
         or any(
             (fired := rows.get(SUBSCRIPTION, str(firing.subscription_id))) is None

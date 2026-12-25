@@ -440,8 +440,8 @@ TURN = RowKind(
     },
 )
 
-# A CodeRun that has not settled has its submission here, and its claim once
-# code runs. Settling deletes both; the settlement and the record stay.
+# What a CodeRun was asked to run. Its claim is here while the code runs. Whether
+# it has settled is what its record says: ask `open_code`, not this row.
 CODE_RUN = RowKind(
     "code_run",
     (CodeRunSubmission,),

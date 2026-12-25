@@ -48,6 +48,7 @@ from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.events.pending_firings import PendingEventFiring
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.now import context_now
+from perdura.kernel.context.open_code import open_code_runs
 from perdura.kernel.context.reads import ContextReads, ContextRows
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.rows import (
@@ -358,7 +359,7 @@ class ContextView:
     def open_code_runs(self) -> tuple[CodeRunSubmission, ...]:
         """The CodeRuns that have not ended, started or not."""
 
-        return self._all(CODE_RUN)
+        return self.ask(open_code_runs)
 
     @property
     def running_code(self) -> tuple[CodeRunClaim, ...]:
