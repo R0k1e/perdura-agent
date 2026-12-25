@@ -11,6 +11,7 @@ from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.marked_process import IS_THE_MARKED_PROCESS, MARK_THIS_PROCESS
 from helpers.queued_inference import (
     QueuedInferenceServer,
     configure_local_provider,
@@ -100,7 +101,7 @@ async def _code_outcome_after(
         await configure_local_provider(tmp_path, inference.port, monkeypatch)
         inference.answer_when(
             "note-the-process",
-            execute_python_turn("Note it.", "import os\nfirst_pid = os.getpid()"),
+            execute_python_turn("Note it.", MARK_THIS_PROCESS),
         )
         inference.answer_when(
             "wait-for-me",
@@ -112,7 +113,7 @@ async def _code_outcome_after(
         )
         inference.answer_when(
             "same-process",
-            execute_python_turn("Compare.", "import os\nos.getpid() == first_pid"),
+            execute_python_turn("Compare.", IS_THE_MARKED_PROCESS),
         )
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)

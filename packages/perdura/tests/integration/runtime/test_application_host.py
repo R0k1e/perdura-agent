@@ -910,7 +910,12 @@ async def test_release_evidence_is_written_before_the_bounded_stop_begins(
         pass
 
     assert owned
-    assert evidence_at_stop == [tuple(owned)]
+    # A record keeps no boot id and no start ticks, which Linux names a live
+    # process by.
+    assert [
+        [(process.pid, process.create_time) for process in recorded]
+        for recorded in evidence_at_stop
+    ] == [[(process.pid, process.create_time) for process in owned]]
     assert not path.exists()
 
 

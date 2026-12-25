@@ -91,7 +91,8 @@ async def test_package_install_is_importable_in_the_submitting_step(
                 "install a local Python distribution",
                 permissions=None if permissions_off else owned_context_permissions(),
             )
-        assert inference.request_count == 2
+        # Two programs, and the answer after the last one.
+        assert inference.request_count == 3
     assert run.output == {
         "value": 42,
         "before": {"name": "runtime-probe", "version": "1.0"},
