@@ -100,6 +100,7 @@ def _message(
     at: float,
     message_id: str,
     channel_id: ChannelId = _CHANNEL,
+    code_run_id: str | None = None,
 ) -> PostedCommunicationMessage:
     return PostedCommunicationMessage(
         channel_id=channel_id,
@@ -110,6 +111,7 @@ def _message(
         reply_to=None,
         origin=None,
         occurred_at=OccurredAt(at),
+        code_run_id=code_run_id,
     )
 
 
@@ -490,30 +492,35 @@ async def test_activity_checks_operations_only_when_inference_or_subscription_di
             responsible_endpoint_id=context_endpoint_id(CONTEXT),
             lifecycle=InferenceLifecycle(),
         )
-        opening_post_op = NativeOperationRecord(
-            operation_id=OperationId("op-opening-send"),
-            context_id=CONTEXT,
-            run_id=None,
-            origin=CodeRunOperationOrigin(claim_message_id=MessageId("claim-7")),
-            request=SyscallRequest(
-                name=SyscallName("communication.post_message"),
-                arguments={},
-                tool_name="me.dashboard.send",
-                result_authority=MessageAuthority.RUNTIME,
-            ),
-            request_message_id=MessageId("op-opening-req"),
-            requested_at=OccurredAt(18.0),
-            deadline_at=None,
-            phase=OperationPhase.SETTLED,
-            outcome=OperationOutcome.SUCCEEDED,
-            result=SyscallResult(
-                value={}, committed_message_ids=(MessageId("m-from-opening"),)
-            ),
-            error=None,
-            terminal_message_id=MessageId("op-opening-term"),
-            terminal_at=OccurredAt(18.1),
-            host_handle_source_operation_id=None,
-        )
+
+        def _post_op(
+            op_id: str, claim: str, message_id: str, at: float
+        ) -> NativeOperationRecord:
+            return NativeOperationRecord(
+                operation_id=OperationId(op_id),
+                context_id=CONTEXT,
+                run_id=None,
+                origin=CodeRunOperationOrigin(claim_message_id=MessageId(claim)),
+                request=SyscallRequest(
+                    name=SyscallName("communication.post_message"),
+                    arguments={},
+                    tool_name="me.dashboard.send",
+                    result_authority=MessageAuthority.RUNTIME,
+                ),
+                request_message_id=MessageId(f"{op_id}-req"),
+                requested_at=OccurredAt(at),
+                deadline_at=None,
+                phase=OperationPhase.SETTLED,
+                outcome=OperationOutcome.SUCCEEDED,
+                result=SyscallResult(
+                    value={}, committed_message_ids=(MessageId(message_id),)
+                ),
+                error=None,
+                terminal_message_id=MessageId(f"{op_id}-term"),
+                terminal_at=OccurredAt(at + 0.1),
+                host_handle_source_operation_id=None,
+            )
+
         rows: list[object] = [
             *channel_rows(_SIDE_CHANNEL, AGENT, PERSON),
             timer_sub,
@@ -551,7 +558,7 @@ async def test_activity_checks_operations_only_when_inference_or_subscription_di
                     inference_id=None,
                     subscription_id=timer_sub_id,
                     origin=CodeRunOrigin.SUBSCRIPTION,
-                    title=f"Timer tick {seq}",
+                    title=f"Timer tick without post {seq}",
                 )
             ),
             *_code_run_rows(
@@ -560,13 +567,62 @@ async def test_activity_checks_operations_only_when_inference_or_subscription_di
                 inference_id="inf-opening",
                 title="Opening reply to channel A",
             ),
-            opening_post_op,
+            _post_op("op-opening-send", "claim-7", "m-from-opening", 18.0),
             _message(
                 AGENT,
                 "Hello from opening",
                 at=18.1,
                 message_id="m-from-opening",
                 channel_id=_CHANNEL,
+                code_run_id=f"r{7:012d}",
+            ),
+            *_code_run_rows(
+                seq=8,
+                submitted_at=19.0,
+                inference_id=None,
+                subscription_id=timer_sub_id,
+                origin=CodeRunOrigin.SUBSCRIPTION,
+                title="Timer posting to channel A",
+            ),
+            _post_op("op-timer-send", "claim-8", "m-from-timer", 19.0),
+            _message(
+                AGENT,
+                "Scheduled digest",
+                at=19.1,
+                message_id="m-from-timer",
+                channel_id=_CHANNEL,
+                code_run_id=f"r{8:012d}",
+            ),
+            *_code_run_rows(
+                seq=9,
+                submitted_at=20.0,
+                inference_id="inf-b",
+                title="Channel B work posting to channel A",
+            ),
+            _post_op("op-cross-send", "claim-9", "m-from-side", 20.0),
+            _message(
+                AGENT,
+                "Cross-channel update",
+                at=20.1,
+                message_id="m-from-side",
+                channel_id=_CHANNEL,
+                code_run_id=f"r{9:012d}",
+            ),
+            *_code_run_rows(
+                seq=10,
+                submitted_at=21.0,
+                inference_id=None,
+                origin=CodeRunOrigin.MAINTENANCE,
+                title="Maintenance run",
+            ),
+            _post_op("op-maint-send", "claim-10", "m-from-maint", 21.0),
+            _message(
+                AGENT,
+                "Maintenance note",
+                at=21.1,
+                message_id="m-from-maint",
+                channel_id=_CHANNEL,
+                code_run_id=f"r{10:012d}",
             ),
         ]
         await context.store.step(lambda tx: tx.put(*rows))
@@ -585,7 +641,7 @@ async def test_activity_checks_operations_only_when_inference_or_subscription_di
                     operation_claim_reads.append(value)
                 return self._inner.where(kind, lookup, value)
 
-        page = await context.read(
+        page_a = await context.read(
             lambda r: channel_activity_page(
                 CountingRows(r),  # type: ignore[arg-type]
                 CONTEXT,
@@ -594,14 +650,209 @@ async def test_activity_checks_operations_only_when_inference_or_subscription_di
                 cursor=None,
             )
         )
-        titles = [
+        page_b = await context.read(
+            lambda r: channel_activity_page(
+                r,
+                CONTEXT,
+                _SIDE_CHANNEL,
+                limit=50,
+                cursor=None,
+            )
+        )
+        titles_a = [
             item.code_run.title
-            for item in page.items
+            for item in page_a.items
             if item.kind is DashboardChannelActivityKind.CODE_RUN and item.code_run
         ]
-        assert titles == ["Opening reply to channel A", "Work for channel A"]
+        titles_b = [
+            item.code_run.title
+            for item in page_b.items
+            if item.kind is DashboardChannelActivityKind.CODE_RUN and item.code_run
+        ]
+        # Maintenance stays out; timer that posts here and channel B work that posts here are included.
+        assert titles_a == [
+            "Channel B work posting to channel A",
+            "Timer posting to channel A",
+            "Opening reply to channel A",
+            "Work for channel A",
+        ]
+        # Work started in channel B that posted to channel A still appears in channel B too.
+        assert "Channel B work posting to channel A" in titles_b
+        # Membership for excluded timer and side-channel runs was decided without reading their operations.
         excluded_claims = {f"claim-{seq}" for seq in range(1, 7)}
         assert not (excluded_claims & set(operation_claim_reads))
+
+
+async def test_activity_includes_posted_timer_run_across_page_boundary_without_reading_unrelated_ops(
+    tmp_path: Path,
+) -> None:
+    async with _opened(tmp_path) as (context, _channels):
+        timer_sub_id = SubscriptionId("sub-timer")
+        timer_sub = EventSubscriptionRecord(
+            subscription=EventSubscription(
+                subscription_id=timer_sub_id,
+                owner_context_id=CONTEXT,
+                source=TimerEverySource(seconds=60),
+                filesystem_source=None,
+                action=EventFunctionAction(
+                    name="on_tick", code="async def on_tick(event): return None"
+                ),
+                origin=EventSubscriptionOrigin.AGENT,
+            ),
+            registered_message_id=MessageId("sub-reg"),
+        )
+        # Timer seq=0 starts at t=10.0, stays running until t=20.0, and posts m-late at t=19.0.
+        # Page 1 (limit=2) emits m-late (t=19.0) and m-mid (t=18.0), so m-late is above msg_before on Page 2.
+        # Timer seq=1 runs at t=11.0..11.1 (< 18.0) with 5 operations, none posting to _CHANNEL.
+        straddling_record = CodeRunRecord(
+            code_run_id=CodeRunId("cr-0"),
+            seq=0,
+            submitted_message_id=MessageId("sub-0"),
+            origin=CodeRunOrigin.SUBSCRIPTION,
+            subscription_id=timer_sub_id,
+            claim_id=MessageId("claim-0"),
+            title="Long timer posting to channel",
+            head_call="send()",
+            submitted_at=OccurredAt(10.0),
+            started_at=OccurredAt(10.0),
+            settled_at=OccurredAt(20.0),
+            settled_message_id=MessageId("settled-0"),
+            namespace_change_counts=_DEFAULT_COUNTS,
+        )
+        straddling_settlement = CodeRunSettlement(
+            claim=CodeRunClaim(
+                code_run_id=CodeRunId("cr-0"),
+                context_id=CONTEXT,
+                claim_id=MessageId("claim-0"),
+            ),
+            outcome=CodeRunOutcome.SUCCEEDED,
+        )
+        straddling_op = NativeOperationRecord(
+            operation_id=OperationId("op-straddle"),
+            context_id=CONTEXT,
+            run_id=None,
+            origin=CodeRunOperationOrigin(claim_message_id=MessageId("claim-0")),
+            request=SyscallRequest(
+                name=SyscallName("communication.post_message"),
+                arguments={},
+                tool_name="me.dashboard.send",
+                result_authority=MessageAuthority.RUNTIME,
+            ),
+            request_message_id=MessageId("op-straddle-req"),
+            requested_at=OccurredAt(19.0),
+            deadline_at=None,
+            phase=OperationPhase.SETTLED,
+            outcome=OperationOutcome.SUCCEEDED,
+            result=SyscallResult(
+                value={}, committed_message_ids=(MessageId("m-late"),)
+            ),
+            error=None,
+            terminal_message_id=MessageId("op-straddle-term"),
+            terminal_at=OccurredAt(19.1),
+            host_handle_source_operation_id=None,
+        )
+        unrelated_ops = [
+            NativeOperationRecord(
+                operation_id=OperationId(f"op-unrelated-{idx}"),
+                context_id=CONTEXT,
+                run_id=None,
+                origin=CodeRunOperationOrigin(claim_message_id=MessageId("claim-1")),
+                request=SyscallRequest(
+                    name=SyscallName("work.list"),
+                    arguments={},
+                    tool_name="work.list",
+                    result_authority=MessageAuthority.RUNTIME,
+                ),
+                request_message_id=MessageId(f"op-unrelated-req-{idx}"),
+                requested_at=OccurredAt(11.0 + idx * 0.01),
+                deadline_at=None,
+                phase=OperationPhase.SETTLED,
+                outcome=OperationOutcome.SUCCEEDED,
+                result=SyscallResult(value={}),
+                error=None,
+                terminal_message_id=MessageId(f"op-unrelated-term-{idx}"),
+                terminal_at=OccurredAt(11.0 + idx * 0.01 + 0.005),
+                host_handle_source_operation_id=None,
+            )
+            for idx in range(5)
+        ]
+        await context.store.step(
+            lambda tx: tx.put(
+                timer_sub,
+                _message(PERSON, "Start", at=1.0, message_id="m-start"),
+                straddling_record,
+                straddling_settlement,
+                straddling_op,
+                *_code_run_rows(
+                    seq=1,
+                    submitted_at=11.0,
+                    inference_id=None,
+                    subscription_id=timer_sub_id,
+                    origin=CodeRunOrigin.SUBSCRIPTION,
+                    title="Short timer with unrelated ops",
+                ),
+                *unrelated_ops,
+                _message(PERSON, "Mid", at=18.0, message_id="m-mid"),
+                _message(
+                    AGENT,
+                    "Late timer post",
+                    at=19.0,
+                    message_id="m-late",
+                    code_run_id="cr-0",
+                ),
+            )
+        )
+
+        page_one = await context.read(
+            lambda r: channel_activity_page(r, CONTEXT, _CHANNEL, limit=2, cursor=None)
+        )
+        assert [
+            item.message.message_id
+            for item in page_one.items
+            if item.kind is DashboardChannelActivityKind.MESSAGE and item.message
+        ] == [MessageId("m-late"), MessageId("m-mid")]
+        assert page_one.has_more is True
+        assert page_one.next_cursor is not None
+
+        page_two_op_reads: list[str] = []
+
+        class CountingRows:
+            def __init__(self, inner: ContextRows) -> None:
+                self._inner = inner
+
+            def __getattr__(self, name: str):
+                return getattr(self._inner, name)
+
+            def where(self, kind, lookup, value):
+                if kind is OPERATION and lookup == "claim":
+                    page_two_op_reads.append(value)
+                return self._inner.where(kind, lookup, value)
+
+        page_two = await context.read(
+            lambda r: channel_activity_page(
+                CountingRows(r),  # type: ignore[arg-type]
+                CONTEXT,
+                _CHANNEL,
+                limit=5,
+                cursor=page_one.next_cursor,
+            )
+        )
+        assert [
+            (
+                item.kind.value,
+                item.code_run.title
+                if item.code_run
+                else item.message.message_id
+                if item.message
+                else None,
+            )
+            for item in page_two.items
+        ] == [
+            ("code_run", "Long timer posting to channel"),
+            ("message", MessageId("m-start")),
+        ]
+        # Short timer settled before msg_before (11.1 < 18.0), so its 5 operations were never read.
+        assert "claim-1" not in page_two_op_reads
 
 
 async def test_activity_reuses_cached_ancestor_channels_across_inference_chain(

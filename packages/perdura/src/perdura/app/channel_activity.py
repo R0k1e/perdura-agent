@@ -240,23 +240,32 @@ def _code_run_posted_to_channel(
     return False
 
 
+def _message_code_run_id(
+    context_id: ContextId, message: PostedCommunicationMessage
+) -> str | None:
+    if message.code_run_id is not None:
+        return message.code_run_id
+    if message.origin is not None and message.origin.context_id == context_id:
+        return str(message.origin.step_id)
+    return None
+
+
 def _subscription_channel(
     rows: RowReader,
     subscription_id: SubscriptionId,
-    cache: dict[SubscriptionId, tuple[bool, ChannelId | None]],
-) -> tuple[bool, ChannelId | None]:
-    """Whether a subscription decides channel membership, and which channel."""
+    cache: dict[SubscriptionId, ChannelId | None],
+) -> ChannelId | None:
+    """Channel named by a message-event subscription, or None for other sources."""
 
-    cached = cache.get(subscription_id)
-    if cached is not None:
-        return cached
+    if subscription_id in cache:
+        return cache[subscription_id]
     subscription = rows.get(SUBSCRIPTION, str(subscription_id))
-    if subscription is None:
-        result = (False, None)
-    elif isinstance(subscription.subscription.source, MessageEventSource):
-        result = (True, ChannelId(subscription.subscription.source.channel))
-    else:
-        result = (True, None)
+    result = (
+        ChannelId(subscription.subscription.source.channel)
+        if subscription is not None
+        and isinstance(subscription.subscription.source, MessageEventSource)
+        else None
+    )
     cache[subscription_id] = result
     return result
 
@@ -266,23 +275,35 @@ def _code_run_belongs_to_channel(
     record: CodeRunRecord,
     channel_id: ChannelId,
     inference_cache: dict[InferenceAddress, frozenset[ChannelId]],
-    subscription_cache: dict[SubscriptionId, tuple[bool, ChannelId | None]],
+    subscription_cache: dict[SubscriptionId, ChannelId | None],
+    posted_run_ids: frozenset[str],
+    prev_msg_at: float | None,
 ) -> bool:
     if record.origin is CodeRunOrigin.MAINTENANCE:
         return False
-    if record.origin is CodeRunOrigin.SUBSCRIPTION:
-        if record.subscription_id is not None:
-            decided, sub_channel = _subscription_channel(
-                rows, record.subscription_id, subscription_cache
-            )
-            if decided:
-                return sub_channel == channel_id
+    # Only positive answers decide early: a timer or another-channel CodeRun
+    # still belongs to this channel if it posted a message here.
+    if (
+        record.origin is CodeRunOrigin.SUBSCRIPTION
+        and record.subscription_id is not None
+        and _subscription_channel(rows, record.subscription_id, subscription_cache)
+        == channel_id
+    ):
+        return True
+    if record.inference_id is not None and channel_id in _inference_channels(
+        rows, record.inference_id, inference_cache
+    ):
+        return True
+    if str(record.code_run_id) in posted_run_ids:
+        return True
+    # Messages posted by CodeRuns carry code_run_id on the MESSAGE row, so page
+    # messages cover every run that finished before the prior page's boundary.
+    # Fall back to OPERATION rows only for a run still active across that boundary.
+    if prev_msg_at is not None and (
+        record.settled_at is None or float(record.settled_at) >= prev_msg_at
+    ):
         return _code_run_posted_to_channel(rows, record, channel_id)
-    if record.inference_id is not None:
-        channels = _inference_channels(rows, record.inference_id, inference_cache)
-        if channels:
-            return channel_id in channels
-    return _code_run_posted_to_channel(rows, record, channel_id)
+    return False
 
 
 def _channel_code_runs(
@@ -292,12 +313,14 @@ def _channel_code_runs(
     before: int | None,
     limit: int,
     msg_floor: tuple[float, int] | None,
+    posted_run_ids: frozenset[str],
+    prev_msg_at: float | None,
     scan_budget: int = _CODE_RUN_SCAN_BUDGET,
 ) -> _CodeRunScan:
     """Scan channel CodeRuns bounded by both the message floor and a fixed scan budget.
 
     `_CODE_RUN_SCAN_BUDGET` (1,000 rows) keeps one page request within a bounded
-    number of SQLite reads (~15-25 ms on a sparse Context) while still filling a
+    number of SQLite reads (~5-25 ms on a sparse Context) while still filling a
     50-item page in a single request when background CodeRuns outnumber channel
     CodeRuns by an order of magnitude.
     """
@@ -311,7 +334,7 @@ def _channel_code_runs(
     min_scanned_key: tuple[float, int] | None = None
     exhausted_table = False
     inference_cache: dict[InferenceAddress, frozenset[ChannelId]] = {}
-    subscription_cache: dict[SubscriptionId, tuple[bool, ChannelId | None]] = {}
+    subscription_cache: dict[SubscriptionId, ChannelId | None] = {}
     while len(found) <= limit and scanned < scan_budget:
         remaining = scan_budget - scanned
         batch_limit = min(
@@ -335,7 +358,13 @@ def _channel_code_runs(
             if min_scanned_key is None or entry_key < min_scanned_key:
                 min_scanned_key = entry_key
             if _code_run_belongs_to_channel(
-                rows, record, channel_id, inference_cache, subscription_cache
+                rows,
+                record,
+                channel_id,
+                inference_cache,
+                subscription_cache,
+                posted_run_ids,
+                prev_msg_at,
             ):
                 found.append(
                     _CodeRunEntry(
@@ -571,6 +600,28 @@ def channel_activity_page(
             ),
         )
     ]
+    posted_ids = {
+        run_id
+        for entry in msg_entries
+        if (run_id := _message_code_run_id(context_id, entry.message)) is not None
+    }
+    prev_msg_at: float | None = None
+    if msg_before is not None:
+        prev_batch = rows.page(
+            MESSAGE,
+            RowPage(
+                lookup=("channel", str(channel_id)),
+                after=msg_before - 1,
+                limit=1,
+                newest_first=False,
+            ),
+        )
+        if prev_batch:
+            prev_msg = prev_batch[0][1]
+            prev_msg_at = float(prev_msg.occurred_at)
+            prev_run_id = _message_code_run_id(context_id, prev_msg)
+            if prev_run_id is not None:
+                posted_ids.add(prev_run_id)
     msg_floor = (
         (msg_entries[-1].recorded_at, msg_entries[-1].number)
         if len(msg_entries) > limit
@@ -582,6 +633,8 @@ def channel_activity_page(
         before=run_before,
         limit=limit,
         msg_floor=msg_floor,
+        posted_run_ids=frozenset(posted_ids),
+        prev_msg_at=prev_msg_at,
     )
     merged = _merge_activity_streams(
         msg_entries,
