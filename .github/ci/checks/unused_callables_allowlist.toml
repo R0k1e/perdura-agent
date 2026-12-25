@@ -145,7 +145,6 @@ names = [
   "packages/perdura/src/perdura/infra/persistence/message_log/sqlite.py:iter_after",
   "packages/perdura/src/perdura/infra/plugin/declaration_store.py:declaration_source_digest",
   "packages/perdura/src/perdura/infra/process/managed_process.py:reap",
-  "packages/perdura/src/perdura/infra/runtime/execution/provider_owned_tool_effects.py:provider_effect_is_owned",
   "packages/perdura/src/perdura/infra/runtime/execution/provider_session_ownership.py:provider_effect_is_owned",
   "packages/perdura/src/perdura/infra/runtime/instance_lifecycle.py:open_instance_lifecycle",
   "packages/perdura/src/perdura/plugins/builtin/shell/driver.py:alive",
