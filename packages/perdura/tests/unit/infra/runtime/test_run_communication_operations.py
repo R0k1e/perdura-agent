@@ -421,7 +421,11 @@ async def test_native_im_attachment_retains_profile_and_detach_revokes_membershi
         context.context_id
     )
     context.operation_id = type(context.operation_id)("detach")
-    await _channel(communication, ChannelOperation.DETACH_IM_SESSION, arguments)
+    detached = await _channel(
+        communication, ChannelOperation.DETACH_IM_SESSION, arguments
+    )
+    assert attached["owner_context_id"] == str(context.context_id)
+    assert detached["owner_context_id"] is None
     assert (
         communication.im_session_binding(
             platform="telegram", name="account", chat_id="123"

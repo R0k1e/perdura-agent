@@ -28,8 +28,6 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.gateway")]
 
 _GREETING = "You can write to me here."
 
-# One program for the whole request, so that no notice of an earlier reply
-# reaches the Agent beside the request it answers.
 _WORK_IN_THE_CHAT = """from pathlib import Path
 
 message = me.get(message_id)
@@ -262,12 +260,34 @@ async def test_a_wechat_chat_carries_questions_and_keeps_its_reply_token(
         assert not chat.vendors.refused
 
 
+async def test_the_agent_leaves_a_telegram_chat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    phone = TelegramPhone()
+    async with _chat(tmp_path, monkeypatch, phone) as chat:
+        await chat.setup("telegram", {"token": phone.token})
+        phone.writes("Hello bot")
+        await chat.activate("telegram", phone)
+        await chat.ask(
+            "Leave this chat",
+            _with_the_account(
+                "telegram",
+                """[session] = await profile.sessions()
+left = await session.detach()
+[session] = await profile.sessions()
+await me.dashboard.send(f"Left: {left['attached']}, {session.status}")""",
+            ),
+        )
+        left = await chat.person.told(chat.context, "Left: ")
+        assert left == "Left: False, discovered"
+
+
 @pytest.mark.xfail(
     strict=True,
-    reason="Three defects: a confirmation shows no question, detach() raises after "
-    "it detached, and testing an account always fails.",
+    reason="Two defects: a confirmation shows no question, and testing an account "
+    "always fails.",
 )
-async def test_telegram_states_its_question_and_lets_the_chat_go(
+async def test_telegram_states_its_question_and_tests_its_account(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     phone = TelegramPhone()
@@ -283,19 +303,6 @@ async def test_telegram_states_its_question_and_lets_the_chat_go(
         phone.writes("Paint it")
         card = await phone.reads(lambda item: "reply_markup" in item, "a request")
         phone.presses(card, "Yes")
-        await chat.ask(
-            "Leave this chat",
-            _with_the_account(
-                "telegram",
-                """[session] = await profile.sessions()
-try:
-    left = await session.detach()
-    await me.dashboard.send(f"Left: {left['attached']}")
-except RuntimeError as error:
-    await me.dashboard.send(f"Left: {error}")""",
-            ),
-        )
-        left = await chat.person.told(chat.context, "Left: ")
         tested = await chat.person.change(
             "POST",
             "/ui-api/v1/plugins/telegram/im/test",
@@ -306,8 +313,4 @@ except RuntimeError as error:
                 "fields": {"token": phone.token},
             },
         )
-        assert ("Paint the wall?" in str(card["text"]), left, tested["ok"]) == (
-            True,
-            "Left: False",
-            True,
-        )
+        assert ("Paint the wall?" in str(card["text"]), tested["ok"]) == (True, True)
