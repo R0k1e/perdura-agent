@@ -11,7 +11,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -50,6 +50,7 @@ from perdura.infra.runtime.file_watch_authority import (
     FileWatchAuthority,
     FileWatchEntry,
     FileWatchListing,
+    FileWatchObservation,
     FileWatchPage,
 )
 from perdura.infra.runtime.native_notification import (
@@ -68,6 +69,7 @@ from perdura.kernel.context.events.source_failure import (
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemRoots
+from perdura.kernel.context.lifecycle_commands import CONTEXT_REOPENED
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.webhooks import (
     ATTACH_WEBHOOK_EVENT_TARGET,
@@ -152,9 +154,19 @@ class _Present:
 
     size: int
     mtime_ns: int
+    # When the entry last changed at all, a move into its directory included,
+    # which keeps the modification time. It only dates a first reading: two
+    # readings that differ in nothing else are the same content.
+    ctime_ns: int = field(compare=False)
 
 
 type _Observation = _Absent | _Present
+
+
+def _reading(observed: FileWatchObservation) -> _Present:
+    return _Present(
+        size=observed.size, mtime_ns=observed.mtime_ns, ctime_ns=observed.ctime_ns
+    )
 
 
 def _observe(source: AuthorizedFileWatchSource, relative: str) -> _Observation:
@@ -163,7 +175,7 @@ def _observe(source: AuthorizedFileWatchSource, relative: str) -> _Observation:
     observed = source.observe(relative)
     if observed is None:
         return _Absent()
-    return _Present(size=observed.size, mtime_ns=observed.mtime_ns)
+    return _reading(observed)
 
 
 # What one comparison of one directory may read. Listing and reading 1,000
@@ -364,7 +376,7 @@ def _observe_directory(
         return _OverLimit()
     for entry in listing:
         if compared.names_entry(entry.name):
-            entries[entry.name] = _Present(size=entry.size, mtime_ns=entry.mtime_ns)
+            entries[entry.name] = _reading(entry)
     return entries
 
 
@@ -779,7 +791,7 @@ class _TreeReading:
         for entry in entries:
             child = f"{directory}/{entry.name}" if directory else entry.name
             listed.add(child)
-            reading = _Present(entry.size, entry.mtime_ns)
+            reading = _reading(entry)
             before = self.readings.get((self.token, child))
             self.readings[(self.token, child)] = reading
             if entry.is_directory and not entry.is_symlink:
@@ -904,8 +916,13 @@ class _Binding:
         file_sources: FileWatchAuthority,
         settle_seconds: float,
         clock: Callable[[], float],
+        unwatched_from_ns: int,
     ) -> None:
         self.context_id = context_id
+        # From when on nothing has watched this Context's files: the Host's
+        # opening, or the end of the binding before this one. Its own end, once
+        # this binding has looked and stopped.
+        self.unwatched_from_ns = unwatched_from_ns
         self.runtime = runtime
         self._entry_budget = entry_budget
         self._file_sources = file_sources
@@ -970,6 +987,11 @@ class _Binding:
         # the first: one that is there when the binding first looks may have been
         # owed a fire while no binding was looking, if it has not fired yet.
         self._known_subscriptions: frozenset[SubscriptionId] | None = None
+        # The active ones among them, which a change since `unwatched_from_ns`
+        # is owed to, and whether the last reopening, before which an archived
+        # Context watched nothing, has been read into that time.
+        self._found_active: frozenset[SubscriptionId] = frozenset()
+        self._reopening_read = False
         # Subscriptions whose first reading is judged against their registration,
         # by the Message that registered them, until that Message's time is read.
         self._awaiting_registration: dict[SubscriptionId, MessageId] = {}
@@ -1134,6 +1156,10 @@ class _Binding:
                 self._awaiting_registration[subscription_id] = (
                     record.registered_message_id
                 )
+        if self._known_subscriptions is None:
+            self._found_active = frozenset(targets)
+        # One that ends here and comes back has been looked at.
+        self._found_active &= targets.keys()
         self._known_subscriptions = frozenset(
             record.subscription.subscription_id for record in state.events.subscriptions
         )
@@ -1183,6 +1209,37 @@ class _Binding:
                     float(message.meta.at) * 1_000_000_000
                 )
 
+    async def _read_last_reopening(self) -> None:
+        """Count what was written while the Context was archived as unwatched."""
+
+        after = LogPosition(0)
+        while page := await self.runtime.read_by_name(
+            self.context_id, CONTEXT_REOPENED, after=after, limit=256
+        ):
+            after, _, message = page[-1]
+            self.unwatched_from_ns = max(
+                self.unwatched_from_ns, int(float(message.meta.at) * 1_000_000_000)
+            )
+        self._reopening_read = True
+
+    def _owed_at_first_reading(
+        self, subscription_id: SubscriptionId
+    ) -> Callable[[_Present], bool] | None:
+        """Which entries of a first reading are changes, `None` for a baseline."""
+
+        registered_ns = self._registered_ns.get(subscription_id)
+        found = subscription_id in self._found_active
+        if registered_ns is None and not found:
+            return None
+
+        def owed(entry: _Present) -> bool:
+            return (
+                registered_ns is not None
+                and entry.mtime_ns >= registered_ns - _REGISTRATION_SLACK_NS
+            ) or (found and entry.ctime_ns >= self.unwatched_from_ns)
+
+        return owed
+
     async def _agent_changes(
         self, state: ContextState
     ) -> list[tuple[EventSubscriptionRecord, str, FileChangeKind]]:
@@ -1191,12 +1248,14 @@ class _Binding:
         A directory read for the first time is the baseline, except for a
         subscription registered under this binding or found unfired when the
         binding first looked, as after a Host restart: an entry written since
-        its registration is a change the subscription was already owed. That
+        its registration is a change the subscription was already owed. So is,
+        for every subscription the binding found, an entry that changed since
+        the Host opened: its API can answer long before this first look. That
         reading cannot tell a creation from a modification, so it reports
-        `created` unless the subscription asks only for `modified`. A
-        subscription found already fired takes the baseline, so a restart alone
-        never fires it again. A directory over the limit, or back under it, is
-        taken as it stands.
+        `created` unless the subscription asks only for `modified`. What
+        changed before the Host opened is the baseline of a subscription found
+        already fired, so a restart alone never fires it again. A directory
+        over the limit, or back under it, is taken as it stands.
         """
 
         fires: list[tuple[EventSubscriptionRecord, str, FileChangeKind]] = []
@@ -1227,10 +1286,9 @@ class _Binding:
                     continue
                 prefix = f"{compared.directory}/" if compared.directory else ""
                 if previous is None:
-                    registered_ns = self._registered_ns.get(subscription_id)
-                    if registered_ns is None:
+                    owed = self._owed_at_first_reading(subscription_id)
+                    if owed is None:
                         continue
-                    written_since = registered_ns - _REGISTRATION_SLACK_NS
                     owed_change = (
                         FileChangeKind.CREATED
                         if FileChangeKind.CREATED in target.changes
@@ -1239,7 +1297,7 @@ class _Binding:
                     changed = [
                         (name, owed_change)
                         for name, entry in sorted(current.items())
-                        if entry.mtime_ns >= written_since
+                        if owed(entry)
                     ]
                 else:
                     changed = [
@@ -1311,8 +1369,11 @@ class _Binding:
                 return
             state = await self.runtime.current(self.context_id)
             self._agent_subscriptions(state)
-            if self._awaiting_registration:
+            reopening_owed = bool(self._found_active) and not self._reopening_read
+            if self._awaiting_registration or reopening_owed:
                 await self._read_registration_times()
+                if reopening_owed:
+                    await self._read_last_reopening()
                 if self._closing:
                     return
                 state = await self.runtime.current(self.context_id)
@@ -1969,9 +2030,7 @@ class _Binding:
                             if itself is None:
                                 tree.readings.pop(key, None)
                             else:
-                                tree.readings[key] = _Present(
-                                    itself.size, itself.mtime_ns
-                                )
+                                tree.readings[key] = _reading(itself)
                         page = source.notification_page(
                             directory,
                             watch_directory=partial(
@@ -2010,7 +2069,8 @@ class _Binding:
         reads what is there as the baseline no notification reports. As in the
         comparison, a subscription registered under this binding, or found
         unfired when it first looked, is owed every entry written since its
-        registration; one found already fired takes the baseline. A watcher is
+        registration, and each one found then is owed what changed since the
+        Host opened. A watcher is
         replaced whenever its roots change, as when a parked Run's own roots
         drop, and a subscription the replaced watcher read is owed every entry
         that differs from its last census.
@@ -2035,14 +2095,13 @@ class _Binding:
                     if baseline.get(path) != present
                 }
             else:
-                registered_ns = self._registered_ns.get(subscription_id)
-                if registered_ns is None:
+                is_owed = self._owed_at_first_reading(subscription_id)
+                if is_owed is None:
                     continue
-                written_since = registered_ns - _REGISTRATION_SLACK_NS
                 owed = {
                     path: Change.added
                     for path, present in reading.items()
-                    if present.mtime_ns >= written_since
+                    if is_owed(present)
                 }
             if self._installing:
                 # The installation's last census is its baseline.
@@ -2078,10 +2137,15 @@ class _Binding:
         )
         return changes
 
+    def _stop_watching(self) -> None:
+        if not self._closing and self._known_subscriptions is not None:
+            self.unwatched_from_ns = time.time_ns()
+        self._closing = True
+
     async def aclose(self) -> None:
         """Stop this binding and wait until every owned task has exited."""
 
-        self._closing = True
+        self._stop_watching()
         if self._stop_watch is not None:
             self._stop_watch.set()
         cancel_scope = self._cancel_scope
@@ -2196,7 +2260,7 @@ class _Binding:
                     try:
                         await anyio.sleep_forever()
                     finally:
-                        self._closing = True
+                        self._stop_watching()
                         stop_watch = self._stop_watch
                         if stop_watch is not None:
                             stop_watch.set()
@@ -2377,9 +2441,7 @@ class _Binding:
                                     raise
                                 observed = None
                             if observed is not None:
-                                current = _Present(
-                                    size=observed.size, mtime_ns=observed.mtime_ns
-                                )
+                                current = _reading(observed)
                 if current is None:
                     del self._settling[key]
                     continue
@@ -2507,6 +2569,11 @@ class EventSourceBindingRuntime:
         self._settle_seconds = settle_seconds
         self._clock = clock
         self._bindings: dict[ContextId, _Binding] = {}
+        # Files are watched only once a Context's observers start, one Context
+        # after another while the API already answers. What changes from here on
+        # is reported at a binding's first look, so no start waits for it.
+        self._opened_ns = time.time_ns()
+        self._unwatched_from_ns: dict[ContextId, int] = {}
         # Every Context's binding draws its entry notifications from this one
         # budget, so watches cannot spend the Host's open-file limit.
         self._entry_budget = _EntryBudget(entry_notification_budget())
@@ -2524,6 +2591,7 @@ class EventSourceBindingRuntime:
             file_sources=self._file_sources,
             settle_seconds=self._settle_seconds,
             clock=self._clock,
+            unwatched_from_ns=self._unwatched_from_ns.get(context_id, self._opened_ns),
         )
         self._bindings[context_id] = binding
         await task_group.start(self._run, binding)
@@ -2640,6 +2708,7 @@ class EventSourceBindingRuntime:
         try:
             await binding.run(task_status=task_status)
         finally:
+            self._unwatched_from_ns[binding.context_id] = binding.unwatched_from_ns
             if self._bindings.get(binding.context_id) is binding:
                 del self._bindings[binding.context_id]
                 self._file_sources.close_context(binding.context_id)

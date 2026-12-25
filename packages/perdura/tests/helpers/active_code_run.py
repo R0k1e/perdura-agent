@@ -31,6 +31,7 @@ from perdura.primitive.identities import (
 )
 
 from helpers.actor_deadline import actor_test_deadline
+from helpers.context_view import view_context
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
 from helpers.python_values import encoded_python_value
 
@@ -66,7 +67,7 @@ async def admit_active_code(
 ) -> tuple[ContextId, CodeRunClaim]:
     """Commit the same submission and claim a running code program requires."""
     context_id = await create_native_context(opened, key=key)
-    state = await opened.contexts.snapshot(context_id)
+    state = await view_context(opened.contexts, context_id)
     submit_id = CommandId(f"{context_id}:submit-code")
     code_run_id, _ = code_run_id_forms(submit_id)
     submission = CodeRunSubmission(
@@ -74,7 +75,7 @@ async def admit_active_code(
         context_id=context_id,
         canonical_code="pass",
         inputs=CodeRuntimePreparation(args=encoded_python_value({})),
-        goal_revision=state.code_runs.goal_revision.value,
+        goal_revision=state.goal_revision,
     )
     await opened.commands.submit(
         context_id,

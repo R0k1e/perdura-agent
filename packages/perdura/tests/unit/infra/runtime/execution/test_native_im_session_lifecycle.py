@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
@@ -87,6 +88,7 @@ from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.security_commands import ChangeContextPermissions
 from perdura.kernel.delivery.models import GreetedActivation
 from perdura.kernel.delivery.sends import sends
+from perdura.kernel.execution.inference_prompt import render_inference_prompt
 from perdura.kernel.instance.gateways import (
     REGISTER_GATEWAY_SESSION,
     UPDATE_GATEWAY_SESSION,
@@ -823,6 +825,69 @@ async def test_catch_up_ingress_yields_the_same_canonical_messages_as_live(tmp_p
     assert projections[0][1].content == TextMessageContent(
         kind=MessageContentKind.TEXT, text="missed while offline"
     )
+
+
+@pytest.mark.anyio
+async def test_a_reply_refused_as_a_command_is_the_next_input_of_the_one_who_asked(
+    tmp_path,
+) -> None:
+    async with _scenario(tmp_path) as runtime:
+        await runtime.configure(_profile("main"), chat_id=_CHAT)
+        asked = await _activate_main_profile(runtime, suffix="first")
+        await _settle_deliveries(runtime, _GreetingTransport(runtime))
+        ingress = CommunicationIngressService(
+            runtime,
+            sessions=runtime.sessions,
+            owner_context_id=runtime.context_id,
+            approval_grants=HostApprovalGrants(),
+        )
+        before = runtime.context.inbox.all_entries()
+
+        async def reply(text: str, *, to: str, message_id: str) -> None:
+            await ingress.ingest_provider_event(
+                _profile("main"),
+                IMEvent(
+                    chat_id=_CHAT,
+                    sender_id="user-1",
+                    sender_name="User",
+                    text=text,
+                    message_id=message_id,
+                    reply_to_message_id=to,
+                    source_account_identity=_IDENTITY,
+                    raw={},
+                ),
+            )
+
+        ours = f"provider-{asked.delivery.message_id}"
+        # A command that answers nothing of ours is no news to anyone.
+        await reply("/start", to="another-message", message_id="provider-1")
+        assert runtime.context.inbox.all_entries() == before
+        # The provider hands the same reply over twice.
+        await reply("/yes, go on", to=ours, message_id="provider-2")
+        await reply("/yes, go on", to=ours, message_id="provider-2")
+
+        known = {entry.message_id for entry in before}
+        (refusal,) = (
+            entry
+            for entry in runtime.context.inbox.all_entries()
+            if entry.message_id not in known
+        )
+        origin = runtime.admission.origin
+        execution = await runtime.opened.configurations.inference_execution(
+            runtime.context, origin.operation_id
+        )
+        prompt = render_inference_prompt(
+            runtime.context,
+            execution,
+            origin.model_copy(update={"input_message_id": refusal.message_id}),
+        ).snapshot
+        assert prompt.context_segments is not None
+        told = json.loads(
+            prompt.context_segments.volatile.rsplit("[Input]\n", 1)[1].splitlines()[0]
+        )["input"]
+        assert str(asked.delivery.message_id) in told["body"]["item"]
+        assert "/" in told["body"]["reason"]
+        assert "go on" not in json.dumps(told)
 
 
 class _NoGatewaySpecs:

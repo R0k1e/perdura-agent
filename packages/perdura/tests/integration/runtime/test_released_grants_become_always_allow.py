@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.queued_inference import scripted_inference
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.instance.generation_upgrade_runner import (
     run_message_log_generation_upgrades,
@@ -112,3 +113,21 @@ async def test_the_instance_takes_the_entries_whatever_order_stores_are_given(
     await run_message_log_generation_upgrades(root, (context, instance))
     async with open_lane_host(root) as host:
         assert await _read(host, context_id) == (_ENTRIES, _BLOCKS)
+
+
+async def test_an_entry_the_person_removed_stays_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # v0.1.4 stored the entries of an archived Agent's and Personal's grants at
+    # a start; the person then removed two of them in Settings. The archived
+    # Agent still holds its rules, and a later v0.1.4 start put nothing back.
+    root = tmp_path / "instance"
+    released = _RELEASED.parent / "removed_grant"
+    shutil.copytree(released / "instance", root)
+    identities = json.loads((released / "identities.json").read_text())
+    async with scripted_inference(root, monkeypatch, ()):
+        for _ in range(2):
+            async with open_lane_host(root) as host:
+                allowed, _kept = await _read(host, str(identities["archived_id"]))
+            assert isinstance(allowed, list)
+            assert [entry["target"] for entry in allowed] == ["mail-tools"]

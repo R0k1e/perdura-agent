@@ -788,8 +788,10 @@ def _restore_granted_entries(state: ContextState, operation: OperationRecord) ->
     """Give a continued call the sandbox grants its recorded card was answered with.
 
     Domain grants are already durable rules. An Allow once answer admits this
-    call and spends its card; a task answer holds for the goal. The entries
-    cannot authorize an account.
+    call and spends its card; a task answer holds for the goal. An answer for
+    good, and a card that another grant settled, restore nothing: the grants in
+    force admit the call, or it asks again. The entries cannot authorize an
+    account.
     """
 
     authorization = operation.authorization
@@ -814,12 +816,11 @@ def _restore_granted_entries(state: ContextState, operation: OperationRecord) ->
             else None
         )
         if answer is None:
-            if authorization.state is OperationAuthorizationState.GRANTED:
-                once.extend(body.always_allow)
-        elif answer.decision is ApprovalDecision.APPROVE:
+            continue
+        if answer.decision is ApprovalDecision.APPROVE:
             once.extend(body.sandbox_entries_for(answer))
             spent.append(str(message_id))
-        elif answer.decision is not ApprovalDecision.DENY:
+        elif answer.decision is ApprovalDecision.TASK:
             task.extend(body.sandbox_entries_for(answer))
     note_allow_once(tuple(dict.fromkeys(once)), spent=tuple(spent))
     note_workspace_grants(tuple(dict.fromkeys(task)))

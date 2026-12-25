@@ -344,6 +344,10 @@ class _OperatorMemoryAuthority:
                 "Operator memory observation cannot mutate its filesystem"
             )
 
+    def answers_for_entries(self, directory: FilesystemPermissionObject) -> bool:
+        del directory
+        return True
+
 
 @dataclass(frozen=True)
 class OperatorMemoryRuntime:
@@ -389,6 +393,7 @@ class OperatorMemoryRuntime:
         filesystem = self.resource.filesystem(authority)
         try:
             yield self.runtime.with_filesystem(filesystem)
+            self.resource.require_current()
         finally:
             authority.active = False
             filesystem.close()

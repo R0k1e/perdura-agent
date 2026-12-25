@@ -45,11 +45,11 @@ from perdura.contracts.dashboard.contexts import (
 from perdura.contracts.public.workspace_lifecycle import PublicWorkspaceLifecycleView
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.runtime.execution.task_environment_cache import remove_tree
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.run.models import MUTATING_RUN_PHASES
 from perdura.primitive.identities import ContextId, RequestId
 from perdura.sdk import Client
 
+from helpers.context_view import view_context
 from helpers.http_app import (
     create_test_http_app,
     known_test_client,
@@ -609,13 +609,11 @@ class WorkerHostLane:
                     raise RuntimeError(
                         "Workspace archive did not confirm the released owner"
                     )
-                state = await application_services(host).runtime.snapshot(
-                    ContextId(str(summary.context_id))
+                state = await view_context(
+                    application_services(host).runtime,
+                    ContextId(str(summary.context_id)),
                 )
-                if (
-                    state.code_runs.active_inference() is not None
-                    or state.code_runs.pending
-                ):
+                if state.active_inference is not None or state.open_code_runs:
                     raise RuntimeError(
                         f"Archived test Context still owns active native work: {summary.context_id}"
                     )
@@ -644,13 +642,13 @@ class WorkerHostLane:
         owner = runtime.state.contexts.personal_context_id
         if owner is None:
             return False
-        state = await runtime.snapshot(ContextId(str(owner)))
+        state = await view_context(runtime, ContextId(str(owner)))
         return (
-            state.code_runs.active_inference() is not None
-            or bool(state.code_runs.pending)
+            state.active_inference is not None
+            or bool(state.open_code_runs)
             or any(
                 fact.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
-                for fact in inference_read_facts(state)
+                for fact in state.inference_facts
             )
         )
 

@@ -66,18 +66,28 @@ async def test_wait_takes_first_terminal_after_request_even_when_owner_reopens(
     entered = anyio.Event()
     release = anyio.Event()
     observing = ContextVar("observing_work_terminal", default=False)
-    execute = ContextCodeEffects.execute
+    carry_out = ContextCodeEffects.__call__
     read_after = ContextSupervisor.read_after
     get_message = ContextSupervisor.get_message
 
-    async def delayed_observation(self, request, **kwargs):
+    class HeldStart:
+        """The recorded start of a call, which then waits for the release."""
+
+        def __init__(self, entry) -> None:
+            self._entry = entry
+
+        async def start(self, *args) -> None:
+            await self._entry.start(*args)
+            entered.set()
+            await release.wait()
+            observing.set(True)
+
+    async def delayed_observation(self, request, *, entry, **kwargs):
         if request.name != "work.await_completion":
-            return await execute(self, request, **kwargs)
-        entered.set()
-        await release.wait()
-        token = observing.set(True)
+            return await carry_out(self, request, entry=entry, **kwargs)
+        token = observing.set(False)
         try:
-            return await execute(self, request, **kwargs)
+            return await carry_out(self, request, entry=HeldStart(entry), **kwargs)
         finally:
             observing.reset(token)
 
@@ -91,7 +101,7 @@ async def test_wait_takes_first_terminal_after_request_even_when_owner_reopens(
         )
         return await get_message(self, *args, **kwargs)
 
-    monkeypatch.setattr(ContextCodeEffects, "execute", delayed_observation)
+    monkeypatch.setattr(ContextCodeEffects, "__call__", delayed_observation)
     monkeypatch.setattr(ContextSupervisor, "read_after", no_raw_page)
     monkeypatch.setattr(ContextSupervisor, "get_message", no_raw_message)
     create = execute_python_turn(

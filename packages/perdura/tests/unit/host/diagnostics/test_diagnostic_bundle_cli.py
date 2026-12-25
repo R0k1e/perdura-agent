@@ -78,9 +78,7 @@ def test_run_diagnosis_uses_only_canonical_durable_inputs(tmp_path: Path) -> Non
             for line in archive.read("messages.jsonl").decode("utf-8").splitlines()
         ]
     assert [message["message"]["message_name"] for message in messages] == [
-        "run.admitted",
-        "run.started",
-        "run.opening_brief",
+        "inference.admitted",
     ]
     assert {message["context_id"] for message in messages} == {"job-1"}
     runtime_evidence = _read_json(output, "runtime-evidence.json")

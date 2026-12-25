@@ -12,6 +12,7 @@ from pathlib import Path
 
 import aiosqlite
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
     answered,
     personal_context_id,
@@ -31,7 +32,6 @@ from perdura.kernel.context.code_run_definitions import (
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.kernel.context.definitions import ADMIT_CONVERSATION_INFERENCE
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import CommandName, ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -101,12 +101,12 @@ def _committed(root: Path, context_id: ContextId, command: CommandName) -> int:
     return count
 
 
-def _at_rest(state: ContextState) -> bool:
+def _at_rest(state: ContextView) -> bool:
     return (
-        bool(state.code_runs.settled)
-        and state.code_runs.active_inference() is None
-        and not state.code_runs.pending
-        and not state.code_runs.running
+        bool(state.code_run_ends)
+        and state.active_inference is None
+        and not state.open_code_runs
+        and not state.running_code
     )
 
 
@@ -142,17 +142,17 @@ async def test_a_killed_commit_is_whole_or_absent_and_the_code_ends_once(
                 predicate=lambda state: _at_rest(state) and answered(state, last),
                 what="the next message to be answered",
             )
-            state = await services.services.runtime.snapshot(context_id)
+            state = await view_context(services.services.runtime, context_id)
 
-    (code,) = state.code_runs.settled
-    assert len(state.code_runs.records) == 1
+    (code,) = state.code_run_ends
+    assert len(state.code_runs) == 1
     interrupted = (step, side) in _MAY_HAVE_RUN
     assert code.outcome is (
         CodeRunOutcome.INTERRUPTED if interrupted else CodeRunOutcome.SUCCEEDED
     ), code
     # The namespace moved with the settlement, never without it.
-    assert (state.namespace_head is None) is interrupted
+    assert (state.namespace is None) is interrupted
     assert all(
         item.lifecycle is not None and item.lifecycle.phase is InferencePhase.SUCCEEDED
-        for item in state.code_runs.admissions
+        for item in state.inferences
     )

@@ -162,7 +162,7 @@ async def test_context_directory_intent_and_ack_recover_without_reprovision(
     async with running_instance(path) as reopened:
         recovered = reopened.state
         assert views(recovered) == views(committed)
-        assert recovered.position == LogPosition(2)
+        assert recovered.log_position == LogPosition(2)
         assert recovered.contexts.personal_context_id == ContextId("personal")
         assert recovered.contexts.entries[0].phase is ContextProvisioningPhase.READY
         assert recovered.contexts.entries[0].opened_message_id == MessageId(
@@ -284,9 +284,9 @@ async def test_source_retry_recovers_provisioning_crash_gaps_without_duplicate_f
             derive_message_id(ack_command_id, 0),
         )
         assert acknowledgement.receipt.first_position == (
-            interrupted_instance.position + 1
+            interrupted_instance.log_position + 1
         )
-        assert acknowledgement.receipt.last_position == committed_instance.position
+        assert acknowledgement.receipt.last_position == committed_instance.log_position
         acknowledged = await log.get(acknowledgement.receipt.message_ids[0])
         assert acknowledged is not None
         assert acknowledged[2].data == ContextReadyAcknowledged(
@@ -294,7 +294,7 @@ async def test_source_retry_recovers_provisioning_crash_gaps_without_duplicate_f
             provisioning_message_id=pending.provisioning_message_id,
             opened_message_id=ready.opened_message_id,
         )
-        assert await log.high_water() == committed_instance.position
+        assert await log.high_water() == committed_instance.log_position
     finally:
         await log.close()
 
@@ -431,7 +431,7 @@ async def test_provisioning_service_crosses_both_actual_owners_and_retries(
             }
             instance_facts = await log.read_after(LogPosition(0), limit=100)
             assert instance_facts[0][2].meta.id == ready.provisioning_message_id
-            assert instance_facts[-1][0] == actor.state.position
+            assert instance_facts[-1][0] == actor.state.log_position
             registry = PluginRegistry(withdrawn_tool_modules=frozenset())
 
             def unexpected_plugin(key):

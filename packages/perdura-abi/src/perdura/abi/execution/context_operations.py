@@ -220,19 +220,6 @@ class ContextFetchRequest(ContextTargetRequest):
     to: str | None = Field(default=None, min_length=1)
 
 
-class ContextDeliveryView(BaseModel):
-    """One file a Context delivered, as its parent lists it."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    id: str
-    kind: str
-    name: str
-    media_type: str
-    size: int
-    delivered_at: float
-
-
 class DeliveredFile(BaseModel):
     """One delivered file a parent may copy; bytes only when the copy executes."""
 

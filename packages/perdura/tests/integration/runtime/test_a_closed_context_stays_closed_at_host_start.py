@@ -155,7 +155,7 @@ async def test_a_host_start_leaves_an_archived_workspace_closed_and_restores_it(
             assert not environment.exists()
             for closed_id in (archived_id, child_id):
                 with pytest.raises(ContextRuntimeUnavailableError):
-                    await view_context(runtime, closed_id)
+                    runtime.resident_state(closed_id)
             assert (
                 await view_context(runtime, open_id)
             ).record.lifecycle is ContextLifecycle.OPEN
@@ -178,7 +178,7 @@ async def test_a_host_start_leaves_an_archived_workspace_closed_and_restores_it(
 
             assert await listed() == {open_id: None}
             with pytest.raises(ContextRuntimeUnavailableError):
-                await view_context(runtime, archived_id)
+                runtime.resident_state(archived_id)
 
             detail = await host.http.get(f"/ui-api/v1/contexts/{archived_id}")
             assert detail.status_code == 200, detail.text
@@ -269,7 +269,7 @@ async def test_a_task_given_after_a_restart_wakes_the_helper_perdura_closed(
                 what="the workspace to answer after the restart",
             )
             with pytest.raises(ContextRuntimeUnavailableError):
-                await view_context(server.services.runtime, helper_id)
+                server.services.runtime.resident_state(helper_id)
             await post_directed_message(host, workspace_id, "Hand over the second")
             await wait_for_context_state(
                 server,
