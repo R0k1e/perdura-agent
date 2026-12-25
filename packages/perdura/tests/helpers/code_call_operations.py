@@ -10,16 +10,34 @@ from typing import cast
 
 import anyio
 from perdura.abi.execution.context import ExecutionSettings
+from perdura.abi.execution.context_operations import ContextCaller
+from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.process_boundary import SandboxMode
-from perdura.abi.execution.sandbox_policy import ApprovalPolicy
-from perdura.abi.execution.syscall import OperationPhase, SyscallRequest
+from perdura.abi.execution.sandbox_policy import ApprovalPolicy, HostSecurity
+from perdura.abi.execution.syscall import (
+    OperationOutcome,
+    OperationPhase,
+    SyscallRequest,
+    SyscallResult,
+)
 from perdura.abi.execution.workdir import FileAccess
-from perdura.abi.json import JsonObject
+from perdura.abi.json import JsonObject, JsonValue
+from perdura.abi.notice.message import Message
 from perdura.abi.plugin.channel import ChannelOperation
+from perdura.abi.plugin.module_reference import PluginModulePackage
+from perdura.abi.plugin.ownership import PluginBinding
+from perdura.abi.plugin.permission import PUBLIC_PERMISSION_DISCLOSURE
+from perdura.abi.tool.handle_ready import (
+    HandleCompletionWithResult,
+    HandleOperationSubmission,
+    ShellInvocationIdentity,
+)
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_live_permissions import ContextLivePermissions
+from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
 from perdura.infra.persistence.security.secrets.operation_backend import (
@@ -29,12 +47,13 @@ from perdura.infra.runtime.execution.operation_executor import (
     RunOperationServices,
     RunOwnedOperationExecutor,
 )
+from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.kernel.context.code_run_state import CodeRunClaim, InferenceAdmission
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.resolution import ContextLineage
-from perdura.kernel.context.rows import context_record
+from perdura.kernel.context.rows import OPERATION, context_record
 from perdura.kernel.context.settings_commands import (
     CHANGE_CONTEXT_SETTINGS,
     ChangeContextSettings,
@@ -43,6 +62,7 @@ from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import (
     ContextId,
     LogPosition,
@@ -52,6 +72,7 @@ from perdura.primitive.identities import (
 )
 
 from helpers.actor_deadline import actor_test_deadline
+from helpers.builtin_plugins import builtin_registry
 from helpers.context_store import SOURCE
 from helpers.held_code_call import NoExternalInteraction, NoIMSessions
 from helpers.lived_context import LivedContext, open_lived_context
@@ -95,6 +116,7 @@ class CodeCallContext:
         self.inference, self.claim = inference, claim
         self.coordinator = ContextAdmissionCoordinator()
         self.commands: list[Command] = []
+        self.receipts: list[AppendReceipt] = []
         self.sandbox = SandboxMode.WORKSPACE_WRITE
         self.approval = ApprovalPolicy.ON_REQUEST
         self.network = True
@@ -109,6 +131,16 @@ class CodeCallContext:
         self, question: Callable[[ContextRows], AnswerT]
     ) -> AnswerT:
         return await self.held.store.read(question)
+
+    async def committed(self) -> tuple[Message, ...]:
+        """The facts the last Command of a call committed."""
+
+        return tuple(
+            [
+                await self.held.message(self.context_id, message_id)
+                for message_id in self.receipts[-1].message_ids
+            ]
+        )
 
     # The ports of the executor.
 
@@ -156,7 +188,9 @@ class CodeCallContext:
         if self.before_commit is not None:
             await self.before_commit(command)
         self.commands.append(command)
-        return await StoredContext.submit(self.held, caller.context_id, command)
+        receipt = await StoredContext.submit(self.held, caller.context_id, command)
+        self.receipts.append(receipt)
+        return receipt
 
     async def submit_held(
         self, context_id: ContextId, command: Command, **_deadline: object
@@ -224,18 +258,21 @@ async def open_code_call_context(
     return CodeCallContext(root, held, inference, claim)
 
 
-class _NoReclaimedWorkspaces:
-    def workspace_sender(self, caller: object) -> None:
-        """No Channel here belongs to a workspace Perdura could have reclaimed."""
+class _NoWorkspaceMessages:
+    """No workspace exists beside this Context to restore or deliver to."""
 
+    def workspace_sender(self, caller: ContextCaller) -> None:
         del caller
+
+    async def send_channel(self, caller: ContextCaller, intent, **sent) -> None:
+        del caller, intent, sent
 
 
 def communication_services(context: CodeCallContext) -> dict[str, object]:
     """The collaborators a call that talks in the Context's own Channels reaches."""
 
     return {
-        "context_messages": _NoReclaimedWorkspaces(),
+        "context_messages": _NoWorkspaceMessages(),
         "filesystem_projection": ContextFilesystemProjection(
             context_id=context.context_id,
             run_id=None,
@@ -249,6 +286,9 @@ def communication_services(context: CodeCallContext) -> dict[str, object]:
         "im_admission": NoIMSessions(),
         "interaction_support": NoExternalInteraction(),
         "requester_targets": UnexpectedRequesterApprovalTargets(),
+        "endpoint_limit": 8,
+        "deliveries_per_minute": 60,
+        "public_base_url": "",
     }
 
 
@@ -370,3 +410,162 @@ async def run_interaction(
         return await prepared.invoke(ctx)
     finally:
         prepared.close()
+
+
+async def records_shell_handle(
+    context: CodeCallContext,
+    operation_id: str,
+    *,
+    result: JsonValue = None,
+    producer: str = "shell.spawn",
+) -> tuple[RunOwnedOperationExecutor, NativeOperationRecord, ShellInvocationIdentity]:
+    """A call of code starts a shell command whose Handle may outlast it."""
+
+    identity = ShellInvocationIdentity(
+        invocation_id=operation_id, session_id="result-session", command=("true",)
+    )
+    call = await context.records_call(
+        producer,
+        {"session_id": identity.session_id, "command": list(identity.command)},
+        phase=OperationPhase.EXECUTING,
+    )
+    source = context.executor(call)
+    await source.submit_handle_operation(
+        HandleOperationSubmission(
+            operation_id=OperationId(operation_id),
+            identity=identity,
+            operation="shell.invocation",
+            timeout_seconds=None,
+        )
+    )
+    if result is not None:
+        await source.complete_handle_operation(
+            HandleCompletionWithResult(
+                operation_id=OperationId(operation_id),
+                identity=identity,
+                operation="shell.invocation",
+                status=OperationOutcome.SUCCEEDED,
+                result=SyscallResult(value=result),
+            )
+        )
+    record = await context.held.call(OperationId(operation_id))
+    return source, record, identity
+
+
+class _InstalledView:
+    """The builtin declarations one admitted configuration runs."""
+
+    def __init__(
+        self,
+        registry: PluginRegistry,
+        drivers: RuntimeDriverRegistry,
+        dispatcher: VFSDispatcher,
+    ) -> None:
+        self.registry = registry
+        self.driver_registry = drivers
+        self.dispatcher = dispatcher
+
+    @property
+    def resource_authority_index(self) -> object:
+        raise AssertionError("Operation reads do not resolve Resources")
+
+    def package(self, binding: PluginBinding) -> PluginModulePackage:
+        package = self.registry.plugin_package(binding.name, binding.version)
+        if package is None or package.content_digest != binding.content_digest:
+            raise PermissionError("Runtime package differs from its admitted binding")
+        return package.module
+
+
+class _Installed:
+    def __init__(self, view: _InstalledView) -> None:
+        self.view = view
+
+    def runtime_for(self, configuration: object) -> _InstalledView:
+        del configuration
+        return self.view
+
+    def materialized_runtime(self, configuration: object) -> _InstalledView:
+        del configuration
+        return self.view
+
+    async def ensure(self, configuration: object) -> None:
+        del configuration
+
+    async def release_views(self, context_id: ContextId) -> None:
+        await self.view.driver_registry.release_context(context_id)
+
+
+def installed_runtime(
+    context: CodeCallContext,
+    *,
+    registry: PluginRegistry | None = None,
+    drivers: RuntimeDriverRegistry | None = None,
+    dispatcher: VFSDispatcher | None = None,
+    security: Callable[[], HostSecurity] | None = None,
+) -> ContextRuntimeQueries:
+    """The configuration a call reads, over real builtin declarations."""
+
+    dispatcher = dispatcher or VFSDispatcher()
+    view = _InstalledView(
+        registry or builtin_registry(),
+        drivers or RuntimeDriverRegistry(dispatcher, browser_driver=None),
+        dispatcher,
+    )
+    return ContextRuntimeQueries(
+        context,
+        coordinator=context.coordinator,
+        defaults=ExecutionSettings(),
+        materializer=_Installed(view),
+        **({} if security is None else {"security": security}),
+    )
+
+
+class CodeCallPorts:
+    """What a Plugin operation is handed for one recorded call of code."""
+
+    run_id = None
+    step_id = None
+    pending_signals = frozenset()
+    instance_id = LOCAL_INSTANCE_ID
+    settings = ExecutionSettings(user_timezone="UTC")
+
+    def __init__(self, executor: RunOwnedOperationExecutor) -> None:
+        self.run_owned_operations = executor
+        self.context_id = executor.context_id
+        self.operation_id = executor.operation_id
+        self.context_lineage = (executor.context_id,)
+        self.workspace_context_id = executor.context_id
+
+    @property
+    def deadline(self) -> LocalDeadline:
+        return self.run_owned_operations.deadline_factory()
+
+    @property
+    def request(self) -> SyscallRequest:
+        identity = str(self.operation_id)
+        return self.run_owned_operations.read_at_once(
+            lambda rows: rows.get(OPERATION, identity)
+        ).request
+
+    @property
+    def live_permissions(self) -> object:
+        return self.run_owned_operations.services.live_permissions
+
+    async def require_permissions(
+        self,
+        requirements,
+        *,
+        reason: str = "Permission required for this effect",
+        ownership=(),
+        disclosure=PUBLIC_PERMISSION_DISCLOSURE,
+        refusal_aliases=(),
+        display=None,
+    ) -> None:
+        del display
+        await self.run_owned_operations.require_permissions(
+            requirements,
+            reason=reason,
+            ownership=ownership,
+            disclosure=disclosure,
+            refusal_aliases=refusal_aliases,
+        )
