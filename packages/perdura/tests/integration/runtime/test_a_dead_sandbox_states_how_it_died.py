@@ -10,8 +10,11 @@ from __future__ import annotations
 
 import json
 import signal
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
+import anyio
 import pytest
 from helpers.context_completion import RunOutcomeStatus
 from helpers.http_app import (
@@ -21,8 +24,17 @@ from helpers.http_app import (
 )
 from helpers.queued_inference import ExecutePythonTurn, execute_python_turn
 from helpers.recorded_run import RecordedRun, run_and_record
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.sandbox_killing_inference import write_runtime_overlay
-from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
+from perdura.infra.coderun.code_residency import ContextCodeRuntimeFactory
+from perdura.infra.inbox.scheduler import ExecuteCodeRun, SettleCodeRunCallback
+from perdura.kernel.context.code_run_state import (
+    CodeRunClaim,
+    CodeRunOutcome,
+    CodeRunSettlement,
+    CodeRunSubmission,
+)
+from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.execution.sandbox_errors import SANDBOX_DEATH_STEP_ERROR_LOCATION
 from perdura.primitive.identities import ContextId
 
@@ -180,3 +192,81 @@ async def test_deaths_by_different_signals_are_one_signature(
     assert deaths[-1].progress_limited is True, deaths[-1]
     assert run.inference.request_count == len(signals) + 1
     assert not run.inference.received_payloads[-1].get("tools")
+
+
+@pytest.mark.anyio
+async def test_code_after_a_death_never_reaches_the_dead_process(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The next program arrives while the dead CodeRun still leaves.
+
+    Its settlement is committed, so the model answers at once. The dead CodeRun
+    leaves only after the next one is claimed.
+    """
+
+    open_process = ContextCodeRuntimeFactory.__call__
+    held: list[CodeRunClaim] = []
+
+    @asynccontextmanager
+    async def open_held_process(
+        self: ContextCodeRuntimeFactory,
+        first_submission: CodeRunSubmission,
+        *,
+        file_policy: CurrentFilePolicy,
+    ) -> AsyncIterator[ExecuteCodeRun]:
+        contexts = self.runtime.contexts
+        owner = first_submission.context_id
+        async with open_process(
+            self, first_submission, file_policy=file_policy
+        ) as execute:
+            run_code = type(execute).__call__
+
+            async def leave_after_the_next_claim(
+                runs: ExecuteCodeRun,
+                submission: CodeRunSubmission,
+                claim: CodeRunClaim,
+                settle: SettleCodeRunCallback,
+            ) -> CodeRunSettlement:
+                settlement = await run_code(runs, submission, claim, settle)
+                if settlement.outcome is CodeRunOutcome.INTERRUPTED and not held:
+                    held.append(claim)
+                    subscription = contexts.subscribe(owner)
+                    try:
+                        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                            while True:
+                                queue = (await contexts.current(owner)).code_runs
+                                if len(queue.records) == 3 and not queue.unclaimed():
+                                    break
+                                await subscription.receive()
+                    finally:
+                        await subscription.aclose()
+                return settlement
+
+            with monkeypatch.context() as patch:
+                patch.setattr(type(execute), "__call__", leave_after_the_next_claim)
+                yield execute
+
+    monkeypatch.setattr(ContextCodeRuntimeFactory, "__call__", open_held_process)
+    run = await run_and_record(
+        tmp_path / "instance",
+        monkeypatch,
+        (
+            execute_python_turn("Binding a value.", "import os\nkept = os.getpid()"),
+            _dies_by("SIGKILL"),
+            execute_python_turn(
+                "Reading the committed value in a fresh process.",
+                "import os\nkept != os.getpid()  # perdura-test: report returned",
+            ),
+        ),
+        task="continue in a fresh process",
+    )
+
+    assert held
+    assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
+    assert run.result.output is True
+    assert [item.outcome for item in _code_runs(run)] == [
+        CodeRunOutcome.SUCCEEDED,
+        CodeRunOutcome.INTERRUPTED,
+        CodeRunOutcome.SUCCEEDED,
+    ]
