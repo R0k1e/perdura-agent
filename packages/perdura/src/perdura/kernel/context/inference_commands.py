@@ -692,9 +692,10 @@ def _require_open_context(
 
 
 def _has_turn(tx: ContextTransaction, inference_id: OperationId, turn: int) -> bool:
-    return any(
-        item.turn == turn for item in tx.where(TURN, "inference", str(inference_id))
-    )
+    """Whether this turn is recorded. Turns are recorded in order."""
+
+    page = RowPage(lookup=("inference", str(inference_id)), limit=1, newest_first=True)
+    return any(item.turn == turn for _number, item in tx.page(TURN, page))
 
 
 def _put_request(
@@ -848,7 +849,7 @@ def _served_work(
                 *(
                     identity
                     for record in tx.where(
-                        CODE_RUN_RECORD, "inference", str(origin.operation_id)
+                        CODE_RUN_RECORD, "changed_work_in", str(origin.operation_id)
                     )
                     for identity in record.work_item_ids
                 ),

@@ -615,7 +615,7 @@ def _apply_context_edit(
         and staged.inference_id == origin.operation_id
         else None
     )
-    sources = edit_sources(tx, edit, fact.claim, submission)
+    sources = edit_sources(tx, before, edit, fact.claim, submission)
     after, notes = apply_context_edit(
         before,
         edit,

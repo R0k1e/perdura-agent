@@ -70,7 +70,9 @@ def write_sections(
                 order = last + 1
             else:
                 order = held.order
-            tx.put(item.model_copy(update={"order": order}))
+            wanted = item.model_copy(update={"order": order})
+            if moved or wanted != held:
+                tx.put(wanted)
             last = order
     if after.head != before.head or tx.get(SECTIONS, "singleton") is None:
         tx.put(after.head)

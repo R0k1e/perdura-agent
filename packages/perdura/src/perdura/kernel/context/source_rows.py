@@ -17,8 +17,10 @@ from perdura.abi.execution.source_version import (
     SourceVersionKind,
     latest_reads,
 )
+from perdura.abi.execution.syscall import CodeRunOperationOrigin
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
+    CodeRunRecord,
     CodeRunSettlement,
     CodeRunSubmission,
 )
@@ -27,11 +29,14 @@ from perdura.kernel.context.context_sections import (
     CitedReads,
     ContextEdit,
     ContextEntry,
+    ContextSections,
     ContextSegment,
     EditSources,
 )
 from perdura.kernel.context.rows import (
+    CODE_RUN_RECORD,
     CODE_RUN_SETTLEMENT,
+    INFERENCE,
     MESSAGE,
     OPERATION,
     SECTION_ENTRY,
@@ -39,14 +44,15 @@ from perdura.kernel.context.rows import (
     WORK_ITEM,
     context_of,
 )
-from perdura.kernel.context.section_rows import read_sections, sections_head
+from perdura.kernel.context.section_rows import sections_head
 from perdura.kernel.context.source_basis import (
     SourceNotRecorded,
     is_path,
     is_url,
     maintained_entries,
 )
-from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.messaging.rows import RowPage, RowReader
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import MessageId, OperationId
 
 
@@ -174,6 +180,7 @@ def entry_reads(rows: RowReader, entry: ContextEntry) -> tuple[SourceRead, ...]:
 
 def edit_sources(
     rows: RowReader,
+    sections: ContextSections,
     edit: ContextEdit,
     claim: CodeRunClaim,
     submission: CodeRunSubmission,
@@ -192,14 +199,14 @@ def edit_sources(
     )
     edited = {item.id for item in changed if item.id is not None}
     held = (
-        {
+        dict.fromkeys(
             read.source
-            for entry in maintained_entries(read_sections(rows))
+            for entry in maintained_entries(sections)
             if entry.id in edited
             for read in entry.reads
-        }
+        )
         if edited
-        else set()
+        else {}
     )
     return EditSources(
         cited=tuple(
@@ -210,7 +217,7 @@ def edit_sources(
         renewed=tuple(
             read
             for read in (
-                *code_run_reads(rows, _inference_claims(rows, submission, claim)),
+                *_inference_reads(rows, held, submission, claim),
                 instructions_read(rows, claim.goal_revision),
             )
             if read.source in held
@@ -220,22 +227,64 @@ def edit_sources(
     )
 
 
-def _inference_claims(
-    rows: RowReader, submission: CodeRunSubmission, claim: CodeRunClaim
-) -> tuple[MessageId, ...]:
-    """The CodeRuns of the Inference that submitted this one, itself last."""
+def _inference_reads(
+    rows: RowReader,
+    sources: Iterable[str],
+    submission: CodeRunSubmission,
+    claim: CodeRunClaim,
+) -> tuple[SourceRead, ...]:
+    """The last version of each source that the Inference of this code read.
 
+    An Inference can have run code a thousand times before. That code is looked
+    through only for a source that other code read since the Inference began.
+    """
+
+    found = {read.source: read for read in code_run_reads(rows, (claim.claim_id,))}
     origin = submission.inference_origin
-    if origin is None:
-        return (claim.claim_id,)
-    chain = f"inference:{origin.operation_id}"
-    return (
-        *(
-            settled.claim.claim_id
-            for settled in rows.where(CODE_RUN_SETTLEMENT, "chain", chain)
-        ),
-        claim.claim_id,
+    admitted = None if origin is None else rows.get(INFERENCE, str(origin.operation_id))
+    if origin is None or admitted is None:
+        return tuple(found.values())
+    missing: set[str] = set()
+    for source in sources:
+        readers = None if source in found else rows.get(SOURCE_READERS, source)
+        last = None if readers is None else rows.get(OPERATION, str(readers.read_by))
+        if last is None or (last.terminal_at or admitted.admitted_at) < (
+            admitted.admitted_at
+        ):
+            continue
+        ran = _code_of(rows, last)
+        read = {read.source: read for read in last.sources}.get(source)
+        if (
+            read is not None
+            and ran is not None
+            and ran.settled_at is not None
+            and ran.inference_id == origin.operation_id
+        ):
+            found[source] = read
+        else:
+            missing.add(source)
+    earlier = RowPage(
+        lookup=("inference", str(origin.operation_id)), limit=16, newest_first=True
     )
+    while missing and (page := rows.page(CODE_RUN_RECORD, earlier)):
+        for _number, ran in page:
+            if ran.settled_at is None or ran.claim_id is None:
+                continue
+            for read in code_run_reads(rows, (ran.claim_id,)):
+                if read.source in missing:
+                    missing.discard(read.source)
+                    found[read.source] = read
+        earlier = earlier._replace(before=page[-1][0])
+    return tuple(found.values())
+
+
+def _code_of(rows: RowReader, operation: NativeOperationRecord) -> CodeRunRecord | None:
+    """The CodeRun that made this call, if code made it."""
+
+    if not isinstance(operation.origin, CodeRunOperationOrigin):
+        return None
+    claim_id = str(operation.origin.claim_message_id)
+    return next(iter(rows.where(CODE_RUN_RECORD, "claim", claim_id)), None)
 
 
 def _read_by(

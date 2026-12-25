@@ -450,6 +450,10 @@ CODE_RUN_RECORD = RowKind(
         "live": lambda row: _when(row.settled_at is None),
         "claim": lambda row: _text(row.claim_id),
         "inference": lambda row: _text(row.inference_id),
+        # The few of an Inference's CodeRuns that changed a WorkItem.
+        "changed_work_in": lambda row: (
+            _text(row.inference_id) if row.work_item_ids else None
+        ),
         "settled": lambda row: _text(row.settled_message_id),
         "figures": lambda row: _figures(CodeRunFigures, row),
     },
