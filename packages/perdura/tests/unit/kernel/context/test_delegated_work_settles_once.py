@@ -40,7 +40,6 @@ from perdura.kernel.context.delegation import (
     DelegationOutcome,
     DelegationOwnerLost,
     DelegationOwnerStopped,
-    DelegationSent,
     DelegationSettled,
     ReceiveDelegation,
     RecordDelegation,
@@ -52,6 +51,7 @@ from perdura.kernel.context.delegation import (
     WorkCancelRequested,
     WorkIdleReminded,
 )
+from perdura.kernel.context.delegation_records import Delegation
 from perdura.kernel.context.rows import (
     DELEGATION,
     INPUT,
@@ -73,6 +73,7 @@ from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.row_commands import row_command
 from perdura.primitive.identities import (
     ContextId,
+    LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
@@ -86,36 +87,39 @@ _FROM_PARENT = parent_context_channel_id(CONTEXT, _OTHER)
 
 def _sent(name: str = "delegation", *, parent: str | None = None) -> RecordDelegation:
     return RecordDelegation(
-        sent=DelegationSent(
+        delegation=Delegation(
             delegation_id=MessageId(name),
             delegator_context_id=CONTEXT,
             receiver_context_id=_OTHER,
             work_item_id=WorkItemId("theirs"),
             request_message_id=MessageId("request"),
             task="Read it",
+            inputs={"depth": 2},
             parent=None
             if parent is None
             else WorkParentRef(context_id=CONTEXT, work_item_id=WorkItemId(parent)),
+            sent_at=OccurredAt(2.0),
         ),
-        occurred_at=OccurredAt(2.0),
         source=SOURCE,
     )
 
 
 def _receives(delegator: ContextId | None = _OTHER, **fields: object):
-    return ReceiveDelegation.model_validate(
-        {
-            "receiver_context_id": CONTEXT,
-            "delegation_id": _DELEGATION,
-            "delegator_context_id": delegator,
-            "work_item_id": WorkItemId("mine"),
-            "request_message_id": MessageId("request"),
-            "task": "Read it",
-            "created_message_id": MessageId("created"),
-            "started_message_id": MessageId("started"),
-            "occurred_at": OccurredAt(2.0),
-            **fields,
-        }
+    return ReceiveDelegation(
+        delegation=Delegation.model_validate(
+            {
+                "receiver_context_id": CONTEXT,
+                "delegation_id": _DELEGATION,
+                "delegator_context_id": delegator,
+                "work_item_id": WorkItemId("mine"),
+                "request_message_id": MessageId("request"),
+                "task": "Read it",
+                "sent_at": OccurredAt(2.0),
+                **fields,
+            }
+        ),
+        created_message_id=MessageId("created"),
+        started_message_id=MessageId("started"),
     )
 
 
@@ -182,8 +186,18 @@ async def test_a_delegation_is_recorded_before_it_is_sent(tmp_path: Path) -> Non
 
     assert facts == ("work.delegated",)
     record = await store.read(lambda rows: rows.get(DELEGATION, "delegation"))
-    assert record is not None
-    assert (record.receiver_context_id, record.outcome) == (_OTHER, None)
+    # The row is the whole request; the log names it and repeats none of it.
+    assert record == _sent(parent="plan").delegation
+    page = await store.log.read_history(after=LogPosition(0), limit=50)
+    logged = next(
+        entry for entry in page.records if entry.message_name == "work.delegated"
+    )
+    assert logged.data == {"receiver_context_id": _OTHER, "work_item_id": "theirs"}
+    assert logged.named is not None
+    assert (logged.named.kind, logged.named.stored) == (
+        DELEGATION.name,
+        record.model_dump(mode="json"),
+    )
     for data, match in (
         (_sent(), "already recorded"),
         (_sent("second", parent="done"), "parent must be an open WorkItem"),

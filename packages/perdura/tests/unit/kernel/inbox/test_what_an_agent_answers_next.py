@@ -27,7 +27,7 @@ from perdura.kernel.context.context_sections import (
     MaintenanceRequest,
 )
 from perdura.kernel.context.delegation import WORK_IDLE_REMINDED
-from perdura.kernel.context.delegation_records import DelegationRecord
+from perdura.kernel.context.delegation_records import Delegation
 from perdura.kernel.context.idle_rows import work_at_hand
 from perdura.kernel.context.rows import context_of
 from perdura.kernel.execution.models import ErrorCategory
@@ -333,7 +333,7 @@ async def test_an_agent_stopped_once_the_turn_of_its_reminder_ended(
 @pytest.mark.parametrize(
     "awaited",
     [
-        DelegationRecord(
+        Delegation(
             delegation_id=MessageId("handed"),
             receiver_context_id=ContextId("child"),
             work_item_id=WorkItemId("part"),

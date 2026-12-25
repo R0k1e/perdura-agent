@@ -39,9 +39,9 @@ from perdura.infra.persistence.message_log.released_upgrade.stored_records impor
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.delegation import (
     DELEGATION_SETTLED,
-    DELEGATION_TASK_MAX_CHARS,
     DelegationSettled,
 )
+from perdura.kernel.context.delegation_records import DELEGATION_TASK_MAX_CHARS
 from perdura.kernel.context.rows import DELEGATION, MESSAGE, WORK_ITEM
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.messaging.rows import RowReader

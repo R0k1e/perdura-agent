@@ -42,8 +42,8 @@ from perdura.kernel.context.context_sections import (
     StoredContextEntry,
 )
 from perdura.kernel.context.delegation_records import (
+    Delegation,
     DelegationOutcome,
-    DelegationRecord,
 )
 from perdura.kernel.context.lifecycle_commands import close_open_revision
 from perdura.kernel.context.models import ContextRecord
@@ -77,8 +77,8 @@ def _ended(phase: InferencePhase = InferencePhase.SUCCEEDED) -> InferenceAdmissi
     )
 
 
-def _delegation(outcome: DelegationOutcome | None) -> DelegationRecord:
-    return DelegationRecord(
+def _delegation(outcome: DelegationOutcome | None) -> Delegation:
+    return Delegation(
         delegation_id=MessageId("delegated"),
         receiver_context_id=CONTEXT,
         work_item_id=WorkItemId("task"),

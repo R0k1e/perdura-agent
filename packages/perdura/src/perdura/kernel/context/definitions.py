@@ -69,9 +69,9 @@ from perdura.kernel.context.delegation import (
     WORK_IDLE_REMINDED,
     DelegationOwnerLost,
     DelegationOwnerStopped,
-    DelegationSent,
     DelegationSettled,
     WorkCancelRequested,
+    WorkDelegated,
     WorkIdleReminded,
 )
 from perdura.kernel.context.events.messages import (
@@ -373,7 +373,7 @@ CONTEXT_FACTS: dict[MessageName, type[BaseModel]] = {
     CONTEXT_EDITED: ContextEdited,
     MAINTENANCE_REQUESTED: MaintenanceRequest,
     STEPS_CARRIED: StepsCarried,
-    WORK_DELEGATED: DelegationSent,
+    WORK_DELEGATED: WorkDelegated,
     DELEGATION_SETTLED: DelegationSettled,
     DELEGATION_OWNER_LOST: DelegationOwnerLost,
     DELEGATION_OWNER_STOPPED: DelegationOwnerStopped,

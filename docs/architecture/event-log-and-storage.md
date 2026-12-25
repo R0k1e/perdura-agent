@@ -61,6 +61,13 @@ transaction, and no later change touches an end. A reader takes the first end
 after a position of its owner's log or one end by its identity, so native waits
 and delegation settlement page no log.
 
+A delegation is one row of the Agent that delegated: the whole request, and
+later how the work ended. The fact `work.delegated` names it by its own
+identity and states only the receiver and its WorkItem. What the receiver is
+handed is read from that row, also when the Host stopped in between. The
+receiver keeps the request Message and, on its WorkItem, who asked and what
+must be returned.
+
 Raw history and the diagnostics export show each record that names a row as
 stored and, beside it in `named`, the kind and the content of that row; a
 missing or damaged row is named there and the record stays. A page reads at

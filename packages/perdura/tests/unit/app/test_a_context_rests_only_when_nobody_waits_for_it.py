@@ -44,8 +44,8 @@ from perdura.kernel.communication.shared_channels import (
     shown_under,
 )
 from perdura.kernel.context.delegation_records import (
+    Delegation,
     DelegationOutcome,
-    DelegationRecord,
 )
 from perdura.kernel.context.rows import context_of
 from perdura.kernel.context.work.records import (
@@ -255,9 +255,9 @@ async def test_a_task_that_ended_twice_keeps_its_agent_open_until_both_are_told(
     # Nobody can tell what an unreadable delegator knows.
     assert not await rests(CONTEXT)
 
-    def heard(terminal: MessageId) -> DelegationRecord:
+    def heard(terminal: MessageId) -> Delegation:
         assert item.delegation is not None
-        return DelegationRecord(
+        return Delegation(
             delegation_id=item.delegation.delegation_id,
             receiver_context_id=CONTEXT,
             work_item_id=WorkItemId("task"),
@@ -333,8 +333,8 @@ async def test_a_reply_is_shown_under_what_the_person_asked(tmp_path: Path) -> N
     await contexts.close()
 
 
-def _task(request: str) -> DelegationRecord:
-    return DelegationRecord(
+def _task(request: str) -> Delegation:
+    return Delegation(
         delegation_id=MessageId(f"{request}-sent"),
         receiver_context_id=CONTEXT,
         work_item_id=WorkItemId(request),

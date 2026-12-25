@@ -85,7 +85,7 @@ from perdura.kernel.context.conversation import (
     InferenceInvocation,
     RunCommunicationOrigin,
 )
-from perdura.kernel.context.delegation_records import DelegationRecord
+from perdura.kernel.context.delegation_records import Delegation
 from perdura.kernel.context.flag_rows import code_call_flags, posted_flags
 from perdura.kernel.context.maintenance_rows import maintenance_to_start
 from perdura.kernel.context.now import ContextNow, context_now
@@ -195,7 +195,7 @@ class PersonalRequestDelegation:
     """One delegation made under a Personal request, as Personal can show it."""
 
     request_id: MessageId
-    record: DelegationRecord
+    record: Delegation
     # None while the Workspace cannot be read.
     item: WorkItemRecord | None
     unavailable: ContextRuntimeUnavailableError | None

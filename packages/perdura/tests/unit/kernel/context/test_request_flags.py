@@ -60,7 +60,7 @@ from perdura.kernel.context.delegation import (
     WORK_CANCEL_REQUESTED,
     WORK_IDLE_REMINDED,
 )
-from perdura.kernel.context.delegation_records import DelegationRecord
+from perdura.kernel.context.delegation_records import Delegation
 from perdura.kernel.context.events.messages import EVENT_FIRED, EVENT_TIMER_MISSED
 from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
 from perdura.kernel.context.flag_rows import (
@@ -276,7 +276,7 @@ def _state(
     rows += [
         (
             DELEGATION,
-            DelegationRecord(
+            Delegation(
                 delegation_id=MessageId(f"{identity}-delegation"),
                 receiver_context_id=_HELPER,
                 work_item_id=WorkItemId(f"{identity}-delegated"),

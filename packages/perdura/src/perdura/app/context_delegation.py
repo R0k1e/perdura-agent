@@ -82,7 +82,6 @@ from perdura.kernel.context.delegation import (
     SETTLE_DELEGATION,
     DelegationOwnerLost,
     DelegationOwnerStopped,
-    DelegationSent,
     DelegationSettled,
     ReceiveDelegation,
     RecordDelegation,
@@ -96,8 +95,8 @@ from perdura.kernel.context.delegation import (
     delegation_channel,
 )
 from perdura.kernel.context.delegation_records import (
+    Delegation,
     DelegationOutcome,
-    DelegationRecord,
 )
 from perdura.kernel.context.lifecycle_commands import close_open_revision
 from perdura.kernel.context.models import ContextMetadata
@@ -140,7 +139,6 @@ from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
     derive_message_id,
 )
-from perdura.kernel.messaging.message_log import PositionedMessage
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     CommandId,
@@ -185,18 +183,19 @@ class DelegationRefused(PermissionError):
     """A delegation the caller may not make; nothing was delegated."""
 
 
-def _receive_command(sent: DelegationSent, at: OccurredAt) -> Command:
+def receive_command(delegation: Delegation) -> Command:
+    """Hand one delegation over. Repeated, it is the same Command."""
+
     command_id = CommandId(
-        derive_intent_digest("work.receive_delegation", str(sent.delegation_id))
+        derive_intent_digest("work.receive_delegation", str(delegation.delegation_id))
     )
     return Command(
         command_id=command_id,
         name=RECEIVE_DELEGATION,
-        data=ReceiveDelegation.of_sent(
-            sent,
+        data=ReceiveDelegation(
+            delegation=delegation,
             created_message_id=derive_message_id(command_id, 0),
             started_message_id=derive_message_id(command_id, 1),
-            occurred_at=at,
         ),
     )
 
@@ -221,8 +220,8 @@ def operator_delegation(
     inputs: JsonObject | None,
     idempotency_key: IdempotencyKey,
     occurred_at: OccurredAt,
-) -> Command:
-    """The command that delegates one task an operator gave to a Context.
+) -> Delegation:
+    """One task an operator gave to a Context.
 
     The same key names the same WorkItem, so a retried request repeats
     nothing.
@@ -233,24 +232,16 @@ def operator_delegation(
     digest = derive_intent_digest(
         "work.delegate.operator", str(receiver_id), str(idempotency_key)
     )
-    command_id = CommandId(digest)
-    return Command(
-        command_id=command_id,
-        name=RECEIVE_DELEGATION,
-        data=ReceiveDelegation(
-            receiver_context_id=receiver_id,
-            delegation_id=derive_message_id(command_id, 2),
-            delegator_context_id=None,
-            work_item_id=WorkItemId(short_id_from_digest(ObjectKind.WORK_ITEM, digest)),
-            request_message_id=derive_message_id(command_id, 3),
-            task=task,
-            done_when=done_when,
-            returns=returns,
-            inputs=inputs,
-            created_message_id=derive_message_id(command_id, 0),
-            started_message_id=derive_message_id(command_id, 1),
-            occurred_at=occurred_at,
-        ),
+    return Delegation(
+        delegation_id=derive_message_id(CommandId(digest), 0),
+        receiver_context_id=receiver_id,
+        work_item_id=WorkItemId(short_id_from_digest(ObjectKind.WORK_ITEM, digest)),
+        request_message_id=derive_message_id(CommandId(digest), 1),
+        task=task,
+        done_when=done_when,
+        returns=returns,
+        inputs=inputs,
+        sent_at=occurred_at,
     )
 
 
@@ -294,7 +285,7 @@ def _end_to_take(
     return next_end(rows, work_item_id, after=delivered.position)
 
 
-def _knows_the_end(record: DelegationRecord, item: WorkItemRecord) -> bool:
+def _knows_the_end(record: Delegation, item: WorkItemRecord) -> bool:
     """Whether the delegator recorded how the item ended last."""
 
     return (
@@ -311,7 +302,7 @@ class _Reply:
     pending: InboxEntry
     posted: PostedCommunicationMessage
     sender: CommunicationEndpoint
-    record: DelegationRecord
+    record: Delegation
 
 
 def _replies_to_route(rows: ContextRows) -> tuple[_Reply, ...]:
@@ -330,7 +321,7 @@ def _replies_to_route(rows: ContextRows) -> tuple[_Reply, ...]:
     ]
     if not replies:
         return ()
-    anchored: dict[MessageId, list[DelegationRecord]] = {}
+    anchored: dict[MessageId, list[Delegation]] = {}
     for record in rows.all(DELEGATION):
         if record.anchor_message_id is not None:
             anchored.setdefault(record.anchor_message_id, []).append(record)
@@ -344,8 +335,8 @@ def _replies_to_route(rows: ContextRows) -> tuple[_Reply, ...]:
 def _route_of(
     rows: ContextRows,
     posted: PostedCommunicationMessage,
-    anchored: dict[MessageId, list[DelegationRecord]],
-) -> DelegationRecord | None:
+    anchored: dict[MessageId, list[Delegation]],
+) -> Delegation | None:
     """The one delegation a reply chain reaches, if exactly one."""
 
     seen: set[MessageId] = set()
@@ -410,10 +401,6 @@ def _messages_for_subscriptions(
 
 class ContextDelegationActorPort(ContextQuestions, Protocol):
     def require_available(self, context_id: ContextId) -> None: ...
-
-    async def get_message(
-        self, context_id: ContextId, message_id: MessageId
-    ) -> PositionedMessage | None: ...
 
 
 class ContextDelegations:
@@ -486,9 +473,8 @@ class ContextDelegations:
             require_return_schema(request.returns)
         digest = derive_intent_digest("work.delegate", str(delegator_id), intent)
         command_id = CommandId(digest)
-        delegation_id = derive_message_id(command_id, 0)
-        sent = DelegationSent(
-            delegation_id=delegation_id,
+        delegation = Delegation(
+            delegation_id=derive_message_id(command_id, 0),
             delegator_context_id=delegator_id,
             receiver_context_id=request.context_id,
             work_item_id=WorkItemId(short_id_from_digest(ObjectKind.WORK_ITEM, digest)),
@@ -500,6 +486,7 @@ class ContextDelegations:
             parent=parent,
             anchor_message_id=anchor_message_id,
             attachments=() if attach is None else await attach(command_id, occurred_at),
+            sent_at=occurred_at,
             code_run_id=code_run_id,
             request_flags=request_flags
             if receiver.record.layer is AgentRole.CHILD
@@ -507,21 +494,19 @@ class ContextDelegations:
         )
         # What the receiver cannot work on is refused before either side has it.
         await self._commands.require_workable_held(
-            request.context_id, _receive_command(sent, occurred_at)
+            request.context_id, receive_command(delegation)
         )
         await self._commands.submit_held(
             delegator_id,
             Command(
                 command_id=command_id,
                 name=RECORD_DELEGATION,
-                data=RecordDelegation(
-                    sent=sent, occurred_at=occurred_at, source=_SOURCE
-                ),
+                data=RecordDelegation(delegation=delegation, source=_SOURCE),
             ),
             deadline=self._deadline(),
         )
-        await self._deliver_held(sent, occurred_at)
-        item = await self._item(request.context_id, sent.work_item_id)
+        await self._deliver_held(delegation)
+        item = await self._item(request.context_id, delegation.work_item_id)
         if item is None:
             raise LookupError("The delegated WorkItem was not received")
         return item
@@ -533,13 +518,12 @@ class ContextDelegations:
             owner_id, lambda rows: rows.get(WORK_ITEM, str(work_item_id))
         )
 
-    async def _deliver_held(self, sent: DelegationSent, at: OccurredAt) -> None:
-        if await self._item(sent.receiver_context_id, sent.work_item_id) is not None:
+    async def _deliver_held(self, delegation: Delegation) -> None:
+        receiver_id = delegation.receiver_context_id
+        if await self._item(receiver_id, delegation.work_item_id) is not None:
             return
         await self._commands.submit_held(
-            sent.receiver_context_id,
-            _receive_command(sent, at),
-            deadline=self._deadline(),
+            receiver_id, receive_command(delegation), deadline=self._deadline()
         )
 
     async def request_cancel_held(
@@ -634,7 +618,7 @@ class ContextDelegations:
                 ),
             ),
         )
-        by_owner: dict[ContextId, list[DelegationRecord]] = {}
+        by_owner: dict[ContextId, list[Delegation]] = {}
         for record in sent:
             by_owner.setdefault(record.receiver_context_id, []).append(record)
         for owner_id, records in by_owner.items():
@@ -685,7 +669,7 @@ class ContextDelegations:
         self,
         delegator_id: ContextId,
         owner_id: ContextId,
-        records: tuple[DelegationRecord, ...],
+        records: tuple[Delegation, ...],
     ) -> None:
         """Bring what one Agent was asked to do up to date."""
 
@@ -723,19 +707,12 @@ class ContextDelegations:
                 await self._report_unreadable_owner(delegator_id, record, error)
 
     async def _reconcile_one(
-        self, delegator_id: ContextId, record: DelegationRecord, owner: _Owner
+        self, delegator_id: ContextId, record: Delegation, owner: _Owner
     ) -> None:
         item = owner.items.get(record.work_item_id)
         if item is None:
-            if record.outcome is not None:
-                return
-            positioned = await self._contexts.get_message(
-                delegator_id, record.delegation_id
-            )
-            if positioned is not None and isinstance(
-                sent := positioned[2].data, DelegationSent
-            ):
-                await self._deliver_held(sent, positioned[2].meta.at)
+            if record.outcome is None:
+                await self._deliver_held(record)
             return
         if _knows_the_end(record, item):
             return
@@ -802,7 +779,7 @@ class ContextDelegations:
     async def _settle(
         self,
         delegator_id: ContextId,
-        record: DelegationRecord,
+        record: Delegation,
         owner: _Owner,
         item: WorkItemRecord,
     ) -> bool:
@@ -882,7 +859,7 @@ class ContextDelegations:
     async def _report_owner_stopped(
         self,
         delegator_id: ContextId,
-        record: DelegationRecord,
+        record: Delegation,
         owner: _Owner,
         item: WorkItemRecord,
     ) -> None:
@@ -937,7 +914,7 @@ class ContextDelegations:
         )
 
     async def _report_unreadable_owner(
-        self, delegator_id: ContextId, record: DelegationRecord, error: Exception
+        self, delegator_id: ContextId, record: Delegation, error: Exception
     ) -> None:
         """Tell the delegator an owner it waits for was deleted or is quarantined."""
 
@@ -965,7 +942,7 @@ class ContextDelegations:
     async def _report_owner_lost(
         self,
         delegator_id: ContextId,
-        record: DelegationRecord,
+        record: Delegation,
         reason: str,
         *,
         episode: str | None,
@@ -1031,7 +1008,7 @@ class ContextDelegations:
     async def _take_files(
         self,
         delegator_id: ContextId,
-        record: DelegationRecord,
+        record: Delegation,
         terminal: WorkTerminal,
     ) -> tuple[ResourceAttachment, ...]:
         """Register the files this end delivered among the delegator's own."""
@@ -1074,7 +1051,7 @@ class ContextDelegations:
     async def _post_receipt(
         self,
         personal_id: ContextId,
-        record: DelegationRecord,
+        record: Delegation,
         item: WorkItemRecord,
         terminal: WorkTerminal,
         attachments: tuple[ResourceAttachment, ...],

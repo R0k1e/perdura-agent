@@ -40,9 +40,9 @@ from perdura.kernel.context.delegation import (
     ReportOwnerStopped,
     RequestWorkCancel,
     SettleDelegation,
+    WorkDelegated,
     delegation_channel,
 )
-from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.rows import (
     DELEGATION,
     INPUT,
@@ -56,7 +56,7 @@ from perdura.kernel.context.work.item_rows import commit_fact, new_item
 from perdura.kernel.context.work.messages import WORK_CREATED, WORK_STARTED
 from perdura.kernel.context.work.models import CreateWorkItem, WorkStarted
 from perdura.kernel.context.work.origin import WorkItemOrigin
-from perdura.kernel.context.work.records import WorkDelegation, WorkRef, WorkWaitKind
+from perdura.kernel.context.work.records import WorkRef, WorkWaitKind
 from perdura.kernel.context.work.runtime_message import message
 from perdura.kernel.context.work.wait_rows import end_waits
 from perdura.kernel.inbox.claims import receive_own_fact
@@ -67,37 +67,28 @@ from perdura.primitive.identities import CommandName
 def record_delegation(tx: ContextTransaction, data: RecordDelegation) -> None:
     """Record what this Agent delegates, before the owner is asked."""
 
-    context, sent = tx.context, data.sent
-    if sent.delegator_context_id != context.context_id:
+    context, asked = tx.context, data.delegation
+    if asked.delegator_context_id != context.context_id:
         raise ContextCommandRefused("The command names another Context")
     if context.lifecycle is not ContextLifecycle.OPEN:
         raise ContextCommandRefused("A closed Agent cannot delegate")
-    if tx.get(DELEGATION, str(sent.delegation_id)) is not None:
+    if tx.get(DELEGATION, str(asked.delegation_id)) is not None:
         raise ContextCommandRefused("This delegation is already recorded")
-    if sent.parent is not None:
-        parent = tx.get(WORK_ITEM, str(sent.parent.work_item_id))
+    if asked.parent is not None:
+        parent = tx.get(WORK_ITEM, str(asked.parent.work_item_id))
         if parent is None or parent.phase.is_terminal:
             raise ContextCommandRefused(
                 "parent must be an open WorkItem of the delegating Agent"
             )
-    tx.put(
-        DelegationRecord(
-            delegation_id=sent.delegation_id,
-            receiver_context_id=sent.receiver_context_id,
-            work_item_id=sent.work_item_id,
-            request_message_id=sent.request_message_id,
-            task=sent.task,
-            anchor_message_id=sent.anchor_message_id,
-            parent=sent.parent,
-            sent_at=data.occurred_at,
-            code_run_id=sent.code_run_id,
-        )
-    )
+    tx.put(asked)
     tx.fact(
-        sent.delegation_id,
+        asked.delegation_id,
         WORK_DELEGATED,
-        sent,
-        at=data.occurred_at,
+        WorkDelegated(
+            receiver_context_id=asked.receiver_context_id,
+            work_item_id=asked.work_item_id,
+        ),
+        at=asked.sent_at,
         source=data.source,
     )
 
@@ -105,60 +96,52 @@ def record_delegation(tx: ContextTransaction, data: RecordDelegation) -> None:
 def receive_delegation(tx: ContextTransaction, data: ReceiveDelegation) -> None:
     """Take the request and the WorkItem it asks for into the owner's store."""
 
-    context = tx.context
-    if data.receiver_context_id != context.context_id:
+    context, asked = tx.context, data.delegation
+    if asked.receiver_context_id != context.context_id:
         raise ContextCommandRefused("The command names another Context")
     if context.lifecycle is not ContextLifecycle.OPEN:
         raise ContextCommandRefused("The receiving Agent is not open")
     if (
-        data.delegator_context_id is not None
-        and context.parent_context_id != data.delegator_context_id
+        asked.delegator_context_id is not None
+        and context.parent_context_id != asked.delegator_context_id
     ):
         raise ContextCommandRefused(
             "An Agent delegates only to the Agents directly below it"
         )
     channel_id, sender = delegation_channel(
-        data.receiver_context_id, data.delegator_context_id
+        asked.receiver_context_id, asked.delegator_context_id
     )
     if tx.get(MEMBERSHIP, str(channel_id), str(sender)) is None:
         raise ContextCommandRefused("The delegation channel is not open")
     item, created = new_item(
         tx,
         CreateWorkItem(
-            work_item_id=data.work_item_id,
-            context_id=data.receiver_context_id,
-            goal=data.task,
-            done_when=data.done_when,
-            initial_refs=(data.request_message_id,),
+            work_item_id=asked.work_item_id,
+            context_id=asked.receiver_context_id,
+            goal=asked.task,
+            done_when=asked.done_when,
+            initial_refs=(asked.request_message_id,),
             origin=WorkItemOrigin.RUNTIME,
-            delegation=WorkDelegation(
-                delegation_id=data.delegation_id,
-                delegator_context_id=data.delegator_context_id,
-                anchor_message_id=data.anchor_message_id,
-                request_message_id=data.request_message_id,
-                parent=data.parent,
-                returns=data.returns,
-                inputs=data.inputs,
-            ),
+            delegation=asked.asked,
             message_id=data.created_message_id,
-            occurred_at=data.occurred_at,
+            occurred_at=asked.sent_at,
         ),
-        (WorkRef(message_id=data.request_message_id, channel_id=channel_id),),
+        (WorkRef(message_id=asked.request_message_id, channel_id=channel_id),),
     )
     facts = (
-        message(WORK_CREATED, data.created_message_id, data.occurred_at, created),
+        message(WORK_CREATED, data.created_message_id, asked.sent_at, created),
         message(
             WORK_STARTED,
             data.started_message_id,
-            data.occurred_at,
-            WorkStarted(work_item_id=data.work_item_id),
+            asked.sent_at,
+            WorkStarted(work_item_id=asked.work_item_id),
         ),
     )
     lines = tuple(
         WorkChangeLine(
             transition=transition,
-            goal=data.task,
-            owner_context_id=data.receiver_context_id,
+            goal=asked.task,
+            owner_context_id=asked.receiver_context_id,
             cause=WorkChangeCause.RUNTIME,
         )
         for transition in (WorkChangeTransition.CREATED, WorkChangeTransition.STARTED)
@@ -170,13 +153,13 @@ def receive_delegation(tx: ContextTransaction, data: ReceiveDelegation) -> None:
     write_post(
         tx,
         new_post(
-            data.request_message_id,
+            asked.request_message_id,
             channel_id=channel_id,
             sender=sender,
-            says=data.task,
-            at=data.occurred_at,
-            attachments=data.attachments,
-            request_flags=data.request_flags,
+            says=asked.task,
+            at=asked.sent_at,
+            attachments=asked.attachments,
+            request_flags=asked.request_flags,
         ),
         sends=False,
         caused_by=data.created_message_id,

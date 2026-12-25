@@ -1,9 +1,9 @@
 """Delegation: one message with a delegation identity plus the receiver's WorkItem.
 
-The delegator records what it sent in its own store first (``work.delegated``).
-The receiver's ContextActor then receives it: in one transaction it posts the
-delegation message and creates the WorkItem it owns, already active. The
-delegator reads that WorkItem's snapshot and never writes it. When the WorkItem
+The delegator records the whole request in its own store first, as one row that
+``work.delegated`` names. The receiver's ContextActor then receives it: in one
+transaction it posts the delegation message and creates the WorkItem it owns,
+already active. The delegator reads that WorkItem's snapshot and never writes it. When the WorkItem
 ends, the delegator records the outcome it received (``work.delegation_settled``),
 which is one Inbox input: an awaiting coroutine claims it, otherwise it wakes
 the delegator's model once. Every step is keyed by the delegation id, so a
@@ -12,24 +12,22 @@ retry or a Host restart repeats nothing.
 
 from __future__ import annotations
 
-from perdura.abi.execution.sandbox_policy import RequestFlags
+from typing import Annotated
+
 from perdura.abi.notice.message import (
     MessageSource,
 )
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
-from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.kernel.communication.context_opening import (
     operator_channel_id,
     parent_context_channel_id,
 )
-from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.context.delegation_records import (
+    Delegation,
     DelegationOutcome,
 )
 from perdura.kernel.context.work.records import (
-    DelegatedObject,
-    WorkParentRef,
     WorkPhase,
 )
 from perdura.kernel.context.work.returns import require_return_schema
@@ -44,7 +42,7 @@ from perdura.primitive.identities import (
     RunId,
     WorkItemId,
 )
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 RECORD_DELEGATION = CommandName("work.record_delegation")
 RECEIVE_DELEGATION = CommandName("work.receive_delegation")
@@ -63,49 +61,31 @@ WORK_IDLE_REMINDED = parse_message_name("work.idle_reminded")
 # The CodeRun syscall that awaits one WorkItem's end.
 AWAIT_WORK_COMPLETION = "work.await_completion"
 
-# The text a delegation names its task with, bounded like a WorkItem goal.
-DELEGATION_TASK_MAX_CHARS = 4000
+
+def _may_be_asked(delegation: Delegation) -> Delegation:
+    if delegation.receiver_context_id == delegation.delegator_context_id:
+        raise ValueError("An Agent delegates to another Agent, not to itself")
+    if (
+        delegation.parent is not None
+        and delegation.parent.context_id != delegation.delegator_context_id
+    ):
+        raise ValueError("parent names a WorkItem of the delegating Agent")
+    if delegation.returns is not None:
+        require_return_schema(delegation.returns)
+    return delegation
 
 
-class DelegationSent(BaseModel):
-    """The delegator's own record of one delegation, before the receiver has it."""
+# A delegation a Command may record or hand over.
+AskedDelegation = Annotated[Delegation, AfterValidator(_may_be_asked)]
+
+
+class WorkDelegated(BaseModel):
+    """An Agent delegated work. The delegation this fact is named by holds it."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    delegation_id: MessageId
-    delegator_context_id: ContextId
     receiver_context_id: ContextId
     work_item_id: WorkItemId
-    request_message_id: MessageId
-    task: str = Field(min_length=1, max_length=DELEGATION_TASK_MAX_CHARS)
-    done_when: tuple[str, ...] | None = None
-    returns: DelegatedObject = None
-    inputs: DelegatedObject = None
-    parent: WorkParentRef | None = None
-    anchor_message_id: MessageId | None = None
-    attachments: tuple[ResourceAttachment, ...] = Field(
-        default=(), exclude_if=lambda value: not value
-    )
-    # The CodeRun that delegates, and what its narrower work lets a child do.
-    code_run_id: CodeRunId | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
-    request_flags: RequestFlags | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
-
-    @model_validator(mode="after")
-    def _check(self) -> DelegationSent:
-        if self.receiver_context_id == self.delegator_context_id:
-            raise ValueError("An Agent delegates to another Agent, not to itself")
-        if (
-            self.parent is not None
-            and self.parent.context_id != self.delegator_context_id
-        ):
-            raise ValueError("parent names a WorkItem of the delegating Agent")
-        if self.returns is not None:
-            require_return_schema(self.returns)
-        return self
 
 
 class DelegationSettled(BaseModel):
@@ -173,73 +153,22 @@ class WorkCancelRequested(BaseModel):
 class RecordDelegation(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    sent: DelegationSent
-    occurred_at: OccurredAt
+    delegation: AskedDelegation
     source: MessageSource
 
 
 class ReceiveDelegation(BaseModel):
     """Receive one delegation into the receiver's store.
 
-    ``delegator_context_id`` is absent for an operator's delegation through
-    the Public API, which posts on the receiver's operator channel as the
-    Dashboard.
+    An operator's delegation through the Public API has no delegator. It posts
+    on the receiver's operator channel as the Dashboard.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    receiver_context_id: ContextId
-    delegation_id: MessageId
-    delegator_context_id: ContextId | None
-    work_item_id: WorkItemId
-    request_message_id: MessageId
-    task: str = Field(min_length=1, max_length=DELEGATION_TASK_MAX_CHARS)
-    done_when: tuple[str, ...] | None = None
-    returns: DelegatedObject = None
-    inputs: DelegatedObject = None
-    parent: WorkParentRef | None = None
-    anchor_message_id: MessageId | None = None
-    attachments: tuple[ResourceAttachment, ...] = ()
-    request_flags: RequestFlags | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
+    delegation: AskedDelegation
     created_message_id: MessageId
     started_message_id: MessageId
-    occurred_at: OccurredAt
-
-    @classmethod
-    def of_sent(
-        cls,
-        sent: DelegationSent,
-        *,
-        created_message_id: MessageId,
-        started_message_id: MessageId,
-        occurred_at: OccurredAt,
-    ) -> ReceiveDelegation:
-        return cls(
-            receiver_context_id=sent.receiver_context_id,
-            delegation_id=sent.delegation_id,
-            delegator_context_id=sent.delegator_context_id,
-            work_item_id=sent.work_item_id,
-            request_message_id=sent.request_message_id,
-            task=sent.task,
-            done_when=sent.done_when,
-            returns=sent.returns,
-            inputs=sent.inputs,
-            parent=sent.parent,
-            anchor_message_id=sent.anchor_message_id,
-            attachments=sent.attachments,
-            request_flags=sent.request_flags,
-            created_message_id=created_message_id,
-            started_message_id=started_message_id,
-            occurred_at=occurred_at,
-        )
-
-    @model_validator(mode="after")
-    def _check(self) -> ReceiveDelegation:
-        if self.returns is not None:
-            require_return_schema(self.returns)
-        return self
 
 
 class SettleDelegation(BaseModel):
@@ -347,7 +276,6 @@ __all__ = [
     "DelegationOutcome",
     "DelegationOwnerLost",
     "DelegationOwnerStopped",
-    "DelegationSent",
     "DelegationSettled",
     "ReceiveDelegation",
     "RecordDelegation",
@@ -357,6 +285,7 @@ __all__ = [
     "RequestWorkCancel",
     "SettleDelegation",
     "WorkCancelRequested",
+    "WorkDelegated",
     "WorkIdleReminded",
     "delegation_channel",
 ]

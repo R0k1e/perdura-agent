@@ -51,10 +51,15 @@ pytestmark = pytest.mark.anyio
 _LOGGED = 3
 _NOTE = "a note for the helper"
 _TASK = "log-the-entries"
+_INPUTS = {"depth": 2}
+_RETURNS = {"type": "string"}
 _HANDS_OVER = (
     "helper = await agents.create('Keep the log')\n"
     f"await helper.send({_NOTE!r})\n"
-    "await helper.delegate('log-' + 'the-entries')"
+    "plan = me.agentdir / 'plan.txt'\n"
+    "plan.write_text('one by one')\n"
+    "await helper.delegate('log-' + 'the-entries', files=[plan], "
+    f"inputs={_INPUTS!r}, returns={_RETURNS!r})"
 )
 _LOGS = (
     f"for index in range({_LOGGED}):\n"
@@ -257,6 +262,16 @@ async def test_what_one_agent_sent_another_arrives_once_and_in_order(
             ]
             (record,) = workspace.delegations
             assert record.work_item_id == item.work_item_id
+            # Also what a stopped Host had only recorded arrives whole.
+            assert item.delegation == record.asked
+            assert (record.inputs, record.returns) == (_INPUTS, _RETURNS)
+            (request,) = [
+                message
+                for message in helper.messages
+                if message.message_id == record.request_message_id
+            ]
+            for handed in (record.attachments, request.attachments):
+                assert [file.name for file in handed] == ["plan.txt"]
             if delivery in {"task", "result"}:
                 settled_workspace = await _until(
                     runtime,

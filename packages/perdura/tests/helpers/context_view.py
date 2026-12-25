@@ -43,7 +43,7 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.configuration_rows import kept_configuration
 from perdura.kernel.context.context_sections import ContextSections
-from perdura.kernel.context.delegation_records import DelegationRecord
+from perdura.kernel.context.delegation_records import Delegation
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.events.pending_firings import PendingEventFiring
 from perdura.kernel.context.models import ContextRecord
@@ -614,7 +614,7 @@ class ContextView:
         return self._where(WORK_TERMINAL, "work_item", str(work_item_id))
 
     @property
-    def delegations(self) -> tuple[DelegationRecord, ...]:
+    def delegations(self) -> tuple[Delegation, ...]:
         return self._all(DELEGATION)
 
     @property

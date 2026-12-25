@@ -202,11 +202,12 @@ def _arriving_copy(rows: RowReader, data: ReceiveContextMessage) -> _Sources | N
 
 
 def _arriving_delegation(rows: RowReader, data: ReceiveDelegation) -> _Sources:
-    if data.delegator_context_id is None:
-        return (data.request_flags or _OWN,)
+    asked = data.delegation
+    if asked.delegator_context_id is None:
+        return (asked.request_flags or _OWN,)
     if context_of(rows).layer is not AgentRole.CHILD:
         return (_OWN,)
-    return (_OWN, data.request_flags or _OWN)
+    return (_OWN, asked.request_flags or _OWN)
 
 
 def _arriving_event(

@@ -219,8 +219,8 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.context_view_rows import context_view
 from perdura.kernel.context.delegation import DELEGATION_SETTLED, DelegationSettled
 from perdura.kernel.context.delegation_records import (
+    Delegation,
     DelegationOutcome,
-    DelegationRecord,
 )
 from perdura.kernel.context.events.registration import subscription_handle_row
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
@@ -373,7 +373,7 @@ def _delegated_item_value(
 class _Delegated(NamedTuple):
     """One delegation of a WorkItem, and how it ended for the wait that asks."""
 
-    record: DelegationRecord
+    record: Delegation
     outcome: DelegationOutcome | None
     claimed: JsonObject
 
@@ -390,7 +390,7 @@ def _delegated_work(
 
 
 def _settled_input(
-    rows: RowReader, delegation: DelegationRecord, operation_id: OperationId
+    rows: RowReader, delegation: Delegation, operation_id: OperationId
 ) -> tuple[DelegationOutcome | None, JsonObject]:
     """The exact terminal this live wait claimed, or the source's recorded end."""
 
@@ -497,9 +497,7 @@ def _current_work_item(
     }
 
 
-def _own_object(
-    rows: RowReader, object_id: str
-) -> ResolvedObject | DelegationRecord | None:
+def _own_object(rows: RowReader, object_id: str) -> ResolvedObject | Delegation | None:
     """What this Context itself holds under one id."""
 
     context_id = context_of(rows).context_id
@@ -1255,7 +1253,7 @@ class ContextCodeEffects:
         async with runtime.coordinator.hold():
             await runtime.configurations.require_context_access_held(self.context_id)
 
-            def own(rows: ContextRows) -> ResolvedObject | DelegationRecord | bool:
+            def own(rows: ContextRows) -> ResolvedObject | Delegation | bool:
                 _live_call(rows, origin, operation_id)
                 return _own_object(rows, object_id) or is_opening_input(
                     rows, MessageId(object_id)
@@ -1264,7 +1262,7 @@ class ContextCodeEffects:
             found = await runtime.contexts.read(self.context_id, own)
             if isinstance(found, ResolvedObject):
                 return found
-            if isinstance(found, DelegationRecord):
+            if isinstance(found, Delegation):
                 return await self._delegated_object(found)
             if found:
                 # The opening is the input that made this Agent: its
@@ -1314,7 +1312,7 @@ class ContextCodeEffects:
                     )
         raise LookupError(f"No object this Agent can reach has the id {object_id!r}")
 
-    async def _delegated_object(self, delegated: DelegationRecord) -> ResolvedObject:
+    async def _delegated_object(self, delegated: Delegation) -> ResolvedObject:
         """A WorkItem this Agent delegated, read from its owner when it serves."""
 
         fields: JsonObject = {
@@ -1601,7 +1599,7 @@ class ContextCodeEffects:
     async def _worker_policy(
         self,
         target: ContextNow,
-        delegated: DelegationRecord | None,
+        delegated: Delegation | None,
         source_policy: CurrentFilePolicy,
     ) -> CurrentFilePolicy:
         """The policy a wait reads another Agent's WorkItem under.

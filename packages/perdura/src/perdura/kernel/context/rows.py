@@ -71,7 +71,7 @@ from perdura.kernel.context.current_state_records import (
     SourceReaders,
     SourceVersionReader,
 )
-from perdura.kernel.context.delegation_records import DelegationRecord
+from perdura.kernel.context.delegation_records import Delegation
 from perdura.kernel.context.events.models import (
     EventSubscriptionRecord,
     EventSubscriptionStatus,
@@ -549,7 +549,7 @@ WORK_TERMINAL = RowKind(
 )
 DELEGATION = RowKind(
     "delegation",
-    (DelegationRecord,),
+    (Delegation,),
     lambda row: (str(row.delegation_id),),
     lookups={
         "live": lambda row: _when(row.outcome is None),

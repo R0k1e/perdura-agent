@@ -8,8 +8,9 @@ from typing import Final, NamedTuple
 
 from perdura.abi.notice.message_history import MessageHistoryRecord, NamedObject
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
+from perdura.kernel.context.delegation import WORK_DELEGATED
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
-from perdura.kernel.context.rows import MESSAGE, WORK_TERMINAL
+from perdura.kernel.context.rows import DELEGATION, MESSAGE, WORK_TERMINAL
 from perdura.kernel.context.work.messages import WORK_COMPLETED
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowReader, StoredKind
@@ -42,6 +43,7 @@ _NAMED: Final[Mapping[str, _Names]] = MappingProxyType(
         MESSAGE_POSTED: _Names(MESSAGE, _own_id, since=2),
         CONTEXT_MESSAGE_RECEIVED: _Names(MESSAGE, _field("source_message_id"), since=2),
         WORK_COMPLETED: _Names(WORK_TERMINAL, _own_id, since=2),
+        WORK_DELEGATED: _Names(DELEGATION, _own_id, since=1),
     }
 )
 

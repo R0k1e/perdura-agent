@@ -48,8 +48,8 @@ from perdura.kernel.context.context_sections import (
 )
 from perdura.kernel.context.current_state_records import SourceVersionReader
 from perdura.kernel.context.delegation_records import (
+    Delegation,
     DelegationOutcome,
-    DelegationRecord,
 )
 from perdura.kernel.context.idle_rows import (
     RECORD_KINDS,
@@ -153,8 +153,8 @@ def _timer(**fields: object) -> ScheduleRecord:
     )
 
 
-def _delegation(outcome: DelegationOutcome | None = None) -> DelegationRecord:
-    return DelegationRecord(
+def _delegation(outcome: DelegationOutcome | None = None) -> Delegation:
+    return Delegation(
         delegation_id=MessageId("delegated"),
         receiver_context_id=_OTHER,
         work_item_id=WorkItemId("task"),

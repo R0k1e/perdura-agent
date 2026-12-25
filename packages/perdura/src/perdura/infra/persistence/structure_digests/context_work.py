@@ -13,7 +13,7 @@ ROWS: dict[str, PersistedStructure] = {
         digest="fe6cc18b424c129e34d469b1e403ca158729250bf4bc351cfcd513323248449b"  # pragma: allowlist secret
     ),
     "delegation": PersistedStructure(
-        digest="5691f7417dd4b8450202d65ebd88d3e37b5bc20be0b2e3e4efea843aa2dc4cc1"  # pragma: allowlist secret
+        digest="b9266af27c464082fc340dc87cab32b11c3b3e7ae8eb64f387911686c26701a9"  # pragma: allowlist secret
     ),
     "result_version": PersistedStructure(
         digest="f155a49f98f1717ef538013f3803f131467ac1969984b6ce221690c59dd7f8ca"  # pragma: allowlist secret
@@ -25,7 +25,7 @@ ROWS: dict[str, PersistedStructure] = {
 
 STRUCTURES: dict[MessageName, PersistedStructure] = {
     MessageName("work.delegated"): PersistedStructure(
-        digest="b6eede1fc7b80eb9746932944d3263f3300afe95484eae525f5cd4f300805f91"  # pragma: allowlist secret
+        digest="5ab3e5b09544f265702a4234afc0040d7fdd52955ad8ad7e077a87db7d503d20"  # pragma: allowlist secret
     ),
     MessageName("work.delegation_settled"): PersistedStructure(
         digest="b1d91534e6e2960abcadd5a2604bc939143b22a5535e80070834e9881617d8eb"  # pragma: allowlist secret

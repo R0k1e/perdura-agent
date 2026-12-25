@@ -57,22 +57,23 @@ from perdura.kernel.context.change import (
     context_changed_messages,
 )
 from perdura.kernel.context.delegation import (
-    DELEGATION_TASK_MAX_CHARS,
     RECEIVE_DELEGATION,
     RECORD_DELEGATION,
     WORK_DELEGATED,
-    DelegationSent,
     ReceiveDelegation,
     RecordDelegation,
+    WorkDelegated,
     delegation_channel,
 )
-from perdura.kernel.context.delegation_records import DelegationRecord
+from perdura.kernel.context.delegation_records import (
+    DELEGATION_TASK_MAX_CHARS,
+    Delegation,
+)
 from perdura.kernel.context.message_migrations import context_message_version
 from perdura.kernel.context.work.messages import WORK_CREATED, WORK_STARTED
 from perdura.kernel.context.work.models import WorkCreated, WorkStarted
 from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.context.work.records import (
-    WorkDelegation,
     WorkItemDefinition,
     WorkItemRecord,
     WorkRef,
@@ -220,6 +221,20 @@ class _HandOff:
     def started_message_id(self) -> MessageId:
         return derive_message_id(self.receive_command_id, 1)
 
+    def delegation(
+        self, at: OccurredAt, *, anchor: MessageId | None = None
+    ) -> Delegation:
+        return Delegation(
+            delegation_id=self.delegation_id,
+            delegator_context_id=self.delegator,
+            receiver_context_id=self.receiver,
+            work_item_id=self.work_item_id,
+            request_message_id=self.request_message_id,
+            task=self.task,
+            anchor_message_id=anchor,
+            sent_at=at,
+        )
+
     @property
     def task(self) -> str:
         """The goal, cut to the bound a task has, saying where it is whole."""
@@ -285,17 +300,13 @@ def _receive(
 
     at = _latest_time(connection)
     channel_id, sender = delegation_channel(hand_off.receiver, hand_off.delegator)
-    delegation = WorkDelegation(
-        delegation_id=hand_off.delegation_id,
-        delegator_context_id=hand_off.delegator,
-        request_message_id=hand_off.request_message_id,
-    )
+    delegation = hand_off.delegation(at)
     definition = WorkItemDefinition(
         work_item_id=hand_off.work_item_id,
         context_id=hand_off.receiver,
         goal=hand_off.task,
         origin=WorkItemOrigin.RUNTIME,
-        delegation=delegation,
+        delegation=delegation.asked,
     )
     facts = (
         message(
@@ -346,15 +357,9 @@ def _receive(
         command_id=hand_off.receive_command_id,
         name=RECEIVE_DELEGATION,
         data=ReceiveDelegation(
-            receiver_context_id=hand_off.receiver,
-            delegation_id=hand_off.delegation_id,
-            delegator_context_id=hand_off.delegator,
-            work_item_id=hand_off.work_item_id,
-            request_message_id=hand_off.request_message_id,
-            task=hand_off.task,
+            delegation=delegation,
             created_message_id=hand_off.created_message_id,
             started_message_id=hand_off.started_message_id,
-            occurred_at=at,
         ),
     )
     end = append_settlements(connection, ((command, batch),))
@@ -364,7 +369,7 @@ def _receive(
         context_id=hand_off.receiver,
         goal=hand_off.task,
         origin=WorkItemOrigin.RUNTIME,
-        delegation=delegation,
+        delegation=delegation.asked,
         refs=(WorkRef(message_id=hand_off.request_message_id, channel_id=channel_id),),
     )
     item = item.model_copy(
@@ -444,15 +449,7 @@ def _record(connection: sqlite3.Connection, hand_offs: tuple[_HandOff, ...]) -> 
 
     at = _latest_time(connection)
     sent = [
-        DelegationSent(
-            delegation_id=hand_off.delegation_id,
-            delegator_context_id=hand_off.delegator,
-            receiver_context_id=hand_off.receiver,
-            work_item_id=hand_off.work_item_id,
-            request_message_id=hand_off.request_message_id,
-            task=hand_off.task,
-            anchor_message_id=_anchor(connection, hand_off),
-        )
+        hand_off.delegation(at, anchor=_anchor(connection, hand_off))
         for hand_off in hand_offs
     ]
     end = append_settlements(
@@ -462,7 +459,7 @@ def _record(connection: sqlite3.Connection, hand_offs: tuple[_HandOff, ...]) -> 
                 Command(
                     command_id=hand_off.command_id,
                     name=RECORD_DELEGATION,
-                    data=RecordDelegation(sent=item, occurred_at=at, source=_SOURCE),
+                    data=RecordDelegation(delegation=item, source=_SOURCE),
                 ),
                 (
                     Message(
@@ -472,7 +469,10 @@ def _record(connection: sqlite3.Connection, hand_offs: tuple[_HandOff, ...]) -> 
                             source=_SOURCE,
                             at=at,
                         ),
-                        data=item,
+                        data=WorkDelegated(
+                            receiver_context_id=item.receiver_context_id,
+                            work_item_id=item.work_item_id,
+                        ),
                     ),
                 ),
             )
@@ -485,15 +485,7 @@ def _record(connection: sqlite3.Connection, hand_offs: tuple[_HandOff, ...]) -> 
         [
             (
                 record_key(str(item.delegation_id)),
-                DelegationRecord(
-                    delegation_id=item.delegation_id,
-                    receiver_context_id=item.receiver_context_id,
-                    work_item_id=item.work_item_id,
-                    request_message_id=item.request_message_id,
-                    task=item.task,
-                    anchor_message_id=item.anchor_message_id,
-                    sent_at=at,
-                ),
+                item,
                 end - len(sent) + 1 + index,
             )
             for index, item in enumerate(sent)
