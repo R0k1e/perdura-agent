@@ -17,7 +17,6 @@ from perdura.abi.plugin.memory_records import MemoryRecord
 from perdura.abi.plugin.permission import (
     FilesystemObjectExtent,
     ObjectPermissionRule,
-    PermissionConfiguration,
     PermissionLevel,
     PermissionRuleLifetime,
     PermissionRuleProvenance,
@@ -27,6 +26,7 @@ from perdura.kernel.context.filesystem_sources import (
     FilesystemSourceRegistry,
     source_binding,
 )
+from perdura.kernel.context.rows import context_record
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
 
@@ -37,7 +37,7 @@ def _record(
     return MemoryRecord(path=path, type="insight", title="Finding", content=content)
 
 
-def _prohibit(
+async def _prohibit(
     snapshots: MemorySnapshots,
     directories: ContextDirectories,
     path: Path,
@@ -68,15 +68,7 @@ def _prohibit(
         owner_context_id=declaring,
         provenance=PermissionRuleProvenance.OPERATOR_EDIT,
     )
-    state = snapshots.states[declaring]
-    declarations = state.record.declarations.model_copy(
-        update={"permissions": PermissionConfiguration(rules=(rule,))}
-    )
-    snapshots.states[declaring] = state.model_copy(
-        update={
-            "record": state.record.model_copy(update={"declarations": declarations})
-        }
-    )
+    await snapshots.contexts[declaring].permits(rule)
 
 
 @pytest.mark.anyio
@@ -100,7 +92,7 @@ async def test_memory_store_none_refuses_every_effect_and_preserves_bytes(
         await runtime.upsert(record)
         document = directories.memory(MEMORY_OWNER) / record.path
         before = document.read_bytes()
-        _prohibit(
+        await _prohibit(
             snapshots,
             directories,
             runtime.root,
@@ -133,7 +125,7 @@ async def test_a_child_none_does_not_disappear_under_owned_store_authority(
         await runtime.upsert(record)
         document = directories.memory(MEMORY_OWNER) / record.path
         before = document.read_bytes()
-        _prohibit(snapshots, directories, document)
+        await _prohibit(snapshots, directories, document)
         if operation == "read":
             assert (await runtime.get(record.path)).content == record.content
             assert document.read_bytes() == before
@@ -158,8 +150,7 @@ async def test_live_memory_none_revocation_and_removal_reach_the_bound_provider(
     async with _memory(tmp_path) as (runtime, snapshots, directories, _host):
         record = _record()
         await runtime.upsert(record)
-        parent = snapshots.states[MEMORY_SHARED]
-        _prohibit(
+        await _prohibit(
             snapshots,
             directories,
             runtime.root,
@@ -168,7 +159,7 @@ async def test_live_memory_none_revocation_and_removal_reach_the_bound_provider(
         assert (await runtime.get(record.path)).content == record.content
         replacement = _record("stored replacement")
         assert await runtime.upsert(replacement) == record.path
-        snapshots.states[MEMORY_SHARED] = parent
+        await snapshots.contexts[MEMORY_SHARED].permits()
         assert (await runtime.get(record.path)).content == replacement.content
 
 
@@ -226,20 +217,13 @@ async def test_a_shared_store_read_grant_refuses_mutation_without_changing_bytes
         await runtime.upsert(record)
         document = directories.memory(MEMORY_SHARED) / record.path
         before = document.read_bytes()
-        source = snapshots.states[MEMORY_SHARED]
-        grants = tuple(
-            grant.model_copy(update={"access": FileAccess.READ_ONLY})
-            for grant in source.record.declarations.resource_grants
-        )
-        declarations = source.record.declarations.model_copy(
-            update={"resource_grants": grants}
-        )
-        snapshots.states[MEMORY_SHARED] = source.model_copy(
-            update={
-                "record": source.record.model_copy(
-                    update={"declarations": declarations}
-                )
-            }
+        shared = snapshots.contexts[MEMORY_SHARED]
+        declared = await shared.read(context_record)
+        await shared.shares(
+            *(
+                grant.model_copy(update={"access": FileAccess.READ_ONLY})
+                for grant in declared.declarations.resource_grants
+            )
         )
         assert (await runtime.get(record.path)).content == record.content
         with pytest.raises(PermissionError):

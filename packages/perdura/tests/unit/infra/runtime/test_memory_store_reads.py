@@ -1,6 +1,6 @@
-"""Native Run projections and concurrent callers share real Context memory stores.
+"""Running code of Contexts and concurrent callers share real Context memory stores.
 
-These component traversals use canonical admission and command reducers, real
+These component traversals use canonical admission and stored Contexts, real
 source-grant authorization and llm-wiki providers. They do not start a Host.
 """
 
@@ -10,9 +10,7 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.memory_authority import (
-    MemorySnapshots as _Snapshots,
-)
+from helpers.memory_authority import memory_contexts
 from helpers.memory_authority import (
     memory_registry as _registry,
 )
@@ -87,79 +85,79 @@ async def test_two_running_contexts_share_the_granted_store_without_lost_writes(
     tmp_path: Path,
 ) -> None:
     registry = _registry()
-    snapshots = _Snapshots(registry)
-    memory, _queries = _runtime(tmp_path, registry, snapshots)
-    reader_failures: list[Exception] = []
-    writers_done = anyio.Event()
-    reads = 0
-    async with memory:
-        reached = []
-        for owner in (_OWNER, _OTHER):
-            bound = await memory.native_binding(snapshots.caller(owner))
-            assert bound is not None
-            reached.append(bound.runtimes[_SHARED])
-        first, second = reached
-        assert isinstance(first, AuthorizedMemoryRuntime)
-        assert isinstance(second, AuthorizedMemoryRuntime)
-        assert first is not second
-        assert first.runtime is second.runtime
-        assert isinstance(first.runtime, SerializedMemoryRuntime)
-        assert first.root == context_memory_root(tmp_path, _SHARED)
+    async with memory_contexts(registry) as snapshots:
+        memory, _queries = _runtime(tmp_path, registry, snapshots)
+        reader_failures: list[Exception] = []
+        writers_done = anyio.Event()
+        reads = 0
+        async with memory:
+            reached = []
+            for owner in (_OWNER, _OTHER):
+                bound = await memory.native_binding(snapshots.caller(owner))
+                assert bound is not None
+                reached.append(bound.runtimes[_SHARED])
+            first, second = reached
+            assert isinstance(first, AuthorizedMemoryRuntime)
+            assert isinstance(second, AuthorizedMemoryRuntime)
+            assert first is not second
+            assert first.runtime is second.runtime
+            assert isinstance(first.runtime, SerializedMemoryRuntime)
+            assert first.root == context_memory_root(tmp_path, _SHARED)
 
-        async def write_twenty(caller_index: int) -> None:
-            for index in range(20):
-                await reached[caller_index].upsert(
-                    MemoryRecord(
-                        path=f"preferences/caller{caller_index}-{index:02d}.md",
-                        type=MemoryConceptType.INSIGHT.value,
-                        title=f"Preference {caller_index}-{index:02d}",
-                        content=f"The user prefers setting {index:02d}.",
-                        description="Use when choosing a setting for the user",
+            async def write_twenty(caller_index: int) -> None:
+                for index in range(20):
+                    await reached[caller_index].upsert(
+                        MemoryRecord(
+                            path=f"preferences/caller{caller_index}-{index:02d}.md",
+                            type=MemoryConceptType.INSIGHT.value,
+                            title=f"Preference {caller_index}-{index:02d}",
+                            content=f"The user prefers setting {index:02d}.",
+                            description="Use when choosing a setting for the user",
+                        )
                     )
-                )
-                await anyio.sleep(0)
+                    await anyio.sleep(0)
 
-        async def read_until_the_writers_finish() -> None:
-            nonlocal reads
-            while not writers_done.is_set():
-                try:
-                    await first.build_context_snapshot()
-                    reads += 1
-                except Exception as error:
-                    reader_failures.append(error)
-                await anyio.sleep(0)
+            async def read_until_the_writers_finish() -> None:
+                nonlocal reads
+                while not writers_done.is_set():
+                    try:
+                        await first.build_context_snapshot()
+                        reads += 1
+                    except Exception as error:
+                        reader_failures.append(error)
+                    await anyio.sleep(0)
 
-        async with anyio.create_task_group() as readers:
-            readers.start_soon(read_until_the_writers_finish)
-            async with anyio.create_task_group() as writers:
-                writers.start_soon(write_twenty, 0)
-                writers.start_soon(write_twenty, 1)
-            writers_done.set()
-        listed = (first.root / "preferences" / INDEX_FILE_NAME).read_text(
-            encoding="utf-8"
-        )
-        destinations = [
-            first_list_item_destination(line)
-            for line in listed.splitlines()
-            if first_list_item_destination(line) is not None
-        ]
-        assert sorted(destinations) == sorted(
-            f"caller{caller_index}-{index:02d}.md"
-            for caller_index in (0, 1)
-            for index in range(20)
-        )
-        assert reader_failures == []
-        assert reads > 0
-        files = [
-            path.relative_to(first.root).as_posix()
-            for path in first.root.rglob("*")
-            if path.is_file()
-        ]
-        assert sorted(files) == sorted(
-            ["index.md", "preferences/index.md"]
-            + [
-                f"preferences/caller{caller_index}-{index:02d}.md"
+            async with anyio.create_task_group() as readers:
+                readers.start_soon(read_until_the_writers_finish)
+                async with anyio.create_task_group() as writers:
+                    writers.start_soon(write_twenty, 0)
+                    writers.start_soon(write_twenty, 1)
+                writers_done.set()
+            listed = (first.root / "preferences" / INDEX_FILE_NAME).read_text(
+                encoding="utf-8"
+            )
+            destinations = [
+                first_list_item_destination(line)
+                for line in listed.splitlines()
+                if first_list_item_destination(line) is not None
+            ]
+            assert sorted(destinations) == sorted(
+                f"caller{caller_index}-{index:02d}.md"
                 for caller_index in (0, 1)
                 for index in range(20)
+            )
+            assert reader_failures == []
+            assert reads > 0
+            files = [
+                path.relative_to(first.root).as_posix()
+                for path in first.root.rglob("*")
+                if path.is_file()
             ]
-        )
+            assert sorted(files) == sorted(
+                ["index.md", "preferences/index.md"]
+                + [
+                    f"preferences/caller{caller_index}-{index:02d}.md"
+                    for caller_index in (0, 1)
+                    for index in range(20)
+                ]
+            )

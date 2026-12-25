@@ -9,7 +9,7 @@ import pytest
 from helpers.builtin_plugins import builtin_plugin_package_snapshot
 from helpers.memory_authority import (
     MEMORY_OWNER,
-    MemorySnapshots,
+    memory_contexts,
     memory_runtimes,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -202,51 +202,55 @@ async def test_context_memory_ensure_loads_only_on_first_operation(
             provided_surfaces=frozenset(),
         )
     )
-    snapshots = MemorySnapshots(registry)
-    run = snapshots.caller(MEMORY_OWNER)
-    runtimes, _queries = memory_runtimes(tmp_path, registry, snapshots)
-    directories = ContextDirectories(
-        instance_root=tmp_path, directory=lambda: snapshots.instance.contexts
-    )
-    root = directories.memory(MEMORY_OWNER)
-    root.mkdir(parents=True)
-    (root / "index.md").write_text("Original index")
-    async with runtimes:
-        await runtimes.ensure(run.configuration)
-        assert events == []
-        binding = await runtimes.native_binding(run)
-        assert binding is not None
-        runtime = binding.runtimes[MEMORY_OWNER]
-        assert runtime is not None
-        assert runtime.name == package.manifest.name
-        assert isinstance(runtime, MemoryFileEvidence)
-        assert runtime.shown_root_index_grant() is None
-        assert runtime.mutated_index_names() == ()
-        assert events == []
-
-        async def observe_loop() -> None:
-            try:
-                assert await anyio.to_thread.run_sync(
-                    entered.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
-                )
-            finally:
-                release.set()
-
-        async with anyio.create_task_group() as group:
-            group.start_soon(observe_loop)
-            for _ in range(8):
-                group.start_soon(runtime.get, "value.md")
-        assert len([event for event in events if event[0] == "resolve"]) == 1
-        assert (
-            next(event[1] for event in events if event[0] == "resolve") != loop_thread
+    async with memory_contexts(registry) as snapshots:
+        run = snapshots.caller(MEMORY_OWNER)
+        runtimes, _queries = memory_runtimes(tmp_path, registry, snapshots)
+        directories = ContextDirectories(
+            instance_root=tmp_path, directory=lambda: snapshots.instance.contexts
         )
-        assert len([event for event in events if event[0] == "initialize"]) == 1
-        assert runtime.shown_root_index_grant() == (str(runtime.root), "index.md")
-        assert runtime.mutated_index_names() == ()
-        await runtime.upsert(
-            MemoryRecord(
-                path="value.md", type="insight", title="Value", content="Updated index"
+        root = directories.memory(MEMORY_OWNER)
+        root.mkdir(parents=True)
+        (root / "index.md").write_text("Original index")
+        async with runtimes:
+            await runtimes.ensure(run.configuration)
+            assert events == []
+            binding = await runtimes.native_binding(run)
+            assert binding is not None
+            runtime = binding.runtimes[MEMORY_OWNER]
+            assert runtime is not None
+            assert runtime.name == package.manifest.name
+            assert isinstance(runtime, MemoryFileEvidence)
+            assert runtime.shown_root_index_grant() is None
+            assert runtime.mutated_index_names() == ()
+            assert events == []
+
+            async def observe_loop() -> None:
+                try:
+                    assert await anyio.to_thread.run_sync(
+                        entered.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
+                    )
+                finally:
+                    release.set()
+
+            async with anyio.create_task_group() as group:
+                group.start_soon(observe_loop)
+                for _ in range(8):
+                    group.start_soon(runtime.get, "value.md")
+            assert len([event for event in events if event[0] == "resolve"]) == 1
+            assert (
+                next(event[1] for event in events if event[0] == "resolve")
+                != loop_thread
             )
-        )
-        assert (root / "index.md").read_text() == "Updated index"
-        assert runtime.mutated_index_names() == ("index.md",)
+            assert len([event for event in events if event[0] == "initialize"]) == 1
+            assert runtime.shown_root_index_grant() == (str(runtime.root), "index.md")
+            assert runtime.mutated_index_names() == ()
+            await runtime.upsert(
+                MemoryRecord(
+                    path="value.md",
+                    type="insight",
+                    title="Value",
+                    content="Updated index",
+                )
+            )
+            assert (root / "index.md").read_text() == "Updated index"
+            assert runtime.mutated_index_names() == ("index.md",)
