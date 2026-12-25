@@ -14,5 +14,8 @@ This directory holds immutable plugin packages written against the released `v0.
   `IMSetupContract` with every field, ports (`PluginPortContext.run_id`,
   `PluginPortBinding.run_id`), tool-result presentation and denial guides, permissions,
   endpoint/setup/shell/show helpers, and `FrozenExecutionRegistrarSource`.
+- `probe_run_owned_ops/`: written against and validated on `v0.1.4` to probe all 29
+  `RunOwnedOperationPort` methods that worked for a third-party package in `v0.1.4`,
+  reached strictly through `require_run_owned_operations(context)`.
 
 Every package here must continue to admit, load, and work unchanged on newer Hosts.
