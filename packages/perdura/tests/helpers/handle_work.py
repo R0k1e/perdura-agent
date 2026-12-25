@@ -68,6 +68,9 @@ class _Row:
         self._host = host
         self.context_id = record.context_id
         self.operation_id = record.operation_id
+        # What the runner reads back of a call it stops.
+        self.started = False
+        self.ended: OperationEnd | None = None
         host.records[record.operation_id] = record
 
     def recorded(self) -> OperationRecord:
@@ -80,9 +83,11 @@ class _Row:
 
     async def start(self, work: PreparedHandleWork | None) -> None:
         del work
+        self.started = True
         self._write(phase=OperationPhase.EXECUTING)
 
     async def end(self, end: OperationEnd) -> None:
+        self.ended = end
         self._write(
             phase=OperationPhase.SETTLED,
             outcome=end.outcome,
@@ -149,7 +154,10 @@ class HandleWorkHost(UnexpectedRunOwnedOperations):
                 operation_id=operation_id,
                 context_id=ContextId(str(ctx.context_id)),
                 run_id=ctx.run_id,
-                origin=StepOperationOrigin(step_id=StepId("step")),
+                # Code names no Run; only a released Step did.
+                origin=StepOperationOrigin(step_id=StepId("step"))
+                if ctx.run_id is not None
+                else CodeRunOperationOrigin(claim_message_id=MessageId("code-claim")),
                 request=SyscallRequest(
                     name=SyscallName(name),
                     result_authority=MessageAuthority.RUNTIME,

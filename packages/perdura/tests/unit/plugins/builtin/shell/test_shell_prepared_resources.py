@@ -5,16 +5,18 @@ use the existing native command/reducer boundary.
 """
 
 import asyncio
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from helpers.handle_work import HandleWorkHost
-from helpers.native_run_operation_boundary import (
-    NativeProviderContext,
-    NativeRunOperationBoundary,
+from helpers.code_call_operations import (
+    CodeCallContext,
+    CodeCallPorts,
+    open_code_call_context,
 )
+from helpers.handle_work import HandleWorkHost
 from helpers.prepared_shell_context import (
     recorded_shell_context,
     shell_context_resources,
@@ -23,9 +25,9 @@ from helpers.shell_filesystem_plan import compiled_shell_filesystem_plan
 from helpers.shell_runtime import default_shell_runtime_services
 from helpers.verified_routes import route_for
 from perdura.abi.execution.context import StepKernelCtx
+from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.plugin.permission import (
     ObjectPermissionRule,
-    PermissionConfiguration,
     PermissionLevel,
     PermissionRuleLifetime,
     PermissionRuleProvenance,
@@ -41,13 +43,23 @@ from perdura.abi.tool.results import ShellOutput, ShellOutputRun, ShellStream
 from perdura.plugins.builtin.shell.driver import (
     ShellDriver,
 )
-from perdura.primitive.identities import ContextId, OperationId, RunId
+from perdura.primitive.identities import ContextId, RunId
 
 
-async def shell_fixture(root: Path):
-    boundary = NativeRunOperationBoundary(root)
-    executor = boundary.executor("shell.spawn", {}, operation_id=OperationId("source"))
-    native = NativeProviderContext(executor)
+@pytest.fixture
+async def code(tmp_path: Path) -> AsyncIterator[CodeCallContext]:
+    opened = await open_code_call_context(tmp_path)
+    try:
+        yield opened
+    finally:
+        await opened.held.close()
+
+
+async def shell_fixture(code: CodeCallContext):
+    root = code.root
+    call = await code.records_call("shell.spawn", phase=OperationPhase.EXECUTING)
+    executor = code.executor(call)
+    native = CodeCallPorts(executor)
     context = MagicMock(spec=StepKernelCtx)
     context.instance_id = native.instance_id
     context.context_id = native.context_id
@@ -142,7 +154,7 @@ async def shell_fixture(root: Path):
         "operation_id": spawned["operation_id"],
     }
     return (
-        boundary,
+        code,
         context,
         driver,
         transport,
@@ -153,28 +165,16 @@ async def shell_fixture(root: Path):
     )
 
 
-def set_rule(boundary, target, level):
-    state = boundary.state
-    rule = ObjectPermissionRule(
-        id="current-shell-rule",
-        object=target,
-        level=level,
-        lifetime=PermissionRuleLifetime.CONTINUING,
-        owner_context_id=state.record.context_id,
-        provenance=PermissionRuleProvenance.OPERATOR_EDIT,
-    )
-    boundary.state = state.model_copy(
-        update={
-            "record": state.record.model_copy(
-                update={
-                    "declarations": state.record.declarations.model_copy(
-                        update={
-                            "permissions": PermissionConfiguration(rules=(rule,)),
-                        }
-                    ),
-                }
-            )
-        }
+async def set_rule(code: CodeCallContext, target, level) -> None:
+    await code.held.permits(
+        ObjectPermissionRule(
+            id="current-shell-rule",
+            object=target,
+            level=level,
+            lifetime=PermissionRuleLifetime.CONTINUING,
+            owner_context_id=code.context_id,
+            provenance=PermissionRuleProvenance.OPERATOR_EDIT,
+        )
     )
 
 
@@ -189,7 +189,7 @@ def set_rule(boundary, target, level):
     ),
 )
 async def test_preparation_has_no_effect_and_stored_none_does_not_stop_it(
-    tmp_path: Path, method: str
+    code: CodeCallContext, method: str
 ):
     (
         boundary,
@@ -200,7 +200,7 @@ async def test_preparation_has_no_effect_and_stored_none_does_not_stop_it(
         args,
         launch,
         environment,
-    ) = await shell_fixture(tmp_path)
+    ) = await shell_fixture(code)
     prepared = await getattr(driver, method)(args, context)
     launch.assert_not_awaited()
     environment.assert_not_called()
@@ -208,7 +208,7 @@ async def test_preparation_has_no_effect_and_stored_none_does_not_stop_it(
     transport.cancel_invocation.assert_not_awaited()
     transport.stop.assert_not_awaited()
     invocation.output.assert_not_called()
-    set_rule(boundary, prepared.requirements[0].object, PermissionLevel.NONE)
+    await set_rule(boundary, prepared.requirements[0].object, PermissionLevel.NONE)
     result = await prepared.invoke(context)
     if method == "prepare_invocation_cancel":
         assert result["cancelled"] is True
@@ -234,11 +234,9 @@ async def test_preparation_has_no_effect_and_stored_none_does_not_stop_it(
 
 
 async def test_foreign_context_cannot_prepare_an_owned_invocation_or_session(
-    tmp_path: Path,
+    code: CodeCallContext,
 ):
-    _, context, driver, transport, invocation, args, _, _ = await shell_fixture(
-        tmp_path
-    )
+    _, context, driver, transport, invocation, args, _, _ = await shell_fixture(code)
     context.context_id = ContextId("foreign-context")
     for method in (driver.prepare_invocation_history, driver.prepare_session_history):
         with pytest.raises(PermissionError):
@@ -248,14 +246,14 @@ async def test_foreign_context_cannot_prepare_an_owned_invocation_or_session(
 
 
 async def test_history_and_observe_read_the_held_source_under_read_permission(
-    tmp_path: Path,
+    code: CodeCallContext,
 ):
     boundary, context, driver, transport, invocation, args, _, _ = await shell_fixture(
-        tmp_path
+        code
     )
     history = await driver.prepare_invocation_history(args, context)
     assert history.requirements[0].level is PermissionLevel.READ
-    set_rule(boundary, history.requirements[0].object, PermissionLevel.READ)
+    await set_rule(boundary, history.requirements[0].object, PermissionLevel.READ)
     result = await history.invoke(context)
     assert result["items"][0]["text"] == "held"
     observe = await driver.prepare_invocation_observe(args, context)
@@ -272,17 +270,17 @@ async def test_history_and_observe_read_the_held_source_under_read_permission(
 
 
 async def test_owned_cancel_and_close_require_write_effects_and_preserve_close(
-    tmp_path: Path,
+    code: CodeCallContext,
 ):
-    boundary, context, driver, transport, _, args, _, _ = await shell_fixture(tmp_path)
+    boundary, context, driver, transport, _, args, _, _ = await shell_fixture(code)
     cancel = await driver.prepare_invocation_cancel(args, context)
     assert cancel.requirements[0].level is PermissionLevel.READ_WRITE
-    set_rule(boundary, cancel.requirements[0].object, PermissionLevel.READ_WRITE)
+    await set_rule(boundary, cancel.requirements[0].object, PermissionLevel.READ_WRITE)
     assert (await cancel.invoke(context))["cancelled"] is True
     transport.cancel_invocation.assert_awaited_with("invocation")
     close = await driver.prepare_close(args, context)
     assert close.requirements[0].level is PermissionLevel.READ_WRITE
-    set_rule(boundary, close.requirements[0].object, PermissionLevel.READ_WRITE)
+    await set_rule(boundary, close.requirements[0].object, PermissionLevel.READ_WRITE)
     assert (await close.invoke(context))["closed"] is True
     transport.stop.assert_awaited_once()
     assert not driver.holds({"session_id": "session"}, context_id=context.context_id)
@@ -292,9 +290,9 @@ async def test_owned_cancel_and_close_require_write_effects_and_preserve_close(
 
 @pytest.mark.parametrize("operation", ("external", "sudo"))
 async def test_only_a_sudo_command_follows_a_principal_that_changed_before_it_started(
-    tmp_path: Path, operation: str
+    code: CodeCallContext, operation: str
 ):
-    _, context, _, _, _, _, launch, environment = await shell_fixture(tmp_path)
+    _, context, _, _, _, _, launch, environment = await shell_fixture(code)
     start = AsyncMock(side_effect=RuntimeError("the process started"))
     driver = ShellDriver(
         open_shell_session=launch,
@@ -306,12 +304,12 @@ async def test_only_a_sudo_command_follows_a_principal_that_changed_before_it_st
 
     @asynccontextmanager
     async def approved(requirements, **_):
-        yield compiled_shell_filesystem_plan(root=tmp_path)
+        yield compiled_shell_filesystem_plan(root=code.root)
 
     @asynccontextmanager
     async def approved_routes(requirements, *, read=(), **_):
         yield (
-            compiled_shell_filesystem_plan(root=tmp_path),
+            compiled_shell_filesystem_plan(root=code.root),
             tuple(route_for(source) for source in read),
         )
 
@@ -338,8 +336,10 @@ async def test_only_a_sudo_command_follows_a_principal_that_changed_before_it_st
     prepared.close()
 
 
-async def test_caller_mutation_cannot_redirect_the_frozen_invocation(tmp_path: Path):
-    _, context, driver, _, invocation, arguments, _, _ = await shell_fixture(tmp_path)
+async def test_caller_mutation_cannot_redirect_the_frozen_invocation(
+    code: CodeCallContext,
+):
+    _, context, driver, _, invocation, arguments, _, _ = await shell_fixture(code)
     prepared = await driver.prepare_invocation_history(arguments, context)
     arguments.update(
         operation_id="another-operation", invocation_id="another-invocation"
@@ -358,9 +358,9 @@ async def test_caller_mutation_cannot_redirect_the_frozen_invocation(tmp_path: P
     ),
 )
 async def test_foreign_context_cannot_cancel_observe_or_close_an_owned_session(
-    tmp_path: Path, method: str
+    code: CodeCallContext, method: str
 ):
-    _, context, driver, transport, _, args, _, _ = await shell_fixture(tmp_path)
+    _, context, driver, transport, _, args, _, _ = await shell_fixture(code)
     owner = context.context_id
     context.context_id = ContextId("foreign-context")
     with pytest.raises(PermissionError):
@@ -373,8 +373,10 @@ async def test_foreign_context_cannot_cancel_observe_or_close_an_owned_session(
     )
 
 
-async def test_a_closed_shell_session_refuses_a_later_observation(tmp_path: Path):
-    _, context, driver, transport, _, args, _, _ = await shell_fixture(tmp_path)
+async def test_a_closed_shell_session_refuses_a_later_observation(
+    code: CodeCallContext,
+):
+    _, context, driver, transport, _, args, _, _ = await shell_fixture(code)
     await (await driver.prepare_close({"session_id": "session"}, context)).invoke(
         context
     )
@@ -388,9 +390,9 @@ async def test_a_closed_shell_session_refuses_a_later_observation(tmp_path: Path
 
 
 async def test_a_closed_shell_session_refuses_a_fresh_history_read_as_closed(
-    tmp_path: Path,
+    code: CodeCallContext,
 ):
-    _, context, driver, _, _, args, _, _ = await shell_fixture(tmp_path)
+    _, context, driver, _, _, args, _, _ = await shell_fixture(code)
     await (await driver.prepare_close({"session_id": "session"}, context)).invoke(
         context
     )
@@ -399,9 +401,9 @@ async def test_a_closed_shell_session_refuses_a_fresh_history_read_as_closed(
 
 
 async def test_a_shell_session_records_who_closed_it_and_hides_it_from_others(
-    tmp_path: Path,
+    code: CodeCallContext,
 ):
-    _, context, driver, _, _, _, _, _ = await shell_fixture(tmp_path)
+    _, context, driver, _, _, _, _, _ = await shell_fixture(code)
     identity = {"session_id": "session"}
     assert driver.recorded_end(identity, context_id=context.context_id) is None
     await (await driver.prepare_close(identity, context)).invoke(context)
@@ -418,9 +420,9 @@ async def test_a_shell_session_records_who_closed_it_and_hides_it_from_others(
 
 
 async def test_a_held_shell_session_serves_a_later_execution_of_its_context(
-    tmp_path: Path,
+    code: CodeCallContext,
 ):
-    _, context, driver, _, _, args, _, _ = await shell_fixture(tmp_path)
+    _, context, driver, _, _, args, _, _ = await shell_fixture(code)
     context.run_id = RunId("later-run")
     prepared = await driver.prepare_session_history(args, context)
     assert (await prepared.invoke(context))["items"][0]["invocation_id"] == args[
