@@ -180,7 +180,6 @@ class EventSubscriptionRecord(BaseModel):
     # Timer occurrences that passed while the Host was stopped or the machine
     # slept. They never fired and used no count.
     missed_count: int = Field(default=0, ge=0)
-    last_fired_message_id: MessageId | None = None
     hold: SubscriptionHoldReason | None = None
     # The first CodeRun number after the last resume. An earlier firing that
     # still runs then belongs to the series the pause ended.

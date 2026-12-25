@@ -42,10 +42,7 @@ from perdura.kernel.context.events.models import (
 )
 from perdura.kernel.context.models import ContextLifecycle
 from perdura.kernel.context.rows import INPUT, SCHEDULE, SUBSCRIPTION
-from perdura.kernel.context.scheduling.definitions import CANCEL_SCHEDULE
 from perdura.kernel.context.scheduling.models import (
-    CancelSchedule,
-    ScheduleCancelReason,
     SchedulePhase,
 )
 from perdura.primitive.identities import MessageId, OccurredAt
@@ -246,21 +243,6 @@ async def test_a_cancel_prepared_before_the_last_firing_still_cancels(
     fact = EventFired.model_validate((await _stated(store, "fired")).data)
     assert fact.last_firing
     assert (await _record(store)).status is EventSubscriptionStatus.EXHAUSTED
-    # A time that fired is no longer there to cancel.
-    await refuse(
-        store,
-        EVENT_COMMANDS,
-        CANCEL_SCHEDULE,
-        CancelSchedule(
-            schedule_id=schedule_id,
-            reason=ScheduleCancelReason.REQUESTED,
-            message_id=MessageId("too-late"),
-            occurred_at=OccurredAt(15.5),
-        ),
-        error=ContextCommandRefused,
-        match="Only a pending schedule",
-    )
-
     await store.run(
         EVENT_COMMANDS,
         CANCEL_EVENT_SUBSCRIPTION,

@@ -44,6 +44,7 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.configuration_rows import kept_configuration
 from perdura.kernel.context.context_sections import ContextSections
 from perdura.kernel.context.delegation_records import Delegation
+from perdura.kernel.context.events.messages import EVENT_FIRED
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.events.pending_firings import PendingEventFiring
 from perdura.kernel.context.models import ContextRecord
@@ -660,6 +661,19 @@ class ContextView:
 
     def subscription(self, subscription_id: SubscriptionId) -> EventSubscriptionRecord:
         return _known(self._get(SUBSCRIPTION, str(subscription_id)), subscription_id)
+
+    def last_firing(self, subscription_id: SubscriptionId) -> MessageId | None:
+        """The latest firing of a subscription that the Agent was told of."""
+
+        return next(
+            (
+                item.message_id
+                for item in reversed(self.inputs_named(EVENT_FIRED))
+                if isinstance(item.body, dict)
+                and item.body.get("subscription_id") == subscription_id
+            ),
+            None,
+        )
 
     @property
     def pending_firings(self) -> tuple[PendingEventFiring, ...]:

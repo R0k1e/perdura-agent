@@ -343,10 +343,10 @@ def _succeeded(admission: InferenceAdmission) -> bool:
 def _last_fire_was_answered(state: ContextView, name: str) -> bool:
     return any(
         event.subscription.name == name
-        and event.last_fired_message_id is not None
+        and (firing := state.last_firing(event.subscription.subscription_id))
+        is not None
         and any(
-            admission.origin.input_message_id == event.last_fired_message_id
-            and _succeeded(admission)
+            admission.origin.input_message_id == firing and _succeeded(admission)
             for admission in _inferences(state)
         )
         for event in state.subscriptions

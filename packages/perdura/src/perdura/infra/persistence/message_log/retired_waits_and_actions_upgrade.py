@@ -71,6 +71,7 @@ type _Rewrite = Callable[[_Payload], _Payload | None]
 
 _RETIRED_INDEX = "idx_message_log_admission_wait_time"
 _RETIRED_SUBSCRIPTION_FIELDS = (
+    "last_fired_message_id",
     "pending_spawn_fire_id",
     "pending_spawn_fired_at",
     "active_spawn_operation_id",

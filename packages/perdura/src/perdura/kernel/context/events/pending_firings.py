@@ -30,8 +30,6 @@ class PendingEventFiring(BaseModel):
     subscription_id: SubscriptionId
     action: EventFunctionAction
     source: EventSourceValue
-    # The instructions revision the firing committed under; it gates nothing.
-    goal_revision: int = Field(ge=0)
 
     @property
     def code_run_id(self) -> CodeRunId:
@@ -63,7 +61,6 @@ class PendingEventFiring(BaseModel):
         position: LogPosition,
         record: EventSubscriptionRecord | None,
         owner: ContextId,
-        goal_revision: int,
     ) -> PendingEventFiring | None:
         if fire.action is None:
             return None
@@ -73,7 +70,6 @@ class PendingEventFiring(BaseModel):
             subscription_id=fire.subscription_id,
             action=fire.action,
             source=fire.source,
-            goal_revision=goal_revision,
         )
         if not pending.matches(record, owner=owner):
             return None

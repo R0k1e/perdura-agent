@@ -106,9 +106,10 @@ async def test_a_watch_fires_after_its_run_and_a_release_with_other_builtins(
                 == before.subscription.subscription_id
             )
             assert after.subscription.source == before.subscription.source
-            assert after.last_fired_message_id is not None
+            firing = woke.last_firing(after.subscription.subscription_id)
+            assert firing is not None
             woken = woke.inferences[-1]
-            assert after.last_fired_message_id in {
+            assert firing in {
                 woken.request_message_id,
                 *woken.additional_input_ids,
             }, woken

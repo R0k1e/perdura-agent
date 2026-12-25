@@ -106,6 +106,10 @@ def _tick(state: ContextView) -> EventSubscriptionRecord:
     return record
 
 
+def _last_firing(state: ContextView) -> MessageId | None:
+    return state.last_firing(_tick(state).subscription.subscription_id)
+
+
 def _reading(state: ContextView, firing: MessageId) -> InferenceAdmission | None:
     """The inference that took the firing as its input."""
 
@@ -263,13 +267,13 @@ async def _stop_during_retry_and_restart(
                 server,
                 context_id=context_id,
                 predicate=lambda state: (
-                    (firing := _tick(state).last_fired_message_id) is not None
+                    (firing := _last_firing(state)) is not None
                     and (active := state.active_inference) is not None
                     and active == _reading(state, firing)
                 ),
                 what="the first firing's inference to wait on its provider",
             )
-            first_firing = _tick(retrying).last_fired_message_id
+            first_firing = _last_firing(retrying)
             assert first_firing is not None
             waiting = retrying.active_inference
             assert waiting is not None
@@ -321,7 +325,7 @@ async def _stop_during_retry_and_restart(
                 predicate=lambda state: _tick(state).fire_count == 2,
                 what="the second firing to arrive",
             )
-            second_firing = _tick(fired).last_fired_message_id
+            second_firing = _last_firing(fired)
             assert second_firing is not None
             await wait_for_context_state(
                 server,

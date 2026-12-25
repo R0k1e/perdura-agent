@@ -8,6 +8,7 @@ from helpers.held_contexts import HeldContext
 from hypothesis import given
 from hypothesis import strategies as st
 from perdura.abi.plugin.events import (
+    CancelEventSubscription,
     EventSubscription,
     EventSubscriptionOrigin,
     FireEventTimer,
@@ -20,14 +21,12 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.events.commands import derive_event_schedule_id
 from perdura.kernel.context.events.firing_rows import fire_timer
 from perdura.kernel.context.events.subscription_rows import (
-    cancel_schedule,
+    cancel_subscription,
     register_subscription,
 )
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.rows import SCHEDULE
 from perdura.kernel.context.scheduling.models import (
-    CancelSchedule,
-    ScheduleCancelReason,
     SchedulePhase,
 )
 from perdura.primitive.identities import MessageId, OccurredAt
@@ -63,13 +62,13 @@ def _ended(
     held.write(lambda tx: register_subscription(tx, registration))
     at = OccurredAt(registered_at + seconds + delay)
     if cancel:
-        dropped = CancelSchedule(
-            schedule_id=_SCHEDULE,
-            reason=ScheduleCancelReason.REQUESTED,
-            message_id=MessageId("cancelled"),
+        dropped = CancelEventSubscription(
+            subscription_id=_WATCH,
+            event_message_id=MessageId("cancelled"),
+            schedule_message_id=MessageId("cancelled:schedule"),
             occurred_at=at,
         )
-        held.write(lambda tx: cancel_schedule(tx, dropped))
+        held.write(lambda tx: cancel_subscription(tx, dropped))
     else:
         fired = FireEventTimer(
             schedule_id=_SCHEDULE,

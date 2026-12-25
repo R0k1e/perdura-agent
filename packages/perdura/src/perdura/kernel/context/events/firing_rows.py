@@ -88,7 +88,6 @@ from perdura.kernel.context.scheduling.models import (
 )
 from perdura.kernel.inbox.claims import (
     end_inputs,
-    goal_revision,
     receive_own_fact,
 )
 from perdura.kernel.messaging.idempotency import derive_intent_digest
@@ -222,12 +221,7 @@ def _fire(
             "event fire requires a subscription that was not cancelled; "
             f"subscription_id={fired.subscription_id!r}"
         )
-    counted = record.model_copy(
-        update={
-            "fire_count": record.fire_count + 1,
-            "last_fired_message_id": message_id,
-        }
-    )
+    counted = record.model_copy(update={"fire_count": record.fire_count + 1})
     tx.put(counted)
     position = tx.fact(
         message_id, EVENT_FIRED, fired, at=at, source=source, caused_by=caused_by
@@ -239,7 +233,6 @@ def _fire(
         position=position,
         record=counted,
         owner=owner,
-        goal_revision=goal_revision(tx),
     )
     if firing is not None:
         tx.put(firing)

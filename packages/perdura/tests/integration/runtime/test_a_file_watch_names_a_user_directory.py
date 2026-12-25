@@ -173,7 +173,7 @@ async def test_a_watched_user_directory_wakes_its_agent_across_a_host_restart(
             what="the file moved in while down to wake the Agent and park it again",
         )
         first_fire = next(
-            record.last_fired_message_id
+            first_wake.last_firing(record.subscription.subscription_id)
             for record in first_wake.subscriptions
             if isinstance(record.subscription.source, FileEventSource)
             and record.subscription.source.directory == str(real.resolve())
@@ -195,7 +195,7 @@ async def test_a_watched_user_directory_wakes_its_agent_across_a_host_restart(
             what="the second wake's inference to finish",
         )
         second_fire = next(
-            record.last_fired_message_id
+            second_wake.last_firing(record.subscription.subscription_id)
             for record in second_wake.subscriptions
             if isinstance(record.subscription.source, FileEventSource)
             and record.subscription.source.directory == str(real.resolve())

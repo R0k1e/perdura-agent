@@ -2232,12 +2232,7 @@ async def test_a_queued_native_firing_outlives_an_instructions_revision_and_a_re
             assert not queued.open_code_runs
             (queued_firing,) = queued.pending_firings
             assert queued_firing.subscription_id == event.subscription.subscription_id
-            assert (
-                queued_firing.message_id
-                == queued.subscription(
-                    queued_firing.subscription_id
-                ).last_fired_message_id
-            )
+            assert queued.subscription(queued_firing.subscription_id).fire_count == 1
             if revise_goal:
                 previous = await view_context(runtime, owner)
                 await runtime.commands.submit(

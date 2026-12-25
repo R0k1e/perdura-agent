@@ -9,7 +9,9 @@ from helpers.conversation_rows import CONVERSATION_ROWS
 from helpers.event_rows import EVENT_COMMANDS, register
 from helpers.row_commands import commit, refuse
 from perdura.abi.plugin.events import (
+    CANCEL_EVENT_SUBSCRIPTION,
     FIRE_EVENT_TIMER,
+    CancelEventSubscription,
     FireEventTimer,
     FireOrdinal,
     SubscriptionId,
@@ -18,11 +20,8 @@ from perdura.abi.plugin.events import (
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.events.commands import derive_event_schedule_id
 from perdura.kernel.context.rows import SCHEDULE
-from perdura.kernel.context.scheduling.definitions import CANCEL_SCHEDULE
 from perdura.kernel.context.scheduling.models import (
-    CancelSchedule,
     EventTimerTarget,
-    ScheduleCancelReason,
     SchedulePurpose,
     ScheduleRecord,
 )
@@ -39,15 +38,15 @@ async def test_a_cancelled_schedule_does_not_fire(tmp_path: Path) -> None:
     assert await commit(
         store,
         EVENT_COMMANDS,
-        CANCEL_SCHEDULE,
-        CancelSchedule(
-            schedule_id=_FIRST,
-            reason=ScheduleCancelReason.OWNER_CANCELLED,
-            message_id=MessageId("schedule-cancelled"),
+        CANCEL_EVENT_SUBSCRIPTION,
+        CancelEventSubscription(
+            subscription_id=_WATCH,
+            event_message_id=MessageId("cancelled"),
+            schedule_message_id=MessageId("schedule-cancelled"),
             occurred_at=OccurredAt(11.0),
         ),
         command_id="cancel",
-    ) == ("schedule.cancelled",)
+    ) == ("event.subscription_cancelled", "schedule.cancelled")
     await refuse(
         store,
         EVENT_COMMANDS,

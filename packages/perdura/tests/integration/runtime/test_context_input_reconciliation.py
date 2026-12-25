@@ -224,9 +224,7 @@ async def test_a_paused_event_input_survives_restart_and_keeps_its_wake_provenan
                 == 1,
                 what="the event input to commit while its Context is paused",
             )
-            fire_id = fired.subscription(
-                SubscriptionId(subscription["event_id"])
-            ).last_fired_message_id
+            fire_id = fired.last_firing(SubscriptionId(subscription["event_id"]))
             assert fire_id is not None
             assert len(fired.inference_facts) == 1
             next(item for item in fired.inputs if item.message_id == fire_id)

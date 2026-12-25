@@ -187,7 +187,6 @@ def _outstanding(
                 subscription_id=fire.subscription_id,
                 action=subscriptions[fire.subscription_id].subscription.action,
                 source=fire.source,
-                goal_revision=goal_revision,
             )
             if carried_firing.matches(subscriptions[fire.subscription_id], owner=owner):
                 yield carried_firing
@@ -202,7 +201,6 @@ def _outstanding(
             position=LogPosition(position),
             record=subscriptions.get(fire.subscription_id),
             owner=owner,
-            goal_revision=goal_revision,
         )
         # Releases before this format skipped a handler registered under other
         # instructions, so the upgrade must not run its past occurrences now.

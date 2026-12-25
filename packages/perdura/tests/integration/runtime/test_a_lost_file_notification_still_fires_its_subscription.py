@@ -91,9 +91,11 @@ async def test_a_write_whose_notification_is_lost_still_fires_its_subscription_o
                 if isinstance(record.subscription.source, FileEventSource)
                 and record.subscription.source.paths == ("inbox/*.txt",)
             ]
-            assert watch.fire_count == 1 and watch.last_fired_message_id is not None
+            assert watch.fire_count == 1
+            firing = snapshot.last_firing(watch.subscription.subscription_id)
+            assert firing is not None
             latest = max(snapshot.inferences, key=lambda item: float(item.admitted_at))
-            assert latest.origin.input_message_id == watch.last_fired_message_id
+            assert latest.origin.input_message_id == firing
             run = run_outcome(snapshot)
 
     assert run.status is RunOutcomeStatus.RETURNED, run.error

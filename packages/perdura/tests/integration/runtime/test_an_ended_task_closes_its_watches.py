@@ -422,22 +422,17 @@ async def test_a_context_event_starts_a_run_after_its_registering_run_ends(
         fired_state = await wait_for_context_state(
             session.host,
             context_id=str(registering_run.context_id),
-            predicate=lambda state: state.subscription(
-                event.subscription.subscription_id
-            ).last_fired_message_id
+            predicate=lambda state: (
+                firing := state.last_firing(event.subscription.subscription_id)
+            )
             is not None
             and any(
-                admission.origin.input_message_id
-                == state.subscription(
-                    event.subscription.subscription_id
-                ).last_fired_message_id
+                admission.origin.input_message_id == firing
                 for admission in state.inferences
             ),
             what="a same-Context execution admitted by the persistent event input",
         )
-        fire_id = fired_state.subscription(
-            event.subscription.subscription_id
-        ).last_fired_message_id
+        fire_id = fired_state.last_firing(event.subscription.subscription_id)
         [event_inference] = [
             admission
             for admission in fired_state.inferences

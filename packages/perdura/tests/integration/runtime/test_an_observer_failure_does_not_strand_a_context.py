@@ -166,7 +166,7 @@ async def test_a_waiting_context_still_wakes_after_its_observers_fail(
             what="the wake's inference to finish",
         )
         fire_id = next(
-            record.last_fired_message_id
+            woke.last_firing(record.subscription.subscription_id)
             for record in woke.subscriptions
             if isinstance(record.subscription.source, FileEventSource)
             and record.subscription.source.paths == (_WAITED,)

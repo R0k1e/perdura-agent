@@ -137,7 +137,6 @@ async def test_a_cancelled_timer_states_both_ends_and_keeps_what_it_fired(
     )
     record = await _record(store)
     assert record.fire_count == 1
-    assert record.last_fired_message_id == MessageId("fired")
     assert record.status is EventSubscriptionStatus.CANCELLED
     await store.log.close()
 

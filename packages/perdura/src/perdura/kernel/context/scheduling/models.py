@@ -7,7 +7,6 @@ from typing import Literal, Self
 
 from perdura.abi.plugin.events import FireOrdinal, SubscriptionId
 from perdura.primitive.identities import (
-    MessageId,
     OccurredAt,
     ScheduleId,
 )
@@ -46,15 +45,6 @@ class EventTimerTarget(BaseModel):
 
 
 ScheduleTarget = EventTimerTarget
-
-
-class CancelSchedule(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    schedule_id: ScheduleId
-    reason: ScheduleCancelReason
-    message_id: MessageId | None = None
-    occurred_at: OccurredAt | None = None
 
 
 class ScheduleRegistered(BaseModel):
@@ -121,7 +111,6 @@ class ScheduleRecord(BaseModel):
 
 
 __all__ = [
-    "CancelSchedule",
     "EventTimerTarget",
     "FireOrdinal",
     "ScheduleCancelReason",

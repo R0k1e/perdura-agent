@@ -43,7 +43,7 @@ from perdura.infra.runtime.event_source_binding import (
 )
 from perdura.kernel.context.code_run_state import InferenceAdmission
 from perdura.kernel.context.events.models import EventSubscriptionRecord
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
 from pydantic import BaseModel, ConfigDict
@@ -126,6 +126,11 @@ def _file_subscription(snapshot: ContextView, pattern: str) -> EventSubscription
     )
 
 
+def _last_firing(snapshot: ContextView, pattern: str) -> MessageId | None:
+    watch = _file_subscription(snapshot, pattern).subscription
+    return snapshot.last_firing(watch.subscription_id)
+
+
 def _fire_count(snapshot: ContextView, pattern: str) -> int:
     return _file_subscription(snapshot, pattern).fire_count
 
@@ -179,7 +184,7 @@ def _park_then_hold_for_the_kill(root: Path, connection: Connection, cut: str) -
             )
             assert _fire_count(parked, _WAITED) == 0
             assert _fire_count(parked, _OLDER) == 0
-            first_fire = _file_subscription(parked, _FIRED).last_fired_message_id
+            first_fire = _last_firing(parked, _FIRED)
             assert first_fire is not None
             assert _latest(parked).origin.input_message_id == first_fire
             if cut == "before_the_reading":
@@ -288,7 +293,7 @@ async def test_a_waiting_file_subscription_wakes_its_context_after_a_host_restar
             and inference_parked(snapshot),
             what="the wake's inference to finish",
         )
-        inbox_fire = _file_subscription(finished, _WAITED).last_fired_message_id
+        inbox_fire = _last_firing(finished, _WAITED)
         assert inbox_fire is not None
         assert _latest(finished).origin.input_message_id == inbox_fire
         completed = await wait_for_store_completion(

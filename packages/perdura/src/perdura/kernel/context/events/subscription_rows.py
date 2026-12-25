@@ -30,7 +30,6 @@ from perdura.abi.plugin.events import (
     UpdateEventSubscription,
     WorkItemEventSource,
 )
-from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.events.commands import (
     RECORD_MISSED_EVENT_TIMER,
     RecordMissedEventTimer,
@@ -77,17 +76,14 @@ from perdura.kernel.context.rows import (
     SUBSCRIPTION,
     ContextTransaction,
 )
-from perdura.kernel.context.scheduling.definitions import CANCEL_SCHEDULE
 from perdura.kernel.context.scheduling.messages import (
     SCHEDULE_CANCELLED,
     SCHEDULE_REGISTERED,
 )
 from perdura.kernel.context.scheduling.models import (
-    CancelSchedule,
     EventTimerTarget,
     ScheduleCancelled,
     ScheduleCancelReason,
-    SchedulePhase,
     ScheduleRecord,
     ScheduleRegistered,
 )
@@ -98,14 +94,9 @@ from perdura.primitive.identities import (
     CommandName,
     MessageId,
     OccurredAt,
-    RuntimeComponentId,
     ScheduleId,
 )
 from pydantic import BaseModel
-
-_SCHEDULE_SOURCE = event_source().model_copy(
-    update={"component_id": RuntimeComponentId("actor:job:schedule")}
-)
 
 
 def _state(
@@ -458,27 +449,6 @@ def record_missed_timer(tx: ContextTransaction, data: RecordMissedEventTimer) ->
         )
 
 
-def cancel_schedule(tx: ContextTransaction, data: CancelSchedule) -> None:
-    """Cancel one pending time by its id."""
-
-    schedule = tx.get(SCHEDULE, str(data.schedule_id))
-    if (
-        data.message_id is None
-        or data.occurred_at is None
-        or schedule is None
-        or schedule.phase is not SchedulePhase.PENDING
-    ):
-        raise ContextCommandRefused("Only a pending schedule can be cancelled")
-    disarm(tx, schedule, data.reason)
-    tx.fact(
-        data.message_id,
-        SCHEDULE_CANCELLED,
-        ScheduleCancelled(schedule_id=data.schedule_id, reason=data.reason),
-        at=data.occurred_at,
-        source=_SCHEDULE_SOURCE,
-    )
-
-
 def record_source_failure(tx: ContextTransaction, data: RecordSourceFailure) -> None:
     """Tell the Context that a source refused an item, failed, or works again."""
 
@@ -502,7 +472,6 @@ SUBSCRIPTION_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {
         ResumeEventSubscription, resume_subscription
     ),
     RECORD_MISSED_EVENT_TIMER: row_command(RecordMissedEventTimer, record_missed_timer),
-    CANCEL_SCHEDULE: row_command(CancelSchedule, cancel_schedule),
     RECORD_SOURCE_FAILURE: row_command(RecordSourceFailure, record_source_failure),
 }
 

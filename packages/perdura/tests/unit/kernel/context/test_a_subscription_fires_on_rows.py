@@ -80,12 +80,6 @@ from perdura.kernel.context.rows import (
     SCHEDULE,
     SUBSCRIPTION,
 )
-from perdura.kernel.context.scheduling.definitions import CANCEL_SCHEDULE
-from perdura.kernel.context.scheduling.models import (
-    CancelSchedule,
-    ScheduleCancelReason,
-    SchedulePhase,
-)
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.primitive.identities import (
     MessageId,
@@ -419,25 +413,6 @@ async def test_an_updated_timer_waits_for_its_new_time_only(tmp_path) -> None:
     ((resumed_id, due),) = (await _times(store)).items()
     assert due == 225.0
     assert resumed_id != schedule_id
-
-    drop = CancelSchedule(
-        schedule_id=ScheduleId(resumed_id),
-        reason=ScheduleCancelReason.REQUESTED,
-        message_id=MessageId("dropped"),
-        occurred_at=OccurredAt(201.0),
-    )
-    await _do(store, CANCEL_SCHEDULE, drop, "drop")
-    held = await store.read(lambda rows: rows.get(SCHEDULE, resumed_id))
-    assert held is not None
-    assert held.phase is SchedulePhase.CANCELLED
-    await refuse(
-        store,
-        _COMMANDS,
-        CANCEL_SCHEDULE,
-        drop,
-        error=ContextCommandRefused,
-        match="Only a pending schedule",
-    )
     await store.log.close()
 
 

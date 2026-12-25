@@ -475,9 +475,14 @@ async def _wait_for_fire(
                     item.fire_count > 0
                     and isinstance(item.subscription.source, WebhookEventSource)
                     and str(item.subscription.source.endpoint_id) == endpoint_id
-                    and item.last_fired_message_id is not None
+                    and (
+                        firing := snapshot.last_firing(
+                            item.subscription.subscription_id
+                        )
+                    )
+                    is not None
                     and any(
-                        admission.origin.input_message_id == item.last_fired_message_id
+                        admission.origin.input_message_id == firing
                         and admission.lifecycle is not None
                         and admission.lifecycle.phase is InferencePhase.SUCCEEDED
                         for admission in snapshot.inferences
