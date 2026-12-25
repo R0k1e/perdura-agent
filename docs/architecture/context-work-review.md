@@ -425,7 +425,29 @@ A Message's attachments render between its sender and its text bubble as objects
 their own: an image as a tile at its own width up to 220 by 220 px, and a file as a
 block of icon, name and type up to 340 px. A Message without text draws no bubble.
 Channel identity, author origin, and the Inbox claim are separate facts.
-Execution events do not become synthetic Channel messages. Work attribution
+Execution events do not become synthetic Channel messages. Instead, a
+conversation opens in view-only **Conversation only** density and lets the
+reader switch to **Full detail** (`FlowDensitySwitch`, never persisted in the
+URL or across sessions). Full detail requests
+`GET /ui-api/v1/contexts/{context_id}/channels/{channel_id}/messages` with
+`include_activity=true`, which merges `MESSAGE` and non-maintenance
+`CODE_RUN_RECORD` rows in `(recorded_at DESC, object.number DESC)` order using
+a bounded two-stream cursor so each page reads `O(limit)` rows regardless of
+history depth. Each CodeRun record projects its AST-extracted `head_call`,
+`wake_kind` (`message`, `subscription`, or `code`), `namespace_change_counts`,
+and server-computed `group_duration_ms` for complete contiguous execution runs;
+the browser performs no arithmetic on server facts and omits the group duration
+when the server leaves it absent. In `ChannelFlow`, neighbouring CodeRun rows
+between messages collapse under one `ExecutionGroupHead` (collapsed by default,
+opened by click or keyboard, and virtualized row-by-row through the same flow
+window when open). Each unfolded `FlowCodeRunRow` shows its wake icon, recorded
+title or explicit absent headline (**Not recorded** / **未记录** without
+promoting the head call), leading call on the same line, duration in the shared
+span format, failure mark (`✕`), distinct outside-effect (`operations`) chip,
+and detail affordance opening `CodeRunDetailDialog`. Consecutive silent
+CodeRuns fold into one non-interactive count row; CodeRuns whose namespace
+counts were not recorded remain unfolded with an explicit unrecorded chip, and
+maintenance runs stay hidden. Work attribution
 continues through the existing Agent WorkItem scope; selecting work in the UI
 does not add message metadata or automatically inject Context text. Event detail uses a name and status header, then one column for the schedule,
 the action once, execution evidence, and navigation. A long action expands and

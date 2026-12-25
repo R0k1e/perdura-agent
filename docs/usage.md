@@ -102,6 +102,18 @@ through pending decisions one at a time. Use the side conversation to send
 new requests. Opening a workspace with unread messages starts its conversation
 at the first unread message.
 
+Every conversation opens in **Conversation only** view, showing messages,
+decisions and created work. Flip the switch at the top of the conversation to
+**Full detail** to inspect the Agent's code executions interleaved between
+messages in recorded order. Neighbouring executions group into one collapsed
+row showing their aggregate status, count and server-measured duration; open
+the group by clicking it or pressing Enter or Space to inspect each execution's
+wake origin (message, subscription or code), title (or **Not recorded** when
+absent), leading call, duration, failure mark, variable/handle changes and
+external-effect operations. Consecutive silent executions fold into one count
+row, while executions without recorded change counts stay visible as **Not
+recorded**. Select any execution row to open its full CodeRun detail.
+
 **Receipts** lists Work across workspaces. Pick Today, Yesterday, Last 7 days
 or a custom day or range at the page title. The list includes Work that
 started, delivered or ended in the period, and Today also includes Work still
