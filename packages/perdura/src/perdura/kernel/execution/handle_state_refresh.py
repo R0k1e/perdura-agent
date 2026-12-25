@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
-from perdura.abi.json import JsonObject
+from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneHandleObservation,
     AgentDataPlaneHandleOperation,
@@ -32,6 +32,7 @@ from perdura.kernel.context.rows import OPERATION
 from perdura.kernel.execution.handle_authorities import (
     CONTEXT_HANDLE_TYPE,
     DurableControlAuthority,
+    observe_context_handle_rows,
 )
 from perdura.kernel.execution.handle_recovery import (
     context_state_durable_control_authorities,
@@ -41,6 +42,7 @@ from perdura.kernel.execution.handle_registry import (
     handle_spec_for_class,
 )
 from perdura.kernel.execution.namespace_generation import HandleStateAssignment
+from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.handle_state import operation_handle_state
 from perdura.kernel.operation.result_read import operation_result_was_read
 from perdura.primitive.identities import ContextId, OccurredAt, RunId
@@ -83,6 +85,37 @@ class HandleStateSource(Protocol):
         ...
 
 
+def observe_operation_record_handle(
+    rows: RowReader,
+    identity: Mapping[str, JsonValue],
+    *,
+    reported: HandleStates,
+    observed_at: OccurredAt,
+) -> HandleStateAnswer | None:
+    """The Operation's record answers for a Handle that names one."""
+
+    raw_id = identity.get("operation_id")
+    if not isinstance(raw_id, str) or not raw_id:
+        return None
+    record = rows.get(OPERATION, raw_id)
+    if record is None:
+        return HandleStateAnswer(
+            states=reported.model_copy(update={"reference": ReferenceState.GONE})
+        )
+    return HandleStateAnswer(
+        states=HandleStates(
+            reference=ReferenceState.PRESENT,
+            session=reported.session,
+            result=result_state_for_operation_outcome(record.outcome),
+        ),
+        operation=operation_handle_state(
+            record,
+            read=operation_result_was_read(rows, raw_id),
+            observed_at=observed_at,
+        ),
+    )
+
+
 @dataclass(frozen=True)
 class OperationRecordStateSource:
     """The Operation's record answers for a Handle that names one.
@@ -98,27 +131,13 @@ class OperationRecordStateSource:
         raw_id = question.identity.get("operation_id")
         if not isinstance(raw_id, str) or not raw_id:
             return None
-        record, read = await self.contexts.read(
+        return await self.contexts.read(
             self.context_id,
-            lambda rows: (
-                rows.get(OPERATION, raw_id),
-                operation_result_was_read(rows, raw_id),
-            ),
-        )
-        if record is None:
-            return HandleStateAnswer(
-                states=question.reported.model_copy(
-                    update={"reference": ReferenceState.GONE}
-                )
-            )
-        return HandleStateAnswer(
-            states=HandleStates(
-                reference=ReferenceState.PRESENT,
-                session=question.reported.session,
-                result=result_state_for_operation_outcome(record.outcome),
-            ),
-            operation=operation_handle_state(
-                record, read=read, observed_at=question.step_started_at
+            lambda rows: observe_operation_record_handle(
+                rows,
+                question.identity,
+                reported=question.reported,
+                observed_at=question.step_started_at,
             ),
         )
 
@@ -179,7 +198,9 @@ class HandleStateRefresh(BaseModel):
     assignments: tuple[HandleStateAssignment, ...] = ()
 
 
-def _resolved_states(reported: HandleStates, answered: HandleStates) -> HandleStates:
+def resolve_handle_states(
+    reported: HandleStates, answered: HandleStates
+) -> HandleStates:
     """The answer, for exactly the capabilities the observed Handle carries."""
 
     return HandleStates(
@@ -194,6 +215,36 @@ def _resolved_states(reported: HandleStates, answered: HandleStates) -> HandleSt
             if reported.result is None or answered.result is None
             else answered.result
         ),
+    )
+
+
+def observe_handle_from_rows(
+    rows: RowReader,
+    handle: AgentDataPlaneHandleObservation,
+    *,
+    observed_at: OccurredAt,
+) -> HandleStateAnswer | None:
+    """Resolve one Handle's live state from Context rows by the same rules as `handles_as_now`."""
+
+    reported = handle.state.states()
+    operation_answer = observe_operation_record_handle(
+        rows, handle.state.identity, reported=reported, observed_at=observed_at
+    )
+    if operation_answer is not None:
+        return operation_answer
+    handled, observed = observe_context_handle_rows(
+        rows, handle.handle_type, handle.state.identity
+    )
+    if not handled:
+        return None
+    if observed is None:
+        return HandleStateAnswer(
+            states=reported.model_copy(update={"reference": ReferenceState.GONE})
+        )
+    return HandleStateAnswer(
+        states=observed.states,
+        details=observed.data if observed.refresh_details else None,
+        data=observed.data,
     )
 
 
@@ -229,7 +280,7 @@ async def refresh_handle_observations(
         if answer is None:
             refreshed.append(handle)
             continue
-        states = _resolved_states(reported, answer.states)
+        states = resolve_handle_states(reported, answer.states)
         refreshed.append(
             handle.model_copy(
                 update={

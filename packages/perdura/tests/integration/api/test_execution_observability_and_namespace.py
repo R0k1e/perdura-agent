@@ -10,10 +10,21 @@ from anyio import to_thread
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from helpers.context_store import CONTEXT, SOURCE
+from helpers.conversation_rows import CHAT
 from helpers.lived_context import LivedContext, open_lived_context
 from helpers.python_values import encoded_python_value
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
+from perdura.abi.execution.syscall import (
+    MessageOperationOrigin,
+    OperationOutcome,
+    OperationPhase,
+    SyscallError,
+    SyscallErrorCategory,
+    SyscallErrorCode,
+    SyscallName,
+    SyscallRequest,
+    SyscallResult,
+)
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneBufferOverLimitOmission,
     AgentDataPlaneHandleObservation,
@@ -22,10 +33,25 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneVariable,
     CheckpointOmissionKind,
 )
+from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.observability import (
     ObservedInferencePhase,
     ObservedInferenceTurnStatus,
     StoreBytesView,
+)
+from perdura.abi.plugin.delivery import DeliveryErrorCategory
+from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
+from perdura.abi.plugin.events import (
+    EventFunctionAction,
+    EventSubscription,
+    EventSubscriptionOrigin,
+    SubscriptionId,
+    TimerEverySource,
+)
+from perdura.abi.plugin.interaction_protocol import (
+    ConfirmationRequest,
+    ConfirmationResponse,
+    InteractionIntent,
 )
 from perdura.abi.plugin.provider import (
     CostBasis,
@@ -48,6 +74,22 @@ from perdura.app.diagnostics_queries import DiagnosticsQueries
 from perdura.infra.diagnostics.inference_usage import build_usage_view
 from perdura.infra.diagnostics.observability_query import ObservabilityQueryProvider
 from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
+from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.communication.message_commands import (
+    POST_MESSAGE,
+    PostCommunicationMessage,
+)
+from perdura.kernel.communication.messages import (
+    DeliveryTargetKind,
+    HostControlDeliveryBinding,
+    ImDeliveryTarget,
+)
+from perdura.kernel.communication.models import (
+    InteractionRequestContent,
+    InteractionResponseContent,
+    MessageContentKind,
+    TextMessageContent,
+)
 from perdura.kernel.context.code_run_definitions import (
     CLAIM_CODE_RUN,
     END_INFERENCE,
@@ -71,23 +113,41 @@ from perdura.kernel.context.code_run_state import (
     NamespaceWriter,
     inference_public_id,
 )
+from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.work.records import (
     WorkClock,
     WorkItemRecord,
     WorkPhase,
 )
+from perdura.kernel.delivery.models import (
+    DeliveryError,
+    OutboundDelivery,
+    ProviderReceipt,
+)
+from perdura.kernel.execution.handle_authorities import CONTEXT_HANDLE_TYPE
+from perdura.kernel.execution.handle_recovery import (
+    context_state_durable_control_authorities,
+)
+from perdura.kernel.execution.handle_state_refresh import (
+    DurableControlStateSource,
+    FirstAnswerHandleStateSource,
+    OperationRecordStateSource,
+    refresh_handle_observations,
+)
 from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.observation_render import build_value_excerpt
 from perdura.kernel.execution.usage import ModelPrices
 from perdura.kernel.inbox.claims import goal_revision
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
     MessageId,
     OccurredAt,
+    OperationId,
     SecretName,
     StepId,
     WorkItemId,
@@ -727,7 +787,9 @@ async def test_namespace_view_reports_saved_unsaved_oversized_secret_and_live_ha
         await context.close()
 
     view = read_context_rows(
-        path, CONTEXT, lambda rows: namespace_view(rows, OccurredAt(500.0))
+        path,
+        CONTEXT,
+        lambda rows: namespace_view(rows, OccurredAt(500.0), message_times={}),
     )
     assert view.total_bytes == 2_500_140
     by_var = {item.name: item for item in view.variables}
@@ -770,3 +832,420 @@ async def test_namespace_view_reports_saved_unsaved_oversized_secret_and_live_ha
     assert by_handle["item"].open is True
     assert by_handle["item"].since == work_created_at
     assert by_handle["item"].details.get("goal") == "Reconcile Q4 ledger"
+
+
+def _send_record(
+    message_id: MessageId,
+    *,
+    recipient: str,
+    outcome: OperationOutcome,
+) -> NativeOperationRecord:
+    operation_id = OperationId(f"send-{message_id}-{recipient}")
+    error = DeliveryError(
+        category=DeliveryErrorCategory.PROVIDER_REJECTION,
+        detail="chat is closed",
+    )
+    return NativeOperationRecord(
+        operation_id=operation_id,
+        context_id=CONTEXT,
+        run_id=None,
+        origin=MessageOperationOrigin(message_id=message_id),
+        request=SyscallRequest(
+            name=SyscallName("message.deliver"),
+            arguments={},
+            result_authority=MessageAuthority.RUNTIME,
+        ),
+        request_message_id=MessageId(f"{operation_id}:req"),
+        requested_at=OccurredAt(10.0),
+        deadline_at=None,
+        phase=OperationPhase.SETTLED,
+        outcome=outcome,
+        result=SyscallResult(
+            value=ProviderReceipt(receipt_id=f"rcpt-{recipient}").model_dump(
+                mode="json"
+            )
+        )
+        if outcome is OperationOutcome.SUCCEEDED
+        else None,
+        error=SyscallError(
+            category=SyscallErrorCategory.EXTERNAL,
+            code=SyscallErrorCode("delivery_failed"),
+            developer=DeveloperDiagnostic(summary=error.detail),
+            agent_sentence="The Message was not sent.",
+            details=error.model_dump(mode="json"),
+        )
+        if outcome is OperationOutcome.FAILED
+        else None,
+        terminal_message_id=MessageId(f"{operation_id}:set"),
+        terminal_at=OccurredAt(11.0),
+        host_handle_source_operation_id=None,
+        delivery=OutboundDelivery(
+            endpoint_id=CHAT,
+            provider_target=ImDeliveryTarget(
+                kind=DeliveryTargetKind.IM,
+                provider="slack",
+                chat_id=recipient,
+                profile_id=None,
+                profile_owner=None,
+                binding=HostControlDeliveryBinding(),
+            ),
+        ),
+    )
+
+
+async def test_namespace_handle_states_match_kernel_authorities_for_every_kind(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "domain.db"
+    context = await open_lived_context(path)
+    try:
+        inference = await context.answers(await context.hears("check-handles"))
+        claim = await context.runs("r_hp0000000001", inference, title="Check handles")
+        open_op = await context.calls(
+            claim, "shell.run", {"command": "sleep 60"}, phase=OperationPhase.EXECUTING
+        )
+        done_op = await context.calls(
+            claim,
+            "web.request",
+            {"url": "https://example.test"},
+            phase=OperationPhase.EXECUTING,
+        )
+        await context.returns(done_op, {"status": 200})
+
+        channel = operator_channel_id(CONTEXT)
+        sender = context_endpoint_id(CONTEXT)
+        text_msg_id = MessageId("msg-plain-text")
+        card_answered_and_failed = MessageId("card-answered-and-failed")
+        card_delivered_and_failed = MessageId("card-delivered-and-failed")
+        card_all_failed = MessageId("card-all-failed")
+
+        async def post(
+            msg_id: MessageId,
+            content,
+            *,
+            sender_id=sender,
+            reply_to: MessageId | None = None,
+            at: float,
+        ) -> None:
+            await context.happens(
+                POST_MESSAGE,
+                PostCommunicationMessage(
+                    message_id=msg_id,
+                    channel_id=channel,
+                    sender_endpoint_id=sender_id,
+                    content=content,
+                    attachments=(),
+                    reply_to=reply_to,
+                    occurred_at=OccurredAt(at),
+                    origin=None,
+                ),
+            )
+
+        await post(
+            text_msg_id,
+            TextMessageContent(kind=MessageContentKind.TEXT, text="hello"),
+            at=20.0,
+        )
+        for card_id, at in (
+            (card_answered_and_failed, 30.0),
+            (card_delivered_and_failed, 40.0),
+            (card_all_failed, 50.0),
+        ):
+            await post(
+                card_id,
+                InteractionRequestContent(
+                    kind=MessageContentKind.INTERACTION_REQUEST,
+                    context_id=CONTEXT,
+                    run_id=None,
+                    request=ConfirmationRequest(
+                        intent=InteractionIntent.CONFIRMATION,
+                        title="Confirm",
+                        body="Proceed?",
+                    ),
+                ),
+                at=at,
+            )
+        await post(
+            MessageId("card-answered-reply"),
+            InteractionResponseContent(
+                kind=MessageContentKind.INTERACTION_RESPONSE,
+                response=ConfirmationResponse(
+                    intent=InteractionIntent.CONFIRMATION, confirmed=True
+                ),
+            ),
+            sender_id=dashboard_endpoint_id(CONTEXT),
+            reply_to=card_answered_and_failed,
+            at=35.0,
+        )
+
+        work_id = WorkItemId("w_parity000001")
+        sub_id = SubscriptionId("sub_parity0001")
+        sub_reg_msg = MessageId("msg-sub-registered")
+
+        observation = AgentDataPlaneNamespaceObservation(
+            functions=(),
+            variables=(),
+            variable_memory_total_bytes=0,
+            handles=(
+                AgentDataPlaneHandleObservation(
+                    public_path="op_running",
+                    handle_type="ShellHandle",
+                    lifecycle_kind=HandleLifecycleKind.RESOURCE,
+                    state=HandleStateResult(
+                        kind="shell",
+                        identity={"operation_id": str(open_op.operation_id)},
+                        reference=ReferenceState.PRESENT,
+                        session=SessionState.OPEN,
+                        result=ResultState.PENDING,
+                        summary="present session=open result=pending",
+                    ),
+                ),
+                AgentDataPlaneHandleObservation(
+                    public_path="op_done",
+                    handle_type="WebRequestHandle",
+                    lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
+                    state=HandleStateResult(
+                        kind="web_request",
+                        identity={"operation_id": str(done_op.operation_id)},
+                        reference=ReferenceState.PRESENT,
+                        result=ResultState.PENDING,
+                        summary="present result=pending",
+                    ),
+                ),
+                AgentDataPlaneHandleObservation(
+                    public_path="work_active",
+                    handle_type="WorkItemHandle",
+                    lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
+                    state=HandleStateResult(
+                        kind="work_item",
+                        identity={"work_item_id": str(work_id)},
+                        reference=ReferenceState.PRESENT,
+                        summary="present",
+                    ),
+                ),
+                AgentDataPlaneHandleObservation(
+                    public_path="work_gone",
+                    handle_type="WorkItemHandle",
+                    lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
+                    state=HandleStateResult(
+                        kind="work_item",
+                        identity={"work_item_id": "w_missing00001"},
+                        reference=ReferenceState.PRESENT,
+                        summary="present",
+                    ),
+                ),
+                AgentDataPlaneHandleObservation(
+                    public_path="watch",
+                    handle_type="EventSubscriptionHandle",
+                    lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
+                    state=HandleStateResult(
+                        kind="event_subscription",
+                        identity={"subscription_id": str(sub_id)},
+                        reference=ReferenceState.PRESENT,
+                        summary="present",
+                    ),
+                ),
+                AgentDataPlaneHandleObservation(
+                    public_path="msg_plain",
+                    handle_type="CommunicationMessageHandle",
+                    lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
+                    state=HandleStateResult(
+                        kind="communication_message",
+                        identity={"message_id": str(text_msg_id)},
+                        reference=ReferenceState.PRESENT,
+                        summary="present",
+                    ),
+                ),
+                # A CommunicationMessageHandle pointing at a card follows its own Handle type,
+                # not InteractionRequestHandle's result rule.
+                AgentDataPlaneHandleObservation(
+                    public_path="msg_as_card",
+                    handle_type="CommunicationMessageHandle",
+                    lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
+                    state=HandleStateResult(
+                        kind="communication_message",
+                        identity={"message_id": str(card_answered_and_failed)},
+                        reference=ReferenceState.PRESENT,
+                        summary="present",
+                    ),
+                ),
+                # Card with one answered response and one failed delivery -> completed.
+                AgentDataPlaneHandleObservation(
+                    public_path="card_answered_failed",
+                    handle_type="ConfirmationRequestHandle",
+                    lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
+                    state=HandleStateResult(
+                        kind="confirmation_request",
+                        identity={"message_id": str(card_answered_and_failed)},
+                        reference=ReferenceState.PRESENT,
+                        result=ResultState.PENDING,
+                        summary="present result=pending",
+                    ),
+                ),
+                # Card with one delivered and one failed delivery (unanswered) -> still pending.
+                AgentDataPlaneHandleObservation(
+                    public_path="card_delivered_failed",
+                    handle_type="ConfirmationRequestHandle",
+                    lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
+                    state=HandleStateResult(
+                        kind="confirmation_request",
+                        identity={"message_id": str(card_delivered_and_failed)},
+                        reference=ReferenceState.PRESENT,
+                        result=ResultState.PENDING,
+                        summary="present result=pending",
+                    ),
+                ),
+                # Card whose deliveries all failed without response -> completed.
+                AgentDataPlaneHandleObservation(
+                    public_path="card_all_failed",
+                    handle_type="ConfirmationRequestHandle",
+                    lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
+                    state=HandleStateResult(
+                        kind="confirmation_request",
+                        identity={"message_id": str(card_all_failed)},
+                        reference=ReferenceState.PRESENT,
+                        result=ResultState.PENDING,
+                        summary="present result=pending",
+                    ),
+                ),
+                # Wrong request Handle type for a confirmation card -> gone.
+                AgentDataPlaneHandleObservation(
+                    public_path="card_wrong_intent",
+                    handle_type="ApprovalRequestHandle",
+                    lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
+                    state=HandleStateResult(
+                        kind="approval_request",
+                        identity={"message_id": str(card_delivered_and_failed)},
+                        reference=ReferenceState.PRESENT,
+                        result=ResultState.PENDING,
+                        summary="present result=pending",
+                    ),
+                ),
+            ),
+        )
+
+        def seed_rows(tx) -> None:
+            tx.put(
+                WorkItemRecord(
+                    work_item_id=work_id,
+                    context_id=CONTEXT,
+                    goal="Verify handle parity",
+                    phase=WorkPhase.ACTIVE,
+                    clock=WorkClock(
+                        created_at=OccurredAt(100.0),
+                        updated_at=OccurredAt(100.0),
+                        events=(OccurredAt(100.0),),
+                    ),
+                ),
+                EventSubscriptionRecord(
+                    subscription=EventSubscription(
+                        subscription_id=sub_id,
+                        owner_context_id=CONTEXT,
+                        source=TimerEverySource(seconds=60.0),
+                        filesystem_source=None,
+                        action=EventFunctionAction(
+                            name="tick", code="async def tick(event):\n    pass"
+                        ),
+                        origin=EventSubscriptionOrigin.AGENT,
+                    ),
+                    registered_message_id=sub_reg_msg,
+                ),
+                # Card A: answered + failed delivery
+                _send_record(
+                    card_answered_and_failed,
+                    recipient="chat-ok",
+                    outcome=OperationOutcome.SUCCEEDED,
+                ),
+                _send_record(
+                    card_answered_and_failed,
+                    recipient="chat-fail",
+                    outcome=OperationOutcome.FAILED,
+                ),
+                # Card B: delivered + failed delivery, unanswered
+                _send_record(
+                    card_delivered_and_failed,
+                    recipient="chat-ok",
+                    outcome=OperationOutcome.SUCCEEDED,
+                ),
+                _send_record(
+                    card_delivered_and_failed,
+                    recipient="chat-fail",
+                    outcome=OperationOutcome.FAILED,
+                ),
+                # Card C: all deliveries failed, unanswered
+                _send_record(
+                    card_all_failed,
+                    recipient="chat-fail-1",
+                    outcome=OperationOutcome.FAILED,
+                ),
+                _send_record(
+                    card_all_failed,
+                    recipient="chat-fail-2",
+                    outcome=OperationOutcome.FAILED,
+                ),
+                NamespaceView(
+                    claim_id=claim.claim_id,
+                    observation=observation.model_dump(mode="json"),
+                    writers=(
+                        NamespaceWriter(
+                            claim_id=claim.claim_id,
+                            code_run_id=claim.code_run_id,
+                            title="Check handles",
+                        ),
+                    ),
+                ),
+            )
+
+        await context.store.step(seed_rows)
+
+        # Refresh through the live kernel authorities (same path as handles_as_now).
+        authorities = context_state_durable_control_authorities(
+            context, CONTEXT, messages=context
+        )
+        del authorities[CONTEXT_HANDLE_TYPE]
+        kernel_refreshed = await refresh_handle_observations(
+            observation,
+            FirstAnswerHandleStateSource(
+                sources=(
+                    OperationRecordStateSource(context, CONTEXT),
+                    DurableControlStateSource(authorities=authorities),
+                )
+            ),
+            step_started_at=OccurredAt(600.0),
+            holding_run_id=None,
+        )
+    finally:
+        await context.close()
+
+    dashboard_view = read_context_rows(
+        path,
+        CONTEXT,
+        lambda rows: namespace_view(
+            rows,
+            OccurredAt(600.0),
+            message_times={sub_reg_msg: OccurredAt(150.0)},
+        ),
+    )
+
+    kernel_by_name = {
+        item.public_path: item.state for item in kernel_refreshed.observation.handles
+    }
+    dash_by_name = {item.name: item for item in dashboard_view.handles}
+    assert set(dash_by_name) == set(kernel_by_name)
+
+    for name, expected in kernel_by_name.items():
+        actual = dash_by_name[name]
+        assert actual.reference is expected.reference, name
+        assert actual.session is expected.session, name
+        assert actual.result is expected.result, name
+        assert actual.states == expected.summary, name
+
+    assert dash_by_name["card_answered_failed"].result is ResultState.COMPLETED
+    assert dash_by_name["card_answered_failed"].open is False
+    assert dash_by_name["card_delivered_failed"].result is ResultState.PENDING
+    assert dash_by_name["card_delivered_failed"].open is True
+    assert dash_by_name["card_all_failed"].result is ResultState.COMPLETED
+    assert dash_by_name["card_all_failed"].open is False
+    assert dash_by_name["card_wrong_intent"].reference is ReferenceState.GONE
+    assert dash_by_name["msg_as_card"].result is None
+    assert dash_by_name["watch"].since == OccurredAt(150.0)

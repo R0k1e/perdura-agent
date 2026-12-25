@@ -13,9 +13,8 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneNamespaceObservation,
     AgentDataPlaneUnserializableOmission,
 )
-from perdura.abi.tool.async_result import result_state_for_operation_outcome
+from perdura.abi.plugin.interaction_protocol import INTERACTION_REQUEST_HANDLE_TYPES
 from perdura.abi.tool.handle_status import (
-    HandleStates,
     ReferenceState,
     ResultState,
     SessionState,
@@ -41,14 +40,11 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardWorkTransitionKind,
 )
 from perdura.contracts.messaging.cursor import encode_message_log_cursor
-from perdura.kernel.communication.message_rows import response_to
-from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import (
     CodeRunOutcome,
     NamespaceWriter,
     code_run_public_execution_id,
 )
-from perdura.kernel.context.events.registration import subscription_handle_row
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
     CHANNEL,
@@ -60,8 +56,17 @@ from perdura.kernel.context.rows import (
     WORK_ITEM,
 )
 from perdura.kernel.context.work.operations import operation_work_item_id, work_change
-from perdura.kernel.context.work.projection import work_item_handle_data
-from perdura.kernel.delivery.send_rows import sends_of
+from perdura.kernel.execution.handle_authorities import (
+    CHANNEL_HANDLE_TYPES,
+    COMMUNICATION_MESSAGE_HANDLE_TYPE,
+    EVENT_SUBSCRIPTION_HANDLE_TYPE,
+    OPERATION_HANDLE_TYPES,
+    WORK_ITEM_HANDLE_TYPE,
+)
+from perdura.kernel.execution.handle_state_refresh import (
+    observe_handle_from_rows,
+    resolve_handle_states,
+)
 from perdura.kernel.execution.sandbox_errors import (
     SANDBOX_DEATH_STEP_ERROR_LOCATION,
 )
@@ -78,6 +83,9 @@ from perdura.primitive.identities import MessageId, OccurredAt
 
 # The Agent's own Context Handle is omitted, matching render_handles_section.
 _SELF_CONTEXT_PATH = "me.context"
+_MESSAGE_HANDLE_TYPES = frozenset(
+    {COMMUNICATION_MESSAGE_HANDLE_TYPE, *INTERACTION_REQUEST_HANDLE_TYPES.values()}
+)
 
 _TRANSITIONS = {
     WorkOperation.CREATE: DashboardWorkTransitionKind.CREATED,
@@ -178,6 +186,8 @@ def namespace_subscription_message_ids(rows: ContextRows) -> tuple[MessageId, ..
         return ()
     message_ids: list[MessageId] = []
     for item in current.observed().handles:
+        if item.handle_type != EVENT_SUBSCRIPTION_HANDLE_TYPE:
+            continue
         raw_id = item.state.identity.get("subscription_id")
         if not isinstance(raw_id, str) or not raw_id:
             continue
@@ -191,7 +201,7 @@ def namespace_view(
     rows: ContextRows,
     observed_at: OccurredAt,
     *,
-    message_times: Mapping[MessageId, OccurredAt] = {},
+    message_times: Mapping[MessageId, OccurredAt],
 ) -> DashboardNamespaceView:
     """The variables the latest CodeRun that committed its namespace left."""
 
@@ -239,72 +249,83 @@ def _writer_ref(rows: ContextRows, writer: NamespaceWriter) -> DashboardCodeRunR
     )
 
 
+def _handle_since(
+    rows: ContextRows,
+    item: AgentDataPlaneHandleObservation,
+    *,
+    has_operation_answer: bool,
+    message_times: Mapping[MessageId, OccurredAt],
+) -> OccurredAt | None:
+    identity = item.state.identity
+    if has_operation_answer or item.handle_type in OPERATION_HANDLE_TYPES:
+        raw_op = identity.get("operation_id")
+        if isinstance(raw_op, str) and raw_op:
+            operation = rows.get(OPERATION, raw_op)
+            return None if operation is None else operation.requested_at
+        return None
+    if item.handle_type == WORK_ITEM_HANDLE_TYPE:
+        raw_work = identity.get("work_item_id")
+        if isinstance(raw_work, str) and raw_work:
+            work_item = rows.get(WORK_ITEM, raw_work)
+            return None if work_item is None else work_item.clock.created_at
+        return None
+    if item.handle_type == EVENT_SUBSCRIPTION_HANDLE_TYPE:
+        raw_sub = identity.get("subscription_id")
+        if isinstance(raw_sub, str) and raw_sub:
+            subscription = rows.get(SUBSCRIPTION, raw_sub)
+            return (
+                None
+                if subscription is None
+                else message_times.get(subscription.registered_message_id)
+            )
+        return None
+    if item.handle_type in _MESSAGE_HANDLE_TYPES:
+        raw_msg = identity.get("message_id")
+        if isinstance(raw_msg, str) and raw_msg:
+            message = rows.get(MESSAGE, raw_msg)
+            return None if message is None else message.occurred_at
+        return None
+    if item.handle_type in CHANNEL_HANDLE_TYPES:
+        raw_chan = identity.get("channel_id")
+        if isinstance(raw_chan, str) and raw_chan:
+            channel = rows.get(CHANNEL, raw_chan)
+            return None if channel is None else channel.created_at
+        return None
+    return None
+
+
 def _handle_view(
     rows: ContextRows,
     item: AgentDataPlaneHandleObservation,
     *,
+    observed_at: OccurredAt,
     message_times: Mapping[MessageId, OccurredAt],
 ) -> DashboardNamespaceHandleView:
     reported = item.state.states()
-    reference = reported.reference
-    session = reported.session
-    result = reported.result
     identity: JsonObject = dict(item.state.identity)
-    details: JsonObject = dict(item.state.details)
-    operation_outcome = None if item.operation is None else item.operation.outcome
-    since: OccurredAt | None = None
-    channel_closed = False
-
-    if isinstance(raw_op := identity.get("operation_id"), str) and raw_op:
-        operation = rows.get(OPERATION, raw_op)
-        if operation is None:
-            reference = ReferenceState.GONE
-        else:
-            reference = ReferenceState.PRESENT
-            operation_outcome = operation.outcome
-            result = result_state_for_operation_outcome(operation.outcome)
-            since = operation.requested_at
-    elif isinstance(raw_work := identity.get("work_item_id"), str) and raw_work:
-        work_item = rows.get(WORK_ITEM, raw_work)
-        if work_item is None:
-            reference = ReferenceState.GONE
-        else:
-            reference = ReferenceState.PRESENT
-            details = work_item_handle_data(rows, work_item)
-            since = work_item.clock.created_at
-    elif isinstance(raw_sub := identity.get("subscription_id"), str) and raw_sub:
-        subscription = rows.get(SUBSCRIPTION, raw_sub)
-        if subscription is None:
-            reference = ReferenceState.GONE
-        else:
-            reference = ReferenceState.PRESENT
-            details = subscription_handle_row(subscription)
-            since = message_times.get(subscription.registered_message_id)
-    elif isinstance(raw_msg := identity.get("message_id"), str) and raw_msg:
-        message = rows.get(MESSAGE, raw_msg)
-        if message is None:
-            reference = ReferenceState.GONE
-        else:
-            reference = ReferenceState.PRESENT
-            since = message.occurred_at
-            if isinstance(message.content, InteractionRequestContent):
-                ended = response_to(rows, message.message_id) is not None or any(
-                    send.settled and not send.delivered
-                    for send in sends_of(rows, message.message_id)
-                )
-                result = ResultState.COMPLETED if ended else ResultState.PENDING
-    elif isinstance(raw_chan := identity.get("channel_id"), str) and raw_chan:
-        channel = rows.get(CHANNEL, raw_chan)
-        if channel is None:
-            reference = ReferenceState.GONE
-        else:
-            reference = ReferenceState.PRESENT
-            since = channel.created_at
-            channel_closed = not channel.is_open
-            if "name" not in details:
-                details["name"] = str(channel.definition.name)
-
-    resolved = HandleStates(reference=reference, session=session, result=result)
+    answer = observe_handle_from_rows(rows, item, observed_at=observed_at)
+    resolved = (
+        reported if answer is None else resolve_handle_states(reported, answer.states)
+    )
+    details: JsonObject = (
+        dict(item.state.details)
+        if answer is None or answer.details is None
+        else dict(answer.details)
+    )
+    operation_outcome = (
+        (None if item.operation is None else item.operation.outcome)
+        if answer is None or answer.operation is None
+        else answer.operation.outcome
+    )
+    since = _handle_since(
+        rows,
+        item,
+        has_operation_answer=answer is not None and answer.operation is not None,
+        message_times=message_times,
+    )
+    channel_closed = (
+        item.handle_type in CHANNEL_HANDLE_TYPES and details.get("open") is False
+    )
     is_open = (
         resolved.reference is ReferenceState.PRESENT
         and resolved.session not in {SessionState.CLOSED, SessionState.CRASHED}
@@ -393,7 +414,12 @@ def _namespace(
         variables=tuple(variables),
         functions=tuple(functions),
         handles=tuple(
-            _handle_view(rows, item, message_times=message_times)
+            _handle_view(
+                rows,
+                item,
+                observed_at=observed_at,
+                message_times=message_times,
+            )
             for item in observation.handles
             if item.public_path != _SELF_CONTEXT_PATH
         ),

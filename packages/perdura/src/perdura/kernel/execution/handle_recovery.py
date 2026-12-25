@@ -37,15 +37,10 @@ from perdura.abi.tool.specification import HandleLifecycleKind
 from perdura.kernel.context.observation_rows import ContextObservationMessages
 from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.execution.handle_authorities import (
-    BROWSER_WAIT_HANDLE_TYPE,
-    CODE_HANDLE_TYPE,
+    COMMUNICATION_MESSAGE_HANDLE_TYPE,
     CONTEXT_HANDLE_TYPE,
-    EMAIL_CONNECT_HANDLE_TYPE,
     EVENT_SUBSCRIPTION_HANDLE_TYPE,
-    IM_ACTIVATION_HANDLE_TYPE,
-    IM_SETUP_HANDLE_TYPE,
-    WEB_REQUEST_HANDLE_TYPE,
-    WEB_SEARCH_HANDLE_TYPE,
+    OPERATION_HANDLE_TYPES,
     WORK_ITEM_HANDLE_TYPE,
     CommunicationMessageAuthority,
     ContextAuthority,
@@ -81,24 +76,11 @@ def context_state_durable_control_authorities(
     return {
         WORK_ITEM_HANDLE_TYPE: WorkItemAuthority(reader=reader, context_id=context_id),
         CONTEXT_HANDLE_TYPE: ContextAuthority(reader=reader, messages=messages),
-        CODE_HANDLE_TYPE: OperationAuthority(reader=reader, context_id=context_id),
-        WEB_SEARCH_HANDLE_TYPE: OperationAuthority(
-            reader=reader, context_id=context_id
-        ),
-        WEB_REQUEST_HANDLE_TYPE: OperationAuthority(
-            reader=reader, context_id=context_id
-        ),
-        EMAIL_CONNECT_HANDLE_TYPE: OperationAuthority(
-            reader=reader, context_id=context_id
-        ),
-        IM_SETUP_HANDLE_TYPE: OperationAuthority(reader=reader, context_id=context_id),
-        IM_ACTIVATION_HANDLE_TYPE: OperationAuthority(
-            reader=reader, context_id=context_id
-        ),
-        BROWSER_WAIT_HANDLE_TYPE: OperationAuthority(
-            reader=reader, context_id=context_id
-        ),
-        "CommunicationMessageHandle": CommunicationMessageAuthority(
+        **{
+            handle_type: OperationAuthority(reader=reader, context_id=context_id)
+            for handle_type in OPERATION_HANDLE_TYPES
+        },
+        COMMUNICATION_MESSAGE_HANDLE_TYPE: CommunicationMessageAuthority(
             reader=reader, context_id=context_id
         ),
         EVENT_SUBSCRIPTION_HANDLE_TYPE: EventSubscriptionAuthority(
