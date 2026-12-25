@@ -16,7 +16,12 @@ from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.run_owned_operations import require_run_owned_operations
 from perdura.abi.execution.sandbox import ISandboxCtx
 from perdura.abi.execution.scope_write import ScopeArgument, ScopeJudgement
-from perdura.abi.execution.syscall import SyscallResult
+from perdura.abi.execution.syscall import (
+    OperationFailed,
+    OperationTimedOut,
+    SyscallErrorCategory,
+    SyscallResult,
+)
 from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject, JsonValue
@@ -754,6 +759,28 @@ def _title_and_description(content: str, *, stem: str) -> tuple[str, str]:
     )
 
 
+def _not_saved(
+    failure: OperationFailed | OperationTimedOut, scope: MemoryScope
+) -> OperationFailed | OperationTimedOut:
+    """The same failure, saying that nothing was saved and what else saves it.
+
+    A permission that was refused covers the file as well, so it names no
+    other way.
+    """
+
+    error = failure.error
+    sentence = f"{error.agent_sentence} The document is not saved."
+    if error.category is not SyscallErrorCategory.POLICY:
+        store = (
+            "me.userdir/memory"
+            if scope is MemoryScope.PERSONAL
+            else "me.workspace/memory, or me.workspace/.perdura/memory in a "
+            "workspace opened on a folder"
+        )
+        sentence += f" An ordinary Markdown file you write in {store} is memory too."
+    return type(failure)(error.model_copy(update={"agent_sentence": sentence}))
+
+
 @builtin_tool(module="wiki")
 class WriteMemoryTool(Tool):
     """Write or replace one memory document at the path the Agent chose."""
@@ -828,10 +855,13 @@ class WriteMemoryTool(Tool):
             "status": str(status),
             "stale_after": stale_after_wire(stale_after),
         }
-        result = await self._ctx.sys_call(
-            "memory.write_entry",
-            {"scope": stated_scope.value, "entry": entry, "as_file": as_file},
-        )
+        try:
+            result = await self._ctx.sys_call(
+                "memory.write_entry",
+                {"scope": stated_scope.value, "entry": entry, "as_file": as_file},
+            )
+        except (OperationFailed, OperationTimedOut) as failure:
+            raise _not_saved(failure, stated_scope) from failure
         written = _WRITTEN_ADAPTER.validate_python(result)
         for path_written, sha256 in {
             written["document_file"]: written["sha256"],

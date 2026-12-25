@@ -135,6 +135,7 @@ class FileWatchObservation(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     size: int
     mtime_ns: int
+    ctime_ns: int
     is_directory: bool
     is_symlink: bool
 
@@ -588,6 +589,7 @@ class _AuthorizedWatch:
         return FileWatchObservation(
             size=information.st_size,
             mtime_ns=information.st_mtime_ns,
+            ctime_ns=information.st_ctime_ns,
             is_directory=stat.S_ISDIR(information.st_mode),
             is_symlink=False,
         )
@@ -634,6 +636,7 @@ class _AuthorizedWatch:
                     return FileWatchObservation(
                         size=observed.st_size,
                         mtime_ns=observed.st_mtime_ns,
+                        ctime_ns=observed.st_ctime_ns,
                         is_directory=stat.S_ISDIR(observed.st_mode),
                         is_symlink=stat.S_ISLNK(observed.st_mode),
                     )

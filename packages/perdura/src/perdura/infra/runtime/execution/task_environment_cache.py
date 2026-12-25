@@ -795,9 +795,11 @@ async def _locked_build[T](
             )
         else:
             reason = (
-                "task_environment.shared_cache: the shared task environment "
-                f"build made no progress for {cache.stall_seconds}s and was "
-                f"cancelled; cache_key={key}"
+                "The shared task environment build made no progress for "
+                f"{cache.stall_seconds:g} s and was stopped. The next attempt "
+                "builds it again. If this repeats, check the Host's free disk "
+                "space and its connection to the package index. "
+                f"cache_key={key}"
             )
         cache.record_failure(identity, reason)
         if failures:

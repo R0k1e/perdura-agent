@@ -30,6 +30,11 @@ from perdura.app.webhook_ingress_saga import (
     WebhookIngressFailureKind,
 )
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
+from perdura.kernel.communication.messages import (
+    DeliveryTargetKind,
+    HostControlDeliveryBinding,
+    ImDeliveryTarget,
+)
 from perdura.kernel.communication.models import (
     ChannelDefinition,
     ChannelName,
@@ -42,10 +47,21 @@ from perdura.kernel.communication.reducer import (
     CommunicationState,
     EndpointProjection,
 )
+from perdura.kernel.context.events.source_failure import (
+    RECORD_SOURCE_FAILURE,
+    RecordSourceFailure,
+    SourceHandling,
+)
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.scheduling.models import SubscriptionId
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.delivery.models import (
+    DeliveryPhase,
+    DeliveryRecord,
+    DeliveryState,
+    ProviderReceipt,
+)
 from perdura.kernel.instance.gateways import InstanceGatewayState
 from perdura.kernel.instance.webhooks import (
     ReceiveWebhookDelivery,
@@ -67,6 +83,7 @@ from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
+    DeliveryId,
     LogPosition,
     MessageId,
     OccurredAt,
@@ -507,3 +524,53 @@ async def test_removed_endpoint_is_routed_with_no_effect() -> None:
     assert result.submitted_effect_count == 0
     assert result.failures == ()
     assert runtime.commands == []
+
+
+async def test_a_refused_reply_is_told_to_the_context_it_answered() -> None:
+    runtime = _Runtime(bound=True)
+    endpoint_id = im_session_endpoint_id("chat_vendor", "main", "100")
+    runtime.context = runtime.context.model_copy(
+        update={
+            "delivery": DeliveryState(
+                deliveries=(
+                    DeliveryRecord(
+                        delivery_id=DeliveryId("delivery-1"),
+                        message_id=MessageId("our-question"),
+                        endpoint_id=endpoint_id,
+                        provider_target=ImDeliveryTarget(
+                            binding=HostControlDeliveryBinding(),
+                            kind=DeliveryTargetKind.IM,
+                            provider="chat_vendor",
+                            chat_id="100",
+                            profile_id=None,
+                            profile_owner=None,
+                        ),
+                        phase=DeliveryPhase.SUCCEEDED,
+                        completed_attempts=1,
+                        provider_receipt=ProviderReceipt(
+                            receipt_id="provider-parent-99"
+                        ),
+                    ),
+                )
+            )
+        }
+    )
+    saga = CommittedWebhookIngressSaga(
+        _ControlCommandReplyPlanner(),
+        enrich=_unchanged_event,
+        approval_grants=HostApprovalGrants(),
+    )
+
+    result = await saga.execute(runtime, runtime.committed)
+    await saga.execute(runtime, runtime.committed)
+
+    assert [item.kind for item in result.failures] == [
+        WebhookIngressFailureKind.INGRESS_POLICY_REJECTED
+    ]
+    (context_id, told), (_again, repeated) = runtime.commands
+    assert context_id == _CONTEXT_ID
+    assert told.name == RECORD_SOURCE_FAILURE
+    refused = RecordSourceFailure.model_validate(told.data)
+    assert refused.handling is SourceHandling.ITEM_REFUSED
+    assert "our-question" in refused.item
+    assert repeated.command_id == told.command_id
