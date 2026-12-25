@@ -24,6 +24,7 @@ from helpers.queued_inference import configure_local_provider
 from helpers.sandbox_killing_inference import write_runtime_overlay
 from loguru import logger
 from perdura.abi.execution.syscall import OperationPhase
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.sdk import ContextId, IdempotencyKey
 from returns.pipeline import is_successful
 
@@ -360,27 +361,60 @@ async def test_a_killed_host_pauses_the_trigger_whose_command_has_no_known_end(
         context = (await kill_host_at_cut(_host_until_both_run, store, "")).decode()
         async with open_lane_host(store) as host:
             person = Person(host)
-            await _goes_on(person, context, "door")
-            bell = await _trigger(person, context, "bell")
-            assert bell["status"] == "paused", bell
+
+            async def paused() -> Json | None:
+                row = await _trigger(person, context, "bell")
+                return row if row["status"] == "paused" else None
+
+            # The new Host answers while it still judges what the last one left.
+            bell = await person.until(paused, "a pause of bell", context=context)
             assert bell["pause_reason"] == "outcome_unknown"
+            await _goes_on(person, context, "door")
+            assert await _trigger(person, context, "bell") == bell
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda _: True,
+                what="the Context",
+            )
+            # The lost firing is the only one of it that ever ran.
+            [lost] = [
+                state.code_run_end(run.code_run_id)
+                for run in state.code_runs
+                if str(run.subscription_id) == bell["event_id"]
+            ]
+            assert lost is not None
+            assert lost.outcome is CodeRunOutcome.INTERRUPTED
 
 
 async def _goes_on(person: Person, context: str, name: str) -> None:
+    """The trigger stays active and fires twice more from here."""
+
+    before = _count(await _trigger(person, context, name))
+
     async def fired() -> bool | None:
         row = await _trigger(person, context, name)
         assert row["status"] == "active", row
-        return _count(row) >= 3 or None
+        return _count(row) >= before + 2 or None
 
     await person.until(fired, f"later firings of {name}", context=context)
 
 
 def _both_run(state: ContextView) -> bool:
-    """The waiting trigger's code runs, and so does the other one's command."""
+    """The setup code ended, and both firings run: one waits, one has a command.
 
-    return len(state.running_code) == 2 and any(
-        operation.phase is OperationPhase.EXECUTING
-        for operation in state.open_operations
+    Any other executing call can be the setup code's own, seen before that
+    firing asked for anything.
+    """
+
+    return (
+        bool(state.code_run_ends)
+        and len(state.running_code) == 2
+        and any(
+            str(operation.request.name) == "shell.spawn"
+            and operation.phase is OperationPhase.EXECUTING
+            for operation in state.open_operations
+        )
     )
 
 
