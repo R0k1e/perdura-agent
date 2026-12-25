@@ -663,6 +663,15 @@ async def test_an_upgrade_moves_the_running_inference_to_the_shipped_packages(
     reference, packages = await _in_effect(store)
     assert packages == {"im": _NEW, "weixin": None}
     assert reference != admitted
+    # The same Inference goes on, and its admitted configuration reads back.
+    active, was = await store.read(
+        lambda rows: (
+            rows.all(INFERENCE)[0].admission_message_id,
+            kept_configuration(rows, admitted),
+        )
+    )
+    assert active == MessageId("turn-admitted")
+    assert {item.name: item.binding for item in was.plugins}[_IM] == _binding("im")
     # The admitted configuration stays: the admission fact names it. What the
     # Context declares did not change, so neither did its revision.
     assert await store.read(lambda rows: len(rows.all(CONFIGURATION))) == 2
