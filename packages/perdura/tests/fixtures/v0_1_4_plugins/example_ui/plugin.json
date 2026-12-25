@@ -1,0 +1,15 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "example-ui",
+  "version": "0.1.0",
+  "description": "Standard built UI asset example.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "ui": {
+        "icon": "chart",
+        "path": "dashboard/index.html"
+      }
+    }
+  }
+}

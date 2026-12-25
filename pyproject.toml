@@ -86,6 +86,9 @@ tooling = [
 [tool.ruff]
 line-length = 88
 target-version = "py313"
+# Immutable verbatim v0.1.4 plugin packages: never reformat or lint-modernize them.
+extend-exclude = ["packages/perdura/tests/fixtures/v0_1_4_plugins"]
+force-exclude = true
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "S", "RUF", "ANN401", "PLC0415"]
@@ -984,6 +987,8 @@ include = [
     "scripts",
     "tools",
 ]
+# Immutable verbatim v0.1.4 plugin packages are verified against v0.1.4, not current ty rules.
+exclude = ["packages/perdura/tests/fixtures/v0_1_4_plugins"]
 
 [tool.ty.environment]
 extra-paths = [

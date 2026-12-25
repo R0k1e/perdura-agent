@@ -1,0 +1,18 @@
+# v0.1.4 Plugin Compatibility Fixtures
+
+**Written for `v0.1.4` — NEVER modify these packages.**
+
+This directory holds immutable plugin packages written against the released `v0.1.4` ABI:
+
+- `example_api/`, `example_config/`, `example_filesystem_plane/`, `example_gateway/`,
+  `example_hook/`, `example_memory/`, `example_provider/`, `example_skill/`,
+  `example_tool/`, `example_ui/`: copied verbatim from `git show v0.1.4:examples/plugins/...`.
+- `scaffold_list_app/`: generated verbatim by `v0.1.4`'s `render_plugin_scaffold`
+  (`template=PluginAppTemplate.LIST`).
+- `v014_extended_abi/`: written against and validated on `v0.1.4` to cover public
+  `v0.1.4` ABI surfaces not exercised by the shipped examples: event sources and actions,
+  `IMSetupContract` with every field, ports (`PluginPortContext.run_id`,
+  `PluginPortBinding.run_id`), tool-result presentation and denial guides, permissions,
+  endpoint/setup/shell/show helpers, and `FrozenExecutionRegistrarSource`.
+
+Every package here must continue to admit, load, and work unchanged on newer Hosts.
