@@ -35,6 +35,9 @@ def record_source_delays(
     monkeypatch.setattr(
         "perdura.infra.runtime.source_retries.SOURCE_RETRY_BACKOFF", delays
     )
+    monkeypatch.setattr(
+        "perdura.infra.runtime.source_retries.SOURCE_NOTICE_BACKOFF", delays
+    )
     return delays
 
 

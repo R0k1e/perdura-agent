@@ -4,14 +4,19 @@ from dataclasses import dataclass, field
 
 import pytest
 from perdura.infra.runtime.context_observer_supervisor import OBSERVER_RESTART_POLICY
-from perdura.infra.runtime.source_retries import WORKED_SECONDS, SourceRetries
+from perdura.infra.runtime.source_retries import (
+    SOURCE_NOTICE_BACKOFF,
+    WORKED_SECONDS,
+    SourceRetries,
+)
 from perdura.infra.temporal import render_utc_iso_timestamp
 from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF
 
 pytestmark = pytest.mark.contract_family("runtime.events")
 
 FIRST = SOURCE_RETRY_BACKOFF.first_delay_seconds
-LONGEST = SOURCE_RETRY_BACKOFF.max_delay_seconds
+LONGEST_RETRY = SOURCE_RETRY_BACKOFF.max_delay_seconds
+LONGEST_NOTICE = SOURCE_NOTICE_BACKOFF.max_delay_seconds
 HOUR, DAY = 3600.0, 86400.0
 
 
@@ -65,12 +70,12 @@ def test_a_connection_cut_every_few_minutes_is_back_at_once_and_told_rarely(
     lived = _cut_again_and_again(clock, up_for=up_for, within=DAY)
 
     assert set(lived.pauses) == {FIRST}
-    assert len(lived.unavailable) <= DAY / LONGEST + 10
+    assert len(lived.unavailable) <= DAY / LONGEST_NOTICE + 10
     assert len(lived.unavailable) < len(lived.pauses)
     # Every outage is told, or counted in a later notice.
     assert 0 <= len(lived.pauses) - len(lived.unavailable) - sum(lived.kept_back)
     assert len(lived.pauses) - len(lived.unavailable) - sum(lived.kept_back) < (
-        LONGEST / up_for + 1
+        LONGEST_NOTICE / up_for + 1
     )
     # Whoever was told that it went away is told that it is back.
     assert lived.restored == lived.unavailable
@@ -82,8 +87,8 @@ def test_a_source_that_fails_every_second_is_told_by_the_delay_not_the_cycles(
 ) -> None:
     lived = _cut_again_and_again(clock, up_for=1.0, within=within)
 
-    assert max(lived.pauses) == LONGEST
-    assert len(lived.unavailable) <= within / LONGEST + 10
+    assert max(lived.pauses) == LONGEST_RETRY
+    assert len(lived.unavailable) <= within / LONGEST_NOTICE + 10
     assert lived.restored == lived.unavailable
 
 
@@ -115,7 +120,7 @@ def test_an_outage_that_lasts_is_told_although_the_last_notice_was_recent(
     kept_back_at = clock.now
     while (episode := retries.episode_to_tell()) is None:
         clock.now += retries.failed()
-    assert clock.now - kept_back_at <= 2 * LONGEST
+    assert clock.now - kept_back_at <= 2 * LONGEST_NOTICE
     assert retries.episode_to_tell() is None
     assert retries.started() == episode.episode_id
 
@@ -130,7 +135,7 @@ def test_a_source_that_goes_before_anybody_heard_it_is_back_is_in_the_same_episo
     assert episode is not None
     assert retries.started() == episode.episode_id
     # The notice was cut off by the next failure.
-    clock.now += LONGEST + retries.failed()
+    clock.now += LONGEST_NOTICE + retries.failed()
     assert retries.episode_to_tell() is None
     assert retries.started() == episode.episode_id
 

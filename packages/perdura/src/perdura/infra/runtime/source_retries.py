@@ -19,10 +19,16 @@ from uuid import uuid4
 import anyio
 from perdura.infra.runtime.context_observer_supervisor import OBSERVER_RESTART_POLICY
 from perdura.infra.temporal import render_utc_iso_timestamp
-from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF
+from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF, SourceBackoff
 
 WORKED_SECONDS = 60.0
 """A source that was up this long worked; its next retry starts at the first delay."""
+
+SOURCE_NOTICE_BACKOFF = SourceBackoff(
+    first_delay_seconds=SOURCE_RETRY_BACKOFF.first_delay_seconds,
+    max_delay_seconds=OBSERVER_RESTART_POLICY.stable_seconds,
+)
+"""The spacing between repeated outage notices until the source stays up."""
 
 
 class SourceEpisode(NamedTuple):
@@ -85,7 +91,7 @@ class SourceRetries:
         if self._episode is not None:
             return None
         now = anyio.current_time()
-        if self._told and now - self._told_at < SOURCE_RETRY_BACKOFF.delay(self._told):
+        if self._told and now - self._told_at < SOURCE_NOTICE_BACKOFF.delay(self._told):
             self._untold = True
             return None
         self._told += 1
@@ -118,4 +124,9 @@ class SourceRetries:
         self._episode = None
 
 
-__all__ = ["WORKED_SECONDS", "SourceEpisode", "SourceRetries"]
+__all__ = [
+    "SOURCE_NOTICE_BACKOFF",
+    "WORKED_SECONDS",
+    "SourceEpisode",
+    "SourceRetries",
+]

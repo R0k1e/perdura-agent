@@ -13,8 +13,8 @@ Current transport contract:
   - Webhook vs long-poll is selected by transport availability, not a subclass,
     so a single adapter serves both deployments behind the same events() API.
   - Offset tracking advances only after canonical ingress acknowledges each update.
-  - backoff on network errors: exponential backoff up to _MAX_BACKOFF_SECS to
-    avoid hammering the API when the network is flaky.
+  - backoff on network errors: uses SOURCE_RETRY_BACKOFF, waiting longer only
+    when Telegram's rate limit states retry_after.
   - chat_id is stored as a str in IMEvent.chat_id (Telegram uses int64 IDs;
     str avoids overflow in JSON serialization and is consistent with IMAdapter).
   - sender_id / sender_name are taken from message.from (the sending user).
@@ -87,6 +87,7 @@ from perdura.plugins.gateway.common.poll_failures import (
 from perdura.plugins.gateway.common.text_transform import chunk_text
 from perdura.plugins.gateway.common.typing_heartbeat import TypingHeartbeat
 from perdura.plugins.network_httpx import host_configured_client
+from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF
 from pydantic import BaseModel, ConfigDict
 from returns.result import Failure, Result, Success
 
@@ -103,7 +104,6 @@ type _TelegramUploadPart = tuple[str, bytes, str]
 _BASE_URL = TELEGRAM_SERVICE_ORIGIN + "/bot{token}/{method}"
 _FILE_URL = TELEGRAM_SERVICE_ORIGIN + "/file/bot{token}/{file_path}"
 _POLL_TIMEOUT_SECS = 30
-_MAX_BACKOFF_SECS = 60.0
 _MAX_TEXT_CHARS = 4096
 _MAX_CAPTION_CHARS = 1024
 _MAX_CALLBACK_DATA_BYTES = 64
@@ -655,7 +655,7 @@ class TelegramAdapter:
         Runs until disconnect() is called or an unrecoverable error occurs.
         Applies exponential backoff on network/API errors in long-poll mode.
         """
-        backoff = 1.0
+        failures = 0
         streak = PollFailureStreak("telegram", secret=self._token)
         while not self._stopped:
             try:
@@ -677,18 +677,21 @@ class TelegramAdapter:
                     else:
                         self._offset = int(update["update_id"]) + 1
                 streak.recovered()
-                backoff = 1.0
+                failures = 0
             except asyncio.CancelledError:
                 break
             except (ProviderDeliveryError, httpx.HTTPError) as exc:
+                failures += 1
                 permanent = is_permanent_poll_failure(exc)
+                delay = SOURCE_RETRY_BACKOFF.delay(failures)
+                if isinstance(exc, ProviderDeliveryError):
+                    delay = max(delay, exc.failure.retry_after_seconds or 0)
                 streak.failed(
-                    exc, retry_in=None if permanent else backoff, permanent=permanent
+                    exc, retry_in=None if permanent else delay, permanent=permanent
                 )
                 if permanent:
                     raise
-                await asyncio.sleep(backoff)
-                backoff = min(backoff * 2, _MAX_BACKOFF_SECS)
+                await asyncio.sleep(delay)
 
     async def acknowledge(self, event: IMEvent) -> None:
         if self._pending_event is not event or self._pending_offset is None:

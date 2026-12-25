@@ -29,7 +29,7 @@ class SourceBackoff:
         )
 
 
-SOURCE_RETRY_BACKOFF = SourceBackoff(first_delay_seconds=1.0, max_delay_seconds=300.0)
+SOURCE_RETRY_BACKOFF = SourceBackoff(first_delay_seconds=1.0, max_delay_seconds=60.0)
 
 
 __all__ = ["SOURCE_RETRY_BACKOFF", "SourceBackoff"]

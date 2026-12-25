@@ -894,9 +894,14 @@ class _SecondNoticeWaits:
 async def test_a_notice_tells_the_context_which_outages_it_did_not_hear_of(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    waits = _SecondNoticeWaits()
     monkeypatch.setattr(
         "perdura.infra.runtime.source_retries.SOURCE_RETRY_BACKOFF",
-        _SecondNoticeWaits(),
+        waits,
+    )
+    monkeypatch.setattr(
+        "perdura.infra.runtime.source_retries.SOURCE_NOTICE_BACKOFF",
+        waits,
     )
     contexts = _ToldContexts()
     # The connection fails three times and then stays.

@@ -483,7 +483,7 @@ exactly one of three ways:
    restored at Host start -- tells each Context subscribed to it once per
    episode, through `event.source_unavailable`, that it is unavailable and why,
    and is retried in the background with `SOURCE_RETRY_BACKOFF`
-   (`primitive/backoff.py`, doubling from one second to five minutes, the one
+   (`primitive/backoff.py`, doubling from one second to 60 seconds, the one
    bound the Host and provider adapters wait by) until it starts, when the
    Context receives `event.source_restored`. A source that was up for a
    minute is tried again after one second. Its notices are limited apart from

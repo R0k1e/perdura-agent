@@ -660,6 +660,8 @@ class WeixinAdapter(TencentTextGatewayAdapter):
                 ) as failure:
                     failures += 1
                     delay = SOURCE_RETRY_BACKOFF.delay(failures)
+                    if isinstance(failure, ProviderDeliveryError):
+                        delay = max(delay, failure.failure.retry_after_seconds or 0)
                     permanent = is_permanent_poll_failure(failure)
                     streak.failed(failure, retry_in=delay, permanent=permanent)
                     await asyncio.sleep(delay)
