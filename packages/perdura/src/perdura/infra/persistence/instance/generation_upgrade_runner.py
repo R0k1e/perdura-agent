@@ -137,8 +137,6 @@ def upgrade_message_log_generations(
     for database_path, generation, plan in upgrade_targets:
         try:
             publish_message_log_upgrade(database_path, plan=plan)
-        except OSError:
-            raise
         except Exception as error:
             if not is_context_store_directory(instance_root, database_path.parent):
                 raise

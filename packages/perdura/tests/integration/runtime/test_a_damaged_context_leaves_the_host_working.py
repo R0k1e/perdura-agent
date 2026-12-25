@@ -1,6 +1,8 @@
 """Damage in the stored state of one Context stops only that Context."""
 
+import errno
 import json
+import os
 import shutil
 import sqlite3
 from collections.abc import Callable
@@ -8,6 +10,7 @@ from contextlib import closing
 from pathlib import Path
 
 import anyio
+import perdura.infra.persistence.instance.generation_upgrade_runner as upgrade_runner
 import pytest
 from helpers.context_view import view_context
 from helpers.conversation_runs import (
@@ -328,5 +331,101 @@ async def test_a_store_that_cannot_be_upgraded_stops_only_its_context(
         context_store_path(root, ContextId(workspace)).write_bytes(readable)
         async with open_lane_host(root) as host:
             await converse(host, workspace, "Back again?")
+            assert (await _row(host, workspace))["availability"] == "available"
+        assert _store_format(root, workspace) == PERSISTENCE_FORMAT_REVISION
+
+
+async def test_a_readonly_context_directory_stops_only_its_context_during_upgrade(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    owner_faults: list[RuntimeDiagnosticDraft],
+) -> None:
+    """A read-only Context directory fails only that Context and opens once writable."""
+
+    root = tmp_path / "instance"
+    personal, workspace = _released_instance(root)
+    store = context_store_path(root, ContextId(workspace))
+    store_dir = store.parent
+    before = _stored(root, workspace)
+    assert before is not None
+
+    async with scripted_inference(root, monkeypatch, ["Noted."] * 6):
+        # Configuring the provider upgraded every store; return the Workspace
+        # store to what v0.1.4 wrote and lock its directory read-only with an
+        # abandoned reservation file inside it.
+        store.write_bytes(before)
+        residue = store_dir / ".domain.db.abcdefgh.provisioning"
+        residue.write_bytes(b"abandoned")
+        assert _store_format(root, workspace) == 1
+        os.chmod(store, 0o400)
+        os.chmod(store_dir, 0o500)
+        try:
+            async with open_lane_host(root) as host:
+                await converse(host, personal, "Still there?")
+                row = await _row(host, workspace)
+                assert row["availability"] == "unavailable"
+                assert row["unavailable_cause"] == "owner_failed"
+                assert row["unavailable_failure"] == "store_failed"
+                refused = await host.http.get(f"/ui-api/v1/contexts/{workspace}")
+                assert refused.status_code == 503, refused.text
+                assert refused.json()["detail"]["detail"] == _cause(
+                    workspace, "store_failed"
+                )
+                assert [fault.context_id for fault in owner_faults] == [workspace]
+            assert _stored(root, workspace) == before
+            assert _store_format(root, workspace) == 1
+            assert _store_format(root, personal) == PERSISTENCE_FORMAT_REVISION
+        finally:
+            os.chmod(store_dir, 0o700)
+            os.chmod(store, 0o600)
+
+        async with open_lane_host(root) as host:
+            await converse(host, workspace, "Back again?")
+            assert (await _row(host, workspace))["availability"] == "available"
+        assert not residue.exists()
+        assert _store_format(root, workspace) == PERSISTENCE_FORMAT_REVISION
+
+
+async def test_an_enospc_on_one_context_store_stops_only_that_context_during_upgrade(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    owner_faults: list[RuntimeDiagnosticDraft],
+) -> None:
+    """ENOSPC on one Context store leaves sibling Contexts open and recovers once gone."""
+
+    root = tmp_path / "instance"
+    personal, workspace = _released_instance(root)
+    store = context_store_path(root, ContextId(workspace))
+    before = _stored(root, workspace)
+    assert before is not None
+
+    async with scripted_inference(root, monkeypatch, ["Noted."] * 6):
+        store.write_bytes(before)
+        assert _store_format(root, workspace) == 1
+        original_publish = upgrade_runner.publish_message_log_upgrade
+        fail_workspace = True
+
+        def publish_with_enospc(source: Path, *, plan) -> None:
+            if fail_workspace and source == store:
+                raise OSError(errno.ENOSPC, "No space left on device", str(source))
+            original_publish(source, plan=plan)
+
+        monkeypatch.setattr(
+            upgrade_runner, "publish_message_log_upgrade", publish_with_enospc
+        )
+
+        async with open_lane_host(root) as host:
+            await converse(host, personal, "Still there?")
+            row = await _row(host, workspace)
+            assert row["availability"] == "unavailable"
+            assert row["unavailable_cause"] == "owner_failed"
+            assert row["unavailable_failure"] == "store_failed"
+            assert [fault.context_id for fault in owner_faults] == [workspace]
+        assert _stored(root, workspace) == before
+        assert _store_format(root, workspace) == 1
+
+        fail_workspace = False
+        async with open_lane_host(root) as host:
+            await converse(host, workspace, "Space is back?")
             assert (await _row(host, workspace))["availability"] == "available"
         assert _store_format(root, workspace) == PERSISTENCE_FORMAT_REVISION
