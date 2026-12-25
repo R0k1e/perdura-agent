@@ -22,6 +22,7 @@ import heapq
 import json
 import sqlite3
 from collections.abc import Iterable, Iterator, Mapping
+from enum import StrEnum, unique
 from hashlib import sha256
 from typing import Literal, NamedTuple
 
@@ -75,12 +76,21 @@ class _Target(_Read):
     provider: str | None = None
 
 
+@unique
+class _DeliveryPhase(StrEnum):
+    PENDING = "pending"
+    ATTEMPTING = "attempting"
+    RETRY_WAIT = "retry_wait"
+    SUCCEEDED = "succeeded"
+    ABANDONED = "abandoned"
+
+
 class _Delivery(_Read):
     delivery_id: str
     message_id: str
     endpoint_id: str
     provider_target: _Target
-    phase: Literal["pending", "attempting", "retry_wait", "succeeded", "abandoned"]
+    phase: _DeliveryPhase
     completed_attempts: int = 0
     active_attempt: int | None = None
     provider_receipt: dict[str, JsonValue] | None = None
@@ -99,8 +109,8 @@ class _Delivery(_Read):
     def interrupted(self) -> bool:
         """Whether the released Host was in, or would repeat, an unclear attempt."""
 
-        return self.phase == "attempting" or (
-            self.phase == "retry_wait" and self.may_have_arrived
+        return self.phase is _DeliveryPhase.ATTEMPTING or (
+            self.phase is _DeliveryPhase.RETRY_WAIT and self.may_have_arrived
         )
 
 
@@ -123,8 +133,13 @@ class _Greeting(_Read):
     channel_id: str
 
 
+@unique
+class _HandleKind(StrEnum):
+    IM_ACTIVATION = "im_activation"
+
+
 class _ActivationIdentity(_Read):
-    kind: Literal["im_activation"]
+    kind: Literal[_HandleKind.IM_ACTIVATION]
     name: str
     delivery: _Greeting | None = None
 
@@ -230,7 +245,8 @@ def _sends(
                     "provider_target": record.fields["provider_target"],
                     "attempts": delivery.attempts,
                     "next_attempt_at": due.get(delivery.delivery_id)
-                    if delivery.phase == "retry_wait" and not delivery.interrupted
+                    if delivery.phase is _DeliveryPhase.RETRY_WAIT
+                    and not delivery.interrupted
                     else None,
                     "last_error": record.fields["last_error"],
                     "failure_read": delivery.failure_read,
@@ -247,9 +263,9 @@ def _stage(
 
     if delivery.interrupted:
         return {"phase": "executing"}
-    if delivery.phase in ("pending", "retry_wait"):
+    if delivery.phase in (_DeliveryPhase.PENDING, _DeliveryPhase.RETRY_WAIT):
         return {"phase": "request_committed"}
-    if delivery.phase == "succeeded":
+    if delivery.phase is _DeliveryPhase.SUCCEEDED:
         ended = _fact(facts, _DELIVERED, delivery)
         outcome: dict[str, JsonValue] = {
             "outcome": "succeeded",
