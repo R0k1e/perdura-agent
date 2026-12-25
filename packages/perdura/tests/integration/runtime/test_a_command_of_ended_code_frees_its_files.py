@@ -33,6 +33,8 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.sandbox")]
 
 
 _NEVER_STARTED = frozenset({"gone", "denied", "withdrawn"})
+# The one check before the launch finds that the directory is gone.
+_NEVER_CHECKED = _NEVER_STARTED - {"gone"}
 _RAN = frozenset({"succeeded", "cancelled"})
 
 
@@ -153,5 +155,5 @@ async def test_the_directory_is_let_go_however_the_command_ends(
                 assert (set(outcomes) == {"succeeded"}) is (ending in _RAN)
                 await until_let_go()
         await until_let_go()
-    assert launching.is_set() is (ending not in _NEVER_STARTED)
+    assert launching.is_set() is (ending not in _NEVER_CHECKED)
     assert len(list(host_files.glob("work/ran.*"))) == (ending in _RAN)

@@ -1526,7 +1526,9 @@ async def test_a_hint_reads_again_only_the_directories_it_names(
         await bindings.reconcile(_CONTEXT)
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             await watchers.ready.wait()
-        await anyio.wait_all_tasks_blocked()
+        # The start-up may still owe a census of the whole tree. It reads on
+        # worker threads, and the next hint is handled only after it.
+        await watchers.deliver(set())
         assert {relative for _, relative in watchers.armed} == every_directory
 
         # A file in one directory: that directory is listed again, alone.
