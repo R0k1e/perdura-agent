@@ -1,7 +1,7 @@
 """Generated Public HTTP transport. Do not edit by hand."""
 
 # Generated from schemas/openapi/public-v1.json.
-# Public OpenAPI SHA256: 5f81459e4b86e3cb16ae2b10055065ea8d6b12b995a6e23fa1cd7b1638808e53
+# Public OpenAPI SHA256: 5a6802afd6ed7081aa9cb4dd0155817c47f0a537fde12a672ec0cacf0b15e009
 from __future__ import annotations
 
 import re
@@ -65,6 +65,7 @@ from perdura.sdk._generated.models import (
     ResourceUploadResponse,
     RevokeTaskPermissionRequest,
     TaskPermissionRevokeReceipt,
+    UnreadableRecord,
     WorkItemDelegated,
     WorkItemDelegateRequest,
     WorkItemResultView,
@@ -123,8 +124,11 @@ def _decode_channel_event(event: str, data: str, event_id: str) -> ChannelEvent:
     return ChannelEvent(
         kind=kind,
         data=None
-        if kind is ChannelEventKind.KEEPALIVE
+        if kind in {ChannelEventKind.KEEPALIVE, ChannelEventKind.UNREADABLE}
         else ChannelMessageView.model_validate_json(data),
+        unreadable=UnreadableRecord.model_validate_json(data)
+        if kind is ChannelEventKind.UNREADABLE
+        else None,
         cursor=MessageLogCursor(event_id) if event_id else None,
     )
 

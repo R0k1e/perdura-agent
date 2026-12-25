@@ -20,8 +20,10 @@ from perdura.app.context_execution_port import (
 )
 from perdura.app.context_history_records import (
     EndedCodeRun,
+    UnreadableCodeRun,
     code_run_history_item,
     ended_code_run,
+    ended_or_unreadable,
 )
 from perdura.app.context_search import ContextHistorySearch
 from perdura.kernel.context.code_run_state import (
@@ -45,10 +47,13 @@ from perdura.kernel.context.rows import (
 from perdura.kernel.context.submitted_code import code_of
 from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK, START_WORK
 from perdura.kernel.context.work.end_rows import last_end
+from perdura.kernel.inbox.claims import find_input
+from perdura.kernel.inbox.said_rows import what_input_says
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
 )
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
     ContextId,
@@ -263,8 +268,15 @@ class ContextHistoryPage:
 
 
 def _ref_record(rows: RowReader, ref: str) -> JsonObject:
-    """The exact record one context-entry source names."""
+    """The exact record one context-entry source names, or that it is damaged."""
 
+    try:
+        return _named_record(rows, ref)
+    except StoredRowInvalid as damage:
+        return {"ref": ref, "unreadable": str(damage)}
+
+
+def _named_record(rows: RowReader, ref: str) -> JsonObject:
     posted = rows.get(MESSAGE, ref)
     if posted is not None:
         return {"ref": ref, "message": posted.model_dump(mode="json")}
@@ -277,6 +289,8 @@ def _ref_record(rows: RowReader, ref: str) -> JsonObject:
             else ended.archived.code,
             "settlement": ended.outcome.model_dump(mode="json"),
         }
+    if rows.get(CODE_RUN_RECORD, ref) is not None:
+        return {"ref": ref, "code": code_of(rows, CodeRunId(ref))}
     note = rows.get(NOTE, ref)
     if note is not None:
         return {"ref": ref, "inference_note": note.text}
@@ -288,6 +302,10 @@ def _ref_record(rows: RowReader, ref: str) -> JsonObject:
             "work_item": item.model_dump(mode="json"),
             **({} if ended is None else {"last_end": ended.model_dump(mode="json")}),
         }
+    entry = find_input(rows, MessageId(ref))
+    if entry is not None:
+        said = what_input_says(rows, entry)
+        return {"ref": ref, "input": {"kind": str(said.name), "body": said.body}}
     return {"ref": ref, "missing": "No record with this id is kept in this Context."}
 
 
@@ -297,29 +315,37 @@ def _ended_code_runs(
     limit: int,
     before: MessageId | None,
     work_item_id: WorkItemId | None,
-) -> tuple[EndedCodeRun, ...]:
+) -> tuple[EndedCodeRun | UnreadableCodeRun, ...]:
     """The CodeRuns that ended last before a Message, newest first."""
 
     number = None
     if before is not None:
-        cursor = next(iter(rows.where(CODE_RUN_RECORD, "settled", str(before))), None)
-        if cursor is None:
+        # A CodeRun whose record is damaged continues a page by its own id.
+        ((_number, key),) = rows.keys(CODE_RUN_RECORD, "settled", str(before)) or (
+            (0, (str(before),)),
+        )
+        number = rows.number(CODE_RUN_SETTLEMENT, *key)
+        if number is None:
             raise LookupError("History cursor was not found in this Context")
-        number = rows.number(CODE_RUN_SETTLEMENT, str(cursor.code_run_id))
-    found: list[EndedCodeRun] = []
+    found: list[EndedCodeRun | UnreadableCodeRun] = []
     while len(found) < limit:
-        page = rows.page(
+        page = rows.readable(
             CODE_RUN_SETTLEMENT, RowPage(before=number, limit=limit, newest_first=True)
         )
         if not page:
             break
         number = page[-1][0]
         for _number, outcome in page:
+            if isinstance(outcome, StoredRowInvalid):
+                # Nobody can tell whether it belongs to the asked WorkItem.
+                if len(found) < limit:
+                    found.append(UnreadableCodeRun(CodeRunId(outcome.key), outcome))
+                continue
             if work_item_id is not None and not _changed_work(
                 rows, outcome.claim, work_item_id
             ):
                 continue
-            ended = ended_code_run(rows, outcome.claim.code_run_id)
+            ended = ended_or_unreadable(rows, outcome.claim.code_run_id)
             if ended is not None and len(found) < limit:
                 found.append(ended)
     return tuple(found)
@@ -377,6 +403,24 @@ async def context_execution_history(
     )
 
 
+def _history_item(
+    rows: RowReader, ended: EndedCodeRun | UnreadableCodeRun
+) -> JsonObject:
+    if isinstance(ended, UnreadableCodeRun):
+        return ended.item()
+    if ended.archived is not None:
+        return _archived_history_item(ended)
+    return code_run_history_item(rows, ended)
+
+
+def _continues_at(ended: EndedCodeRun | UnreadableCodeRun) -> MessageId:
+    """What the next page is asked with."""
+
+    if isinstance(ended, UnreadableCodeRun):
+        return MessageId(ended.code_run_id)
+    return ended.terminal_id
+
+
 def _history_page(
     rows: ContextRows,
     *,
@@ -389,11 +433,6 @@ def _history_page(
     )
     shown = newest[:limit]
     return ContextHistoryPage(
-        items=[
-            code_run_history_item(rows, ended)
-            if ended.archived is None
-            else _archived_history_item(ended)
-            for ended in reversed(shown)
-        ],
-        next_before=shown[-1].terminal_id if len(newest) > limit else None,
+        items=[_history_item(rows, ended) for ended in reversed(shown)],
+        next_before=_continues_at(shown[-1]) if len(newest) > limit else None,
     )

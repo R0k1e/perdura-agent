@@ -156,8 +156,26 @@ _DAMAGES = pytest.mark.parametrize(
 )
 
 
-def _cause(context_id: str, failure: str) -> dict[str, object]:
+def _damaged_record(
+    damage: Callable[[Path, InferenceAdmission], None], admission: InferenceAdmission
+) -> dict[str, object]:
+    """What a refusal adds when one row is the cause; a broken store names none."""
+
+    keys = {
+        _configuration: (CONFIGURATION, admission.configuration_ref.sha256),
+        _metadata: (CONTEXT, str(admission.context_id)),
+    }
+    if damage not in keys:
+        return {}
+    kind, key = keys[damage]
+    return {"record": {"kind": kind.name, "key": key}}
+
+
+def _cause(
+    context_id: str, failure: str, record: dict[str, object] | None = None
+) -> dict[str, object]:
     return {
+        **(record or {}),
         "context_id": context_id,
         "cause": "owner_failed",
         "failure": failure,
@@ -202,7 +220,9 @@ async def test_a_damaged_workspace_stops_alone_with_its_cause(
             assert row["unavailable_failure"] == failure
             refused = await host.http.get(f"/ui-api/v1/contexts/{workspace}")
             assert refused.status_code == 503, refused.text
-            assert refused.json()["detail"]["detail"] == _cause(workspace, failure)
+            assert refused.json()["detail"]["detail"] == _cause(
+                workspace, failure, _damaged_record(damage, admission)
+            )
             # One failure, however often the Context is asked for.
             assert [fault.context_id for fault in owner_faults] == [workspace]
         assert _stored(root, workspace) == before
@@ -237,7 +257,9 @@ async def test_a_damaged_personal_context_leaves_the_host_open(
         async with open_lane_host(root) as host:
             refused = await host.http.get("/ui-api/v1/personal-context")
             assert refused.status_code == 503, refused.text
-            assert refused.json()["detail"]["detail"] == _cause(personal, failure)
+            assert refused.json()["detail"]["detail"] == _cause(
+                personal, failure, _damaged_record(damage, admission)
+            )
             row = await _row(host, workspace)
             assert row["availability"] == "available"
             if damage is _configuration:
@@ -250,7 +272,9 @@ async def test_a_damaged_personal_context_leaves_the_host_open(
                     headers=headers("ask-workspace", "ask-workspace"),
                 )
                 assert posted.status_code == 503, posted.text
-                assert posted.json()["detail"]["detail"] == _cause(personal, failure)
+                assert posted.json()["detail"]["detail"] == _cause(
+                    personal, failure, _damaged_record(damage, admission)
+                )
             settings = await host.http.get("/ui-api/v1/settings/instance")
             assert settings.status_code == 200, settings.text
             assert [fault.context_id for fault in owner_faults] == [personal]

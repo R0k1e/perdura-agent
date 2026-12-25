@@ -8,7 +8,7 @@ from perdura.abi.plugin.channel import (
     ChannelAttachmentView,
     ChannelLastMessageView,
 )
-from perdura.contracts.messaging.channels import ChannelEventKind
+from perdura.contracts.messaging.channels import ChannelEventKind, UnreadableRecord
 from perdura.contracts.messaging.cursor import MessageLogCursor
 from perdura.primitive.identities import ChannelId, ContextId, EndpointId, MessageId
 from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
@@ -73,6 +73,8 @@ class ChannelEvent(BaseModel, frozen=True):
     kind: ChannelEventKind
     data: ChannelMessageView | None = None
     cursor: MessageLogCursor | None = None
+    # The stored row for which a recorded change cannot be shown.
+    unreadable: UnreadableRecord | None = None
 
     @model_validator(mode="after")
     def _validate_kind_payload(self) -> Self:
@@ -88,8 +90,13 @@ class ChannelEvent(BaseModel, frozen=True):
                 "ChannelEvent message or message_updated requires data; "
                 f"kind={self.kind.value!r}"
             )
-        if self.kind is ChannelEventKind.KEEPALIVE and self.data is not None:
-            raise ValueError("ChannelEvent keepalive forbids data")
+        if (
+            self.kind in {ChannelEventKind.KEEPALIVE, ChannelEventKind.UNREADABLE}
+            and self.data is not None
+        ):
+            raise ValueError(f"ChannelEvent {self.kind.value} forbids data")
+        if (self.kind is ChannelEventKind.UNREADABLE) != (self.unreadable is not None):
+            raise ValueError("Only an unreadable ChannelEvent names a stored row")
         return self
 
 
@@ -115,4 +122,5 @@ __all__ = (
     "ChannelMessagePage",
     "ChannelParticipant",
     "ChannelReplyThreadPage",
+    "UnreadableRecord",
 )

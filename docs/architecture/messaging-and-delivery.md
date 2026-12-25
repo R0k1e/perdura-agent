@@ -143,6 +143,10 @@ and a CodeRun's settlement publish `message_updated` with the full current
 replace by MessageId. The update neither appends a communication Message nor
 changes Channel message counts.
 
+A replayed fact may need a stored row that is damaged. The stream then sends an
+`unreadable` event with the row's `kind` and `key` and the cursor of that fact,
+and goes on with the next one.
+
 The Channel projector shares canonical Message decoding with Dashboard
 invalidation. Communication and execution evidence remain separate: Channel
 updates do not emit execution lifecycle kinds or synthesize Messages from

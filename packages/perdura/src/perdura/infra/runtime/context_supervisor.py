@@ -34,6 +34,7 @@ from perdura.abi.runtime_diagnostics import (
 )
 from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
+    DamagedRow,
     known_context_entry,
     ready_context_entry,
     require_context_metadata_owner,
@@ -233,11 +234,27 @@ def _owner_failure(
     return ContextOwnerFailure.OTHER
 
 
+def _damaged_row(error: BaseException) -> DamagedRow | None:
+    """The row whose damage caused a failure, if one did."""
+
+    return next(
+        (
+            DamagedRow(item.kind, item.key)
+            for item in _failure_chain(error)
+            if isinstance(item, StoredRowInvalid)
+        ),
+        None,
+    )
+
+
 def _unreadable(
-    context_id: ContextId, failure: ContextOwnerFailure
+    context_id: ContextId, failure: ContextOwnerFailure, error: BaseException
 ) -> ContextRuntimeUnavailableError:
     return ContextRuntimeUnavailableError(
-        context_id, cause=ContextUnavailableCause.OWNER_FAILED, failure=failure
+        context_id,
+        cause=ContextUnavailableCause.OWNER_FAILED,
+        failure=failure,
+        record=_damaged_row(error),
     )
 
 
@@ -401,6 +418,7 @@ class ContextSupervisor:
             context_id,
             cause=ContextUnavailableCause.OWNER_FAILED,
             failure=self._failures.get(context_id, ContextOwnerFailure.OTHER),
+            record=_damaged_row(self._unavailable[context_id]),
         )
 
     @property
@@ -606,7 +624,7 @@ class ContextSupervisor:
             raise self._unread(context_id, error) from error
         except (MessageLogValidationFailed, StoreRefused) as error:
             raise _unreadable(
-                context_id, ContextOwnerFailure.RECORDS_INVALID
+                context_id, ContextOwnerFailure.RECORDS_INVALID, error
             ) from error
         try:
             yield log
@@ -671,7 +689,7 @@ class ContextSupervisor:
                 require_context_metadata_owner(rows.context, entry)
             except ValueError as error:
                 raise _unreadable(
-                    context_id, ContextOwnerFailure.RECORDS_INVALID
+                    context_id, ContextOwnerFailure.RECORDS_INVALID, error
                 ) from error
             return question(rows)
 
@@ -688,7 +706,7 @@ class ContextSupervisor:
             raise self._unread(context_id, error) from error
         except (StoredRowInvalid, StoreRefused) as error:
             raise _unreadable(
-                context_id, ContextOwnerFailure.RECORDS_INVALID
+                context_id, ContextOwnerFailure.RECORDS_INVALID, error
             ) from error
 
     def _unread(
@@ -698,6 +716,7 @@ class ContextSupervisor:
         return _unreadable(
             context_id,
             refused_store_failure(error, store) or ContextOwnerFailure.STORE_FAILED,
+            error,
         )
 
     async def now(self, context_id: ContextId) -> ContextNow:
@@ -878,7 +897,7 @@ class ContextSupervisor:
             failure = failure_to_try_again(error)
             if failure is None:
                 raise
-            raise _unreadable(context_id, failure) from error
+            raise _unreadable(context_id, failure, error) from error
 
     async def message(self, context_id: ContextId, message_id: MessageId) -> Message:
         positioned = await self.get_message(context_id, message_id)

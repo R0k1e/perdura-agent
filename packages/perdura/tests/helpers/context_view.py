@@ -6,7 +6,7 @@ its calls. How the product stores them is known here alone.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
 from perdura.abi.context import ContextExecutionStatus, ContextLifecycle
@@ -102,6 +102,7 @@ from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
 from perdura.kernel.inbox.claims import find_input, goal_revision, is_opening_input
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.wake_rows import entry_wakes
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowKind, RowPage, RowStore, StoredRow
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.resource.models import ResourceRecord
@@ -137,17 +138,29 @@ class InferenceReadFacts:
     error: RunFailure | None
 
 
+def _sound(store: RowStore, kind: str) -> Iterator[StoredRow]:
+    """The rows of a kind without those a test damaged."""
+
+    after: int | None = None
+    while True:
+        try:
+            yield from store.select(kind, RowPage(after=after))
+            return
+        except StoredRowInvalid as damage:
+            assert damage.number is not None
+            yield from store.select(kind, RowPage(after=after, before=damage.number))
+            after = damage.number
+
+
 @dataclass(frozen=True, slots=True)
 class _StoredRows:
-    """Every row of one store as it was, answering as the store does."""
+    """Every sound row of one store as it was, answering as the store does."""
 
     held: Mapping[str, tuple[StoredRow, ...]]
 
     @classmethod
     def of(cls, store: RowStore) -> _StoredRows:
-        return cls(
-            {kind: tuple(store.select(kind, RowPage())) for kind in store.kinds()}
-        )
+        return cls({kind: tuple(_sound(store, kind)) for kind in store.kinds()})
 
     def get(self, kind: str, key: str) -> StoredRow | None:
         return next((row for row in self.held.get(kind, ()) if row.key == key), None)

@@ -1538,6 +1538,16 @@
           },
           "kind": {
             "$ref": "#/components/schemas/ChannelEventKind"
+          },
+          "unreadable": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnreadableRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -1550,7 +1560,8 @@
         "enum": [
           "keepalive",
           "message",
-          "message_updated"
+          "message_updated",
+          "unreadable"
         ],
         "title": "ChannelEventKind",
         "type": "string"
@@ -26009,6 +26020,25 @@
           "path"
         ],
         "title": "UiView",
+        "type": "object"
+      },
+      "UnreadableRecord": {
+        "description": "The kind and the key of a stored row that does not read.",
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "key"
+        ],
+        "title": "UnreadableRecord",
         "type": "object"
       },
       "UsageHistoryBucketView": {

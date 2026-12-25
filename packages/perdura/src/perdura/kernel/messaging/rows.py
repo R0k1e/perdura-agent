@@ -208,7 +208,10 @@ def _decoded[RowT: BaseModel](kind: StoredKind[RowT], stored: StoredRow) -> RowT
         return kind.decode(stored.key, stored.body)
     except ValueError as error:
         raise StoredRowInvalid(
-            kind=kind.name, key=stored.key, reason=f"{type(error).__name__}: {error}"
+            kind=kind.name,
+            key=stored.key,
+            reason=f"{type(error).__name__}: {error}",
+            number=stored.number,
         ) from error
 
 
@@ -234,9 +237,14 @@ class RowReader:
         return {keys[stored.key]: _decoded(kind, stored) for stored in found}
 
     def number[RowT: BaseModel](self, kind: StoredKind[RowT], *key: str) -> int | None:
-        """The order in which this row was first put."""
+        """The order in which this row was first put, also when it is damaged."""
 
-        stored = self._store.get(kind.name, row_key(*key))
+        try:
+            stored = self._store.get(kind.name, row_key(*key))
+        except StoredRowInvalid as damage:
+            if damage.number is None:
+                raise
+            return damage.number
         return None if stored is None else stored.number
 
     def all[RowT: BaseModel](self, kind: StoredKind[RowT]) -> tuple[RowT, ...]:
@@ -273,7 +281,12 @@ class RowReader:
         return None if value is None else self.where(kind, lookup, value)[-1]
 
     def count[RowT: BaseModel](
-        self, kind: RowKind[RowT], lookup: str, value: str, *, after: int | None = None
+        self,
+        kind: StoredKind[RowT],
+        lookup: str,
+        value: str,
+        *,
+        after: int | None = None,
     ) -> int:
         """How many rows have this lookup value. It reads no row."""
 
@@ -305,6 +318,38 @@ class RowReader:
             (stored.number, _decoded(kind, stored))
             for stored in self._store.select(kind.name, page)
         )
+
+    def readable[RowT: BaseModel](
+        self, kind: StoredKind[RowT], page: RowPage
+    ) -> tuple[tuple[int, RowT | StoredRowInvalid], ...]:
+        """One page of rows, with the damage in the place of each damaged one.
+
+        For a reader whose answer the other rows still give. It says of each
+        damaged row that it does not read.
+        """
+
+        found: list[tuple[int, RowT | StoredRowInvalid]] = []
+        while page.limit is None or page.limit > 0:
+            try:
+                return (*found, *self.page(kind, page))
+            except StoredRowInvalid as damage:
+                if (at := damage.number) is None:
+                    raise
+                # The rows in front of it read; the next page begins behind it.
+                sound = self.page(
+                    kind,
+                    page._replace(after=at)
+                    if page.newest_first
+                    else page._replace(before=at),
+                )
+                found += (*sound, (at, damage))
+                limit = None if page.limit is None else page.limit - len(sound) - 1
+                page = (
+                    page._replace(before=at, limit=limit)
+                    if page.newest_first
+                    else page._replace(after=at, limit=limit)
+                )
+        return tuple(found)
 
 
 class Transaction(RowReader):

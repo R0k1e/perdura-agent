@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from enum import StrEnum, unique
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 from perdura.abi.context import ContextAvailability, ContextLifecycle
 from perdura.abi.context_resources import SharedContextResource
@@ -96,6 +96,13 @@ class ContextDeletionRefused(ContextCommandRefused):
         }
 
 
+class DamagedRow(NamedTuple):
+    """The kind and the key of a stored row that does not read."""
+
+    kind: str
+    key: str
+
+
 class ContextRuntimeUnavailableError(RuntimeError):
     """`context_id` names the Context whose owner cannot serve.
 
@@ -110,6 +117,7 @@ class ContextRuntimeUnavailableError(RuntimeError):
         cause: ContextUnavailableCause | None = None,
         failure: ContextOwnerFailure | None = None,
         plugins: tuple[str, ...] = (),
+        record: DamagedRow | None = None,
     ) -> None:
         if failure is not None and cause is not ContextUnavailableCause.OWNER_FAILED:
             raise ValueError(
@@ -119,7 +127,9 @@ class ContextRuntimeUnavailableError(RuntimeError):
         self.cause = cause
         self.failure = failure
         self.plugins = plugins
-        super().__init__(f"Context owner is unavailable: {context_id}")
+        self.record = record
+        named = "" if record is None else f"; kind={record.kind!r} key={record.key!r}"
+        super().__init__(f"Context owner is unavailable: {context_id}{named}")
 
     def detail(self) -> JsonObject:
         """The typed facts every boundary states about this owner."""
@@ -130,6 +140,8 @@ class ContextRuntimeUnavailableError(RuntimeError):
             detail["plugins"] = list(self.plugins)
         if self.failure is not None:
             detail["failure"] = self.failure.value
+        if self.record is not None:
+            detail["record"] = {"kind": self.record.kind, "key": self.record.key}
         return detail
 
     @property
@@ -146,7 +158,8 @@ class ContextRuntimeUnavailableError(RuntimeError):
             return f"{subject}: a Context above it cannot open."
         if self.cause is ContextUnavailableCause.OWNER_FAILED:
             if self.failure is ContextOwnerFailure.RECORDS_INVALID:
-                return f"{subject}: a stored record it needs is damaged."
+                named = "" if self.record is None else f" ({' '.join(self.record)})"
+                return f"{subject}: a stored record it needs is damaged{named}."
             tried_again = {
                 ContextOwnerFailure.STORE_NOT_OPENED: "its store could not be opened, for a reason the system did not give",
                 ContextOwnerFailure.OPEN_FILES_EXHAUSTED: "Perdura has no open files left",

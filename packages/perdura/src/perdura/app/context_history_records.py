@@ -19,6 +19,7 @@ from perdura.kernel.context.rows import (
     CODE_RUN_SETTLEMENT,
 )
 from perdura.kernel.context.submitted_code import code_of
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import MessageId
 
@@ -52,12 +53,42 @@ def ended_code_run(rows: RowReader, code_run_id: CodeRunId) -> EndedCodeRun | No
     return EndedCodeRun(record, outcome, rows.get(CODE_RUN_ARCHIVE, str(code_run_id)))
 
 
+class UnreadableCodeRun(NamedTuple):
+    """A CodeRun one of whose rows is damaged, in its place among the others."""
+
+    code_run_id: CodeRunId
+    damage: StoredRowInvalid
+
+    def item(self) -> JsonObject:
+        return {"code_run_id": self.code_run_id, "unreadable": str(self.damage)}
+
+
+def ended_or_unreadable(
+    rows: RowReader, code_run_id: CodeRunId
+) -> EndedCodeRun | UnreadableCodeRun | None:
+    """One CodeRun as `ended_code_run` reads it, or which row of it is damaged."""
+
+    try:
+        return ended_code_run(rows, code_run_id)
+    except StoredRowInvalid as damage:
+        return UnreadableCodeRun(code_run_id, damage)
+
+
+def _code(rows: RowReader, code_run_id: CodeRunId) -> JsonObject:
+    try:
+        return {"code": code_of(rows, code_run_id)}
+    except StoredRowInvalid as damage:
+        return {"unreadable": str(damage)}
+
+
 def code_run_history_item(rows: RowReader, ended: EndedCodeRun) -> JsonObject:
+    """What one CodeRun ran and how it ended; damaged code is named instead."""
+
     return {
         "code_run_id": ended.record.code_run_id,
         "source_message_id": ended.record.submitted_message_id,
         "terminal_message_id": ended.terminal_id,
-        "code": code_of(rows, ended.record.code_run_id),
+        **_code(rows, ended.record.code_run_id),
         "result": ended.outcome.value_excerpt,
         "error": ended.outcome.detail or None,
         "status": ended.outcome.outcome.value,
@@ -66,6 +97,8 @@ def code_run_history_item(rows: RowReader, ended: EndedCodeRun) -> JsonObject:
 
 __all__ = [
     "EndedCodeRun",
+    "UnreadableCodeRun",
     "code_run_history_item",
     "ended_code_run",
+    "ended_or_unreadable",
 ]

@@ -14,13 +14,16 @@ from perdura.abi.tool.search_plane import (
 from perdura.app.archived_code_runs import archived_text
 from perdura.app.context_history_records import (
     EndedCodeRun,
+    UnreadableCodeRun,
     code_run_history_item,
-    ended_code_run,
+    ended_or_unreadable,
 )
+from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.context.context_tail import settlement_text
-from perdura.kernel.context.message_entry import message_entry
+from perdura.kernel.context.message_entry import said_parts
 from perdura.kernel.context.reads import ContextReads, ContextRows
 from perdura.kernel.context.rows import CODE_RUN_RECORD, MESSAGE
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage
 from perdura.primitive.identities import ContextId
 from pydantic import TypeAdapter
@@ -33,7 +36,7 @@ _PAGE = 100
 
 
 class _EndedPage(NamedTuple):
-    ended: tuple[EndedCodeRun, ...]
+    ended: tuple[EndedCodeRun | UnreadableCodeRun, ...]
     # Where to go on, None after the last row.
     after: int | None
 
@@ -41,8 +44,13 @@ class _EndedPage(NamedTuple):
 def _ended_page(rows: ContextRows, after: int | None) -> _EndedPage:
     """CodeRuns that ended, in the order they were submitted."""
 
-    page = rows.page(CODE_RUN_RECORD, RowPage(after=after, limit=_PAGE))
-    found = (ended_code_run(rows, record.code_run_id) for _number, record in page)
+    page = rows.readable(CODE_RUN_RECORD, RowPage(after=after, limit=_PAGE))
+    found = (
+        UnreadableCodeRun(CodeRunId(record.key), record)
+        if isinstance(record, StoredRowInvalid)
+        else ended_or_unreadable(rows, record.code_run_id)
+        for _number, record in page
+    )
     return _EndedPage(
         tuple(ended for ended in found if ended is not None),
         page[-1][0] if len(page) == _PAGE else None,
@@ -60,7 +68,7 @@ def _matching_messages(
     while page := rows.page(MESSAGE, RowPage(after=after, limit=_PAGE)):
         after = page[-1][0]
         for _number, posted in page:
-            if needle not in message_entry(context, posted).text.casefold():
+            if needle not in "".join(said_parts(context, posted)).casefold():
                 continue
             items.append(
                 {
@@ -124,18 +132,24 @@ class ContextHistorySearch:
     ) -> list[JsonValue]:
         items: list[JsonValue] = []
         after: int | None = None
+        # What does not read is told beside the matches and is none of them.
+        matches = 0
         while True:
             ended, after = await self._reads.read(
                 context_id, partial(_ended_page, after=after)
             )
             for code_run in ended:
+                if isinstance(code_run, UnreadableCodeRun):
+                    items.append({"context_id": str(context_id), **code_run.item()})
+                    continue
                 item = await self._code_run_item(
                     context_id, code_run, plane=plane, needle=needle
                 )
                 if item is None:
                     continue
                 items.append(item)
-                if limit is not None and len(items) >= limit:
+                matches += "unreadable" not in item
+                if limit is not None and matches >= limit:
                     return items
             if after is None:
                 return items
@@ -163,7 +177,7 @@ class ContextHistorySearch:
         item.update(context_id=str(context_id), intent=ended.record.title)
         if plane is SearchPlane.RESULTS:
             item["observation"] = excerpts
-        elif needle not in _code_text(item).casefold():
+        elif "unreadable" not in item and needle not in _code_text(item).casefold():
             return None
         return item
 

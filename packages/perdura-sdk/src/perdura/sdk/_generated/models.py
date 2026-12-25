@@ -303,6 +303,7 @@ class ChannelEventKind(StrEnum):
     KEEPALIVE = "keepalive"
     MESSAGE = "message"
     MESSAGE_UPDATED = "message_updated"
+    UNREADABLE = "unreadable"
 
 
 class ChannelLastMessageView(BaseModel):
@@ -1876,6 +1877,19 @@ class TimerEverySource(BaseModel):
     seconds: Annotated[float, Field(title="Seconds")]
 
 
+class UnreadableRecord(BaseModel):
+    """
+    The kind and the key of a stored row that does not read.
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    key: Annotated[str, Field(title="Key")]
+    kind: Annotated[str, Field(title="Kind")]
+
+
 class WebRequestAction(BaseModel):
     """
     The method and URL of one web request, as the Agent wrote them.
@@ -3271,6 +3285,7 @@ class ChannelEvent(BaseModel):
     cursor: Annotated[str | None, Field(title="Cursor")] = None
     data: ChannelMessageView | None = None
     kind: ChannelEventKind
+    unreadable: UnreadableRecord | None = None
 
 
 class ChannelMessagePage(BaseModel):

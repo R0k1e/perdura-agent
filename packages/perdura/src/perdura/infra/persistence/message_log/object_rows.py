@@ -169,7 +169,9 @@ def _read_row(
             raise ValueError("The row differs from its checksum")
         body = whole_body(body, database=database)
     except (ValueError, ResourceCorrupt) as error:
-        raise StoredRowInvalid(kind=kind, key=key, reason=str(error)) from error
+        raise StoredRowInvalid(
+            kind=kind, key=key, reason=str(error), number=number
+        ) from error
     return StoredRow(number, kind, key, body)
 
 

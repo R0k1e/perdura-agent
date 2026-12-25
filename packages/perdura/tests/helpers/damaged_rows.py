@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
@@ -37,8 +37,13 @@ def captured_refusals(monkeypatch: pytest.MonkeyPatch) -> list[RuntimeDiagnostic
 
 
 @contextmanager
-def damaged_rows(root: Path, context_id: str, kind: str) -> Iterator[None]:
-    """Every row of one kind is unreadable inside, and as it was afterwards."""
+def damaged_rows(
+    root: Path, context_id: str, kind: str, *, keys: Collection[str] | None = None
+) -> Iterator[None]:
+    """Rows of one kind are unreadable inside, and as they were afterwards.
+
+    ``keys`` are the rows of that kind to damage; without it all of them are.
+    """
 
     store = context_store_path(root, ContextId(context_id))
     with (
@@ -47,12 +52,17 @@ def damaged_rows(root: Path, context_id: str, kind: str) -> Iterator[None]:
         ) as connection,
         connection,
     ):
-        kept = connection.execute(
-            "SELECT body, number FROM object WHERE kind = ?", (kind,)
-        ).fetchall()
+        kept = [
+            (body, number)
+            for body, number, key in connection.execute(
+                "SELECT body, number, key FROM object WHERE kind = ?", (kind,)
+            ).fetchall()
+            if keys is None or key in keys
+        ]
         assert kept
-        connection.execute(
-            "UPDATE object SET body = ? WHERE kind = ?", (_UNREADABLE, kind)
+        connection.executemany(
+            "UPDATE object SET body = ? WHERE number = ?",
+            [(_UNREADABLE, number) for _body, number in kept],
         )
     yield
     with (

@@ -223,10 +223,14 @@ class StoreRefused(MessageLogError):
 class StoredRowInvalid(MessageLogError):
     """One stored object is not what a Command wrote, or not what this build reads."""
 
-    def __init__(self, *, kind: str, key: str, reason: str) -> None:
+    def __init__(
+        self, *, kind: str, key: str, reason: str, number: int | None = None
+    ) -> None:
         self.kind = kind
         self.key = key
         self.reason = reason
+        # The order in which the row was first put, which says where to read on.
+        self.number = number
         super().__init__(
             f"A stored row does not read; kind={kind!r} key={key!r} reason={reason}"
         )

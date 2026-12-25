@@ -227,6 +227,12 @@ def boundary_error_from_exception(error: Exception) -> BoundaryError:
             )
         )
     if isinstance(error, ContextRuntimeUnavailableError):
+        if error.record is not None:
+            logger.warning(
+                "Context {} did not answer: a stored row does not read; kind={} key={}",
+                error.context_id,
+                *error.record,
+            )
         return UnavailableBoundaryError(
             problem=BoundaryProblem(
                 message="Context owner is temporarily unavailable.",

@@ -121,7 +121,9 @@ async def test_a_message_whose_answer_needs_a_damaged_row_is_not_stored(
             with damaged_rows(root, workspace, kind.name):
                 refused = await _post(host, workspace, "Still there?", "ask")
                 assert refused.status_code == 503, refused.text
-                assert refused.json()["detail"]["detail"] == {
+                detail = refused.json()["detail"]["detail"]
+                assert detail.pop("record")["kind"] == kind.name
+                assert detail == {
                     "context_id": workspace,
                     "cause": "owner_failed",
                     "failure": "records_invalid",
@@ -172,7 +174,9 @@ async def test_damaged_code_refuses_the_input_and_leaves_the_rest_readable(
             with damaged_rows(root, workspace, CODE_RUN.name):
                 refused = await _post(host, workspace, "Still there?", "ask")
                 assert refused.status_code == 503, refused.text
-                assert refused.json()["detail"]["detail"] == {
+                detail = refused.json()["detail"]["detail"]
+                assert detail.pop("record")["kind"] == CODE_RUN.name
+                assert detail == {
                     "context_id": workspace,
                     "cause": "owner_failed",
                     "failure": "records_invalid",

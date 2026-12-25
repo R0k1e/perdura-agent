@@ -65,6 +65,7 @@ from perdura.sdk._generated.models import (
     ResourceUploadResponse,
     RevokeTaskPermissionRequest,
     TaskPermissionRevokeReceipt,
+    UnreadableRecord,
     WorkItemDelegated,
     WorkItemDelegateRequest,
     WorkItemResultView,
@@ -123,8 +124,11 @@ def _decode_channel_event(event: str, data: str, event_id: str) -> ChannelEvent:
     return ChannelEvent(
         kind=kind,
         data=None
-        if kind is ChannelEventKind.KEEPALIVE
+        if kind in {ChannelEventKind.KEEPALIVE, ChannelEventKind.UNREADABLE}
         else ChannelMessageView.model_validate_json(data),
+        unreadable=UnreadableRecord.model_validate_json(data)
+        if kind is ChannelEventKind.UNREADABLE
+        else None,
         cursor=MessageLogCursor(event_id) if event_id else None,
     )
 

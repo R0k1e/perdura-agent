@@ -383,13 +383,14 @@ async def serialize_channel_events(
             if event.kind is ChannelEventKind.KEEPALIVE:
                 yield keepalive_payload()
                 continue
-            if event.data is None:
+            shown = event.data if event.unreadable is None else event.unreadable
+            if shown is None:
                 raise ValueError(
                     "Channel message event requires canonical message data"
                 )
             yield sse_event(
                 event.kind.value,
-                event.data.model_dump(mode="json"),
+                shown.model_dump(mode="json"),
                 event_id=None if event.cursor is None else str(event.cursor),
             )
 

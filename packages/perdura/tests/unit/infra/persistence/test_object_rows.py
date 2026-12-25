@@ -127,6 +127,28 @@ def test_rows_are_found_by_key_by_lookup_and_in_the_order_they_were_put() -> Non
     assert [number for number, _task in rows.page(_TASK, older)] == [5, 2]
 
 
+def test_a_page_shows_damage_in_the_place_of_the_damaged_rows() -> None:
+    connection = _database()
+    rows = _rows(connection)
+    for number in range(1, 8):
+        rows.put(_Task(name=str(number), owner="me"))
+    for key in ("1", "4", "5"):
+        connection.execute("UPDATE object SET body = X'7b7d' WHERE key = ?", (key,))
+
+    def names(page: RowPage) -> list[str]:
+        return [
+            f"!{row.key}" if isinstance(row, StoredRowInvalid) else row.name
+            for _number, row in rows.readable(_TASK, page)
+        ]
+
+    every = ["!1", "2", "3", "!4", "!5", "6", "7"]
+    assert names(RowPage()) == every
+    assert names(RowPage(newest_first=True)) == every[::-1]
+    assert names(RowPage(lookup=("owner", "me"), after=1, limit=4)) == every[1:5]
+    assert names(RowPage(before=6, limit=3, newest_first=True)) == every[4:1:-1]
+    assert rows.number(_TASK, "4") == 4
+
+
 def test_rows_are_read_by_their_names_in_one_question(tmp_path: Path) -> None:
     connection = _database()
     rows = _rows(connection)

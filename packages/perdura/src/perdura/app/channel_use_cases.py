@@ -49,6 +49,7 @@ from perdura.contracts.messaging.channels import (
     ChannelEvent,
     ChannelEventKind,
     ChannelMessagePage,
+    UnreadableRecord,
 )
 from perdura.contracts.messaging.cursor import (
     MessageLogCursor,
@@ -107,6 +108,7 @@ from perdura.kernel.messaging.message_log import (
     MessageLogClosed,
     MessageLogPage,
     PositionedMessage,
+    StoredRowInvalid,
 )
 from perdura.kernel.run.change_names import projected_change_names
 from perdura.kernel.run.messages import (
@@ -518,9 +520,15 @@ class ChannelUseCases:
         position: LogPosition,
         event_index: int | None,
     ) -> AsyncGenerator[ChannelEvent]:
-        def changed(rows: ContextRows, fact: Message) -> list[ChannelMessageView]:
+        def changed(
+            rows: ContextRows, fact: Message
+        ) -> list[ChannelMessageView] | UnreadableRecord:
             channel_reader(rows, channel_id)
-            return message_views(rows, changed_messages(rows, channel_id, fact))
+            try:
+                return message_views(rows, changed_messages(rows, channel_id, fact))
+            except StoredRowInvalid as damage:
+                # The facts after this one do not need the damaged row.
+                return UnreadableRecord(kind=damage.kind, key=damage.key)
 
         subscription = self._runtime.subscribe(context_id)
         try:
@@ -543,6 +551,19 @@ class ChannelUseCases:
                     views = await self._runtime.read(
                         call, context_id, partial(changed, fact=message)
                     )
+                    if isinstance(views, UnreadableRecord):
+                        if at != position or event_index is None:
+                            yield ChannelEvent(
+                                kind=ChannelEventKind.UNREADABLE,
+                                unreadable=views,
+                                cursor=encode_message_log_cursor(
+                                    at,
+                                    context_id=context_id,
+                                    channel_id=channel_id,
+                                    event_index=0,
+                                ),
+                            )
+                        continue
                     for index, view in enumerate(views):
                         if (
                             at == position

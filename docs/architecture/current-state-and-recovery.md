@@ -170,8 +170,10 @@ gone, otherwise `owner_failed` with the kind of its first failure:
 `store_failed` when the store could not be opened, read or written,
 `store_not_opened` when the system refused a store that is there without a
 reason, `open_files_exhausted`, `memory_exhausted` or `disk_full` when the Host
-lacked that resource, and `other`. The refusal detail names the Context whose owner
-cannot open, which for a lineage read is the ancestor. The Dashboard directory
+lacked that resource, and `other`. When one damaged row is the cause, the refusal
+carries its `kind` and `key` as `record`, and the Host log names them in a warning.
+The refusal detail names the Context whose owner cannot open, which for a lineage
+read is the ancestor. The Dashboard directory
 and the attention query report such a Context, and a Context waiting on an
 unavailable ancestor as `parent_unavailable`, instead of failing their reads.
 When Personal is the unavailable one, the Host still starts and Instance
@@ -191,6 +193,12 @@ restart bound. A commit refused by a full disk was rolled back: only its request
 fails, with that cause, and the owner goes on. The Dashboard health report lists every
 Context known not to open as the warning `runtime.contexts`, which leaves the
 report's status and the `/health` answer unchanged.
+
+A read that the other rows still answer shows them and names the damaged one:
+`me.history()` and search over code list that CodeRun with `unreadable` in place
+of its code. The delegations of an Agent are brought up to date each on its own.
+A damaged one is left alone and logged once by name, code that awaits it is
+refused by name, and the rest goes on.
 
 An input that starts work is checked before it is stored: a person's message, a
 message or delegation of another Agent, a firing timer, a changed file and a
