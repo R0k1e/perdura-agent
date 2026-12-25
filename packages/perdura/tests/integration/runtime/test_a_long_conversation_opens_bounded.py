@@ -43,13 +43,17 @@ _READ_AT_MOST = 80
 _RECONCILIATION_DWELL_SECONDS = 4.0
 # More than one history page of 200, and many times what a start may read.
 _POSTED = 300
-_POST_THE_LOG = code_tool_turn(
-    "Posting the whole log.",
-    "import asyncio\n"
-    f"for start in range(0, {_POSTED}, 50):\n"
-    "    await asyncio.gather(*(me.dashboard.send(f'log entry {index}') "
-    "for index in range(start, start + 50)))\n" + return_expression(),
-    wait=WAIT_FOR_RESULT_SECONDS,
+# Posted in parts, so that each wait bounds a part and not the whole log.
+_PART = 50
+_POST_A_PART = tuple(
+    code_tool_turn(
+        "Posting a part of the log.",
+        "import asyncio\n"
+        "await asyncio.gather(*(me.dashboard.send(f'log entry {index}') "
+        f"for index in range({start}, {start + _PART})))\n" + return_expression(),
+        wait=WAIT_FOR_RESULT_SECONDS,
+    )
+    for start in range(0, _POSTED, _PART)
 )
 _RETURN = execute_python_turn("Nothing more to do.", return_expression())
 
@@ -82,10 +86,11 @@ async def test_a_long_conversation_opens_bounded_and_reads_old_messages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "instance"
-    async with scripted_inference(root, monkeypatch, (_POST_THE_LOG,)) as inference:
+    async with scripted_inference(root, monkeypatch, _POST_A_PART) as inference:
         async with open_lane_host(root) as host:
             personal_id = await permitted_personal_context(host)
-            await converse(host, personal_id, "Post the log")
+            for part in range(1, len(_POST_A_PART) + 1):
+                await converse(host, personal_id, f"Post part {part} of the log")
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=personal_id,
