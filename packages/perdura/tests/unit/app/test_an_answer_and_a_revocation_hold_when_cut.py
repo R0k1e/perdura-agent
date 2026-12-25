@@ -74,7 +74,7 @@ from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("permission.admission")]
+pytestmark = pytest.mark.anyio
 
 
 def _folder(path: str) -> FilesystemPermissionObject:

@@ -38,7 +38,7 @@ from perdura.primitive.identities import (
     OccurredAt,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("permission.admission")]
+pytestmark = pytest.mark.anyio
 
 _HOST = AlwaysAllowEntry(
     kind=EscalationKind.NETWORK,

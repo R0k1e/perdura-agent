@@ -16,7 +16,7 @@ from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextId
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.plugins")]
+pytestmark = pytest.mark.anyio
 
 _SECRET_VALUE = "Bearer super-secret-mcp-token-value-991"  # pragma: allowlist secret
 _HEADER_NAME = "X-Private-Route-Header"

@@ -92,7 +92,7 @@ from perdura.sdk import (
 )
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("permission.admission")]
+pytestmark = pytest.mark.anyio
 
 _PERSONAL = ContextId("personal")
 _WORKSPACE = ContextId("workspace-1")

@@ -20,7 +20,7 @@ from perdura.sdk import (
 from perdura.sdk._generated.models import Folder
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 
 async def test_workspace_listing_shows_once_in_volatile_state_and_keeps_prefix_cached(

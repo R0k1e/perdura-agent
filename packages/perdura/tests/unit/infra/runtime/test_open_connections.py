@@ -27,7 +27,7 @@ from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("permission.admission")]
+pytestmark = pytest.mark.anyio
 
 _OWNER = ContextId("owner")
 _FILES = NetworkDestinationRequirement(host="files.example.test", port=443)

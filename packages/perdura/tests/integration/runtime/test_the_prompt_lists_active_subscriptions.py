@@ -13,7 +13,7 @@ from helpers.conversation_runs import converse, permitted_workspace_context
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.events")]
+pytestmark = pytest.mark.anyio
 
 
 def _prompt_parts(payload: object) -> tuple[str, str, str, str]:

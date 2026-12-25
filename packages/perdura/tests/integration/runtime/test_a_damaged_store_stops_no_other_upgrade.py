@@ -34,7 +34,7 @@ from perdura.infra.persistence.message_log.released_upgrade.permission_entries i
 from perdura.kernel.context.rows import DELEGATION
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _PERSISTED = Path(__file__).parents[2] / "fixtures/persisted"
 _GRANTS = _PERSISTED / "released_grants_1"

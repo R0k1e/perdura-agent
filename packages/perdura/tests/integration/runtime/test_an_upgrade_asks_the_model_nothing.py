@@ -35,7 +35,7 @@ from perdura.kernel.context.section_rows import sections_head
 from perdura.primitive.identities import ContextId, OccurredAt
 from perdura.primitive.json import canonical_json
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 _RELEASED = Path(__file__).parents[2] / "fixtures/persisted/released_step_work_1"
 _MINIMUM = ExecutionConfig.model_fields["maintenance_idle_min_tail_chars"].default
