@@ -138,6 +138,8 @@ def code_run_fact(rows: RowReader, record: CodeRunRecord) -> CodeRunFact:
         turn=None
         if record.turn_message_id is None
         else rows.get(TURN, str(record.turn_message_id)),
+        head_call=record.head_call,
+        namespace_change_counts=record.namespace_change_counts,
     )
 
 

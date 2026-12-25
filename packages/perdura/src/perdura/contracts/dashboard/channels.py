@@ -1,10 +1,44 @@
 """A Channel as the Dashboard lists it, and what its reader has seen."""
 
+from enum import StrEnum
+from typing import Self
+
 from perdura.abi.plugin.channel import (
     ChannelLastMessageView,
+    ChannelMessageView,
 )
+from perdura.contracts.dashboard.code_runs import DashboardCodeRunView
+from perdura.contracts.messaging.cursor import MessageLogCursor
 from perdura.primitive.identities import ChannelId, ContextId, EndpointId, MessageId
-from pydantic import BaseModel, ConfigDict, Field, RootModel
+from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
+
+
+class DashboardChannelActivityKind(StrEnum):
+    MESSAGE = "message"
+    CODE_RUN = "code_run"
+
+
+class DashboardChannelActivityItem(BaseModel, frozen=True):
+    """One interleaved message or CodeRun in a channel's full activity stream."""
+
+    kind: DashboardChannelActivityKind
+    order_key: int = Field(ge=0)
+    recorded_at: float
+    message: ChannelMessageView | None = None
+    code_run: DashboardCodeRunView | None = None
+    # Server-computed total measured execution duration (ms) for a complete
+    # contiguous run of CodeRuns between messages; absent when unmeasured or
+    # when the group continues past this page.
+    group_duration_ms: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _validate_kind_payload(self) -> Self:
+        if self.kind is DashboardChannelActivityKind.MESSAGE:
+            if self.message is None or self.code_run is not None:
+                raise ValueError("Activity message entry requires message only")
+        elif self.code_run is None or self.message is not None:
+            raise ValueError("Activity code_run entry requires code_run only")
+        return self
 
 
 class DashboardChannelParticipant(BaseModel, frozen=True):
@@ -44,13 +78,27 @@ class DashboardChannel(BaseModel, frozen=True):
     has_active_run: bool = False
 
 
+class DashboardChannelMessagePage(BaseModel, frozen=True):
+    messages: list[ChannelMessageView] = Field(
+        default_factory=list,
+        json_schema_extra={"default": []},
+    )
+    activity: list[DashboardChannelActivityItem] | None = None
+    has_more: bool
+    next_cursor: str | None = None
+    stream_cursor: MessageLogCursor
+
+
 class DashboardChannelListResponse(RootModel[tuple[DashboardChannel, ...]]):
     model_config = ConfigDict(frozen=True)
 
 
 __all__ = (
     "DashboardChannel",
+    "DashboardChannelActivityItem",
+    "DashboardChannelActivityKind",
     "DashboardChannelListResponse",
+    "DashboardChannelMessagePage",
     "DashboardChannelParticipant",
 )
 

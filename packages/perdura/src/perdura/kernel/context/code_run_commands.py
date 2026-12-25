@@ -127,7 +127,11 @@ from perdura.kernel.execution.grounded_write_gate import (
 )
 from perdura.kernel.execution.models import StepProgress, text_sha256
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
-from perdura.kernel.execution.observation_deltas import variable_deltas_between
+from perdura.kernel.execution.observation_deltas import (
+    code_head_call,
+    step_namespace_change_counts,
+    variable_deltas_between,
+)
 from perdura.kernel.execution.progress import (
     code_run_observation_digest,
     code_run_state_changed,
@@ -192,6 +196,7 @@ def submit_code_run(tx: ContextTransaction, data: SubmitCodeRun) -> None:
             turn_message_id=data.message_id if wrote_it else None,
             subscription_id=submission.subscription_id,
             work_item_ids=() if origin is None else answered_work(tx, origin),
+            head_call=code_head_call(submission.canonical_code),
         ),
     )
     if admission is None:
@@ -247,7 +252,16 @@ def settle_code_run(tx: ContextTransaction, data: SettleCodeRun) -> None:
         at=data.occurred_at,
         source=data.source,
     )
+    previous_namespace = tx.get(NAMESPACE_VIEW, "singleton")
     view = _namespace_view(tx, data, fact, submission)
+    change_counts = (
+        None
+        if view is None
+        else step_namespace_change_counts(
+            view.observed(),
+            None if previous_namespace is None else previous_namespace.observed(),
+        )
+    )
     _commit_namespace(tx, data, fact, submission)
     tx.delete(submission, claim)
     tx.put(fact.current_projection())
@@ -261,6 +275,7 @@ def settle_code_run(tx: ContextTransaction, data: SettleCodeRun) -> None:
                     "work_item_ids": tuple(
                         dict.fromkeys((*record.work_item_ids, *changed_work))
                     ),
+                    "namespace_change_counts": change_counts,
                 }
             )
         )

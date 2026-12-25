@@ -13,6 +13,8 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneNamespaceObservation,
     AgentDataPlaneUnserializableOmission,
 )
+from perdura.abi.notice.message_transform import MESSAGE_POSTED
+from perdura.abi.plugin.events import EventSourceKind
 from perdura.abi.plugin.interaction_protocol import INTERACTION_REQUEST_HANDLE_TYPES
 from perdura.abi.tool.handle_status import (
     ReferenceState,
@@ -28,9 +30,12 @@ from perdura.app.turn_usage_view import usage_view
 from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunErrorView,
     DashboardCodeRunId,
+    DashboardCodeRunNamespaceChangeCountsView,
+    DashboardCodeRunOrigin,
     DashboardCodeRunRef,
     DashboardCodeRunStatus,
     DashboardCodeRunView,
+    DashboardCodeRunWakeKind,
     DashboardNamespaceFunctionView,
     DashboardNamespaceHandleView,
     DashboardNamespaceVariableView,
@@ -45,15 +50,18 @@ from perdura.kernel.context.code_run_state import (
     NamespaceWriter,
     code_run_public_execution_id,
 )
+from perdura.kernel.context.events.messages import EVENT_FIRED
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
     CHANNEL,
     CODE_RUN_RECORD,
+    INPUT,
     MESSAGE,
     NAMESPACE_VIEW,
     OPERATION,
     SUBSCRIPTION,
     WORK_ITEM,
+    addressed_inference,
 )
 from perdura.kernel.context.work.operations import operation_work_item_id, work_change
 from perdura.kernel.execution.handle_authorities import (
@@ -67,6 +75,7 @@ from perdura.kernel.execution.handle_state_refresh import (
     observe_handle_from_rows,
     resolve_handle_states,
 )
+from perdura.kernel.execution.observation_deltas import code_head_call
 from perdura.kernel.execution.sandbox_errors import (
     SANDBOX_DEATH_STEP_ERROR_LOCATION,
 )
@@ -96,8 +105,57 @@ _TRANSITIONS = {
 }
 
 
+def _code_run_head_call(rows: RowReader, fact: CodeRunFact) -> str | None:
+    if fact.head_call is not None:
+        return fact.head_call
+    archived = archived_code_run(rows, str(fact.code_run_id))
+    if archived is not None and archived.code is not None:
+        return code_head_call(archived.code)
+    return None
+
+
+def _code_run_wake_kind(rows: RowReader, fact: CodeRunFact) -> DashboardCodeRunWakeKind:
+    if fact.origin is DashboardCodeRunOrigin.MAINTENANCE:
+        return DashboardCodeRunWakeKind.MAINTENANCE
+    if fact.origin is DashboardCodeRunOrigin.SUBSCRIPTION:
+        subscription = (
+            None
+            if fact.subscription_id is None
+            else rows.get(SUBSCRIPTION, str(fact.subscription_id))
+        )
+        if (
+            subscription is not None
+            and subscription.subscription.source.kind is EventSourceKind.MESSAGE
+        ):
+            return DashboardCodeRunWakeKind.MESSAGE
+        return DashboardCodeRunWakeKind.SUBSCRIPTION
+    admission = (
+        None
+        if fact.inference_id is None
+        else addressed_inference(rows, fact.inference_id)
+    )
+    if admission is None:
+        return DashboardCodeRunWakeKind.CODE
+    if admission.maintenance:
+        return DashboardCodeRunWakeKind.MAINTENANCE
+    wake_id = str(admission.origin.input_message_id)
+    if (
+        admission.communication_origin is not None
+        or rows.get(MESSAGE, wake_id) is not None
+    ):
+        return DashboardCodeRunWakeKind.MESSAGE
+    entry = rows.get(INPUT, wake_id)
+    if entry is not None:
+        if entry.name == EVENT_FIRED:
+            return DashboardCodeRunWakeKind.SUBSCRIPTION
+        if entry.name == MESSAGE_POSTED:
+            return DashboardCodeRunWakeKind.MESSAGE
+    return DashboardCodeRunWakeKind.CODE
+
+
 def code_run_view(rows: RowReader, fact: CodeRunFact) -> DashboardCodeRunView:
     turn = fact.turn
+    counts = fact.namespace_change_counts
     return DashboardCodeRunView(
         context_id=fact.context_id,
         code_run_id=fact.code_run_id,
@@ -105,7 +163,9 @@ def code_run_view(rows: RowReader, fact: CodeRunFact) -> DashboardCodeRunView:
         inference_id=fact.inference_id,
         subscription_id=fact.subscription_id,
         origin=fact.origin,
+        wake_kind=_code_run_wake_kind(rows, fact),
         title=fact.title,
+        head_call=_code_run_head_call(rows, fact),
         status=fact.status,
         submitted_at=fact.submitted_at,
         started_at=fact.started_at,
@@ -115,6 +175,13 @@ def code_run_view(rows: RowReader, fact: CodeRunFact) -> DashboardCodeRunView:
         execution_ms=fact.execution_ms,
         operations=stated_operations(rows, fact),
         work_item_transitions=work_transitions(rows, fact),
+        namespace_change_counts=None
+        if counts is None
+        else DashboardCodeRunNamespaceChangeCountsView(
+            variables=counts.variables,
+            functions=counts.functions,
+            handles=counts.handles,
+        ),
         error=fact.error,
     )
 

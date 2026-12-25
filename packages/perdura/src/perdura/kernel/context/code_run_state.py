@@ -37,6 +37,7 @@ from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.execution.captured_file_operations import CapturedFileOperations
 from perdura.kernel.execution.models import StepProgress
 from perdura.kernel.execution.namespace_generation import NamespaceGenerationCommit
+from perdura.kernel.execution.namespace_observation import StepNamespaceChangeCounts
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.execution.workspace_changes import WorkspaceChanges
@@ -690,6 +691,13 @@ class CodeRunRecord(BaseModel):
     # the input that reports its end.
     shown: tuple[CodeRunShown, ...] = Field(
         default=(), exclude_if=lambda value: not value
+    )
+    # First top-level call in canonical_code, reduced to one display line.
+    head_call: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Per-class namespace changes recorded when this CodeRun committed a
+    # namespace; None when no namespace was committed or recorded.
+    namespace_change_counts: StepNamespaceChangeCounts | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
 
 

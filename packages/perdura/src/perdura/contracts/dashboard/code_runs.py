@@ -60,6 +60,24 @@ class DashboardCodeRunOrigin(StrEnum):
     MAINTENANCE = "maintenance"
 
 
+@unique
+class DashboardCodeRunWakeKind(StrEnum):
+    """What woke the execution: a message, a subscription event, code, or maintenance."""
+
+    MESSAGE = "message"
+    SUBSCRIPTION = "subscription"
+    CODE = "code"
+    MAINTENANCE = "maintenance"
+
+
+class DashboardCodeRunNamespaceChangeCountsView(_CodeRunView):
+    """Recorded per-class namespace changes when a CodeRun committed its namespace."""
+
+    variables: int = Field(ge=0)
+    functions: int = Field(ge=0)
+    handles: int = Field(ge=0)
+
+
 class DashboardCodeRunRef(_CodeRunView):
     context_id: ContextId
     # The Inference that submitted it; absent for subscription code.
@@ -124,7 +142,9 @@ class DashboardCodeRunView(_CodeRunView):
     inference_id: InferenceAddress | None
     subscription_id: SubscriptionId | None = None
     origin: DashboardCodeRunOrigin
+    wake_kind: DashboardCodeRunWakeKind | None = None
     title: str | None
+    head_call: str | None = None
     status: DashboardCodeRunStatus
     submitted_at: OccurredAt
     started_at: OccurredAt | None
@@ -135,6 +155,7 @@ class DashboardCodeRunView(_CodeRunView):
     execution_ms: int | None = Field(default=None, ge=0)
     operations: tuple[DashboardOperationView, ...] = ()
     work_item_transitions: tuple[DashboardWorkItemTransitionView, ...] = ()
+    namespace_change_counts: DashboardCodeRunNamespaceChangeCountsView | None = None
     error: str | None = None
 
 
@@ -297,6 +318,7 @@ __all__ = [
     "DashboardCodeRunErrorView",
     "DashboardCodeRunFilesView",
     "DashboardCodeRunId",
+    "DashboardCodeRunNamespaceChangeCountsView",
     "DashboardCodeRunOrigin",
     "DashboardCodeRunPage",
     "DashboardCodeRunPromptView",
@@ -304,6 +326,7 @@ __all__ = [
     "DashboardCodeRunStatus",
     "DashboardCodeRunStopPointView",
     "DashboardCodeRunView",
+    "DashboardCodeRunWakeKind",
     "DashboardNamespaceFunctionView",
     "DashboardNamespaceHandleView",
     "DashboardNamespaceVariableView",

@@ -26,6 +26,8 @@ from perdura.app.channel_views import (
     channel_reader,
     message_views,
 )
+from perdura.app.code_run_facts import code_run_fact
+from perdura.app.code_run_views import code_run_view
 from perdura.app.context_actor_access import (
     ContextChangeSubscription,
     ContextLogAdvanceSubscription,
@@ -38,6 +40,12 @@ from perdura.app.reclaimed_workspace_reopening import (
     reaching,
 )
 from perdura.app.resource_use_cases import ResourceApplicationService
+from perdura.contracts.dashboard.channels import (
+    DashboardChannelActivityItem,
+    DashboardChannelActivityKind,
+    DashboardChannelMessagePage,
+)
+from perdura.contracts.dashboard.code_runs import DashboardCodeRunView
 from perdura.contracts.dashboard.projection import (
     DashboardProjectionEvent,
     DashboardProjectionEventKind,
@@ -84,6 +92,8 @@ from perdura.kernel.context.code_run_definitions import (
     InferenceRequestRecorded,
 )
 from perdura.kernel.context.code_run_state import (
+    CodeRunOrigin,
+    CodeRunRecord,
     InferenceContextFull,
     inference_public_id,
 )
@@ -92,7 +102,7 @@ from perdura.kernel.context.inference_admission import (
 )
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.rows import READ_CURSOR
+from perdura.kernel.context.rows import CODE_RUN_RECORD, MESSAGE, READ_CURSOR
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
@@ -106,6 +116,7 @@ from perdura.kernel.messaging.message_log import (
     MessageLogPage,
     PositionedMessage,
 )
+from perdura.kernel.messaging.rows import RowPage
 from perdura.kernel.run.change_names import projected_change_names
 from perdura.kernel.run.messages import (
     RunChanged,
@@ -129,6 +140,54 @@ _STREAM_KEEPALIVE_INTERVAL_SECONDS = 15.0
 # A busy Run advances its log several times a second; a stream reader receives
 # what arrives inside one window after a change as one following change.
 _CHANGE_COALESCE_SECONDS = 1.0
+_ACTIVITY_CURSOR_PREFIX = "activity:v1:"
+
+
+def _encode_activity_cursor(msg_before: int | None, run_before: int | None) -> str:
+    msg_part = "" if msg_before is None else str(msg_before)
+    run_part = "" if run_before is None else str(run_before)
+    return f"{_ACTIVITY_CURSOR_PREFIX}{msg_part}:{run_part}"
+
+
+def _decode_activity_cursor(cursor: str | None) -> tuple[int | None, int | None]:
+    if cursor is None:
+        return None, None
+    if not cursor.startswith(_ACTIVITY_CURSOR_PREFIX):
+        raise ValueError(f"Invalid channel activity cursor: {cursor!r}")
+    rest = cursor.removeprefix(_ACTIVITY_CURSOR_PREFIX)
+    parts = rest.split(":")
+    if len(parts) != 2:
+        raise ValueError(f"Invalid channel activity cursor: {cursor!r}")
+    parsed: list[int | None] = []
+    for raw in parts:
+        if raw == "":
+            parsed.append(None)
+        elif raw.isdigit() and int(raw) >= 1:
+            parsed.append(int(raw))
+        else:
+            raise ValueError(f"Invalid channel activity cursor: {cursor!r}")
+    return parsed[0], parsed[1]
+
+
+def _non_maintenance_code_runs(
+    rows: ContextRows, *, before: int | None, limit: int
+) -> list[tuple[int, CodeRunRecord]]:
+    found: list[tuple[int, CodeRunRecord]] = []
+    scan_before = before
+    while len(found) <= limit:
+        read = rows.page(
+            CODE_RUN_RECORD,
+            RowPage(before=scan_before, limit=limit + 1, newest_first=True),
+        )
+        found.extend(
+            (number, record)
+            for number, record in read
+            if record.origin is not CodeRunOrigin.MAINTENANCE
+        )
+        if len(read) <= limit:
+            break
+        scan_before = read[-1][0]
+    return found[: limit + 1]
 
 
 def _message_inference(message: Message) -> InferenceAddress | None:
@@ -279,6 +338,160 @@ class ChannelUseCases:
             )
 
         async def execute() -> ChannelMessagePage:
+            return await self._runtime.read(call_context, context_id, page)
+
+        return await boundary_result(execute)
+
+    async def list_activity_page(
+        self,
+        context_id: ContextId,
+        channel_id: ChannelId,
+        *,
+        limit: int = 50,
+        cursor: str | None = None,
+        call_context: BoundaryCallContext,
+    ) -> Result[DashboardChannelMessagePage, BoundaryError]:
+        def page(rows: ContextRows) -> DashboardChannelMessagePage:
+            if not 1 <= limit <= 200:
+                raise ValueError("Activity page limit must be between 1 and 200")
+            channel_reader(rows, channel_id)
+            msg_before, run_before = _decode_activity_cursor(cursor)
+            msg_rows = list(
+                rows.page(
+                    MESSAGE,
+                    RowPage(
+                        lookup=("channel", str(channel_id)),
+                        before=msg_before,
+                        limit=limit + 1,
+                        newest_first=True,
+                    ),
+                )
+            )
+            run_rows = _non_maintenance_code_runs(rows, before=run_before, limit=limit)
+            merged: list[
+                tuple[
+                    DashboardChannelActivityKind,
+                    int,
+                    float,
+                    PostedCommunicationMessage | CodeRunRecord,
+                ]
+            ] = []
+            m_idx = 0
+            r_idx = 0
+            next_msg_before = msg_before
+            next_run_before = run_before
+            while len(merged) < limit and (
+                m_idx < len(msg_rows) or r_idx < len(run_rows)
+            ):
+                take_message = r_idx >= len(run_rows) or (
+                    m_idx < len(msg_rows)
+                    and (float(msg_rows[m_idx][1].occurred_at), msg_rows[m_idx][0])
+                    >= (float(run_rows[r_idx][1].submitted_at), run_rows[r_idx][0])
+                )
+                if take_message:
+                    num, msg = msg_rows[m_idx]
+                    merged.append(
+                        (
+                            DashboardChannelActivityKind.MESSAGE,
+                            num,
+                            float(msg.occurred_at),
+                            msg,
+                        )
+                    )
+                    next_msg_before = num
+                    m_idx += 1
+                else:
+                    num, rec = run_rows[r_idx]
+                    merged.append(
+                        (
+                            DashboardChannelActivityKind.CODE_RUN,
+                            num,
+                            float(rec.submitted_at),
+                            rec,
+                        )
+                    )
+                    next_run_before = num
+                    r_idx += 1
+            has_more = m_idx < len(msg_rows) or r_idx < len(run_rows)
+            next_is_code_run = r_idx < len(run_rows) and (
+                m_idx >= len(msg_rows)
+                or (float(run_rows[r_idx][1].submitted_at), run_rows[r_idx][0])
+                > (float(msg_rows[m_idx][1].occurred_at), msg_rows[m_idx][0])
+            )
+            page_messages = tuple(
+                item
+                for kind, _num, _at, item in merged
+                if kind is DashboardChannelActivityKind.MESSAGE
+                and isinstance(item, PostedCommunicationMessage)
+            )
+            projected_messages = message_views(rows, page_messages)
+            code_run_views: dict[int, DashboardCodeRunView] = {}
+            for pos, (kind, _num, _at, item) in enumerate(merged):
+                if kind is DashboardChannelActivityKind.CODE_RUN and isinstance(
+                    item, CodeRunRecord
+                ):
+                    code_run_views[pos] = code_run_view(rows, code_run_fact(rows, item))
+            group_durations: dict[int, int | None] = {}
+            idx = 0
+            while idx < len(merged):
+                if merged[idx][0] is not DashboardChannelActivityKind.CODE_RUN:
+                    idx += 1
+                    continue
+                end = idx + 1
+                while (
+                    end < len(merged)
+                    and merged[end][0] is DashboardChannelActivityKind.CODE_RUN
+                ):
+                    end += 1
+                truncated_newer = idx == 0 and cursor is not None
+                truncated_older = end == len(merged) and next_is_code_run
+                duration: int | None = None
+                if end - idx >= 2 and not truncated_newer and not truncated_older:
+                    measured = [
+                        code_run_views[pos].execution_ms
+                        for pos in range(idx, end)
+                        if code_run_views[pos].execution_ms is not None
+                    ]
+                    if measured:
+                        duration = sum(measured)
+                for pos in range(idx, end):
+                    group_durations[pos] = duration
+                idx = end
+            msg_view_iter = iter(projected_messages)
+            activity_items: list[DashboardChannelActivityItem] = []
+            for pos, (kind, num, recorded_at, _item) in enumerate(merged):
+                if kind is DashboardChannelActivityKind.MESSAGE:
+                    activity_items.append(
+                        DashboardChannelActivityItem(
+                            kind=kind,
+                            order_key=num,
+                            recorded_at=recorded_at,
+                            message=next(msg_view_iter),
+                        )
+                    )
+                else:
+                    activity_items.append(
+                        DashboardChannelActivityItem(
+                            kind=kind,
+                            order_key=num,
+                            recorded_at=recorded_at,
+                            code_run=code_run_views[pos],
+                            group_duration_ms=group_durations.get(pos),
+                        )
+                    )
+            return DashboardChannelMessagePage(
+                messages=projected_messages,
+                activity=activity_items,
+                has_more=has_more,
+                next_cursor=_encode_activity_cursor(next_msg_before, next_run_before)
+                if has_more
+                else None,
+                stream_cursor=encode_message_log_cursor(
+                    rows.position, context_id=context_id, channel_id=channel_id
+                ),
+            )
+
+        async def execute() -> DashboardChannelMessagePage:
             return await self._runtime.read(call_context, context_id, page)
 
         return await boundary_result(execute)

@@ -14,6 +14,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
     InferenceTurnRecord,
 )
+from perdura.kernel.execution.namespace_observation import StepNamespaceChangeCounts
 from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
@@ -48,6 +49,8 @@ class CodeRunFact:
     claim_id: MessageId | None = None
     settlement: CodeRunSettlement | None = None
     turn: InferenceTurnRecord | None = None
+    head_call: str | None = None
+    namespace_change_counts: StepNamespaceChangeCounts | None = None
 
     @property
     def ref(self) -> DashboardCodeRunRef:
