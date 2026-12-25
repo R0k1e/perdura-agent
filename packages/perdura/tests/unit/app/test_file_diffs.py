@@ -283,6 +283,34 @@ def test_captured_claim_with_missing_text_leaves_no_diff_reason_unrecognized() -
     assert change.no_diff_reason is None
 
 
+@pytest.mark.parametrize("long_side", ["before", "after"])
+def test_a_text_the_record_keeps_apart_is_named_as_too_long(long_side: str) -> None:
+    marker = {
+        "long_text": {
+            "ref": {"python_value_id": "2" * 64, "digest": "0" * 64},
+            "total_characters": 48_000,
+            "display": "First lines",
+        }
+    }
+    operation = _write_operation(
+        "write-1",
+        name="file.write",
+        arguments={
+            "path": "/task/task-1/report.txt",
+            "before_status": "captured",
+            "before_text": "short",
+            "after_status": "captured",
+            "after_text": "short",
+            f"{long_side}_text": marker,
+        },
+    )
+
+    (change,) = _changes((operation,))
+
+    assert change.kind is CapturedFileChangeKind.CHANGE_NO_DIFF
+    assert change.no_diff_reason is WriteContentCaptureStatus.OVER_THRESHOLD
+
+
 def test_read_direction_operations_are_never_projected() -> None:
     operation = _write_operation(
         "read-1",

@@ -21,6 +21,7 @@ from perdura.abi.execution.file_write_capture import (
     WholeFileDiff,
     WriteContentCaptureStatus,
 )
+from perdura.abi.execution.long_text import parse_long_text_marker
 from perdura.abi.execution.syscall import OperationRecord
 from perdura.kernel.operation.file_paths import recorded_file_operations
 from perdura.kernel.vfs.policy.access_policy import FileOperationDirection
@@ -58,6 +59,22 @@ def _status_member(value: object) -> WriteContentCaptureStatus | None:
         return None
 
 
+def _why_no_text(status: object, text: object) -> WriteContentCaptureStatus | None:
+    """Why one side of a recorded write has no text here.
+
+    A record keeps a long text apart and holds a marker in its place: such a
+    side was captured, and is too long to compare.
+    """
+
+    if status != _CAPTURED:
+        return _status_member(status)
+    if parse_long_text_marker(text) is not None:
+        return WriteContentCaptureStatus.OVER_THRESHOLD
+    # Claims captured but the text is missing or malformed: an unrecognized
+    # record, not a stated capture-status reason.
+    return None
+
+
 def _whole_file_text(arguments: object) -> _WholeFileCapture:
     """Return a representable `(old_text, new_text)`, or why one isn't.
 
@@ -74,26 +91,22 @@ def _whole_file_text(arguments: object) -> _WholeFileCapture:
     after_status = arguments.get("after_status")
     after_text = arguments.get("after_text")
     if after_status != _CAPTURED or not isinstance(after_text, str):
-        if after_status == _CAPTURED:
-            # Claims captured but the text is missing or malformed: an
-            # unrecognized record, not a stated capture-status reason.
-            return _WholeFileCapture(diff=None, no_diff_reason=None)
-        return _WholeFileCapture(diff=None, no_diff_reason=_status_member(after_status))
+        return _WholeFileCapture(
+            diff=None, no_diff_reason=_why_no_text(after_status, after_text)
+        )
     before_status = arguments.get("before_status")
     before_text = arguments.get("before_text")
     if before_status == _ABSENT:
         return _WholeFileCapture(diff=(None, after_text), no_diff_reason=None)
     if before_status == _CAPTURED and isinstance(before_text, str):
         return _WholeFileCapture(diff=(before_text, after_text), no_diff_reason=None)
-    if before_status == _CAPTURED:
-        # Claims captured but the text is missing or malformed: an
-        # unrecognized record, not a stated capture-status reason.
-        return _WholeFileCapture(diff=None, no_diff_reason=None)
     # Before-content over threshold, undecodable, not a regular file, or the
     # key is simply absent (a record this module does not recognize). Never
     # represented as `old_text: None` standing in for "unknown" -- that
     # spelling is reserved for a genuine `ABSENT`, handled above.
-    return _WholeFileCapture(diff=None, no_diff_reason=_status_member(before_status))
+    return _WholeFileCapture(
+        diff=None, no_diff_reason=_why_no_text(before_status, before_text)
+    )
 
 
 def captured_file_changes(
