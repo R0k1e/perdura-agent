@@ -7,18 +7,22 @@ Network off refuses before the socket is created, and no rule changes the route.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import socket
 import threading
 import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
+from pathlib import Path
 from typing import cast
 
 import pytest
 from helpers.network_object_admission import endpoint_authority
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.scripted_mail_servers import create_tls_material
 from perdura.abi.execution.network import (
+    DEFAULT_NETWORK_STREAM_POLICY,
     NetworkDatagramSocket,
     NetworkDestinationRequirement,
     NetworkHttpRequestHead,
@@ -27,12 +31,18 @@ from perdura.abi.execution.network import (
 )
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
 from perdura.abi.plugin.host_egress import NetworkEgressDenied
+from perdura.infra.runtime.sandbox.loopback_egress import TaskLoopbackStreamEgress
 from perdura.infra.runtime.sandbox.network_egress import (
     TaskLoopbackEgress,
     TaskNetworkEnvironment,
     task_egress_environment,
     task_local_addresses,
 )
+from perdura.infra.runtime.sandbox.network_egress_transport import (
+    UnixEgressClient,
+    UnixEgressServer,
+)
+from perdura.infra.runtime.sandbox.temp_root import allocate_sandbox_socket_path
 
 _BANNER = b"task-local-service"
 
@@ -405,3 +415,81 @@ def test_a_task_local_name_is_carried_to_both_loopback_families() -> None:
     assert task_local_addresses(_task_local(5173)) == ("127.0.0.1", "::1")
     assert task_local_addresses(_task_local(5173, host="::1")) == ("::1",)
     assert task_local_addresses(_task_local(5173, host="127.1.2.3")) == ("127.1.2.3",)
+
+
+@pytest.mark.anyio
+async def test_host_http_and_https_cross_a_raw_tcp_published_task_route(
+    tmp_path: Path,
+) -> None:
+    """Host-side HTTP and TLS run over the gateway's raw TCP-only loopback bridge."""
+
+    material = create_tls_material(tmp_path / "tls", "localhost")
+    tls_context = material.server_context()
+
+    async def _serve_tls(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        try:
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n"
+                b"tls-banner"
+            )
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    tls_server = await asyncio.start_server(_serve_tls, "127.0.0.1", 0, ssl=tls_context)
+    assert tls_server.sockets is not None
+    tls_port = int(tls_server.sockets[0].getsockname()[1])
+
+    socket_path = allocate_sandbox_socket_path("perdura-tl")
+    with _service(b"http-banner") as http_service:
+        listening_ports = {http_service.port, tls_port}
+
+        async def _listening(destination: NetworkDestinationRequirement) -> bool:
+            return destination.port in listening_ports
+
+        bridge_server = UnixEgressServer(
+            path=socket_path,
+            authority=TaskLoopbackStreamEgress(policy=DEFAULT_NETWORK_STREAM_POLICY),
+            listening=_listening,
+        )
+        await bridge_server.start()
+        try:
+            environment = TaskNetworkEnvironment(
+                task_environment={"SSL_CERT_FILE": str(material.ca_cert_path)},
+            )
+            environment.publish(
+                UnixEgressClient(
+                    socket_path=socket_path,
+                    policy=DEFAULT_NETWORK_STREAM_POLICY,
+                )
+            )
+            async with environment.route().open_http(
+                NetworkHttpRequestHead(
+                    method="GET",
+                    url=f"http://localhost:{http_service.port}/banner",
+                ),
+                _empty_body(),
+            ) as http_exchange:
+                http_body = b"".join([block async for block in http_exchange.body])
+
+            async with environment.route().open_http(
+                NetworkHttpRequestHead(
+                    method="GET",
+                    url=f"https://localhost:{tls_port}/secure",
+                ),
+                _empty_body(),
+            ) as https_exchange:
+                https_body = b"".join([block async for block in https_exchange.body])
+        finally:
+            await bridge_server.close()
+            tls_server.close()
+            await tls_server.wait_closed()
+
+    assert http_exchange.head.status_code == 200
+    assert http_body == b"http-banner"
+    assert https_exchange.head.status_code == 200
+    assert https_body == b"tls-banner"

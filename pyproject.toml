@@ -215,6 +215,9 @@ known-third-party = ["litellm"]
 # test_inference_module_boundary.py: fixed child Python import probe for module
 # boundary isolation.
 "packages/perdura/tests/unit/subsystem/execution/test_inference_module_boundary.py" = ["S603"]
+# test_network_gateway_server_imports.py: fixed child Python import probe
+# observing sys.modules after importing network_gateway_server.
+"packages/perdura/tests/unit/infra/runtime/sandbox/test_network_gateway_server_imports.py" = ["S603"]
 # test_store_connection_release.py: whether a process exits is only observable
 # from outside it, so a fixed, test-owned script runs in a child interpreter.
 "packages/perdura/tests/unit/tooling/test_store_connection_release.py" = ["S603"]
