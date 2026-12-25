@@ -23,9 +23,11 @@ from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app
 from helpers.inference_phases import SETTLED_PHASES
 from helpers.queued_inference import (
+    WAIT_FOR_RESULT_SECONDS,
     ExecutePythonTurn,
     QueuedInferenceServer,
     ScriptedTurn,
+    code_tool_turn,
     configure_local_provider,
     execute_python_turn,
     scripted_inference,
@@ -260,7 +262,7 @@ else:
 # The next Step can edit the manifest after observing the scaffolded file.
 def _scaffold_and_observe_program() -> ExecutePythonTurn:
     # KEEP: file.show in this Step; the next Step mutates the same paths (grounded write).
-    return execute_python_turn(
+    return code_tool_turn(
         "Scaffolding the confirmed draft and observing its default files.",
         f"""from pathlib import Path
 
@@ -274,6 +276,7 @@ else:
     plugin_path = draft["path"]
     draft_root = Path(plugin_path)
     await show(path=str(draft_root / "plugin.json"))""",
+        wait=WAIT_FOR_RESULT_SECONDS,
     )
 
 
@@ -300,7 +303,8 @@ authoring_report = {{
     )
 
 
-_VERIFY_PLUGIN_UI_PROGRAM = execute_python_turn(
+# The next turn writes the report this program binds at its end.
+_VERIFY_PLUGIN_UI_PROGRAM = code_tool_turn(
     "Verify the child can operate its inherited Plugin app in its browser.",
     f"""capabilities = await me.capabilities()
 plugin = next(
@@ -349,6 +353,7 @@ finally:
     await session.close()
 report = {{"ui_ports": ui["ports"], "app_link": ui["app_link"]}}
 """,
+    wait=WAIT_FOR_RESULT_SECONDS,
 )
 
 
