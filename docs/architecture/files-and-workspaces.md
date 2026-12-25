@@ -357,11 +357,10 @@ runs in a worker thread when each CodeRun starts and again when it settles,
 compares the two passes by `(size, mtime_ns)`, and joins with that CodeRun's
 own capture ledger into a single bounded `WorkspaceChanges` summary rendered as
 `changed while this code ran` (exact counts, then names with kind and size,
-within 1,000 characters, with no file bodies or diffs). Captured Python writes
-are attributed to their own CodeRun only; when either pass stops at the entry
-ceiling, no additions or removals are inferred from set differences and the
-summary states only files seen by both passes with different metadata, plus
-captured writes, noting that the workspace is too large to compare fully. A
+within 1,000 characters, with no file bodies or diffs). When either pass stops
+at the entry ceiling, no additions or removals are inferred from set differences
+and the summary states only files seen by both passes with different metadata,
+plus captured writes, noting that the workspace is too large to compare fully. A
 captured write whose bytes equal what the path already held is no change,
 although its modification time moved, so a CodeRun that only rewrites unchanged
 content mints no summary. The traversal holds no state between CodeRuns and

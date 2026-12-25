@@ -95,11 +95,7 @@ from perdura.kernel.execution.observation_render import (
 )
 from perdura.kernel.execution.public_value_projection import project_python_value
 from perdura.kernel.execution.python_value import PythonValueGraph
-from perdura.kernel.execution.workspace_changes import (
-    WorkdirSnapshotDelta,
-    build_workspace_changes,
-    workdir_relative_path,
-)
+from perdura.kernel.execution.workspace_changes import build_workspace_changes
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import StepId
 from perdura.primitive.text import omission_line, whole_at
@@ -210,10 +206,6 @@ class CodeRunTask(ContextHolder):
     context: CodeRunContext | None = None
     # The MCP servers it connects before its code, by the Handle name.
     connect_mcp: Mapping[str, str] = field(default_factory=dict)
-    # Captured-write ledger offsets of sibling runs already active at start.
-    other_start_write_counts: dict[str, int] = field(default_factory=dict)
-    # Paths written via captured Python calls by overlapping sibling runs.
-    sibling_captured_paths: set[str] = field(default_factory=set)
 
     def line_text(self, line: int) -> str | None:
         if 1 <= line <= len(self.source_lines):
@@ -827,11 +819,6 @@ async def _run(
     }
     ctx.begin_step_file_ledger()
     workdir_root = os.path.realpath(ctx.workdir) if ctx.workdir else ""
-    run.other_start_write_counts = {
-        other_token: other_scope.captured_write_count()
-        for other_token, other_scope in tuple(_SCOPES.items())
-        if other_token != run.token
-    }
     workdir_before: WorkdirSnapshot | None = None
     try:
         try:
@@ -913,49 +900,16 @@ async def _run(
         bind_submitted_handles(ns)
         report["file_writes"] = ctx.resolved_step_file_writes()
         report["file_reads"] = ctx.resolved_step_file_reads()
-        own_writes = ctx.all_resolved_step_file_writes()
-        for other_run in tuple(host.runs.values()):
-            start_index = other_run.other_start_write_counts.get(run.token, 0)
-            for entry in own_writes[start_index:]:
-                other_run.sibling_captured_paths.add(entry.path)
         if workdir_before is not None:
             workdir_after = await _walk_workdir_shielded(workdir_root)
-            sibling_paths = set(run.sibling_captured_paths)
-            for other_token, other_scope in tuple(_SCOPES.items()):
-                start_index = run.other_start_write_counts.get(other_token, 0)
-                sibling_paths.update(
-                    other_scope.captured_write_paths_since(start_index)
-                )
-            raw_delta = workdir_snapshot_delta(
+            workdir_delta = workdir_snapshot_delta(
                 root=workdir_root,
                 previous=workdir_before,
                 current=workdir_after,
             )
-            own_relative = {
-                rel
-                for entry in own_writes
-                if (rel := workdir_relative_path(workdir_root, entry.path)) is not None
-            }
-            excluded_relative = {
-                rel
-                for path in sibling_paths
-                if (rel := workdir_relative_path(workdir_root, path)) is not None
-            } - own_relative
-            workdir_delta = (
-                WorkdirSnapshotDelta(
-                    root=raw_delta.root,
-                    available=raw_delta.available,
-                    truncated=raw_delta.truncated,
-                    changes=tuple(
-                        change
-                        for change in raw_delta.changes
-                        if change.relative_path not in excluded_relative
-                    ),
-                )
-                if excluded_relative
-                else raw_delta
+            changes = build_workspace_changes(
+                ctx.all_resolved_step_file_writes(), workdir_delta
             )
-            changes = build_workspace_changes(own_writes, workdir_delta)
             report["workspace_changes"] = (
                 None if changes is None else changes.model_dump(mode="json")
             )

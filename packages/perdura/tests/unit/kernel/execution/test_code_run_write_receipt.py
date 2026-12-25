@@ -466,7 +466,7 @@ async def test_file_written_between_code_runs_is_not_reported_by_next_run(
 
 
 @pytest.mark.anyio
-async def test_overlapping_code_runs_attribute_captured_writes_only_to_their_owner(
+async def test_overlapping_code_runs_report_changes_while_each_ran(
     tmp_path: Path,
 ) -> None:
     with _sandbox_code_run_harness(tmp_path) as (ctx, writer, ns, workspace):
@@ -527,7 +527,7 @@ async def test_overlapping_code_runs_attribute_captured_writes_only_to_their_own
         assert isinstance(changes_b, dict)
         paths_a = {entry["path"] for entry in changes_a["entries"]}
         paths_b = {entry["path"] for entry in changes_b["entries"]}
-        assert paths_a == {"from_a.txt", "walk_only.txt"}
+        assert {"from_a.txt", "from_b.txt", "walk_only.txt"} <= paths_a
         assert paths_b == {"from_b.txt", "walk_only.txt"}
 
 

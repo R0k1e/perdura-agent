@@ -211,16 +211,6 @@ class SubmissionScope:
     _unreported_reads: list[tuple[str, str]] = field(default_factory=list)
     """The (path, digest) versions the Host has not been told of yet."""
 
-    def captured_write_count(self) -> int:
-        """How many captured Python writes this submission has ledgered so far."""
-
-        return len(self._step_file_writes)
-
-    def captured_write_paths_since(self, start: int) -> tuple[str, ...]:
-        """Paths captured by this submission from `start` onward."""
-
-        return tuple(entry.path for entry in self._step_file_writes[start:])
-
 
 CURRENT_SUBMISSION_SCOPE: ContextVar[SubmissionScope | None] = ContextVar(
     "perdura_submission_scope", default=None
