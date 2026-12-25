@@ -2679,7 +2679,7 @@
       },
       "CommandSelector": {
         "additionalProperties": false,
-        "description": "The command one leaving runs: its argv in one directory, as whom.\n\n``elevated`` is a command run as root. Nothing but its exact item ever\ncovers an elevated command. ``input_digest`` identifies what the command\nreads on standard input, so a grant of one script piped to an interpreter\nis not a grant of another one.",
+        "description": "The command one leaving runs: its argv in one directory, as whom.\n\n``elevated`` is a ``shell.sudo`` command. Nothing but its exact item ever\ncovers an elevated command. ``input_digest`` identifies what the command\nreads on standard input, so a grant of one script piped to an interpreter\nis not a grant of another one.",
         "properties": {
           "argv": {
             "items": {

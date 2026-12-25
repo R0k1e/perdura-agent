@@ -106,8 +106,8 @@ async def test_a_skill_is_listed_in_each_prompt_until_it_is_active(
     # the Agent has called anything, and the rest is counted.
     assert {"vendor-00", "plugin-authoring"} <= before.keys()
     assert left_out == len(_INSTALLED) + 1 - len(before)
-    # The Skill for a per-job UI is found by the words of that request.
-    assert "Request UI" in before["plugin-authoring"]
+    # The Skill for an app is found by the words a person uses for one.
+    assert "Build an app" in before["plugin-authoring"]
     # A Workspace can make helpers, and its own part of the prompt says so.
     own_part = _text(payloads[0]).split("[Agent]\nContext", 1)[1].split("\n\n", 1)[0]
     assert "agents.create(" in own_part

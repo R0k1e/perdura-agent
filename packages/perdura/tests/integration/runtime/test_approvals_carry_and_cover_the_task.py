@@ -21,7 +21,7 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
-from helpers.context_view import ContextView
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.grounded_work_prelude import grounded_programs
 from helpers.host_context_observation import parked, wait_for_context_state
@@ -635,7 +635,7 @@ async def test_a_watch_allowed_for_good_stops_once_settings_no_longer_hold_it(
             (protected_folder / "third.txt").write_text("arrived", encoding="utf-8")
             # A watch that may still read its folder fires well within this.
             await anyio.sleep(3)
-            stopped = await state.services.runtime.snapshot(workspace_id)
+            stopped = await view_context(state.services.runtime, workspace_id)
             assert [count for *_, count in _watches(stopped)] == [2]
         async with open_lane_host(tmp_path / "watched") as host:
             state = host_server_state(host.app)

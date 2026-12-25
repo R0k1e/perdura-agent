@@ -98,7 +98,10 @@ class _Conversation:
                 lambda current: (
                     len(current.code_run_ends) > count
                     and not current.open_code_runs
-                    and all(run.phase in SETTLED_RUN_PHASES for run in current.runs)
+                    and all(
+                        fact.phase in SETTLED_RUN_PHASES
+                        for fact in current.inference_facts
+                    )
                 )
                 or bool(_asking(current).keys() - answered),
                 f"the code of {marker} to ask or to end with its request",
@@ -445,7 +448,9 @@ async def test_an_approved_command_runs_once_in_the_sandbox_of_that_moment(
                 for operation in ended.operations
                 if str(operation.request.name) == "shell.invocation"
             ]
-            assert len(commands) == 1, commands
+            assert len(commands) == 1, [
+                item.model_dump_json() for item in ended.operations
+            ]
             assert f"command-started-as-{os.getuid()}" in commands[0]
             assert written.exists() is (after == "full-access"), commands[0]
 

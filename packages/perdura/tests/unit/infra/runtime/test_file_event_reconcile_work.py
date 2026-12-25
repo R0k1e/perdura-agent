@@ -282,7 +282,11 @@ def _subscription(
         subscription_id=SubscriptionId(f"event:instructions:run_workdir:{run_id}"),
         owner_context_id=_CONTEXT,
         origin=origin,
-        source=FileEventSource(paths=("AGENTS.md",), changes=changes, recursive=False),
+        source=FileEventSource(
+            paths=("AGENTS.md",),
+            changes=changes,
+            recursive=False,
+        ),
     )
 
 
@@ -643,7 +647,7 @@ def _agent_context(
     """One workspace and an optional explicit subscription."""
 
     run_id = RunId("run-live")
-    workdir = root / str(run_id) / "workdir"
+    workdir = root / "workspace"
     workdir.mkdir(parents=True, exist_ok=True)
     events = EventState()
     if extra is not None:
@@ -668,7 +672,7 @@ def _agent_subscription(
     *paths: str,
     changes: tuple[FileChangeKind, ...] = (FileChangeKind.CREATED,),
 ) -> EventSubscription:
-    directory = root / "run-live" / "workdir"
+    directory = root / "workspace"
     directory.mkdir(parents=True, exist_ok=True)
     return EventSubscription(
         filesystem_source=prepared_host_watch_source(directory),
