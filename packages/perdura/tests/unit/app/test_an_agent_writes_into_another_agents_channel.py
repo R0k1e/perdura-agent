@@ -90,12 +90,20 @@ def _no_resources(_context_id: ContextId) -> ResourceApplicationService:
     raise AssertionError("No file is attached")
 
 
-def _messages(*contexts: LivedContext) -> ContextAgentMessages:
+def _messages(
+    *contexts: LivedContext, copies: list[tuple[ContextId, ContextId]] | None = None
+) -> ContextAgentMessages:
+    handed = [] if copies is None else copies
+
+    async def hand_over(source: ContextId, receiver: ContextId) -> None:
+        handed.append((source, receiver))
+
     return ContextAgentMessages(
         access=cast("ContextExecutionAccess", _Admitted(*contexts)),
         coordinator=ContextAdmissionCoordinator(),
         resources=_no_resources,
         clock=lambda: OccurredAt(50.0),
+        hand_over=hand_over,
     )
 
 
@@ -160,7 +168,9 @@ async def test_a_message_lands_once_with_the_flags_of_the_work_that_sent_it(
     child = await open_lived_context(
         tmp_path / "child.db", context_id=CHILD, parent=CONTEXT
     )
-    messages, caller = _messages(parent, child), await _calls(parent, "a")
+    copies: list[tuple[ContextId, ContextId]] = []
+    messages = _messages(parent, child, copies=copies)
+    caller = await _calls(parent, "a")
     members = tuple(sorted((context_endpoint_id(CONTEXT), context_endpoint_id(CHILD))))
 
     async def send(expected: tuple[object, ...]) -> object:
@@ -178,6 +188,8 @@ async def test_a_message_lands_once_with_the_flags_of_the_work_that_sent_it(
     first, again = await send(members), await send(members)
 
     assert first == again
+    # Its code may name the Message next, so the sender's own rows get it first.
+    assert copies == [(CHILD, CONTEXT)] * 2
     (held,) = await child.read(lambda rows: rows.where(MESSAGE, "channel", str(SHARED)))
     assert held.sender_endpoint_id == context_endpoint_id(CONTEXT)
     assert held.request_flags == READ_ONLY
