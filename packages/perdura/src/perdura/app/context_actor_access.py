@@ -147,6 +147,17 @@ class ContextRuntimeUnavailableError(RuntimeError):
         if self.cause is ContextUnavailableCause.OWNER_FAILED:
             if self.failure is ContextOwnerFailure.RECORDS_INVALID:
                 return f"{subject}: a stored record it needs is damaged."
+            tried_again = {
+                ContextOwnerFailure.STORE_NOT_OPENED: "its store could not be opened, for a reason the system did not give",
+                ContextOwnerFailure.OPEN_FILES_EXHAUSTED: "Perdura has no open files left",
+                ContextOwnerFailure.MEMORY_EXHAUSTED: "Perdura has no memory left",
+                ContextOwnerFailure.DISK_FULL: "the disk is full",
+            }
+            if self.failure in tried_again:
+                return (
+                    f"{subject}: {tried_again[self.failure]}. Perdura tries it "
+                    "again until it opens."
+                )
             reason = {
                 ContextOwnerFailure.STORE_FAILED: "its store could not be read or written",
                 ContextOwnerFailure.OTHER: "its owner stopped with an error",

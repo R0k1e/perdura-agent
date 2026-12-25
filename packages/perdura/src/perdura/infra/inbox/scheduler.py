@@ -38,6 +38,7 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_name import MessageName
+from perdura.abi.observability import ContextOwnerFailure
 from perdura.abi.plugin.events import (
     event_task_argument,
 )
@@ -59,6 +60,10 @@ from perdura.app.context_actor_access import (
 from perdura.app.im_setup_restart import is_code_setup_call
 from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
+)
+from perdura.infra.process.exhausted_resource import (
+    TRY_AGAIN_SECONDS,
+    failure_to_try_again,
 )
 from perdura.infra.runtime.code_residency_pool import CodeResidencyPool
 from perdura.infra.runtime.context_observer_supervisor import (
@@ -2181,7 +2186,8 @@ class ContextScheduler:
         """Run one Context's lanes, replacing a crashed one up to the restart bound.
 
         A task that fails after it started records a diagnostic for its Context
-        and is replaced after the restart policy's doubling delay;
+        and is replaced after the restart policy's doubling delay, or as often
+        as it takes when the Host lacked a machine resource;
         reconciliation is idempotent from committed state, so the new task
         recovers what the old one left. A failure before the first start, a
         stop requested meanwhile, a replacement that cannot be built, or
@@ -2194,6 +2200,7 @@ class ContextScheduler:
         context_id = lanes.context_id
         started = _StartRecorder(task_status)
         failures = 0
+        lacked: ContextOwnerFailure | None = None
         try:
             while True:
                 began_at = anyio.current_time()
@@ -2201,21 +2208,32 @@ class ContextScheduler:
                     await lanes.run(task_status=started)
                     break
                 except Exception as error:
+                    lacks = failure_to_try_again(error)
+                    if lacks is not None and not started.fired:
+                        # Whoever starts it asks again.
+                        raise
                     if anyio.current_time() - began_at >= policy.stable_seconds:
                         failures = 0
-                    failures += 1
+                    if lacks is None:
+                        failures += 1
+                        delay = policy.first_delay_seconds * 2 ** (failures - 1)
+                    else:
+                        # Nothing is wrong with this Context, so the failure
+                        # does not count towards the bound.
+                        delay = TRY_AGAIN_SECONDS
                     restart = (
                         started.fired
                         and not lanes._stopping
                         and failures <= policy.attempts
                     )
-                    delay = policy.first_delay_seconds * 2 ** (failures - 1)
-                    logger.exception(
-                        "Context execution stopped: context_id={}", context_id
-                    )
-                    self._publish_execution_failure(
-                        context_id, error, delay=delay if restart else None
-                    )
+                    if lacks is None or lacks is not lacked:
+                        logger.exception(
+                            "Context execution stopped: context_id={}", context_id
+                        )
+                        self._publish_execution_failure(
+                            context_id, error, delay=delay if restart else None
+                        )
+                    lacked = lacks
                     if not restart:
                         self._faults[context_id] = error
                         break

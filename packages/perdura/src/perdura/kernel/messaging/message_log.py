@@ -169,6 +169,13 @@ class MessageLogOperationFailed(MessageLogError):
         )
 
 
+class MessageLogCommitRolledBack(MessageLogOperationFailed):
+    """A commit lacked a machine resource, and nothing of it was kept.
+
+    The store is intact and its writer goes on, so only the request fails.
+    """
+
+
 class MessageLogCapabilityUnavailable(MessageLogError):
     """The admitted store lacks a declared optional read capability."""
 
@@ -281,6 +288,7 @@ __all__ = [
     "LegacyRuntimeStateDetected",
     "MessageLogCapabilityUnavailable",
     "MessageLogClosed",
+    "MessageLogCommitRolledBack",
     "MessageLogDecodeFailed",
     "MessageLogError",
     "MessageLogOperationFailed",

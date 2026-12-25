@@ -1,5 +1,6 @@
 """Host residency starts from canonical directory state and releases every owner."""
 
+import errno
 from dataclasses import replace
 
 import pytest
@@ -24,6 +25,7 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
+from perdura.abi.observability import ContextOwnerFailure
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
     RuntimeDiagnosticDraft,
@@ -34,6 +36,7 @@ from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.resting_contexts import ContextRest
 from perdura.bootstrap.application_host import ShutdownClock
+from perdura.infra.runtime import context_residency
 from perdura.infra.runtime.context_residency import (
     ContextResidencyCoordinator,
     ContextResidencyView,
@@ -94,6 +97,9 @@ class Ports:
         self.resting: set[ContextId] = set()
         # Finished child Agents, whose close is requested when they are asked.
         self.over: set[ContextId] = set()
+        # How often each Context's rows, or its owner, are refused at first.
+        self.refused_reads: dict[ContextId, int] = {}
+        self.refused_openings: dict[ContextId, int] = {}
         self.with_process: set[ContextId] = set()
         self.with_session: set[ContextId] = set()
         self.with_command: set[ContextId] = set()
@@ -190,8 +196,17 @@ class Ports:
         if self.fail_close:
             raise OSError("Subscription close failed")
 
+    async def open_again(self, context_id: ContextId) -> ContextOwnerFailure | None:
+        if not self.refused_openings.get(context_id):
+            return None
+        self.refused_openings[context_id] -= 1
+        return ContextOwnerFailure.DISK_FULL
+
     async def now(self, owner: ContextId) -> ContextNow:
         self.events.append(("now", owner))
+        if self.refused_reads.get(owner):
+            self.refused_reads[owner] -= 1
+            raise OSError(errno.EMFILE, "Too many open files")
         return self.states[owner]
 
     async def read(self, context_id: ContextId, question: object) -> bool:
@@ -445,6 +460,35 @@ async def test_bad_provider_is_released_and_does_not_stop_sibling_context() -> N
     assert ("observer-start", ContextId("healthy")) in ports.events
     assert ports.diagnostics[0].code is RuntimeDiagnosticCode.CONTEXT_RESIDENCY_FAILED
     assert ports.diagnostics[0].context_id == ContextId("broken")
+
+
+async def test_a_read_that_lacked_descriptors_is_visited_again_without_an_advance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(context_residency, "TRY_AGAIN_SECONDS", 0.001)
+    ports = Ports()
+    owner = ContextId("broken")
+    ports.refused_reads[owner] = 3
+    with fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS), pytest.raises(StopListening):
+        await ports.coordinator().run()
+    assert ports.refused_reads[owner] == 0
+    assert ("observer-start", owner) in ports.events
+    # Stated once, however often it is asked.
+    assert [item.context_id for item in ports.diagnostics] == [owner]
+
+
+async def test_a_store_refused_for_now_is_opened_again_without_an_advance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(context_residency, "TRY_AGAIN_SECONDS", 0.001)
+    ports = Ports()
+    owner = ContextId("broken")
+    ports.refused_openings[owner] = 3
+    with fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS), pytest.raises(StopListening):
+        await ports.coordinator().run()
+    assert ("observer-start", owner) in ports.events
+    # Its owner stated the failure already.
+    assert ports.diagnostics == []
 
 
 async def test_subscription_cleanup_failure_does_not_skip_context_cleanup() -> None:

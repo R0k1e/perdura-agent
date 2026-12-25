@@ -47,6 +47,10 @@ from perdura.infra.persistence.message_log.store_publication import (
     require_owned_reservation,
     reserve_store_exclusively,
 )
+from perdura.infra.process.exhausted_resource import (
+    failure_to_try_again,
+    require_free_descriptors,
+)
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.kernel.context.change import CONTEXT_CHANGED
 from perdura.kernel.context.change_views import (
@@ -95,6 +99,7 @@ from perdura.kernel.messaging.message_log import (
     CommandIdReuseDetected,
     MessageLogCapabilityUnavailable,
     MessageLogClosed,
+    MessageLogCommitRolledBack,
     MessageLogDecodeFailed,
     MessageLogOperationFailed,
     MessageLogPage,
@@ -449,6 +454,7 @@ class SQLiteMessageLog:
                     path=resolved_path,
                     reason=error.reason,
                 ) from error
+        require_free_descriptors()
         await anyio.to_thread.run_sync(validate_existing_store, resolved_path)
 
         connection: aiosqlite.Connection | None = None
@@ -627,6 +633,7 @@ class SQLiteMessageLog:
                 f"path={str(path)!r} scope={scope.value!r}"
             )
         resolved_path = path.parent.resolve() / path.name
+        require_free_descriptors()
         await anyio.to_thread.run_sync(validate_existing_store, resolved_path)
         uri = readonly_uri(resolved_path)
         connection: aiosqlite.Connection | None = None
@@ -1405,7 +1412,15 @@ class SQLiteMessageLog:
                         type(error).__name__,
                         str(error),
                     )
-                    raise MessageLogOperationFailed(
+                    rolled_back = (
+                        failure_to_try_again(error) is not None
+                        and not self._connection.in_transaction
+                    )
+                    raise (
+                        MessageLogCommitRolledBack
+                        if rolled_back
+                        else MessageLogOperationFailed
+                    )(
                         location="SQLiteMessageLog.execute",
                         path=self._path,
                         reason=f"{type(error).__name__}: {error}",

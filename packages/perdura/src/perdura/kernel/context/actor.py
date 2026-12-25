@@ -25,6 +25,7 @@ from perdura.kernel.messaging.message_log import (
     AppendReceipt,
     CommandIdReuseDetected,
     ConcurrentWriterDetected,
+    MessageLogCommitRolledBack,
 )
 from perdura.kernel.messaging.row_commands import (
     CommandStore,
@@ -156,8 +157,13 @@ class ContextActor:
                 return
             try:
                 await self._process(request)
-            except (CommandIdReuseDetected, CommandRefusal) as error:
-                # Refused before anything was written: only the request fails.
+            except (
+                CommandIdReuseDetected,
+                CommandRefusal,
+                MessageLogCommitRolledBack,
+            ) as error:
+                # Nothing was written, or all of it was undone: only the request
+                # fails.
                 await request.fail(error)
             except Exception as error:
                 try:

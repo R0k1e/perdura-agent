@@ -11,12 +11,17 @@ from typing import Protocol, Self
 import anyio
 from anyio import ClosedResourceError, EndOfStream
 from anyio.abc import TaskGroup, TaskStatus
+from perdura.abi.observability import ContextOwnerFailure
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
     RuntimeDiagnosticDraft,
     RuntimeDiagnosticSeverity,
 )
 from perdura.app.context_actor_access import ContextLogAdvanceSubscription
+from perdura.infra.process.exhausted_resource import (
+    TRY_AGAIN_SECONDS,
+    failure_to_try_again,
+)
 from perdura.infra.runtime.schedule_service import (
     ScheduleAdvanceSignal,
     ScheduleClock,
@@ -332,6 +337,7 @@ class ContextObserverSupervisor:
         policy = self._restart_policy
         context_id = entry.context_id
         failures = 0
+        lacked: ContextOwnerFailure | None = None
         try:
             with anyio.CancelScope() as scope:
                 entry.scope = scope
@@ -346,6 +352,18 @@ class ContextObserverSupervisor:
                             raise
                         if anyio.current_time() - began_at >= policy.stable_seconds:
                             failures = 0
+                        lacks = failure_to_try_again(error)
+                        if lacks is not None and entry.released:
+                            # Nothing is wrong with this Context, so the
+                            # failure does not count towards the bound.
+                            if lacks is not lacked:
+                                self._publish_failure(
+                                    context_id, error, delay=TRY_AGAIN_SECONDS
+                                )
+                            lacked = lacks
+                            await anyio.sleep(TRY_AGAIN_SECONDS)
+                            continue
+                        lacked = None
                         failures += 1
                         if not entry.released or failures > policy.attempts:
                             self._quarantine.add(context_id)

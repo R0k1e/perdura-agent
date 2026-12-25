@@ -262,7 +262,7 @@ class AgentHandle(BaseHandle):
                 ),
                 (
                     "unavailable_failure",
-                    "What failed for owner_failed: records_invalid, store_failed or other.",
+                    "What failed for owner_failed: records_invalid, store_failed, store_not_opened, open_files_exhausted, memory_exhausted, disk_full or other.",
                 ),
                 (
                     "unavailable_reason",

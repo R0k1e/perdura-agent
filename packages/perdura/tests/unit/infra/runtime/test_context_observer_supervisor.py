@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 from collections.abc import Callable
 from unittest.mock import Mock
 
@@ -10,6 +11,7 @@ import pytest
 from anyio.abc import TaskGroup
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.infra.runtime import context_observer_supervisor
 from perdura.infra.runtime.context_observer_supervisor import (
     OBSERVER_RESTART_POLICY,
     ContextObserverSupervisor,
@@ -541,8 +543,14 @@ async def test_a_held_first_reconcile_neither_holds_start_nor_overlaps_an_advanc
 class _RecordingSources(_SourceBindings):
     """Fail the named reconcile calls, and record how many bindings are held at once."""
 
-    def __init__(self, *failing_calls: int, stop_failure: bool = False) -> None:
+    def __init__(
+        self,
+        *failing_calls: int,
+        stop_failure: bool = False,
+        failure: Exception | None = None,
+    ) -> None:
         super().__init__()
+        self._failure = failure or ValueError("Source failed")
         self._failing_calls = failing_calls
         self._stop_failure = stop_failure
         self.held = 0
@@ -556,7 +564,7 @@ class _RecordingSources(_SourceBindings):
     async def reconcile(self, context_id: ContextId) -> None:
         await super().reconcile(context_id)
         if len(self.reconcile_calls) in self._failing_calls:
-            raise ValueError(f"Source failed for {context_id}")
+            raise self._failure
 
     async def stop(self, context_id: ContextId) -> None:
         await super().stop(context_id)
@@ -683,6 +691,27 @@ async def test_past_the_ceiling_a_context_stays_quarantined_until_it_is_stopped(
 
         await subject.manager.stop(_OWNER)
         assert subject.quarantine.reason(_OWNER) is None
+
+
+@pytest.mark.anyio
+async def test_a_lifetime_that_lacks_a_resource_is_replaced_until_it_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(context_observer_supervisor, "TRY_AGAIN_SECONDS", 0.001)
+    refused = _NO_DELAY.attempts + 3
+    subject = _Restarting(
+        _RecordingSources(
+            *range(1, refused + 1),
+            failure=OSError(errno.EMFILE, "Too many open files"),
+        ),
+        _NO_DELAY,
+    )
+    async with subject.manager:
+        await subject.manager.start(_OWNER)
+        await _wait_for_count(subject.sources.reconcile_calls, refused + 1)
+        assert subject.manager.is_running(_OWNER)
+        assert subject.quarantine.reason(_OWNER) is None
+        assert len(subject.published) == 1
 
 
 @pytest.mark.anyio

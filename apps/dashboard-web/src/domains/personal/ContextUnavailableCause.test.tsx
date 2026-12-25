@@ -52,6 +52,19 @@ it("names the parent a workspace is waiting on and opens the parent", async () =
   } finally { await view.close(); }
 });
 
+const triedAgain = ["store_not_opened", "open_files_exhausted", "memory_exhausted", "disk_full"] as const;
+
+it.each([Locale.EN, Locale.ZH_CN].flatMap(locale => triedAgain.map(failure => [locale, failure] as const)))("states in %s why a workspace is tried again (%s) and asks for no restart", async (locale, kind) => {
+  setLocale(locale);
+  const failure = unavailable({ context_id: "finance", cause: "owner_failed", failure: kind, plugins: [] });
+  const view = await mount(<RetryableFailure connectionId="remote" failure={failure} onRetry={() => undefined} />);
+  try {
+    expect(view.text()).toContain(t(`personal.unavailableCause.ownerFailed.${kind}`, { workspace: "Finance app" }));
+    expect(view.text()).toContain(t("personal.unavailableCause.triedAgain"));
+    expect(view.text()).not.toContain(t("personal.unavailableCause.restart"));
+  } finally { await view.close(); setLocale(Locale.EN); }
+});
+
 const ownerFailures = ["records_invalid", "store_failed", "other"] as const;
 
 it.each([Locale.EN, Locale.ZH_CN].flatMap(locale => ownerFailures.map(failure => [locale, failure] as const)))("states in %s what failed for an owner failure (%s) and the restart that opens it", async (locale, kind) => {

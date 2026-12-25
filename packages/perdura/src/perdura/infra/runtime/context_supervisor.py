@@ -51,6 +51,10 @@ from perdura.infra.persistence.message_log.sqlite import (
     MessageLogStoreAlreadyExists,
     SQLiteMessageLog,
 )
+from perdura.infra.process.exhausted_resource import (
+    failure_to_try_again,
+    refused_store_failure,
+)
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.abandoned_reads import AbandonedReads
 from perdura.infra.runtime.context_packages import ContextPackagesUnavailable
@@ -64,7 +68,7 @@ from perdura.kernel.actor.log_advance import (
     LogAdvanceHub,
     LogAdvanceSubscription,
 )
-from perdura.kernel.actor.ref import ActorClosedError
+from perdura.kernel.actor.ref import ActorClosedError, ActorFaultedError
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.command_table import ContextCommands
 from perdura.kernel.context.commands import OPEN_CONTEXT, OpenContext
@@ -194,12 +198,16 @@ def _failure_chain(error: BaseException) -> tuple[BaseException, ...]:
 
 
 def _owner_failure(
-    error: BaseException, phase: _OwnerFailurePhase, step: _OpeningStep | None
+    error: BaseException,
+    phase: _OwnerFailurePhase,
+    step: _OpeningStep | None,
+    store: Path,
 ) -> ContextOwnerFailure:
     """The kind of an owner's first failure, from its exception and its step.
 
     A record that fails validation while the owner opens is a records failure
-    whichever step read it.
+    whichever step read it. A cleanup that failed may still hold the store, so
+    the Context is not opened again, whatever the cleanup lacked.
     """
 
     chain = _failure_chain(error)
@@ -207,12 +215,19 @@ def _owner_failure(
         if isinstance(item, ContextRuntimeUnavailableError) and item.failure:
             return item.failure
     if phase is _OwnerFailurePhase.OPENING:
+        again = refused_store_failure(error, store)
+        if again is not None:
+            return again
         if any(isinstance(item, _RECORD_VALIDATION_FAILURES) for item in chain):
             return ContextOwnerFailure.RECORDS_INVALID
         if step is _OpeningStep.RECORDS:
             return ContextOwnerFailure.RECORDS_INVALID
         if step is _OpeningStep.STORE:
             return ContextOwnerFailure.STORE_FAILED
+    if phase is _OwnerFailurePhase.COMMAND:
+        again = failure_to_try_again(error)
+        if again is not None:
+            return again
     if any(isinstance(item, MessageLogOperationFailed) for item in chain):
         return ContextOwnerFailure.STORE_FAILED
     return ContextOwnerFailure.OTHER
@@ -287,11 +302,25 @@ class ContextSupervisor:
     def _quarantine(
         self, context_id: ContextId, error: BaseException, phase: _OwnerFailurePhase
     ) -> None:
-        first_failure = context_id not in self._unavailable
-        self._unavailable.setdefault(context_id, error)
+        known = self._unavailable.get(context_id)
         step = self._opening_steps.pop(context_id, None)
-        if first_failure:
-            self._failures[context_id] = _owner_failure(error, phase, step)
+        first_failure = known is None
+        if known is None or (
+            known is not error
+            and phase is _OwnerFailurePhase.OPENING
+            and self._is_tried_again(context_id)
+        ):
+            failure = _owner_failure(
+                error, phase, step, context_store_path(self._instance_root, context_id)
+            )
+            # Still refused for now, whatever is lacking by then, is no new
+            # failure.
+            first_failure = known is None or not failure.is_tried_again
+            self._unavailable[context_id] = error
+            self._failures[context_id] = failure
+        if known is None and self._is_tried_again(context_id):
+            # Residency tries it again, and this Context's log may not advance.
+            self._activity.publish_backend()
         if not first_failure and phase is not _OwnerFailurePhase.CLEANUP:
             return
         unavailable = self._unavailable_error(context_id)
@@ -321,6 +350,35 @@ class ContextSupervisor:
                 cause_type=type(error).__name__,
             )
         )
+
+    def _is_tried_again(self, context_id: ContextId) -> bool:
+        """Whether the owner is closed only until an opening succeeds."""
+
+        failure = self._failures.get(context_id)
+        return failure is not None and failure.is_tried_again
+
+    async def open_again(self, context_id: ContextId) -> ContextOwnerFailure | None:
+        """Open a Context whose store was refused for now, and let it rest again.
+
+        Nothing else may ever open it, as nothing it stores waits for an owner.
+        Return why it is refused still, which is stated already.
+        """
+
+        if not self._is_tried_again(context_id) or context_id in self._quiescing:
+            return None
+        try:
+            await self._owner(self._entry(context_id))
+        except ContextRuntimeUnavailableError as error:
+            if not self._is_tried_again(context_id):
+                raise
+            return error.failure
+        await self.release(context_id)
+        return None
+
+    def unavailable_owners(self) -> tuple[ContextRuntimeUnavailableError, ...]:
+        """The refusal of every Context known not to open."""
+
+        return tuple(map(self._unavailable_error, self._unavailable))
 
     def _unavailable_error(
         self, context_id: ContextId
@@ -384,6 +442,8 @@ class ContextSupervisor:
     async def _close_owner(self, context_id: ContextId) -> None:
         async with self._open_lock(context_id):
             await self._close_owner_held(context_id)
+            self._unavailable.pop(context_id, None)
+            self._failures.pop(context_id, None)
         await self._close_hub(context_id)
 
     async def release(self, context_id: ContextId) -> bool:
@@ -458,8 +518,6 @@ class ContextSupervisor:
             self._owners,
             self._stops,
             self._closures,
-            self._unavailable,
-            self._failures,
         ):
             owned.pop(context_id, None)
 
@@ -492,19 +550,26 @@ class ContextSupervisor:
         group = self._group()
         context_id = entry.intent.context_id
         async with self._open_lock(context_id):
-            self.require_available(context_id)
+            self._require_openable(context_id)
             existing = self._owners.get(context_id)
-            if existing is not None:
-                if not self._stops[context_id].is_set():
-                    return existing
-                # Its release gave up waiting for a slow close.
-                await self._close_owner_held(context_id)
+            if existing is not None and not self._stops[context_id].is_set():
+                return existing
+            # What a release that gave up on a slow close left, or an owner
+            # whose store was refused for now.
+            await self._close_owner_held(context_id)
             try:
                 return await group.start(self._serve_owner, entry)
             except Exception as error:
                 self._quarantine(context_id, error, _OwnerFailurePhase.OPENING)
-                await self._close_hub(context_id)
+                if not self._is_tried_again(context_id):
+                    await self._close_hub(context_id)
                 raise self._unavailable_error(context_id) from error
+
+    def _require_openable(self, context_id: ContextId) -> None:
+        """`require_available`, except that a store refused for now is asked again."""
+
+        if context_id in self._quiescing or not self._is_tried_again(context_id):
+            self.require_available(context_id)
 
     @asynccontextmanager
     async def _log(self, context_id: ContextId) -> AsyncIterator[SQLiteMessageLog]:
@@ -515,7 +580,7 @@ class ContextSupervisor:
 
         self._group()
         self._entry(context_id)
-        self.require_available(context_id)
+        self._require_openable(context_id)
         owner = self._owners.get(context_id)
         if owner is not None and not self._stops[context_id].is_set():
             owner.readers += 1
@@ -532,8 +597,13 @@ class ContextSupervisor:
                 owner_id=LogOwnerId(str(context_id)),
                 validate_history=False,
             )
-        except (MessageLogOperationFailed, LegacyRuntimeStateDetected) as error:
-            raise _unreadable(context_id, ContextOwnerFailure.STORE_FAILED) from error
+        except (
+            MessageLogOperationFailed,
+            LegacyRuntimeStateDetected,
+            OSError,
+            MemoryError,
+        ) as error:
+            raise self._unread(context_id, error) from error
         except (MessageLogValidationFailed, StoreRefused) as error:
             raise _unreadable(
                 context_id, ContextOwnerFailure.RECORDS_INVALID
@@ -564,9 +634,22 @@ class ContextSupervisor:
         self, entry: ContextDirectoryEntry, question: Callable[[ContextRows], AnswerT]
     ) -> AnswerT:
         answer = partial(self._answer_here, entry, question)
-        if reads_are_abandonable():
-            return await self._abandoned_reads.run(entry.intent.context_id, answer)
-        return await to_thread.run_sync(answer)
+        context_id = entry.intent.context_id
+        try:
+            if reads_are_abandonable():
+                return await self._abandoned_reads.run(context_id, answer)
+            return await to_thread.run_sync(answer)
+        except ContextRuntimeUnavailableError as error:
+            if (
+                error.failure is not None
+                and error.failure.is_tried_again
+                and error.context_id == context_id
+                and context_id not in self._owners
+            ):
+                # A Context whose rows are read first is stated and tried again
+                # like one whose owner was asked for first.
+                self._quarantine(context_id, error, _OwnerFailurePhase.OPENING)
+            raise
 
     def _answer_here[AnswerT](
         self, entry: ContextDirectoryEntry, question: Callable[[ContextRows], AnswerT]
@@ -594,11 +677,25 @@ class ContextSupervisor:
                 context_store_path(self._instance_root, context_id), context_id, asked
             )
         except (MessageLogOperationFailed, LegacyRuntimeStateDetected) as error:
-            raise _unreadable(context_id, ContextOwnerFailure.STORE_FAILED) from error
+            raise self._unread(context_id, error) from error
+        except (OSError, MemoryError) as error:
+            if failure_to_try_again(error) is None:
+                # What the question itself raised.
+                raise
+            raise self._unread(context_id, error) from error
         except (StoredRowInvalid, StoreRefused) as error:
             raise _unreadable(
                 context_id, ContextOwnerFailure.RECORDS_INVALID
             ) from error
+
+    def _unread(
+        self, context_id: ContextId, error: BaseException
+    ) -> ContextRuntimeUnavailableError:
+        store = context_store_path(self._instance_root, context_id)
+        return _unreadable(
+            context_id,
+            refused_store_failure(error, store) or ContextOwnerFailure.STORE_FAILED,
+        )
 
     async def now(self, context_id: ContextId) -> ContextNow:
         """Who the Context is and what it declares, read when it is asked."""
@@ -748,7 +845,7 @@ class ContextSupervisor:
 
         self._group()
         self._entry(context_id)
-        self.require_available(context_id)
+        self._require_openable(context_id)
         return self._hub(context_id).subscribe()
 
     async def submit(
@@ -764,7 +861,20 @@ class ContextSupervisor:
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
     ) -> AppendReceipt:
         owner = await self._owner(self._entry(context_id))
-        return await owner.actor.ref.ask(command, deadline=deadline)
+        try:
+            return await owner.actor.ref.ask(command, deadline=deadline)
+        except (
+            MessageLogOperationFailed,
+            ActorFaultedError,
+            OSError,
+            MemoryError,
+        ) as error:
+            # Nothing of the Command was kept, and the sender reads what was
+            # missing instead of a failed owner.
+            failure = failure_to_try_again(error)
+            if failure is None:
+                raise
+            raise _unreadable(context_id, failure) from error
 
     async def message(self, context_id: ContextId, message_id: MessageId) -> Message:
         positioned = await self.get_message(context_id, message_id)
@@ -1046,6 +1156,12 @@ class ContextSupervisor:
                 self._owners[context_id] = owner
                 self._stops[context_id] = stop
                 self._opening_steps.pop(context_id, None)
+                if self._unavailable.pop(context_id, None) is not None:
+                    logger.info(
+                        "Context opens again: context_id={} after={}",
+                        context_id,
+                        self._failures.pop(context_id),
+                    )
                 started = True
                 task_status.started(owner)
                 await stop.wait()
@@ -1090,7 +1206,9 @@ class ContextSupervisor:
                             context_id,
                             error,
                         )
-                if context_id in self._unavailable:
+                if context_id in self._unavailable and not self._is_tried_again(
+                    context_id
+                ):
                     await self._close_hub(context_id)
                 closure.completed.set()
 

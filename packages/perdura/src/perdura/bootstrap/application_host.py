@@ -1633,6 +1633,7 @@ async def _build_application_services(
             dashboard_assets_dir=DASHBOARD_ASSETS_DIR,
             runtime_state=lambda: lifecycle.state,
             runtime_fault=lambda: lifecycle.control_plane_fault,
+            unavailable_contexts=context.actors.unavailable_owners,
             process_boundary=host.process_boundary,
         ),
         runtime_queries=runtime_queries,

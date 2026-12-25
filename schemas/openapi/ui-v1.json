@@ -3083,6 +3083,10 @@
         "enum": [
           "records_invalid",
           "store_failed",
+          "store_not_opened",
+          "open_files_exhausted",
+          "memory_exhausted",
+          "disk_full",
           "other"
         ],
         "title": "ContextOwnerFailure",

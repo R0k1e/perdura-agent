@@ -406,7 +406,24 @@ class ContextOwnerFailure(StrEnum):
     RECORDS_INVALID = "records_invalid"
     # Its store could not be opened, read or written.
     STORE_FAILED = "store_failed"
+    # The system refused its store without a reason; nothing shows damage.
+    STORE_NOT_OPENED = "store_not_opened"
+    # The Host ran out of a machine resource. The Context is intact.
+    OPEN_FILES_EXHAUSTED = "open_files_exhausted"
+    MEMORY_EXHAUSTED = "memory_exhausted"
+    DISK_FULL = "disk_full"
     OTHER = "other"
+
+    @property
+    def is_tried_again(self) -> bool:
+        """Whether the Host opens the Context again by itself, without a restart."""
+
+        return self in (
+            ContextOwnerFailure.STORE_NOT_OPENED,
+            ContextOwnerFailure.OPEN_FILES_EXHAUSTED,
+            ContextOwnerFailure.MEMORY_EXHAUSTED,
+            ContextOwnerFailure.DISK_FULL,
+        )
 
 
 class AttentionGroupView(BaseModel):

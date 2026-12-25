@@ -19,6 +19,7 @@ from anyio import to_thread
 from omegaconf import DictConfig, OmegaConf
 from perdura.abi.execution.process_boundary import ResolvedProcessBoundary
 from perdura.abi.json import JsonObject, JsonValue
+from perdura.abi.observability import ContextOwnerFailure
 from perdura.abi.plugin.provider import (
     ProviderAuthReadiness,
     ProviderCredentialMode,
@@ -32,6 +33,7 @@ from perdura.app.application_boundary import (
     BoundaryError,
     boundary_result,
 )
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.health import (
     DiagnosticCode,
     HealthItem,
@@ -159,6 +161,7 @@ class HealthService:
         storage: ConfigStore | None = None,
         setup_service: SetupService,
         dashboard_assets_dir: Path,
+        unavailable_contexts: Callable[[], tuple[ContextRuntimeUnavailableError, ...]],
         plugin_registry: HealthPluginRegistryPort | None = None,
         runtime_state: Callable[[], InstanceRows] | None = None,
         runtime_fault: Callable[[], BaseException | None] | None = None,
@@ -167,6 +170,7 @@ class HealthService:
         self._storage = storage or ConfigStore()
         self._setup_service = setup_service
         self._dashboard_assets_dir = dashboard_assets_dir
+        self._unavailable_contexts = unavailable_contexts
         self._plugin_registry = plugin_registry
         self._runtime_state = runtime_state
         self._runtime_fault = runtime_fault
@@ -207,30 +211,32 @@ class HealthService:
             and report.finished_at is not None
             and report.finished_at >= self._created_at
         ):
-            return self._stating_restart(report)
+            return self._stating_this_host(report)
         items = (
             *(item for item in report.items if item.id != "runtime.sandbox"),
             _runtime_check_item(sandbox_check(boundary)),
         )
-        return self._stating_restart(
+        return self._stating_this_host(
             report.model_copy(
                 update={"items": items, "status": _aggregate_status(list(items))}
             )
         )
 
-    def _stating_restart(self, report: HealthReport) -> HealthReport:
-        """Add, to this Host's answer only, why it was started again.
+    def _stating_this_host(self, report: HealthReport) -> HealthReport:
+        """Add, to this Host's answer only, its last restart and what cannot open.
 
-        A report is persisted without it, so a later Host never reads it back.
+        A report is persisted without them, so a later Host never reads them back.
+        They leave its status: the phone app opens only on `ok`, and one Context
+        that cannot open must not close it to the others.
         """
 
         restart = self._restart
-        if restart is None:
-            return report
-        items = (*report.items, _restart_item(restart))
-        return report.model_copy(
-            update={"items": items, "status": _aggregate_status(list(items))}
+        unavailable = self._unavailable_contexts()
+        stated = (
+            *(() if restart is None else (_restart_item(restart),)),
+            *(() if not unavailable else (_unavailable_contexts_item(unavailable),)),
         )
+        return report.model_copy(update={"items": (*report.items, *stated)})
 
     async def check(self, profile: HealthProfile) -> HealthReport:
         runtime_fault = self._runtime_fault
@@ -252,7 +258,7 @@ class HealthService:
         ):
             return self.latest()
         self._write_report(report)
-        return self._stating_restart(report)
+        return self._stating_this_host(report)
 
     async def dashboard_latest(
         self,
@@ -883,6 +889,41 @@ def _restart_item(restart: HostRestart) -> HealthItem:
         status=HealthStatus.OK,
         message=host_restart_text(restart),
         details=restart.model_dump(mode="json", exclude={"restarted_process"}),
+    )
+
+
+def _unavailable_contexts_item(
+    unavailable: tuple[ContextRuntimeUnavailableError, ...],
+) -> HealthItem:
+    failures = {item.failure for item in unavailable if item.failure is not None}
+    reasons = sorted(
+        {str(item.failure or item.cause or "unavailable") for item in unavailable}
+    )
+    if failures & {
+        ContextOwnerFailure.OPEN_FILES_EXHAUSTED,
+        ContextOwnerFailure.MEMORY_EXHAUSTED,
+        ContextOwnerFailure.DISK_FULL,
+    }:
+        guide = "Free the resource; Perdura opens them again by itself."
+    elif ContextOwnerFailure.STORE_NOT_OPENED in failures:
+        guide = "Perdura tries them again; the Host log has the full error."
+    else:
+        guide = "Open one to read its cause; the Host log has the full error."
+    return HealthItem(
+        id="runtime.contexts",
+        title="Workspaces and Agents",
+        status=HealthStatus.WARNING,
+        code=DiagnosticCode.RUNTIME_UNHEALTHY,
+        message=(
+            f"{len(unavailable)} cannot open: "
+            + ", ".join(reason.replace("_", " ") for reason in reasons)
+            + "."
+        ),
+        guide=guide,
+        details={
+            "context_ids": sorted(str(item.context_id) for item in unavailable),
+            "reasons": list(reasons),
+        },
     )
 
 

@@ -160,14 +160,17 @@ it.
 A Run whose Plugins still cannot be loaded ends with that cause before its next
 model request. The Agent stays open and answers its next message.
 
-An owner that still fails to open is quarantined until Host restart. The first
+An owner that still fails to open is quarantined until Host restart, except one
+whose store was refused for now, as below. The first
 failure is logged once with its traceback; the `context.owner_failed`
 diagnostic and every 503 refusal carry its typed cause instead of exception
 text: `definition_pin_unavailable` with the Plugin names when a Catalog pin is
 gone, otherwise `owner_failed` with the kind of its first failure:
 `records_invalid` when a record failed validation while the owner opened or was read,
-`store_failed` when the store could not be opened, read or written, and
-`other`. The refusal detail names the Context whose owner
+`store_failed` when the store could not be opened, read or written,
+`store_not_opened` when the system refused a store that is there without a
+reason, `open_files_exhausted`, `memory_exhausted` or `disk_full` when the Host
+lacked that resource, and `other`. The refusal detail names the Context whose owner
 cannot open, which for a lineage read is the ancestor. The Dashboard directory
 and the attention query report such a Context, and a Context waiting on an
 unavailable ancestor as `parent_unavailable`, instead of failing their reads.
@@ -176,6 +179,18 @@ settings work; its workspaces stay readable, and new work in them is refused
 with Personal's cause while the declarations they inherit from it cannot be read.
 No other Personal is created. A damaged row of Personal that is no declaration,
 such as the saved configuration of one of its own Inferences, blocks no workspace.
+
+The last four kinds before `other` show no damage, so such a Context is tried
+again. `infra/process/exhausted_resource.py` is the one place that tells them
+apart; damage found first wins, and a missing store is damage. The Context stays
+stated as unavailable until its owner opens. Every Command asks for the owner
+again, and Context residency does so by itself every `TRY_AGAIN_SECONDS`, because
+the resource returns without a log advance. A lane or an observer lifetime that
+ends this way is replaced after the same delay without counting towards its
+restart bound. A commit refused by a full disk was rolled back: only its request
+fails, with that cause, and the owner goes on. The Dashboard health report lists every
+Context known not to open as the warning `runtime.contexts`, which leaves the
+report's status and the `/health` answer unchanged.
 
 An input that starts work is checked before it is stored: a person's message, a
 message or delegation of another Agent, a firing timer, a changed file and a

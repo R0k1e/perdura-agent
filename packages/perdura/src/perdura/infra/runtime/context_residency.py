@@ -2,6 +2,7 @@
 
 from collections.abc import Awaitable, Callable, Iterable
 from functools import partial
+from math import inf
 from time import time
 from types import FunctionType, MethodType
 from typing import Protocol
@@ -15,6 +16,7 @@ from anyio import (
 )
 from anyio.abc import TaskGroup
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.observability import ContextOwnerFailure
 from perdura.abi.plugin.host_ports import (
     ContextReleaseIntent,
     PluginKernelOpContextScope,
@@ -32,6 +34,10 @@ from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
 )
 from perdura.app.resting_contexts import ContextRest
+from perdura.infra.process.exhausted_resource import (
+    TRY_AGAIN_SECONDS,
+    failure_to_try_again,
+)
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.stop_budget import unwind_seconds
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
@@ -55,6 +61,7 @@ def _runs_code(rows: ContextRows) -> bool:
 
 class ResidentContexts(ContextReads, Protocol):
     async def now(self, context_id: ContextId) -> ContextNow: ...
+    async def open_again(self, context_id: ContextId) -> ContextOwnerFailure | None: ...
 
 
 class ContextChangeReceiver(Protocol):
@@ -171,6 +178,9 @@ class ContextResidencyCoordinator:
         # whose last visit failed, one still closing, and each open child
         # Agent, whose reclaim is asked at every log advance.
         self._revisit: set[ContextId] = set()
+        # What each Context lacked whose last visit can succeed later. It is
+        # visited again after a delay: the resource returns without an advance.
+        self._tried_again: dict[ContextId, ContextOwnerFailure] = {}
         # The record each Context's last visit read; None for a CLOSED one.
         self._records: dict[ContextId, ContextRecord | None] = {}
         # Transport opens waiting on a profile owner lock. Close cancels the
@@ -205,12 +215,18 @@ class ContextResidencyCoordinator:
     async def _next_changes(
         self, subscription: ContextChangeReceiver
     ) -> ContextChanges:
-        """Wait for the next advance, closing what stays quiet meanwhile."""
+        """Wait for the next advance, closing what stays quiet meanwhile.
 
+        Contexts that are tried again after a delay end the wait as well.
+        """
+
+        again = current_time() + TRY_AGAIN_SECONDS if self._tried_again else inf
         while True:
-            quiet = min(self._quiet_since.values(), default=float("inf"))
-            with CancelScope(deadline=quiet + self._rest_seconds):
+            quiet = min(self._quiet_since.values(), default=inf)
+            with CancelScope(deadline=min(quiet + self._rest_seconds, again)):
                 return await subscription.receive()
+            if current_time() >= again:
+                return ContextChanges(frozenset(self._tried_again))
             await self._close_resting()
 
     async def _close_resting(self) -> None:
@@ -290,6 +306,7 @@ class ContextResidencyCoordinator:
         for entry in self._instance().contexts.entries:
             context_id = entry.intent.context_id
             if entry.phase is not ContextProvisioningPhase.READY:
+                self._tried_again.pop(context_id, None)
                 self._revisit.discard(context_id)
                 self._records.pop(context_id, None)
                 self._quiet_since.pop(context_id, None)
@@ -302,7 +319,12 @@ class ContextResidencyCoordinator:
                 self._quiet_since.setdefault(context_id, current_time())
             # Kept until the visit finishes with nothing left to do.
             self._revisit.add(context_id)
+            lacked = self._tried_again.pop(context_id, None)
             try:
+                refused = await self._contexts.open_again(context_id)
+                if refused is not None:
+                    self._tried_again[context_id] = refused
+                    continue
                 state = await self._contexts.now(context_id)
                 if state.record.lifecycle is ContextLifecycle.CLOSED:
                     # Nothing runs in a CLOSED Context, so its owner stays
@@ -362,6 +384,14 @@ class ContextResidencyCoordinator:
                 elif await self._close(context_id):
                     self._revisit.discard(context_id)
             except Exception as error:
+                failure = failure_to_try_again(error)
+                if failure is not None:
+                    self._tried_again[context_id] = failure
+                    if failure is lacked or isinstance(
+                        error, ContextRuntimeUnavailableError
+                    ):
+                        # Stated already, the latter by the owner of its store.
+                        continue
                 self._report_unreconciled(context_id, error)
 
     def _report_unreconciled(self, context_id: ContextId, error: Exception) -> None:

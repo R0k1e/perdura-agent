@@ -15,6 +15,7 @@ from perdura.infra.persistence.message_log.schema import (
     require_no_earlier_format,
     row_owner_on,
 )
+from perdura.infra.process.exhausted_resource import require_free_descriptors
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.messaging.message_log import StoreRefused
@@ -35,6 +36,7 @@ def read_context_rows[AnswerT](
     scratch copy, `owner_database` names the store it was made of.
     """
 
+    require_free_descriptors()
     with translate_sqlite_errors(location="read_context_rows", path=path):
         connection = sqlite3.connect(readonly_uri(path), uri=True)
         try:

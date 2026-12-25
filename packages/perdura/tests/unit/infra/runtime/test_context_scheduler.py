@@ -1,5 +1,6 @@
 """Native execution uses real Context Actor transactions and Python Actor residency."""
 
+import errno
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -67,6 +68,7 @@ from perdura.abi.runtime_diagnostics import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.code_run_submission import submit_model_code
+from perdura.infra.inbox import scheduler
 from perdura.infra.inbox.scheduler import (
     ContextLanes,
     ExecuteCodeRun,
@@ -796,6 +798,48 @@ async def test_an_execution_loop_failing_past_the_bound_is_isolated(
             RuntimeDiagnosticCode.CONTEXT_EXECUTION_FAILED,
             RuntimeDiagnosticCode.CONTEXT_EXECUTION_FAILED,
         ]
+
+
+@pytest.mark.anyio
+async def test_an_execution_loop_that_lacks_a_resource_is_replaced_until_it_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A full disk does not count towards the bound, and is stated once."""
+
+    monkeypatch.setattr(scheduler, "TRY_AGAIN_SECONDS", 0.01)
+    refusals = 0
+    run_loop = ContextLanes.run
+
+    async def refused_often(
+        self: ContextLanes, *, task_status=anyio.TASK_STATUS_IGNORED
+    ) -> None:
+        nonlocal refusals
+        if refusals < 5:
+            refusals += 1
+            task_status.started()
+            await anyio.lowlevel.checkpoint()
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return await run_loop(self, task_status=task_status)
+
+    monkeypatch.setattr(ContextLanes, "run", refused_often)
+    async with _context(tmp_path) as contexts:
+        inference = await _admit_inference(contexts)
+        diagnostics = _Diagnostics()
+        async with build_native_scheduler(
+            contexts,
+            tmp_path,
+            owner=_OWNER,
+            diagnostics=diagnostics,
+            restart_policy=ObserverRestartPolicy(
+                attempts=1, first_delay_seconds=0.01, stable_seconds=300.0
+            ),
+        ) as execution:
+            await execution.start(_OWNER)
+            await _wait_for_inference_phase(
+                contexts, inference, InferencePhase.SUCCEEDED
+            )
+        assert refusals == 5
+        assert len(diagnostics.published) == 1
 
 
 async def _record_unsettled_code_effects(

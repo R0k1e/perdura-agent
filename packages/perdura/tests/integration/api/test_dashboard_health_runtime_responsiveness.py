@@ -90,6 +90,7 @@ def _health_app(tmp_path: Path) -> FastAPI:
         build_instance_paths(repo_root=tmp_path, instance_dir=tmp_path / ".perdura")
     )
     service = HealthService(
+        unavailable_contexts=tuple,
         storage=storage,
         dashboard_assets_dir=tmp_path / "dashboard",
         setup_service=_SetupServiceStub(),
