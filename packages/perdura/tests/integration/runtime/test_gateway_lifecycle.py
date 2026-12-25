@@ -511,15 +511,10 @@ class _GatewayRuntime:
             resources=current.resources,
             resource_validator=lambda endpoint_id, resource_ids, resources: None,
         )
-        produced = (
-            message,
-            *requested_sends(posted, current.communication, context_id),
-        )
-        communication = current.communication
+        communication = reduce_communication(current.communication, message)
         operations = current.operations
-        for message in produced:
-            communication = reduce_communication(communication, message)
-            operations = reduce_syscall_message(operations, message)
+        for request in requested_sends(posted, current.communication, context_id):
+            operations = reduce_syscall_message(operations, request)
         self.contexts[context_id] = current.model_copy(
             update={"communication": communication, "operations": operations}
         )

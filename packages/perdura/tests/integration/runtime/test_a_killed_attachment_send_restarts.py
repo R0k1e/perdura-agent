@@ -83,7 +83,7 @@ async def test_a_committed_attachment_is_shown_once_after_restart(
                 host_server_state(host.app),
                 context_id=context_id,
                 predicate=lambda state: any(
-                    posted.attachments for posted in state.communication.all_messages()
+                    posted.attachments for posted in state.messages
                 ),
                 what="the restarted Host to read the committed Message",
             )
