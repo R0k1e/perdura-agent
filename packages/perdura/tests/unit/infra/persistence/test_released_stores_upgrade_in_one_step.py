@@ -25,12 +25,18 @@ from perdura.infra.persistence.message_log.generation_upgrade import (
     CURRENT_MESSAGE_LOG_GENERATION,
 )
 from perdura.infra.persistence.message_log.object_rows import SQLiteRows
+from perdura.infra.persistence.message_log.payload_bytes import (
+    decode_payload_bytes,
+    encode_payload_bytes,
+)
 from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
 from perdura.kernel.context.rows import (
     CONTEXT,
     CONTEXT_KINDS,
     INFERENCE,
     INPUT,
+    SUBSCRIPTION,
+    UNAVAILABLE_SOURCE,
     WORK_ITEM,
 )
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
@@ -40,6 +46,7 @@ from perdura.primitive.identities import LogPosition
 pytestmark = [pytest.mark.anyio, pytest.mark.no_dashboard_release_input]
 
 _RELEASED = Path(__file__).parents[3] / "fixtures/persisted/released_step_work_1"
+_COMMANDS = _RELEASED.with_name("released_commands_1")
 _SCENARIOS = sorted(path.name for path in _RELEASED.iterdir() if path.is_dir())
 
 
@@ -177,3 +184,97 @@ async def test_an_ended_inference_says_where_in_the_log_it_ended(
                 assert lifecycle.settled_position == position
                 ended.append(position > released[store])
     assert ended_by_the_upgrade in ended
+
+
+def _event_times(store: Path, name: str) -> dict[str, float]:
+    """The time of the last fact of this name about each subscription."""
+
+    with closing(sqlite3.connect(f"file:{store}?immutable=1", uri=True)) as connection:
+        facts = [
+            (json.loads(decode_payload_bytes(payload)), at)
+            for payload, at in connection.execute(
+                "SELECT data_json, occurred_at FROM message_log "
+                "WHERE name = ? ORDER BY seq",
+                (name,),
+            )
+        ]
+    return {fact.get("subscription", fact)["subscription_id"]: at for fact, at in facts}
+
+
+@pytest.mark.parametrize(
+    "scenario", sorted(path.name for path in _COMMANDS.iterdir() if path.is_dir())
+)
+async def test_a_released_subscription_says_when_it_was_registered_and_fired(
+    tmp_path: Path, scenario: str
+) -> None:
+    root = tmp_path / "instance"
+    shutil.copytree(_COMMANDS / scenario / "instance", root)
+    (store,) = (
+        path
+        for path in sorted((root / "contexts").glob("*/domain.db"))
+        if _event_times(path, "event.fired")
+    )
+    registered = _event_times(store, "event.subscription_registered")
+    fired = _event_times(store, "event.fired")
+
+    await run_message_log_generation_upgrades(root, (store,))
+
+    with _rows(store) as rows:
+        held = {
+            str(record.subscription.subscription_id): record
+            for record in rows.all(SUBSCRIPTION)
+        }
+        assert rows.all(UNAVAILABLE_SOURCE) == ()
+    assert {key: row.registered_at for key, row in held.items()} == registered
+    assert {
+        key: row.last_fired_at for key, row in held.items() if row.fire_count
+    } == fired
+
+
+@pytest.mark.parametrize(
+    ("facts", "missing"),
+    [
+        ((("event.source_unavailable", "file_events"),), True),
+        ((("event.source_unavailable", "email"),), False),
+        (
+            (
+                ("event.source_unavailable", "file_events"),
+                ("event.source_restored", "file_events"),
+            ),
+            False,
+        ),
+    ],
+)
+async def test_missing_file_events_are_still_missing_after_the_upgrade(
+    tmp_path: Path, facts: tuple[tuple[str, str], ...], missing: bool
+) -> None:
+    root = tmp_path / "instance"
+    shutil.copytree(_COMMANDS / "live_command" / "instance", root)
+    store = next(iter(sorted((root / "contexts").glob("*/domain.db"))))
+    with closing(sqlite3.connect(store)) as connection, connection:
+        for name, kind in facts:
+            _state_source(connection, name, kind)
+
+    await run_message_log_generation_upgrades(root, (store,))
+
+    with _rows(store) as rows:
+        assert bool(rows.all(UNAVAILABLE_SOURCE)) is missing
+
+
+def _state_source(connection: sqlite3.Connection, name: str, kind: str) -> None:
+    """Commit one fact about a source, framed as the last fact of the store is."""
+
+    payload = {"owner_context_id": "context", "source": {"kind": kind}}
+    if name == "event.source_unavailable":
+        payload["reason"] = "It is down."
+    connection.execute("CREATE TEMP TABLE fact AS SELECT * FROM message_log LIMIT 0")
+    connection.execute(
+        "INSERT INTO fact SELECT * FROM message_log ORDER BY seq DESC LIMIT 1"
+    )
+    connection.execute(
+        "UPDATE fact SET seq = seq + 1, message_id = ?, command_id = ?, "
+        "batch_index = 0, batch_size = 1, name = ?, data_json = ?",
+        (name, name, name, encode_payload_bytes(json.dumps(payload))),
+    )
+    connection.execute("INSERT INTO message_log SELECT * FROM fact")
+    connection.execute("DROP TABLE fact")

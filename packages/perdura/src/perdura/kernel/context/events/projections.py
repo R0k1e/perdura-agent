@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Annotated, Literal, NamedTuple, Protocol
+from typing import Annotated, Literal, Protocol
 
-from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.abi.notice.message import revalidate_closed_frozen_model
 from perdura.abi.notice.message_name import MessageName
@@ -13,12 +12,8 @@ from perdura.abi.plugin.events import (
     EventExecutionKind,
     EventFunctionAction,
     EventSourceKind,
-    EventSourceRuntimeStatus,
     EventSourceValue,
     EventSubscriptionOrigin,
-    EventSubscriptionStatus,
-    RuntimeEventSourceSpec,
-    SubscriptionHoldReason,
 )
 from perdura.kernel.context.code_run_state import (
     FIRING_CODE_FOLLOWS,
@@ -31,20 +26,10 @@ from perdura.kernel.context.events.firing_rows import last_judged_firing, pendin
 from perdura.kernel.context.events.messages import (
     EVENT_FIRED,
     EVENT_SOURCE_CONDITION_FAILED,
-    EVENT_SUBSCRIPTION_REGISTERED,
 )
 from perdura.kernel.context.events.models import (
     EventFired,
     EventSourceConditionFailed,
-    EventSubscriptionRecord,
-    EventSubscriptionRegistered,
-)
-from perdura.kernel.context.events.source_failure import (
-    EVENT_SOURCE_RESTORED,
-    EVENT_SOURCE_UNAVAILABLE,
-    SourceKind,
-    SourceRestored,
-    SourceUnavailable,
 )
 from perdura.kernel.context.open_code import open_code_run
 from perdura.kernel.context.reads import ContextRows
@@ -61,27 +46,6 @@ from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import ContextId, LogPosition, MessageId
 from pydantic import BaseModel, Field
-
-
-class AgentEventRecord(BaseModel, frozen=True):
-    """One retained source-to-action rule and its disposable runtime view."""
-
-    event_id: str
-    owner_context_id: str
-    origin: EventSubscriptionOrigin
-    source: RuntimeEventSourceSpec
-    action: EventFunctionAction | None = None
-    notify: CodeRunNotify = CodeRunNotify.ON_FAILURE
-    status: EventSubscriptionStatus
-    source_runtime: EventSourceRuntimeStatus
-    fire_count: int = 0
-    registered_at: float
-    next_fire_at: float | None = None
-    last_fired_at: float | None = None
-    name: str | None = None
-    pause_reason: SubscriptionHoldReason | None = None
-    # How the run that paused it failed.
-    pause_error: str | None = None
 
 
 class EventWakeExecutionRecord(BaseModel, frozen=True):
@@ -171,67 +135,7 @@ def next_agent_timer_fire_at(rows: RowReader) -> float | None:
     )
 
 
-class _Subscriptions(NamedTuple):
-    """The subscriptions at one position; their facts are read up to it."""
-
-    position: LogPosition
-    records: tuple[EventSubscriptionRecord, ...]
-    next_fire_at: dict[SubscriptionId, float]
-    pause_errors: dict[SubscriptionId, str]
-
-
-def _subscriptions(rows: ContextRows) -> _Subscriptions:
-    records = rows.all(SUBSCRIPTION)
-    return _Subscriptions(
-        rows.position,
-        records,
-        {
-            subscription_id: instant
-            for record in records
-            if (
-                instant := next_fire_at_for_subscription(
-                    rows, subscription_id := record.subscription.subscription_id
-                )
-            )
-            is not None
-        },
-        {
-            subscription_id: error
-            for record in records
-            if record.hold is not None
-            and (
-                error := _pause_error(
-                    rows, subscription_id := record.subscription.subscription_id
-                )
-            )
-        },
-    )
-
-
-def _command_pause_errors(
-    rows: RowReader,
-    paused: tuple[SubscriptionId, ...],
-    fires: dict[str, tuple[_RecordedFire, ...]],
-) -> dict[SubscriptionId, str]:
-    """How the last command of each subscription a release paused ended.
-
-    No CodeRun of these states it; the newest command that ran does.
-    """
-
-    errors: dict[SubscriptionId, str] = {}
-    for subscription_id in paused:
-        for fire in reversed(fires.get(subscription_id, ())):
-            if (
-                fire.payload.command_selected
-                and (command := _command_operation(rows, fire)) is not None
-            ):
-                if (error := _command_end(command)[1]) is not None:
-                    errors[subscription_id] = error
-                break
-    return errors
-
-
-def _pause_error(rows: RowReader, subscription_id: SubscriptionId) -> str | None:
+def pause_error(rows: RowReader, subscription_id: SubscriptionId) -> str | None:
     """How the run that paused this subscription failed."""
 
     last = last_judged_firing(rows, subscription_id)
@@ -239,81 +143,6 @@ def _pause_error(rows: RowReader, subscription_id: SubscriptionId) -> str | None
         return None
     failed = last.detail.partition(FIRING_CODE_FOLLOWS)[0]
     return failed.partition(FIRING_EVENT_FOLLOWS)[0] or None
-
-
-async def build_context_events(
-    access: EventQueryAccess,
-    context_id: ContextId,
-) -> list[AgentEventRecord]:
-    """Every subscription of the Context with its times, last fired first."""
-
-    held = await access.read(context_id, _subscriptions)
-    registrations, fires, _rejections = await _event_history(
-        access, context_id, held.position
-    )
-    unexplained = tuple(
-        record.subscription.subscription_id
-        for record in held.records
-        if record.hold is not None
-        and record.subscription.subscription_id not in held.pause_errors
-    )
-    pause_errors = held.pause_errors | (
-        await access.read(
-            context_id, lambda rows: _command_pause_errors(rows, unexplained, fires)
-        )
-        if unexplained
-        else {}
-    )
-    file_events_unavailable = await _file_events_unavailable(
-        access, context_id, held.position
-    )
-    records: list[AgentEventRecord] = []
-    for record in held.records:
-        subscription = record.subscription
-        source = subscription.source
-        registered_at = registrations.get(subscription.subscription_id)
-        if registered_at is None:
-            raise ValueError(
-                "event_projections: retained subscription has no registration message; "
-                f"subscription_id={subscription.subscription_id!r}"
-            )
-        last_fire = fires.get(subscription.subscription_id, ())[-1:]
-        last_fired_at = float(last_fire[0].fired_at) if last_fire else None
-        next_fire_at = held.next_fire_at.get(subscription.subscription_id)
-        records.append(
-            AgentEventRecord(
-                event_id=str(subscription.subscription_id),
-                # Attribution comes from the subscription, not from the request, so an
-                # aggregated list stays attributable per row.
-                owner_context_id=str(subscription.owner_context_id),
-                origin=subscription.origin,
-                source=source,
-                action=subscription.action,
-                notify=subscription.notify,
-                status=record.status,
-                source_runtime=(
-                    EventSourceRuntimeStatus.READY
-                    if record.status is EventSubscriptionStatus.ACTIVE
-                    and not (
-                        file_events_unavailable and source.kind is EventSourceKind.FILE
-                    )
-                    else EventSourceRuntimeStatus.UNAVAILABLE
-                ),
-                fire_count=record.fire_count,
-                registered_at=registered_at,
-                next_fire_at=next_fire_at
-                if record.status is EventSubscriptionStatus.ACTIVE
-                else None,
-                last_fired_at=last_fired_at,
-                name=subscription.name,
-                pause_reason=record.hold,
-                pause_error=pause_errors.get(subscription.subscription_id),
-            )
-        )
-    records.sort(
-        key=lambda item: item.last_fired_at or item.registered_at, reverse=True
-    )
-    return records
 
 
 async def build_context_event_activity(
@@ -329,13 +158,15 @@ async def build_context_event_activity(
     One walk of the Job's event history answers every scope: the filters select
     from what that walk produced rather than each running a walk of its own.
     """
-    held = await access.read(context_id, _subscriptions)
-    selected = held.records
+    position, records = await access.read(
+        context_id, lambda rows: (rows.position, rows.all(SUBSCRIPTION))
+    )
+    selected = records
     if event_id is not None:
         # An absent subscription is the caller's error, not an empty result.
         selected = tuple(
             record
-            for record in held.records
+            for record in records
             if record.subscription.subscription_id == event_id
         )
         if not selected:
@@ -344,9 +175,7 @@ async def build_context_event_activity(
             )
     if not selected:
         return []
-    _registrations, fires, rejections = await _event_history(
-        access, context_id, held.position
-    )
+    fires, rejections = await _event_history(access, context_id, position)
     # A CodeRun can have moved on since; the facts say only that it was asked.
     ran = await access.read(
         context_id,
@@ -440,25 +269,11 @@ async def _event_history(
     context_id: ContextId,
     until: LogPosition,
 ) -> tuple[
-    dict[str, float],
     dict[str, tuple[_RecordedFire, ...]],
     dict[str, tuple[_RecordedRejection, ...]],
 ]:
-    registrations: dict[str, float] = {}
     fires: dict[str, list[_RecordedFire]] = {}
     rejections: dict[str, list[_RecordedRejection]] = {}
-
-    for _position, _schema_version, message in await _read_named(
-        access, context_id, EVENT_SUBSCRIPTION_REGISTERED, until
-    ):
-        payload = revalidate_closed_frozen_model(
-            message.data,
-            model_type=EventSubscriptionRegistered,
-            location=f"event_projections.registered message_id={message.meta.id!r}",
-        )
-        registrations[str(payload.subscription.subscription_id)] = float(
-            message.meta.at
-        )
 
     for _position, _schema_version, message in await _read_named(
         access, context_id, EVENT_FIRED, until
@@ -493,41 +308,8 @@ async def _event_history(
         )
 
     return (
-        registrations,
         {key: tuple(value) for key, value in fires.items()},
         {key: tuple(value) for key, value in rejections.items()},
-    )
-
-
-async def _file_events_unavailable(
-    access: EventQueryAccess,
-    context_id: ContextId,
-    until: LogPosition,
-) -> bool:
-    """Whether the latest file-events source fact says they are unavailable.
-
-    The binding states an unavailability episode once and its end once, so
-    the later of the two last facts is the current answer.
-    """
-
-    latest: dict[bool, LogPosition] = {}
-    for name, model, unavailable in (
-        (EVENT_SOURCE_UNAVAILABLE, SourceUnavailable, True),
-        (EVENT_SOURCE_RESTORED, SourceRestored, False),
-    ):
-        for position, _schema_version, message in await _read_named(
-            access, context_id, name, until
-        ):
-            payload = revalidate_closed_frozen_model(
-                message.data,
-                model_type=model,
-                location=f"event_projections.source message_id={message.meta.id!r}",
-            )
-            if payload.source.kind is SourceKind.FILE_EVENTS:
-                latest[unavailable] = position
-    unavailable_at = latest.get(True)
-    return unavailable_at is not None and unavailable_at > latest.get(
-        False, LogPosition(0)
     )
 
 
@@ -642,14 +424,13 @@ def _code_execution(
 
 
 __all__ = [
-    "AgentEventRecord",
     "EventActivityRecord",
     "EventCodeExecutionRecord",
     "EventExecutionRecord",
     "EventQueryAccess",
     "EventWakeExecutionRecord",
     "build_context_event_activity",
-    "build_context_events",
     "next_agent_timer_fire_at",
     "next_fire_at_for_subscription",
+    "pause_error",
 ]

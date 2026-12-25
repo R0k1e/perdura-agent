@@ -796,7 +796,7 @@ async def test_namespace_view_reports_saved_unsaved_oversized_secret_and_live_ha
     view = read_context_rows(
         path,
         CONTEXT,
-        lambda rows: namespace_view(rows, OccurredAt(500.0), message_times={}),
+        lambda rows: namespace_view(rows, OccurredAt(500.0)),
     )
     assert view.total_bytes == 2_500_140
     by_var = {item.name: item for item in view.variables}
@@ -1154,6 +1154,7 @@ async def test_namespace_handle_states_match_kernel_authorities_for_every_kind(
                         origin=EventSubscriptionOrigin.AGENT,
                     ),
                     registered_message_id=sub_reg_msg,
+                    registered_at=OccurredAt(150.0),
                 ),
                 # Card A: answered + failed delivery
                 _send_record(
@@ -1228,7 +1229,6 @@ async def test_namespace_handle_states_match_kernel_authorities_for_every_kind(
         lambda rows: namespace_view(
             rows,
             OccurredAt(600.0),
-            message_times={sub_reg_msg: OccurredAt(150.0)},
         ),
     )
 

@@ -66,7 +66,6 @@ from perdura.infra.runtime.source_retries import SourceRetries
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.events.messages import (
     EVENT_FIRED,
-    EVENT_SUBSCRIPTION_REGISTERED,
 )
 from perdura.kernel.context.events.models import EventFired, EventSubscriptionRecord
 from perdura.kernel.context.events.source_failure import (
@@ -999,14 +998,11 @@ class _Binding:
         self._found_active: frozenset[SubscriptionId] = frozenset()
         self._found_fired: frozenset[SubscriptionId] = frozenset()
         self._history_read = False
-        # Subscriptions whose first reading is judged against their registration,
-        # by the Message that registered them, until that Message's time is read.
-        self._awaiting_registration: dict[SubscriptionId, MessageId] = {}
+        # When each subscription whose first reading is judged against its
+        # registration was registered.
         self._registered_ns: dict[SubscriptionId, int] = {}
-        self._registrations_read: LogPosition = LogPosition(0)
-        # Registration times read for Messages whose subscription this binding
-        # has not yet looked at, by Message.
-        self._registration_times: dict[MessageId, int] = {}
+        # Those first seen since the last comparison, which has yet to judge them.
+        self._not_compared: set[SubscriptionId] = set()
         # Subscriptions whose first census reading was judged against their
         # registration, and the census entries written since a registration
         # that no notification has reported yet, with their change. While a
@@ -1137,9 +1133,12 @@ class _Binding:
                 self._last_place is None
                 or events.places[subscription_id] > self._last_place
             ) and subscription_id not in self._registered_ns:
-                self._awaiting_registration[subscription_id] = (
-                    record.registered_message_id
-                )
+                self._not_compared.add(subscription_id)
+                # The fires of one found fired say what it is owed.
+                if self._last_place is not None or not record.fire_count:
+                    self._registered_ns[subscription_id] = int(
+                        float(record.registered_at) * 1_000_000_000
+                    )
         if self._last_place is None:
             self._found_active = frozenset(targets)
             self._found_fired = frozenset(
@@ -1153,48 +1152,9 @@ class _Binding:
         for slot in tuple(self._directories_observed):
             if slot[0] not in targets:
                 del self._directories_observed[slot]
-        for subscription_id in tuple(self._awaiting_registration):
-            if subscription_id not in targets:
-                del self._awaiting_registration[subscription_id]
+        self._not_compared &= targets.keys()
         self._agent_targets = targets
         return targets
-
-    async def _read_registration_times(self) -> None:
-        """Learn when each subscription owed a first judgement was registered.
-
-        One read of the registration Messages past the last one read, so the
-        cost follows the subscriptions registered since and not the Context's
-        history. The log can hold a registration the state this binding last
-        saw does not yet list, as when one Step registers several, so every
-        time read is kept by its Message until its subscription is looked at.
-        """
-
-        while True:
-            resolved = [
-                subscription_id
-                for subscription_id, message_id in self._awaiting_registration.items()
-                if message_id in self._registration_times
-            ]
-            for subscription_id in resolved:
-                message_id = self._awaiting_registration.pop(subscription_id)
-                self._registered_ns[subscription_id] = self._registration_times.pop(
-                    message_id
-                )
-            if not self._awaiting_registration:
-                return
-            page = await self.runtime.read_by_name(
-                self.context_id,
-                EVENT_SUBSCRIPTION_REGISTERED,
-                after=self._registrations_read,
-                limit=256,
-            )
-            if not page:
-                return
-            for position, _, message in page:
-                self._registrations_read = position
-                self._registration_times[message.meta.id] = int(
-                    float(message.meta.at) * 1_000_000_000
-                )
 
     async def _read_history(self) -> None:
         """Read what each found subscription was told, and the last reopening.
@@ -1287,7 +1247,7 @@ class _Binding:
             or self._settling
             or self._installing
             or self._census_owed_entries
-            or self._awaiting_registration
+            or self._not_compared
             or any(
                 subscription_id not in self._census_judged
                 and isinstance(
@@ -1338,8 +1298,7 @@ class _Binding:
 
         fires: list[tuple[EventSubscriptionRecord, str, FileChangeKind]] = []
         for subscription_id, target in self._agent_subscriptions(events).items():
-            if subscription_id in self._awaiting_registration:
-                continue
+            self._not_compared.discard(subscription_id)
             for compared in target.directories:
                 slot = (subscription_id, compared.directory)
                 previous = self._directories_observed.get(slot)
@@ -1452,14 +1411,8 @@ class _Binding:
             self._agent_subscriptions(events)
             if self._agent_targets and not self._read_stored:
                 self._write_read(self._read_ns)
-            history_owed = bool(self._found_active) and not self._history_read
-            if self._awaiting_registration or history_owed:
-                await self._read_registration_times()
-                for subscription_id in self._found_fired:
-                    # Its fires say what it is owed without this time.
-                    self._awaiting_registration.pop(subscription_id, None)
-                if history_owed:
-                    await self._read_history()
+            if self._found_active and not self._history_read:
+                await self._read_history()
                 if self._closing:
                     return
                 events = await self.runtime.read(self.context_id, file_events)

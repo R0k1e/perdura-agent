@@ -172,6 +172,8 @@ class EventSubscriptionRecord(BaseModel):
 
     subscription: EventSubscription
     registered_message_id: MessageId
+    registered_at: OccurredAt
+    last_fired_at: OccurredAt | None = None
     code_goal_revision: int | None = Field(
         default=None, ge=0, exclude_if=lambda value: value is None
     )

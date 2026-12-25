@@ -77,6 +77,7 @@ from perdura.kernel.context.events.models import (
     EventSubscriptionStatus,
 )
 from perdura.kernel.context.events.pending_firings import PendingEventFiring
+from perdura.kernel.context.events.source_failure import UnavailableSource
 from perdura.kernel.context.interrupted_request import OpenModelRequest
 from perdura.kernel.context.models import (
     ContextDeclarations,
@@ -588,6 +589,9 @@ SUBSCRIPTION = RowKind(
         "source": lambda row: row.subscription.source.kind.value,
     },
 )
+UNAVAILABLE_SOURCE = RowKind(
+    "unavailable_source", (UnavailableSource,), lambda row: (row.kind.value,)
+)
 PENDING_FIRING = RowKind(
     "pending_firing", (PendingEventFiring,), lambda row: (str(row.message_id),)
 )
@@ -674,6 +678,7 @@ CONTEXT_KINDS = KindTable(
     RESULT_VERSION,
     RESULT_PUBLICATION,
     SUBSCRIPTION,
+    UNAVAILABLE_SOURCE,
     PENDING_FIRING,
     SCHEDULE,
     RESOURCE,
@@ -955,6 +960,7 @@ __all__ = [
     "SOURCE_VERSION_READER",
     "SUBSCRIPTION",
     "TURN",
+    "UNAVAILABLE_SOURCE",
     "VALUE",
     "WORKSPACE_GRANTS",
     "WORK_ITEM",

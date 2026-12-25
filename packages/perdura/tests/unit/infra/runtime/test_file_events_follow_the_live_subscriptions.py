@@ -75,6 +75,7 @@ def _watch(identity: str, source=None, **fields: object) -> EventSubscriptionRec
             }
         ),
         registered_message_id=MessageId(f"{identity}:registered"),
+        registered_at=OccurredAt(1.0),
     )
 
 

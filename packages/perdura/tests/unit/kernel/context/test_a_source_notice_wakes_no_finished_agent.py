@@ -155,6 +155,7 @@ def _subscribes(
             else None,
         ),
         registered_message_id=MessageId("watch:registered"),
+        registered_at=OccurredAt(1.0),
         hold=hold,
         **fields,
     )

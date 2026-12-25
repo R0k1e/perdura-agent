@@ -978,6 +978,7 @@ async def test_progress_uses_actual_event_status_and_pending_schedule(tmp_path):
                     source=TimerAtSource(fire_at=50),
                 ),
                 registered_message_id=MessageId("watch-registered"),
+                registered_at=OccurredAt(1.0),
             )
             exhausted = EventSubscriptionRecord(
                 subscription=EventSubscription(
@@ -988,6 +989,7 @@ async def test_progress_uses_actual_event_status_and_pending_schedule(tmp_path):
                     source=TimerAtSource(fire_at=20),
                 ),
                 registered_message_id=MessageId("spent-registered"),
+                registered_at=OccurredAt(1.0),
                 fire_count=1,
             )
             webhook = EventSubscriptionRecord(
@@ -999,6 +1001,7 @@ async def test_progress_uses_actual_event_status_and_pending_schedule(tmp_path):
                     source=WebhookEventSource(endpoint_id="incoming"),
                 ),
                 registered_message_id=MessageId("webhook-registered"),
+                registered_at=OccurredAt(1.0),
                 fire_count=2,
             )
             watched = EventSubscriptionRecord(
@@ -1011,6 +1014,7 @@ async def test_progress_uses_actual_event_status_and_pending_schedule(tmp_path):
                     source=FileEventSource(paths=("watched",)),
                 ),
                 registered_message_id=MessageId("files-registered"),
+                registered_at=OccurredAt(1.0),
             )
             cancelled = EventSubscriptionRecord(
                 subscription=EventSubscription(
@@ -1021,6 +1025,7 @@ async def test_progress_uses_actual_event_status_and_pending_schedule(tmp_path):
                     source=TimerAtSource(fire_at=60),
                 ),
                 registered_message_id=MessageId("cancelled-registered"),
+                registered_at=OccurredAt(1.0),
                 cancelled=True,
             )
             tx.put(
@@ -1493,6 +1498,7 @@ async def test_home_sums_closed_child_and_takes_work_timers_and_requests_from_op
                 source=TimerAtSource(fire_at=900.0),
             ),
             registered_message_id=MessageId("closed-timer-registered"),
+            registered_at=OccurredAt(1.0),
         )
         closed_schedule = ScheduleRecord(
             schedule_id=ScheduleId("closed-schedule"),

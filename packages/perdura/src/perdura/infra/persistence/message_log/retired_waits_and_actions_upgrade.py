@@ -21,6 +21,8 @@ now, or removes them where nothing replaces them:
   paused stays paused. A firing v0.1.4 selected and had not started runs once,
   as a v0.1.4 restart ran it; one whose command had started is not run again,
   and the subscription is paused, as a v0.1.4 restart paused it;
+- a subscription takes the time it was registered and the time it last fired
+  from their facts;
 - a live subscription with a `code` action has no current form: no released
   build ran one. It is cancelled with its pending timer, and its action becomes
   a function that prints the original, from which the running Context tells the
@@ -40,7 +42,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from functools import partial
 from hashlib import sha256
 
@@ -50,6 +52,10 @@ from perdura.abi.json import JsonObject
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.plugin.events import SubscriptionHoldReason
 from perdura.abi.tool.shell_arguments import DEFAULT_SHELL_TIMEOUT_SECONDS
+from perdura.kernel.context.events.messages import (
+    EVENT_FIRED,
+    EVENT_SUBSCRIPTION_REGISTERED,
+)
 from perdura.kernel.context.events.registration import CANCELLED_COMMAND_ACTION
 from perdura.kernel.context.message_migrations import (
     CONTEXT_MESSAGE_MIGRATIONS,
@@ -60,6 +66,7 @@ from perdura.kernel.context.message_migrations import (
 from perdura.primitive.identities import SchemaVersion
 from pydantic import BaseModel, ConfigDict
 
+from .payload_bytes import decode_payload_bytes
 from .record_payload import unpack_record_payload
 from .released_upgrade.stored_records import delete_records, rewrite_record
 from .retired_partitions import RetiredPartition
@@ -99,7 +106,10 @@ def retire_waits_and_event_actions(connection: sqlite3.Connection) -> None:
         _carry_selected_firings(connection, started)
         retired_frames, spawn_inputs = _retired_inputs(connection)
         rewrites: tuple[tuple[RetiredPartition, _Rewrite], ...] = (
-            (RetiredPartition.EVENT_SUBSCRIPTION, partial(_subscription, started)),
+            (
+                RetiredPartition.EVENT_SUBSCRIPTION,
+                partial(_dated_subscription, _event_times(connection), started),
+            ),
             (RetiredPartition.WORK_ITEM, _work_item),
             (RetiredPartition.RUN, _run),
             (RetiredPartition.STEP, _step),
@@ -119,6 +129,35 @@ def retire_waits_and_event_actions(connection: sqlite3.Connection) -> None:
         )
         for partition, rewrite in rewrites:
             _rewrite_partition(connection, partition, rewrite)
+
+
+def _event_times(connection: sqlite3.Connection) -> Mapping[str, _Payload]:
+    """When each subscription was registered, and when it fired last."""
+
+    times: dict[str, _Payload] = {}
+    for name, at, payload in connection.execute(
+        "SELECT name, occurred_at, data_json FROM message_log "
+        "WHERE name IN (?, ?) ORDER BY seq",
+        (EVENT_SUBSCRIPTION_REGISTERED, EVENT_FIRED),
+    ):
+        fact = json.loads(decode_payload_bytes(payload))
+        if name == EVENT_SUBSCRIPTION_REGISTERED:
+            times[fact["subscription"]["subscription_id"]] = {"registered_at": at}
+        else:
+            times[fact["subscription_id"]]["last_fired_at"] = at
+    return times
+
+
+def _dated_subscription(
+    times: Mapping[str, _Payload], started: frozenset[str], record: _Payload
+) -> _Payload | None:
+    """The subscription, with the times only its facts said."""
+
+    current = _subscription(started, record)
+    subscription = record.get("subscription")
+    if current is None or not isinstance(subscription, dict):
+        return current
+    return {**current, **times[str(subscription["subscription_id"])]}
 
 
 def _subscription(started: frozenset[str], record: _Payload) -> _Payload | None:

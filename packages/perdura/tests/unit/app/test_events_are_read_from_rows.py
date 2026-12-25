@@ -1,12 +1,13 @@
 """What a Context waits for, and what fired, is asked of its rows and facts."""
 
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Never, cast
 
 import pytest
 from helpers.context_store import CONTEXT, ContextStore, open_context_store
 from helpers.event_rows import EVENT_COMMANDS, register
 from helpers.file_watch_authority import prepared_host_watch_source
+from helpers.rows_read import record_rows_read
 from helpers.stored_context import StoredContext
 from perdura.abi.plugin.events import (
     EventFunctionAction,
@@ -27,8 +28,15 @@ from perdura.contracts.public.events.views import (
     EventWakeExecutionView,
 )
 from perdura.kernel.context.events.firing_rows import hold_subscription
+from perdura.kernel.context.events.source_failure import (
+    RECORD_SOURCE_FAILURE,
+    RecordSourceFailure,
+    SourceHandling,
+    SourceIdentity,
+    SourceKind,
+)
 from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import WorkItemId
+from perdura.primitive.identities import MessageId, OccurredAt, WorkItemId
 from returns.pipeline import is_successful
 
 _WATCH = SubscriptionId("watch")
@@ -172,4 +180,76 @@ async def test_a_firing_wakes_its_owner_or_runs_its_code(tmp_path: Path) -> None
     assert isinstance(running, EventCodeExecutionView)
     assert running.phase is None
     assert {item.outcome for item in activity} == {None}
+    await store.log.close()
+
+
+async def test_a_long_past_costs_the_list_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The list reads the same rows, and no log entry, after one firing or many."""
+
+    class RowsOnly(StoredContext):
+        async def read_by_name(self, *asked: object, **page: object) -> Never:
+            raise AssertionError(f"The list read the log; asked={asked!r}")
+
+    store = await _watching(tmp_path)
+    runtime = RowsOnly(store, commands=EVENT_COMMANDS, time=100.0)
+    clock = DurableScheduleExecutor(runtime=runtime, clock=lambda: runtime.time)
+    events = EventUseCases(runtime, public_base_url="")
+    seen = record_rows_read(monkeypatch)
+    database = tmp_path / "domain.db"
+
+    async def listed_after(firings: int) -> dict[str, int]:
+        for _ in range(firings):
+            runtime.time += 10.0
+            await clock.reconcile(CONTEXT)
+        seen.take(database)
+        (event,) = (await events.list_events(_CALL, CONTEXT)).unwrap()
+        assert (event.registered_at, event.last_fired_at) == (100.0, runtime.time)
+        return seen.take(database)
+
+    first = await listed_after(1)
+    assert first
+    assert await listed_after(200) == first
+    await store.log.close()
+
+
+async def test_a_file_trigger_is_listed_as_unheard_while_its_events_are_missing(
+    tmp_path: Path,
+) -> None:
+    store = await open_context_store(tmp_path / "domain.db")
+    files = FileEventSource(paths=("*.txt",))
+    await register(store, "files", files, **_place(files, tmp_path))
+    await register(store, "timer", TimerEverySource(seconds=10))
+    events = EventUseCases(
+        StoredContext(store, commands=EVENT_COMMANDS, time=12.0), public_base_url=""
+    )
+
+    async def states(step: str, kind: SourceKind, handling: SourceHandling) -> None:
+        await store.run(
+            EVENT_COMMANDS,
+            RECORD_SOURCE_FAILURE,
+            RecordSourceFailure(
+                owner_context_id=CONTEXT,
+                source=SourceIdentity(kind=kind),
+                handling=handling,
+                reason="" if handling is SourceHandling.RESTORED else "It is down.",
+                message_id=MessageId(step),
+                occurred_at=OccurredAt(12.0),
+            ),
+            command_id=step,
+        )
+
+    async def runtime_of() -> dict[str, str]:
+        listed = (await events.list_events(_CALL, CONTEXT)).unwrap()
+        return {str(item.event_id): item.source_runtime.value for item in listed}
+
+    heard = {"files": "ready", "timer": "ready"}
+    await states("mail", SourceKind.EMAIL, SourceHandling.UNAVAILABLE)
+    assert await runtime_of() == heard
+    await states("lost", SourceKind.FILE_EVENTS, SourceHandling.UNAVAILABLE)
+    await states("lost-again", SourceKind.FILE_EVENTS, SourceHandling.UNAVAILABLE)
+    assert await runtime_of() == heard | {"files": "unavailable"}
+    await states("back", SourceKind.FILE_EVENTS, SourceHandling.RESTORED)
+    assert await runtime_of() == heard
     await store.log.close()

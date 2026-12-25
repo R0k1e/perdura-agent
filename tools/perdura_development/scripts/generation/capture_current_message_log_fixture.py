@@ -48,6 +48,7 @@ from perdura.infra.persistence.message_log.schema import (
     validate_existing_store,
 )
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
+from perdura.infra.runtime.context_artifacts import build_context_message_definitions
 from perdura.infra.runtime.sandbox.held_filesystem_view import (
     FilesystemBindIntent,
     HeldDirectoryAnchor,
@@ -64,10 +65,6 @@ from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import CONTEXT_KINDS, ContextTransaction
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.messaging.definition_installation import (
-    EffectiveMessageDefinitionRegistry,
-)
-from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.primitive.identities import (
     ContextId,
@@ -109,9 +106,7 @@ class CapturedCurrentFixture:
 
 
 def current_definitions():
-    registry = MessageDefinitionRegistry()
-    registry.close()
-    return EffectiveMessageDefinitionRegistry(registry)
+    return build_context_message_definitions()
 
 
 def _constructed_rows(workspace: Path) -> tuple[BaseModel, ...]:
@@ -226,10 +221,12 @@ def _constructed_rows(workspace: Path) -> tuple[BaseModel, ...]:
             EventSubscriptionRecord(
                 subscription=file,
                 registered_message_id=MessageId("fixture-file-registered"),
+                registered_at=OccurredAt(1),
             ),
             EventSubscriptionRecord(
                 subscription=timer,
                 registered_message_id=MessageId("fixture-timer-registered"),
+                registered_at=OccurredAt(1),
             ),
         )
         if any(str(workspace) in row.model_dump_json() for row in rows):

@@ -119,7 +119,7 @@ when they start, so a restarted Host builds the watcher and takes these readings
 for an idle Context with no other activity. A directory's first reading is the
 baseline, except for a subscription registered while the binding was already
 looking at the Context, or found with `fire_count` 0 at the binding's first look.
-For those, an entry modified since the registration Message's time, with the
+For those, an entry modified since the subscription's `registered_at`, with the
 registration clock slack declared in `infra/runtime/event_source_binding.py`,
 fires once: `created`, or `modified` when the subscription asks only for that,
 because the one reading cannot tell them apart. So a file written while the Host
@@ -403,7 +403,8 @@ records. `ContextEvent` exposes structured `source`, `action`, the optional
 short `name`, runtime status, `registered_at`, `next_fire_at`,
 `last_fired_at`, fire count, `notify`, and any pause reason. The name is
 presentation metadata on the
-subscription. An unnamed subscription leaves it unset; the Dashboard then
+subscription. Every value is read from the subscription's row and the rows of its
+timer, so the list costs the same however often a subscription fired. An unnamed subscription leaves it unset; the Dashboard then
 labels the row by the source kind and does not derive a name from the action.
 
 A fired activity presents committed fire identity and its consumer: the Inbox
@@ -502,9 +503,10 @@ addressed to their Context as Inbox inputs and wake it the way a directed
 message does, because whether a source can deliver at all is not an event; a
 Workspace or child Agent whose work has ended reads them with its next input
 instead, except that its own active subscription to the source keeps it waiting
-for that source ([messaging and delivery](messaging-and-delivery.md)). They hold no Context state. The Dashboard and Public Event reads show an active file
-subscription's `source_runtime` as `unavailable` while the latest file-events
-fact of its Context is `event.source_unavailable`. Each source decides which
+for that source ([messaging and delivery](messaging-and-delivery.md)). The fact
+that file events are unavailable also leaves a row in its Context, which the fact
+that ends it removes. While that row is there, the Dashboard and Public Event
+reads show an active file subscription's `source_runtime` as `unavailable`. Each source decides which
 handling a failure is, because only it knows what its errors mean; the shared
 part is the backoff and the facts.
 

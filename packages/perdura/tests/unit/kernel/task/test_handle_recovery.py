@@ -888,6 +888,7 @@ def _subscribed(subscription_id: str) -> HeldContexts:
                 source=TimerEverySource(seconds=30.0, max_fires=3),
             ),
             registered_message_id=MessageId("message-recovery"),
+            registered_at=OccurredAt(1.0),
         )
     )
 

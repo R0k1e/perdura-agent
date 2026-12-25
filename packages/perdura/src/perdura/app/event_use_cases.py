@@ -12,6 +12,7 @@ from perdura.abi.plugin.events import (
     RESUME_EVENT_SUBSCRIPTION,
     CancelEventSubscription,
     EventSourceKind,
+    EventSourceRuntimeStatus,
     EventSubscriptionStatus,
     ResumeEventSubscription,
     RuntimeEventSourceSpec,
@@ -50,20 +51,21 @@ from perdura.kernel.context.events.models import (
     EventSubscriptionResumed,
 )
 from perdura.kernel.context.events.projections import (
-    AgentEventRecord,
     EventActivityRecord,
     EventExecutionRecord,
     EventWakeExecutionRecord,
     build_context_event_activity,
-    build_context_events,
+    next_fire_at_for_subscription,
+    pause_error,
 )
 from perdura.kernel.context.events.schedule_projections import (
     EventScheduleOccurrenceRecord,
     build_context_event_schedule,
 )
+from perdura.kernel.context.events.source_failure import SourceKind
 from perdura.kernel.context.events.subscription_rows import resumed_timer_due
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.rows import SUBSCRIPTION
+from perdura.kernel.context.rows import SUBSCRIPTION, UNAVAILABLE_SOURCE
 from perdura.kernel.context.scheduling.models import SubscriptionId
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
@@ -168,24 +170,45 @@ def source_view(
     return event_source_view(source)
 
 
-def _context_event(record: AgentEventRecord, public_base_url: str) -> ContextEvent:
-    return ContextEvent(
-        event_id=record.event_id,
-        owner_context_id=ContextId(record.owner_context_id),
-        origin=record.origin,
-        source=source_view(record.source, public_base_url),
-        action=record.action,
-        notify=record.notify,
-        status=record.status,
-        source_runtime=record.source_runtime,
-        fire_count=record.fire_count,
-        registered_at=record.registered_at,
-        next_fire_at=record.next_fire_at,
-        last_fired_at=record.last_fired_at,
-        name=record.name,
-        pause_reason=record.pause_reason,
-        pause_error=record.pause_error,
+def _context_events(rows: ContextRows, public_base_url: str) -> list[ContextEvent]:
+    """Every subscription of the Context with its times, last fired first."""
+
+    file_events_missing = (
+        rows.get(UNAVAILABLE_SOURCE, SourceKind.FILE_EVENTS.value) is not None
     )
+    events: list[ContextEvent] = []
+    for record in rows.all(SUBSCRIPTION):
+        subscription, status = record.subscription, record.status
+        identity, source = subscription.subscription_id, subscription.source
+        active = status is EventSubscriptionStatus.ACTIVE
+        unheard = file_events_missing and source.kind is EventSourceKind.FILE
+        events.append(
+            ContextEvent(
+                event_id=identity,
+                owner_context_id=subscription.owner_context_id,
+                origin=subscription.origin,
+                source=source_view(source, public_base_url),
+                action=subscription.action,
+                notify=subscription.notify,
+                status=status,
+                source_runtime=EventSourceRuntimeStatus.READY
+                if active and not unheard
+                else EventSourceRuntimeStatus.UNAVAILABLE,
+                fire_count=record.fire_count,
+                registered_at=record.registered_at,
+                next_fire_at=next_fire_at_for_subscription(rows, identity)
+                if active
+                else None,
+                last_fired_at=record.last_fired_at,
+                name=subscription.name,
+                pause_reason=record.hold,
+                pause_error=None
+                if record.hold is None
+                else pause_error(rows, identity),
+            )
+        )
+    events.sort(key=lambda item: item.last_fired_at or item.registered_at, reverse=True)
+    return events
 
 
 # The projection already decided what executed and how it ended; this restates
@@ -243,10 +266,11 @@ class EventUseCases:
         context_id: ContextId,
     ) -> Result[list[ContextEvent], BoundaryError]:
         async def read() -> list[ContextEvent]:
-            records = await build_context_events(
-                _AuthorizedEventRead(self._runtime, call), context_id
+            return await self._runtime.read(
+                call,
+                context_id,
+                lambda rows: _context_events(rows, self._public_base_url),
             )
-            return [_context_event(record, self._public_base_url) for record in records]
 
         return await boundary_result(read)
 

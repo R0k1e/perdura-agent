@@ -389,6 +389,7 @@ async def test_activity_scopes_code_runs_to_one_channel_and_excludes_other_chann
                 origin=EventSubscriptionOrigin.AGENT,
             ),
             registered_message_id=MessageId("sub-reg"),
+            registered_at=OccurredAt(1.0),
         )
         await context.store.step(
             lambda tx: tx.put(
@@ -475,6 +476,7 @@ async def test_activity_checks_operations_only_when_inference_or_subscription_di
                 origin=EventSubscriptionOrigin.AGENT,
             ),
             registered_message_id=MessageId("sub-reg"),
+            registered_at=OccurredAt(1.0),
         )
         opening_inf = InferenceAdmission(
             context_id=CONTEXT,
@@ -701,6 +703,7 @@ async def test_activity_includes_posted_timer_run_across_page_boundary_without_r
                 origin=EventSubscriptionOrigin.AGENT,
             ),
             registered_message_id=MessageId("sub-reg"),
+            registered_at=OccurredAt(1.0),
         )
         # Timer seq=0 starts at t=10.0, stays running until t=20.0, and posts m-late at t=19.0.
         # Page 1 (limit=2) emits m-late (t=19.0) and m-mid (t=18.0), so m-late is above msg_before on Page 2.
@@ -959,6 +962,7 @@ async def test_activity_stops_code_run_scan_at_message_floor(tmp_path: Path) -> 
                 origin=EventSubscriptionOrigin.AGENT,
             ),
             registered_message_id=MessageId("sub-reg"),
+            registered_at=OccurredAt(1.0),
         )
         rows: list[object] = [
             timer_sub,
@@ -1070,6 +1074,7 @@ async def test_activity_bounds_code_run_scan_budget_and_preserves_border_items(
                 origin=EventSubscriptionOrigin.AGENT,
             ),
             registered_message_id=MessageId("sub-reg"),
+            registered_at=OccurredAt(1.0),
         )
         # 2,500 CodeRuns: top 1,000 (seq 2499..1500) contain 0 matches in the first test window
         # except we put matches right at the scan borders: seq 1500 (on border), 1499 (just past),
@@ -1179,6 +1184,7 @@ async def test_activity_returns_empty_page_with_has_more_when_scan_window_has_no
                 origin=EventSubscriptionOrigin.AGENT,
             ),
             registered_message_id=MessageId("sub-reg"),
+            registered_at=OccurredAt(1.0),
         )
         await context.store.step(
             lambda tx: tx.put(

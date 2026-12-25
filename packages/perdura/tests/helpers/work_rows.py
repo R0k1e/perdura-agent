@@ -126,6 +126,7 @@ def subscribes(
             action=action,
         ),
         registered_message_id=MessageId(f"{name}:registered"),
+        registered_at=OccurredAt(1.0),
     )
 
 

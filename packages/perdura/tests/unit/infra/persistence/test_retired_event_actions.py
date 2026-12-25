@@ -16,6 +16,7 @@ from perdura.abi.json import JsonObject
 from perdura.abi.plugin.events import EventSubscriptionStatus, SubscriptionHoldReason
 from perdura.abi.plugin.security import OpaqueSecretRef
 from perdura.abi.tool.shell_arguments import bind_shell_spawn
+from perdura.infra.persistence.message_log.payload_bytes import encode_payload_bytes
 from perdura.infra.persistence.message_log.record_payload import (
     pack_record_payload,
     unpack_record_payload,
@@ -88,6 +89,15 @@ def _upgraded(
             " last_changed_position);"
             "CREATE TABLE actor_state_record (partition, record_key, ordinal,"
             " payload_json, payload_sha256);"
+            "CREATE TABLE message_log (seq, name, occurred_at, data_json);"
+        )
+        connection.executemany(
+            "INSERT INTO message_log VALUES (?, ?, ?, ?)",
+            (
+                (1, "event.subscription_registered", 10.0, _payload(record)),
+                (2, "event.fired", 20.0, _payload({"subscription_id": "event:1"})),
+                (3, "event.fired", 30.0, _payload({"subscription_id": "event:1"})),
+            ),
         )
         stored = (
             ("context.event_subscription", "event:1", text),
@@ -125,6 +135,10 @@ def _upgraded(
             "WHERE partition = 'context.event_subscription'"
         ).fetchall()
     return EventSubscriptionRecord.model_validate_json(unpack_record_payload(payload))
+
+
+def _payload(fact: dict[str, object]) -> bytes:
+    return encode_payload_bytes(json.dumps(fact))
 
 
 # The schedules the last `_upgraded` call left.
@@ -362,3 +376,9 @@ def test_a_command_open_at_the_stop_goes_on_as_a_restart_left_it(
     )
     assert record.status is status
     assert [item["phase"] for item in _UPGRADED_SCHEDULES] == [next_time]
+
+
+def test_a_subscription_takes_its_times_from_its_facts() -> None:
+    record = _upgraded({"kind": "msg", "text": "Look."})
+
+    assert (record.registered_at, record.last_fired_at) == (10.0, 30.0)

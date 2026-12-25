@@ -1,7 +1,7 @@
 """A Context whose watched files are real, as its event binding reaches it."""
 
 import time
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -44,8 +44,6 @@ class WatchedContext(LivedContext):
 
     root: Path
     workspace: Path
-    # Runs before the log is read for registrations, as another writer may.
-    before_reading_registrations: Callable[[], Awaitable[object]] | None = None
     # Questions and Commands its store still works on.
     _answering = 0
 
@@ -142,9 +140,6 @@ class WatchedContext(LivedContext):
     async def read_by_name(
         self, *asked: object, after: LogPosition, limit: int
     ) -> MessageLogPage:
-        if (interrupt := self.before_reading_registrations) is not None:
-            self.before_reading_registrations = None
-            await interrupt()
         with self._answers():
             return await super().read_by_name(*asked, after=after, limit=limit)
 

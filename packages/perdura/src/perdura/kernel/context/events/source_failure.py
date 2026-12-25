@@ -10,9 +10,9 @@ second is retried below the Agent and reaches it only if it becomes the third.
 
 One Command, `event.record_source_failure`, carries all of them, and its
 `handling` selects the one Message it appends. The facts are addressed to the
-Context that owns the source or that the refused item was routed to, and
-change no Context state: the Dashboard reads a file source's availability from
-the latest of these Messages, the way it reads every other Event activity.
+Context that owns the source or that the refused item was routed to. While its
+file events are unavailable the Context also holds an `UnavailableSource`, from
+which every list of its subscriptions says so.
 """
 
 from __future__ import annotations
@@ -125,6 +125,14 @@ class RecordSourceFailure(BaseModel):
         if self.handling is not SourceHandling.RESTORED and not self.reason:
             raise ValueError("a refused or unavailable fact states its reason")
         return self
+
+
+class UnavailableSource(BaseModel):
+    """A source whose latest fact says it is unavailable; its end removes this."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: SourceKind
 
 
 class SourceItemRefused(BaseModel):
@@ -240,6 +248,7 @@ __all__ = [
     "SourceKind",
     "SourceRestored",
     "SourceUnavailable",
+    "UnavailableSource",
     "bounded_source_text",
     "decide_record_source_failure",
     "derive_source_failure_command_id",

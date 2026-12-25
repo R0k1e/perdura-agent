@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-
 from perdura.abi.execution.run_owned_operations import WorkOperation
 from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
 from perdura.abi.json import JsonObject
@@ -88,7 +86,7 @@ from perdura.kernel.execution.variable_memory import (
     is_oversized_resident_variable,
 )
 from perdura.kernel.messaging.rows import RowReader
-from perdura.primitive.identities import MessageId, OccurredAt
+from perdura.primitive.identities import OccurredAt
 
 # The Agent's own Context Handle is omitted, matching render_handles_section.
 _SELF_CONTEXT_PATH = "me.context"
@@ -247,30 +245,9 @@ def code_run_error(fact: CodeRunFact) -> DashboardCodeRunErrorView | None:
     )
 
 
-def namespace_subscription_message_ids(rows: ContextRows) -> tuple[MessageId, ...]:
-    """Registration messages whose timestamps give subscription Handles a `since`."""
-
-    current = rows.get(NAMESPACE_VIEW, "singleton")
-    if current is None:
-        return ()
-    message_ids: list[MessageId] = []
-    for item in current.observed().handles:
-        if item.handle_type != EVENT_SUBSCRIPTION_HANDLE_TYPE:
-            continue
-        raw_id = item.state.identity.get("subscription_id")
-        if not isinstance(raw_id, str) or not raw_id:
-            continue
-        subscription = rows.get(SUBSCRIPTION, raw_id)
-        if subscription is not None:
-            message_ids.append(subscription.registered_message_id)
-    return tuple(dict.fromkeys(message_ids))
-
-
 def namespace_view(
     rows: ContextRows,
     observed_at: OccurredAt,
-    *,
-    message_times: Mapping[MessageId, OccurredAt],
 ) -> DashboardNamespaceView:
     """The variables the latest CodeRun that committed its namespace left."""
 
@@ -302,7 +279,6 @@ def namespace_view(
             str(writer.claim_id): (_writer_ref(rows, writer), writer.title)
             for writer in current.writers
         },
-        message_times=message_times,
     )
 
 
@@ -323,7 +299,6 @@ def _handle_since(
     item: AgentDataPlaneHandleObservation,
     *,
     has_operation_answer: bool,
-    message_times: Mapping[MessageId, OccurredAt],
 ) -> OccurredAt | None:
     identity = item.state.identity
     if has_operation_answer or item.handle_type in OPERATION_HANDLE_TYPES:
@@ -342,11 +317,7 @@ def _handle_since(
         raw_sub = identity.get("subscription_id")
         if isinstance(raw_sub, str) and raw_sub:
             subscription = rows.get(SUBSCRIPTION, raw_sub)
-            return (
-                None
-                if subscription is None
-                else message_times.get(subscription.registered_message_id)
-            )
+            return None if subscription is None else subscription.registered_at
         return None
     if item.handle_type in _MESSAGE_HANDLE_TYPES:
         raw_msg = identity.get("message_id")
@@ -368,7 +339,6 @@ def _handle_view(
     item: AgentDataPlaneHandleObservation,
     *,
     observed_at: OccurredAt,
-    message_times: Mapping[MessageId, OccurredAt],
 ) -> DashboardNamespaceHandleView:
     reported = item.state.states()
     identity: JsonObject = dict(item.state.identity)
@@ -390,7 +360,6 @@ def _handle_view(
         rows,
         item,
         has_operation_answer=answer is not None and answer.operation is not None,
-        message_times=message_times,
     )
     channel_closed = (
         item.handle_type in CHANNEL_HANDLE_TYPES and details.get("open") is False
@@ -426,7 +395,6 @@ def _namespace(
     observed_at: OccurredAt,
     left_by: DashboardCodeRunRef | None,
     writers: _Writers,
-    message_times: Mapping[MessageId, OccurredAt],
 ) -> DashboardNamespaceView:
     def writer(identity: str | None) -> tuple[DashboardCodeRunRef | None, str | None]:
         return (None, None) if identity is None else writers.get(identity, (None, None))
@@ -487,7 +455,6 @@ def _namespace(
                 rows,
                 item,
                 observed_at=observed_at,
-                message_times=message_times,
             )
             for item in observation.handles
             if item.public_path != _SELF_CONTEXT_PATH
@@ -500,7 +467,6 @@ def _namespace(
 __all__ = [
     "code_run_error",
     "code_run_view",
-    "namespace_subscription_message_ids",
     "namespace_view",
     "stated_operations",
     "usage_view",

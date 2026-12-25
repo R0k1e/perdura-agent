@@ -7,7 +7,6 @@ import select
 import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from functools import partial
 from pathlib import Path
 
 import anyio
@@ -687,15 +686,10 @@ async def test_an_entry_written_before_its_subscription_is_first_read_still_fire
 
 
 @pytest.mark.anyio
-async def test_a_subscription_logged_before_its_state_is_seen_still_gets_its_first_judgement(
+async def test_a_subscription_registered_after_the_first_look_gets_its_first_judgement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Several registrations commit in one CodeRun, while the binding looks between them.
-
-    The binding's reading of the registration Messages for the first
-    subscription already finds the later ones in the log. The later
-    subscription's entry, written after its registration, must still fire.
-    """
+    """An entry written after the registration of a later subscription fires."""
 
     root = tmp_path.resolve()
     runtime, workdir = await _agent_context(root)
@@ -716,13 +710,9 @@ async def test_a_subscription_logged_before_its_state_is_seen_still_gets_its_fir
 
         registered_at = time.time()
         await runtime.watches(first, registered_at=registered_at)
-        # The binding has seen the first subscription alone when the second
-        # commits, and reads the registrations of both.
-        runtime.before_reading_registrations = partial(
-            runtime.watches, second, registered_at=registered_at
-        )
         await bindings.reconcile(_CONTEXT)
-        assert runtime.before_reading_registrations is None
+        await runtime.watches(second, registered_at=registered_at)
+        await bindings.reconcile(_CONTEXT)
 
         written = workdir / "second" / "after.txt"
         written.write_text("written after the registration\n")

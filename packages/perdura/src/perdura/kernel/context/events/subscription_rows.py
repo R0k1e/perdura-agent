@@ -67,6 +67,9 @@ from perdura.kernel.context.events.models import (
 from perdura.kernel.context.events.source_failure import (
     RECORD_SOURCE_FAILURE,
     RecordSourceFailure,
+    SourceHandling,
+    SourceKind,
+    UnavailableSource,
     decide_record_source_failure,
 )
 from perdura.kernel.context.inference_commands import next_number
@@ -74,6 +77,7 @@ from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
     SCHEDULE,
     SUBSCRIPTION,
+    UNAVAILABLE_SOURCE,
     ContextTransaction,
 )
 from perdura.kernel.context.scheduling.messages import (
@@ -192,6 +196,7 @@ def register_subscription(
         EventSubscriptionRecord(
             subscription=subscription,
             registered_message_id=data.event_message_id,
+            registered_at=data.occurred_at,
             code_goal_revision=data.code_goal_revision,
             cancelled=ended,
         )
@@ -454,6 +459,12 @@ def record_source_failure(tx: ContextTransaction, data: RecordSourceFailure) -> 
 
     (message,) = decide_record_source_failure(data)
     tx.append(message)
+    kind = data.source.kind
+    if kind is SourceKind.FILE_EVENTS:
+        if data.handling is SourceHandling.UNAVAILABLE:
+            tx.put(UnavailableSource(kind=kind))
+        elif data.handling is SourceHandling.RESTORED:
+            tx.delete(tx.get(UNAVAILABLE_SOURCE, kind.value))
     if data.owner_context_id == tx.context.context_id:
         receive_own_fact(tx)
 

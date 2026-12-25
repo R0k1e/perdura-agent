@@ -197,6 +197,7 @@ def test_every_subscription_status_is_reachable_from_one_record() -> None:
         EventSubscriptionRecord(
             subscription=subscription,
             registered_message_id=MessageId("registered"),
+            registered_at=OccurredAt(1.0),
             cancelled=cancelled,
             fire_count=fire_count,
         ).status
@@ -206,6 +207,7 @@ def test_every_subscription_status_is_reachable_from_one_record() -> None:
         EventSubscriptionRecord(
             subscription=_subscription(_ACTION),
             registered_message_id=MessageId("registered-held"),
+            registered_at=OccurredAt(1.0),
             hold=SubscriptionHoldReason.CONSECUTIVE_FAILURES,
         ).status
     )

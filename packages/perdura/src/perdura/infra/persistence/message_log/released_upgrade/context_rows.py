@@ -17,6 +17,13 @@ from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
 from perdura.abi.notice.message_name import MessageName
 from perdura.kernel.context import rows as kinds
 from perdura.kernel.context.code_run_state import CodeGoalRevision
+from perdura.kernel.context.events.source_failure import (
+    EVENT_SOURCE_RESTORED,
+    EVENT_SOURCE_UNAVAILABLE,
+    SourceIdentity,
+    SourceKind,
+    UnavailableSource,
+)
 from perdura.kernel.context.message_migrations import CONTEXT_MESSAGE_MIGRATIONS
 from perdura.kernel.context.rows import ContextTransaction
 from perdura.kernel.context.work.messages import WORK_CANCELLED, WORK_COMPLETED
@@ -175,6 +182,19 @@ def _work_clocks(connection: sqlite3.Connection) -> Mapping[str, StoredJson]:
     return clocks
 
 
+def _file_events_unavailable(connection: sqlite3.Connection) -> bool:
+    """Whether the latest fact about the file events says they are unavailable."""
+
+    unavailable = False
+    for _position, name, _at, fact in _facts(
+        connection, (EVENT_SOURCE_UNAVAILABLE, EVENT_SOURCE_RESTORED)
+    ):
+        source = SourceIdentity.model_validate(fact["source"])
+        if source.kind is SourceKind.FILE_EVENTS:
+            unavailable = name == EVENT_SOURCE_UNAVAILABLE
+    return unavailable
+
+
 def _work_ends(
     connection: sqlite3.Connection, context_id: ContextId
 ) -> Iterator[WorkTerminal]:
@@ -328,6 +348,8 @@ def write_context_rows(connection: sqlite3.Connection) -> None:
     for name, partition in _COPIED.items():
         for record in tuple(released_records(connection, partition)):
             rows.put(kinds.CONTEXT_KINDS.named(name), record.fields)
+    if _file_events_unavailable(connection):
+        rows.put_row(UnavailableSource(kind=SourceKind.FILE_EVENTS))
     calls: dict[MessageId, list[NativeOperationRecord]] = {}
     for body in _operations(connection):
         call = rows.put(kinds.OPERATION, body)
