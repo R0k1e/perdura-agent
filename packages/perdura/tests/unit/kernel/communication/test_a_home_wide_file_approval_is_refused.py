@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from helpers.context_view import view_context
 from helpers.native_active_run import admit_active_run
 from helpers.native_external_runs import native_external_runs
 from helpers.native_permission_approval import resolve_native_approval
@@ -24,7 +25,7 @@ from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 async def _lineage_nodes(opened, leaf):
     nodes = [leaf]
     while nodes[0].parent_context_id is not None:
-        parent = await opened.contexts.snapshot(nodes[0].parent_context_id)
+        parent = await view_context(opened.contexts, nodes[0].parent_context_id)
         nodes.insert(0, parent.record)
     return tuple(nodes)
 
@@ -53,7 +54,7 @@ async def test_the_canonical_writer_preserves_the_host_home_boundary(
         )
         async with native_external_runs(tmp_path / "instance") as opened:
             context_id, _, claim = await admit_active_run(opened)
-            before = await opened.contexts.snapshot(context_id)
+            before = await view_context(opened.contexts, context_id)
             kwargs = dict(
                 permissions=(
                     PermissionRequest(
