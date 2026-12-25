@@ -24,15 +24,15 @@ import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import MethodType
+from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from helpers.config_service import build_test_config_service
+from helpers.handle_work import HandleWorkHost
 from helpers.host_environment import real_host_execution_snapshot
 from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
 from helpers.process_scratch import process_scratch_for_tests
-from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.setup_service import FakeInstanceActorRef
 from helpers.shell_filesystem_plan import compiled_shell_filesystem_plan
 from helpers.shell_runtime import default_shell_runtime_services
@@ -48,16 +48,7 @@ from perdura.abi.execution.sandbox_policy import (
     ApprovalPolicy,
     EscalationKind,
 )
-from perdura.abi.execution.syscall import (
-    OperationOutcome,
-    OperationPhase,
-    OperationRecord,
-    StepOperationOrigin,
-    SyscallName,
-    SyscallRequest,
-)
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
-from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
 from perdura.abi.plugin.permission import (
     ObjectPermissionRuleDraft,
@@ -79,11 +70,6 @@ from perdura.abi.plugin.security import (
 )
 from perdura.abi.plugin.shell_runtime import ShellReleaseFence, ShellRunningAs
 from perdura.abi.tool.availability import AgentRole
-from perdura.abi.tool.handle_ready import (
-    HandleCompletion,
-    HandleCompletionWithError,
-    HandleOperationSubmission,
-)
 from perdura.abi.tool.results import ShellOutput, ShellResult
 from perdura.abi.tool.shell_arguments import bind_shell_spawn
 from perdura.app.context_live_permissions import ContextLivePermissions
@@ -118,7 +104,6 @@ from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.plugins.builtin.shell.driver import (
     ShellDriver,
-    ShellResource,
     ShellSudoTool,
 )
 from perdura.primitive.idempotency import IdempotencyKey
@@ -126,12 +111,9 @@ from perdura.primitive.identities import (
     CommandId,
     ContextId,
     InstanceId,
-    MessageId,
-    OccurredAt,
     OperationId,
     RunId,
     SecretBindingId,
-    StepId,
 )
 from perdura.primitive.setup_phase import SetupPhase
 from perdura.primitive.text_redaction import redact_exact_text
@@ -280,9 +262,7 @@ class _FakeKernelCtx:
     workdir: Path = Path("/tmp/work")
     # A Step without Task egress, as StepKernelCtx declares by default.
     network_egress: None = None
-    run_owned_operations: _FakeHandleOperations = field(
-        default_factory=lambda: _FakeHandleOperations()
-    )
+    run_owned_operations: HandleWorkHost = field(default_factory=HandleWorkHost)
 
 
 @dataclass
@@ -425,69 +405,6 @@ async def _prepared_shell_context(root: Path, operations):
         files.close()
 
 
-class _FakeHandleOperations:
-    def __init__(self) -> None:
-        self.submissions: dict[OperationId, HandleOperationSubmission] = {}
-        self.records: dict[OperationId, OperationRecord] = {}
-        self.completed: dict[OperationId, asyncio.Event] = {}
-
-    async def submit_handle_operation(
-        self,
-        submission: HandleOperationSubmission,
-    ) -> None:
-        self.submissions[submission.operation_id] = submission
-        self.completed[submission.operation_id] = asyncio.Event()
-        self.records[submission.operation_id] = OperationRecord(
-            operation_id=submission.operation_id,
-            context_id=ContextId("context-1"),
-            run_id=RunId("run-1"),
-            origin=StepOperationOrigin(step_id=StepId("step-1")),
-            request=SyscallRequest(
-                name=SyscallName(submission.operation),
-                result_authority=MessageAuthority.RUNTIME,
-                arguments={"identity": submission.identity.model_dump(mode="json")},
-            ),
-            request_message_id=MessageId("request-1"),
-            deadline_at=OccurredAt(60),
-            requested_at=OccurredAt(1),
-            phase=OperationPhase.EXECUTING,
-        )
-
-    async def complete_handle_operation(self, completion: HandleCompletion) -> None:
-        submission = self.submissions[completion.operation_id]
-        failed = isinstance(completion, HandleCompletionWithError)
-        self.records[completion.operation_id] = OperationRecord(
-            operation_id=completion.operation_id,
-            context_id=ContextId("context-1"),
-            run_id=RunId("run-1"),
-            origin=StepOperationOrigin(step_id=StepId("step-1")),
-            request=SyscallRequest(
-                name=SyscallName(submission.operation),
-                result_authority=MessageAuthority.RUNTIME,
-                arguments={"identity": submission.identity.model_dump(mode="json")},
-            ),
-            request_message_id=MessageId("request-1"),
-            deadline_at=OccurredAt(60.0),
-            requested_at=OccurredAt(1.0),
-            phase=OperationPhase.SETTLED,
-            outcome=(OperationOutcome.FAILED if failed else OperationOutcome.SUCCEEDED),
-            terminal_message_id=MessageId("terminal-1"),
-            terminal_at=OccurredAt(2.0),
-            result=None if failed else completion.result,
-            error=completion.error if failed else None,
-        )
-        self.completed[completion.operation_id].set()
-
-    def handle_operation_record(
-        self,
-        operation_id: OperationId,
-    ) -> OperationRecord | None:
-        return self.records.get(operation_id)
-
-    def handle_operation_records(self) -> tuple[OperationRecord, ...]:
-        return tuple(self.records.values())
-
-
 def _boundary(arguments: dict[str, object], resolver: object | None):
     """What the dispatcher does before the provider: fill the declared inputs."""
 
@@ -513,7 +430,6 @@ def _driver(*, resolver: _FakeResolver | None = None) -> ShellDriver:
         return holder["shell"]
 
     driver = ShellDriver(
-        [],
         execution_environment=default_shell_runtime_services().execution_environment,
         open_shell_session=open_recording_session,
         boundary_violation_detector=detect_boundary_violation,
@@ -534,9 +450,7 @@ def _register_fake_session(
     )
 
 
-async def _write_injection(
-    driver: ShellDriver, resource: ShellResource, arguments, ctx
-):
+async def _spawn(driver: ShellDriver, session_id: str, arguments, ctx):
     holder = _SESSION_FIXTURES[driver]
     root = holder["root"]
 
@@ -558,33 +472,25 @@ async def _write_injection(
         policies,
     ):
         current.prepare_task_environment = AsyncMock(return_value=Environment())
-        call = {
-            "session_id": resource.session_id,
-            **{name: value for name, value in arguments.items() if name != "mode"},
-        }
-        prepared = await driver.prepare_spawn(call, current)
-        try:
-            policies.grant(prepared.requirements, ownership=prepared.ownership)
-            with bound_secret_arguments(_boundary(call, holder["resolver"])):
-                return await prepared.invoke(current)
-        finally:
-            prepared.close()
+        call = {"session_id": session_id, **arguments}
+        with bound_secret_arguments(_boundary(call, holder["resolver"])):
+            return await ctx.run_owned_operations.call(
+                driver.prepare_spawn,
+                "shell.spawn",
+                call,
+                current,
+                permit=lambda prepared: policies.grant(
+                    prepared.requirements, ownership=prepared.ownership
+                ),
+            )
 
 
 async def _read_operation_result(
     operation_id: OperationId,
-    operations: _FakeHandleOperations,
+    operations: HandleWorkHost,
 ) -> dict[str, object]:
-    await asyncio.wait_for(
-        operations.completed[operation_id].wait(),
-        timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS,
-    )
-    record = operations.handle_operation_record(operation_id)
-    if (
-        record is None
-        or record.result is None
-        or not isinstance(record.result.value, dict)
-    ):
+    record = await operations.ended(operation_id)
+    if record.result is None or not isinstance(record.result.value, dict):
         raise AssertionError(
             f"expected durable shell result; operation_id={operation_id!r}"
         )
@@ -607,10 +513,10 @@ async def test_shared_arguments_match_the_ordinary_spawn_boundary(arguments) -> 
     shell = _FakeShell()
     _register_fake_session(driver, "spawn-parity", shell)
     bound = bind_shell_spawn({"command": command, "env": env, "input": "", **arguments})
-    await _write_injection(
+    await _spawn(
         driver,
-        ShellResource(session_id="spawn-parity"),
-        {"mode": "spawn", "command": command, "env": env, "input": "", **arguments},
+        "spawn-parity",
+        {"command": command, "env": env, "input": "", **arguments},
         _FakeKernelCtx(),
     )
     (direct,) = shell.spawn_env_calls
@@ -654,11 +560,10 @@ async def test_spawn_startup_failure_masks_used_credentials_without_losing_error
     driver = _driver(resolver=resolver)
     _register_fake_session(driver, "startup-failure", RejectingShell())
     with pytest.raises(SecretMaskedError) as caught:
-        await _write_injection(
+        await _spawn(
             driver,
-            ShellResource(session_id="startup-failure"),
+            "startup-failure",
             {
-                "mode": "spawn",
                 "command": ["isolated-command"],
                 "timeout": 1,
                 "env": {"API_TOKEN": _TOKEN_REF},
@@ -726,41 +631,35 @@ async def test_one_shot_process_failure_masks_the_credentials_it_used(
         raise RuntimeError(f"isolated process rejected {environment['API_TOKEN']}")
 
     driver = ShellDriver(
-        [],
         execution_environment=default_shell_runtime_services().execution_environment,
         open_shell_session=open_persistent_shell_session,
         boundary_violation_detector=detect_boundary_violation,
         open_task_shell_process=AsyncMock(side_effect=reject_process),
     )
-    operations = _FakeHandleOperations()
+    operations = HandleWorkHost()
     async with _prepared_shell_context(tmp_path, operations) as (ctx, policies):
-        await driver.open_context(ctx.context_id)
-        try:
-            call = {
-                "command": ["isolated-command"],
-                "timeout": 1,
-                "justification": "Exercise the isolated process failure boundary",
-                "env": {"API_TOKEN": _TOKEN_REF},
-            }
-            prepared = await driver.prepare_sudo(call, ctx)
-            policies.grant(prepared.requirements, ownership=prepared.ownership)
-            try:
-                with bound_secret_arguments(_boundary(call, resolver)):
-                    submitted = await prepared.invoke(ctx)
-            finally:
-                prepared.close()
-            operation_id = OperationId(str(submitted["operation_id"]))
-            await asyncio.wait_for(
-                operations.completed[operation_id].wait(),
-                timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS,
+        call = {
+            "command": ["isolated-command"],
+            "timeout": 1,
+            "justification": "Exercise the isolated process failure boundary",
+            "env": {"API_TOKEN": _TOKEN_REF},
+        }
+        with (
+            bound_secret_arguments(_boundary(call, resolver)),
+            pytest.raises(SecretMaskedError) as caught,
+        ):
+            await operations.call(
+                driver.prepare_sudo,
+                "shell.sudo",
+                call,
+                ctx,
+                permit=lambda prepared: policies.grant(
+                    prepared.requirements, ownership=prepared.ownership
+                ),
             )
-            record = operations.handle_operation_record(operation_id)
-            assert record is not None and record.error is not None
-            assert _TOKEN_VALUE not in record.error.developer.summary
-            assert "isolated process rejected" in record.error.developer.summary
-            assert record.error.details == {"exception_type": "RuntimeError"}
-        finally:
-            await driver.release_context(ctx.context_id)
+        assert _TOKEN_VALUE not in str(caught.value)
+        assert "isolated process rejected" in str(caught.value)
+        assert isinstance(caught.value.error, RuntimeError)
 
 
 @pytest.mark.asyncio
@@ -780,11 +679,10 @@ async def test_spawn_env_and_stdin_secret_injected_not_on_argv() -> None:
     shell = _FakeShell()
     _register_fake_session(driver, "s1", shell)
 
-    await _write_injection(
+    await _spawn(
         driver,
-        ShellResource(session_id="s1"),
+        "s1",
         {
-            "mode": "spawn",
             "command": ["mytool", "run"],
             "timeout": 20,
             "env": {"PLAIN": "visible", "API_TOKEN": _TOKEN_REF},
@@ -812,11 +710,10 @@ async def test_spawn_output_masks_injected_plaintext() -> None:
     _register_fake_session(driver, "s1", shell)
 
     context = _FakeKernelCtx()
-    submit = await _write_injection(
+    submit = await _spawn(
         driver,
-        ShellResource(session_id="s1"),
+        "s1",
         {
-            "mode": "spawn",
             "command": ["print-env"],
             "env": {"API_TOKEN": _TOKEN_REF},
         },
@@ -838,11 +735,10 @@ async def test_observing_an_invocation_masks_injected_plaintext() -> None:
     driver = _driver(resolver=resolver)
     _register_fake_session(driver, "s1", _FakeShell())
     context = _FakeKernelCtx()
-    submit = await _write_injection(
+    submit = await _spawn(
         driver,
-        ShellResource(session_id="s1"),
+        "s1",
         {
-            "mode": "spawn",
             "command": ["print-env"],
             "env": {"API_TOKEN": _TOKEN_REF},
         },
@@ -850,13 +746,20 @@ async def test_observing_an_invocation_masks_injected_plaintext() -> None:
     )
     assert isinstance(submit, dict)
 
-    observed = await driver.shell_invocation_observe(
+    observed = await context.run_owned_operations.call(
+        driver.prepare_invocation_observe,
+        "shell.invocation_observe",
         {
             "operation_id": submit["operation_id"],
             "session_id": "s1",
             "invocation_id": submit["invocation_id"],
         },
-        context,
+        SimpleNamespace(
+            instance_id=InstanceId("shell-injection"),
+            context_id=ContextId(context.context_id),
+            run_id=RunId(context.run_id),
+            run_owned_operations=context.run_owned_operations,
+        ),
     )
 
     echoed = str(observed["stdout_tail"])
@@ -876,11 +779,10 @@ async def test_spawn_env_secret_without_resolver_fails_closed() -> None:
     _register_fake_session(driver, "s1", shell)
 
     with pytest.raises(RuntimeError):
-        await _write_injection(
+        await _spawn(
             driver,
-            ShellResource(session_id="s1"),
+            "s1",
             {
-                "mode": "spawn",
                 "command": ["mytool"],
                 "env": {"API_TOKEN": _TOKEN_REF},
             },
@@ -901,11 +803,10 @@ async def test_spawn_stdin_secret_without_resolver_fails_closed() -> None:
     _register_fake_session(driver, "s1", shell)
 
     with pytest.raises(RuntimeError):
-        await _write_injection(
+        await _spawn(
             driver,
-            ShellResource(session_id="s1"),
+            "s1",
             {
-                "mode": "spawn",
                 "command": ["mytool"],
                 "input": _STDIN_REF,
             },
@@ -926,11 +827,10 @@ async def test_spawn_plain_env_succeeds_without_resolver() -> None:
     shell = _FakeShell()
     _register_fake_session(driver, "s1", shell)
 
-    await _write_injection(
+    await _spawn(
         driver,
-        ShellResource(session_id="s1"),
+        "s1",
         {
-            "mode": "spawn",
             "command": ["mytool", "run"],
             "env": {"K": "plain-value"},
         },
@@ -953,11 +853,10 @@ async def test_spawn_plain_stdin_succeeds_without_resolver() -> None:
     shell = _FakeShell()
     _register_fake_session(driver, "s1", shell)
 
-    await _write_injection(
+    await _spawn(
         driver,
-        ShellResource(session_id="s1"),
+        "s1",
         {
-            "mode": "spawn",
             "command": ["mytool", "run"],
             "input": "a literal multi-line script body",
         },
@@ -976,11 +875,10 @@ async def test_spawn_kernel_payload_does_not_read_stdin_alias() -> None:
     _register_fake_session(driver, "s1", shell)
 
     with pytest.raises(ToolArgumentsRefused):
-        await _write_injection(
+        await _spawn(
             driver,
-            ShellResource(session_id="s1"),
+            "s1",
             {
-                "mode": "spawn",
                 "command": ["mytool", "run"],
                 "stdin": "must-not-be-read",
             },
@@ -1039,13 +937,12 @@ async def test_public_prepared_spawn_masks_a_committed_secret_from_real_bash(
                 process_registry=process_registry, context_runtime_cache=runtime_cache
             )
             driver = ShellDriver(
-                [],
                 execution_environment=services.execution_environment,
                 open_shell_session=services.open_shell_session,
                 boundary_violation_detector=detect_boundary_violation,
                 process_registry=process_registry,
             )
-            operations = _FakeHandleOperations()
+            operations = HandleWorkHost()
             async with (
                 _prepared_shell_context(tmp_path, operations) as (ctx, policies),
                 environment.lease(
@@ -1058,8 +955,6 @@ async def test_public_prepared_spawn_masks_a_committed_secret_from_real_bash(
                 ),
             ):
                 ctx.environment_root = environment.root
-                await driver.open_context(ctx.context_id)
-                prepared = None
                 command = ("bash", "-c", 'printf "%s" "$API_TOKEN"')
                 try:
                     call = {
@@ -1068,10 +963,16 @@ async def test_public_prepared_spawn_masks_a_committed_secret_from_real_bash(
                         "timeout": 10,
                         "env": {"API_TOKEN": _TOKEN_REF},
                     }
-                    prepared = await driver.prepare_spawn(call, ctx)
-                    policies.grant(prepared.requirements, ownership=prepared.ownership)
                     with bound_secret_arguments(_boundary(call, resolver)):
-                        submitted = await prepared.invoke(ctx)
+                        submitted = await operations.call(
+                            driver.prepare_spawn,
+                            "shell.spawn",
+                            call,
+                            ctx,
+                            permit=lambda prepared: policies.grant(
+                                prepared.requirements, ownership=prepared.ownership
+                            ),
+                        )
                     operation_id = OperationId(str(submitted["operation_id"]))
                     result = await _read_operation_result(operation_id, operations)
                     assert result["exit_code"] == 0
@@ -1079,8 +980,6 @@ async def test_public_prepared_spawn_masks_a_committed_secret_from_real_bash(
                     assert "[redacted-secret]" in str(result["stdout"])
                     assert _TOKEN_VALUE not in " ".join(command)
                 finally:
-                    if prepared is not None:
-                        prepared.close()
                     await driver.release_context(ctx.context_id)
 
 

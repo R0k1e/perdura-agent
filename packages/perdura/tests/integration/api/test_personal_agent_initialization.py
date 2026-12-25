@@ -45,7 +45,6 @@ from helpers.tool_sandbox_lane_support import (
     patch_context_permission_rules,
 )
 from helpers.wire_recording_origin import WireRecordingOrigin
-from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.interaction_protocol import (
     InteractionResponse,
@@ -53,14 +52,10 @@ from perdura.abi.plugin.interaction_protocol import (
 )
 from perdura.abi.plugin.permission import (
     ChannelPermissionObject,
-    FilesystemObjectExtent,
-    FilesystemPermissionObject,
     ObjectPermissionRuleDraft,
     PermissionLevel,
-    PermissionRequirement,
     PermissionRuleLifetime,
     PermissionRulesDraft,
-    PluginBindingPermissionObject,
 )
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.bootstrap.context_inference import ContextCodeInferenceExecutor
@@ -469,25 +464,6 @@ async def test_directed_message_after_settlement_admits_a_new_run_in_same_agent(
         async with open_lane_host(store_root) as host:
 
             async def configure_plugins(created):
-                await patch_context_permission_rules(
-                    host.http,
-                    created.context_id,
-                    PermissionRulesDraft(
-                        rules=tuple(
-                            ObjectPermissionRuleDraft(
-                                object=PluginBindingPermissionObject(
-                                    instance_id=LOCAL_INSTANCE_ID,
-                                    context_id=ContextId(created.context_id),
-                                    package_name=name,
-                                ),
-                                level=PermissionLevel.READ_WRITE,
-                                lifetime=PermissionRuleLifetime.CONTINUING,
-                            )
-                            for name in ("im", "weixin")
-                        )
-                    ),
-                    idempotency_key="initial-plugin-authority",
-                )
                 await allow_instance_leavings(
                     host.http,
                     (("plugin-change", "im"), ("plugin-change", "weixin")),
@@ -771,15 +747,11 @@ async def _inline_file_approval_case(
     responses: tuple[dict[str, object], ...],
     observer_code: str = "",
     expected_output: dict[str, object],
-    denied_file: Path | None = None,
     observation_turns: tuple[ScriptedTurn, ...] | None = None,
     private_markers: tuple[str, ...] = (),
     verify_task_expiry: bool = False,
 ) -> None:
-    """The actual File call waits, then continues in its original CodeRun.
-
-    `denied_file` is stored as a NONE rule before the first code runs.
-    """
+    """The actual File call waits, then continues in its original CodeRun."""
     store_root = tmp_path / _LATE_ANSWER_STORE
     if observation_turns is not None:
         assert all(hasattr(turn, "code") for turn in observation_turns)
@@ -799,27 +771,9 @@ async def _inline_file_approval_case(
     )
     async with scripted_inference(store_root, monkeypatch, turns) as inference:
         async with open_lane_host(store_root) as host:
-            denial = (
-                None
-                if denied_file is None
-                else ObjectPermissionRuleDraft(
-                    object=FilesystemPermissionObject(
-                        instance_id=LOCAL_INSTANCE_ID,
-                        namespace=FilesystemNamespace.HOST,
-                        owner_context_id=None,
-                        path=str(denied_file.resolve()),
-                        extent=FilesystemObjectExtent.EXACT,
-                    ),
-                    level=PermissionLevel.NONE,
-                    lifetime=PermissionRuleLifetime.CONTINUING,
-                )
-            )
             created = await create_agent_context(
                 host.sdk,
                 "Use the exact approved file",
-                permissions=None
-                if denial is None
-                else PermissionRulesDraft(rules=(denial,)),
                 inference=inference,
                 idempotency_key="inline-file-approval",
             )
@@ -845,17 +799,6 @@ async def _inline_file_approval_case(
                 for requirement in permission.requirements
             )
             assert requirements
-            if denial is not None:
-                # The stored rule stands, and the leaving still asks the person.
-                assert any(
-                    rule.object == denial.object and rule.level is PermissionLevel.NONE
-                    for rule in state.record.declarations.permissions.rules
-                ), state.record.declarations.permissions.rules
-                assert any(
-                    requirement.object.kind.value == "filesystem"
-                    and getattr(requirement.object, "path", None) == denial.object.path
-                    for requirement in requirements
-                ), requirements
             assert len(responses) == 1
             final = await _answer_inline_cards(host, owner, request, responses[0])
             assert _returned(final)
@@ -904,10 +847,8 @@ async def _late_answer_case(
     responses: tuple[dict[str, object], ...],
     observer_code: str = "",
     expected_output: dict[str, object] | None = None,
-    deny_requested_object: bool = False,
     restart_after_consumption: bool = False,
     expected_mailbox_answer: bool = False,
-    rules_before_answer: PermissionRulesDraft | None = None,
     verify_task_expiry: bool = False,
     private_markers: tuple[str, ...] = (),
     observation_turns: tuple[ScriptedTurn, ...] | None = None,
@@ -982,45 +923,6 @@ async def _late_answer_case(
                 )
                 pending.remove(request)
                 requests.append(request)
-            if deny_requested_object or rules_before_answer is not None:
-                current = await host.http.get(
-                    f"/ui-api/v1/contexts/{context_id}/permissions"
-                )
-                assert current.status_code == 200, current.text
-                current_draft = PermissionRulesDraft.model_validate(
-                    {
-                        "rules": [
-                            {
-                                key: rule[key]
-                                for key in ("id", "object", "level", "lifetime")
-                            }
-                            for rule in current.json()["local_permissions"]["rules"]
-                        ]
-                    }
-                )
-                additions = (
-                    () if rules_before_answer is None else rules_before_answer.rules
-                )
-                if deny_requested_object:
-                    additions += tuple(
-                        ObjectPermissionRuleDraft(
-                            object=TypeAdapter(PermissionRequirement)
-                            .validate_python(requirement)
-                            .object,
-                            level=PermissionLevel.NONE,
-                            lifetime=PermissionRuleLifetime.CONTINUING,
-                        )
-                        for request in requests
-                        if request["data"]["request"]["intent"] == "approval"
-                        for permission in request["data"]["request"]["permissions"]
-                        for requirement in permission["requirements"]
-                    )
-                await patch_context_permission_rules(
-                    host.http,
-                    context_id,
-                    PermissionRulesDraft(rules=(*current_draft.rules, *additions)),
-                    idempotency_key="current-object-authority",
-                )
             answered_runs = {initial_run_id}
             for index, (request, response) in enumerate(
                 zip(requests, responses, strict=True)
@@ -1687,17 +1589,15 @@ await me.dashboard.send("answer-report: " + repr(report))"""
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "current_denial",
+    "approved",
     [False, True],
-    ids=["object-mismatch", "stored-rule-does-not-decide"],
+    ids=["another-package-approved", "this-package-approved"],
 )
 async def test_late_approval_cannot_bypass_the_receivers_current_authority(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, current_denial: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, approved: bool
 ) -> None:
     # An approval names one leaving. A different package stays refused.
-    # A stored revocation of the approved package does not decide that
-    # leaving: Allow once for this goal admits it.
-    request_code = _approval_request("email" if current_denial else "weixin")
+    request_code = _approval_request("email" if approved else "weixin")
     observer = """try:
     await workspace.plugins.disable("email")
     refused = False
@@ -1711,8 +1611,7 @@ await me.dashboard.send("answer-report: " + repr(report))"""
         request_code=request_code,
         responses=({"intent": "approval", "decision": "approve"},),
         observer_code=observer,
-        expected_output={"refused": not current_denial},
-        deny_requested_object=current_denial,
+        expected_output={"refused": not approved},
     )
 
 
@@ -2174,66 +2073,6 @@ async def test_pending_answer_recovers_without_restoring_allow_once_after_host_r
             old = await _outcome(restarted, owner)
             assert old.status is RunOutcomeStatus.RETURNED, old.error
             assert inference.unserved_turns == 0
-
-
-@local_launch_effect(
-    LaunchEffect.DATA_ONLY,
-    reason="The selected observer is a fixed file-read/refusal program with its final report suffix removed; it contains no dependency acquisition.",
-)
-@pytest.mark.anyio
-async def test_a_stored_file_rule_does_not_decide_a_protected_read(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # The approval names one outside write. A stored revocation of that file
-    # does not decide the leaving; Allow once for this goal admits it.
-    root = _outside_root("stored-file-rule")
-    try:
-        target = root / "report.txt"
-        target.write_text("retained content", encoding="utf-8")
-        request = _automatic_permission_attempt(
-            "from pathlib import Path\n"
-            f"Path({str(target)!r}).read_text(encoding='utf-8')\n"
-            f"Path({str(target)!r}).write_text('granted bytes', encoding='utf-8')",
-            write=True,
-        )
-        effect = f"Path({str(target)!r}).write_text('granted bytes', encoding='utf-8')"
-        # Reading the current bytes grounds the later write. The stored
-        # revocation is not what admits or refuses that write.
-        observer = f"""from pathlib import Path
-Path({str(target)!r}).read_text(encoding="utf-8")
-try:
-    {effect}
-    refused = False
-except Exception:
-    refused = True
-report = {{"refused": refused}}
-await me.dashboard.send("answer-report: " + repr(report))"""
-        await _inline_file_approval_case(
-            tmp_path,
-            monkeypatch,
-            request_code=request,
-            responses=({"intent": "approval", "decision": "approve"},),
-            denied_file=target,
-            observer_code=observer,
-            observation_turns=(
-                execute_python_turn(
-                    "Attempt the selected write under the current File denial.",
-                    observer.removesuffix(
-                        '\nawait me.dashboard.send("answer-report: " + repr(report))'
-                    ),
-                ),
-                execute_python_turn(
-                    "Read the write observation and return the held report.",
-                    'await me.dashboard.send("answer-report: " + repr(report))',
-                ),
-            ),
-            expected_output={"refused": False},
-            verify_task_expiry=True,
-        )
-        assert target.read_text(encoding="utf-8") == "granted bytes"
-    finally:
-        shutil.rmtree(root)
 
 
 async def _post_while_receiver_step_is_held(

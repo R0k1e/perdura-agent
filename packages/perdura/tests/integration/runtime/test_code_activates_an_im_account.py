@@ -22,7 +22,6 @@ from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.plugin.gateway import IMChatType, IMDirectConversation, IMEvent
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.delivery.models import DeliveryPhase
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.gateway")]
 
@@ -138,8 +137,7 @@ async def test_native_activation_finishes_from_its_canonical_greeting(
                     host,
                     context,
                     lambda current: any(
-                        record.phase is DeliveryPhase.ABANDONED
-                        for record in current.deliveries
+                        record.progress == "abandoned" for record in current.sends
                     )
                     and any(
                         operation.request.name == "im.activation"

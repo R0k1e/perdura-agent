@@ -10,14 +10,6 @@ import httpx
 import pytest
 from helpers.email_delivery import email_delivery_account, email_delivery_credentials
 from helpers.im_delivery import prepared_im_delivery_binding, require_fixture_im_account
-from perdura.abi.notice.message import (
-    Message,
-    MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
-from perdura.abi.notice.message_transform import AgentViewContext
 from perdura.abi.plugin.delivery import (
     DeliveryErrorCategory,
     ProviderDeliveryError,
@@ -31,7 +23,6 @@ from perdura.abi.plugin.email import (
     EmailSendConfirmation,
 )
 from perdura.abi.plugin.endpoint import (
-    dashboard_endpoint_id,
     email_endpoint_id,
     im_session_endpoint_id,
 )
@@ -58,12 +49,13 @@ from perdura.abi.plugin.resource import (
 )
 from perdura.abi.plugin.security import SecretMaskedError, secret_mask
 from perdura.abi.resource_attachment import ResourceAttachment
-from perdura.app.delivery_executor import (
+from perdura.app.provider_request import (
     DeliveryAttachmentPayload,
-    DeliveryProviderRequest,
+    FailedAttempt,
+    ProviderSendRequest,
     ResolvedEmailDeliveryEnvelope,
+    SendAttempt,
 )
-from perdura.app.native_delivery_reference import NativeDeliveryReference
 from perdura.infra.runtime.provider_delivery import (
     ProductionProviderDeliveryPortResolver,
 )
@@ -81,13 +73,7 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     TextMessageContent,
 )
-from perdura.kernel.delivery.commands import (
-    AcknowledgedDeliveryOutcome,
-    FailedDeliveryOutcome,
-)
-from perdura.kernel.delivery.messages import DELIVERY_ABANDONED, DeliveryAbandoned
-from perdura.kernel.delivery.models import DeliveryAbandonReason
-from perdura.kernel.delivery.transform import project_delivery_failure
+from perdura.kernel.delivery.models import ProviderReceipt
 from perdura.kernel.resource.models import (
     ByteCount,
     ResourceRecord,
@@ -97,12 +83,8 @@ from perdura.plugins.builtin.im.dashboard_im import build_dashboard_im_spec
 from perdura.plugins.builtin.telegram.provider import build_provider_spec
 from perdura.primitive.identities import (
     ContextId,
-    DeliveryId,
-    MessageId,
-    OccurredAt,
     ResourceId,
     RunId,
-    RuntimeComponentId,
 )
 from pydantic import ValidationError
 
@@ -136,7 +118,7 @@ class _IMCall:
     profile_owner: IMProfileOwner
     interaction: object
     request_message_id: str
-    native_delivery: NativeDeliveryReference
+    native_delivery: SendAttempt
 
 
 class _IM:
@@ -149,10 +131,6 @@ class _IM:
     def permission_identity(self) -> IMAccountPermissionIdentity:
         return _DELIVERY_IDENTITY
 
-    def supports_idempotency(self, provider: str) -> bool:
-        del provider
-        return False
-
     async def send_delivery(
         self,
         request: IMSendRequest,
@@ -164,7 +142,7 @@ class _IM:
         profile_owner: IMProfileOwner,
         interaction: object,
         request_message_id: str,
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
     ) -> IMSendResult:
         assert native_delivery is not None
         assert native_delivery.context_id == context_id
@@ -210,7 +188,7 @@ class _EmailCall:
     route: EmailDeliveryRoute
     message: object
     attachments: tuple[ResolvedMessageAttachment, ...]
-    native_delivery: NativeDeliveryReference
+    native_delivery: SendAttempt
 
 
 class _Email:
@@ -226,7 +204,7 @@ class _Email:
         credential_selection: object,
         message: object,
         attachments: tuple[ResolvedMessageAttachment, ...],
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
     ) -> EmailSendConfirmation:
         assert native_delivery is not None
         assert isinstance(native_delivery.provider_target, EmailDeliveryTarget)
@@ -275,7 +253,7 @@ def _request(
     target: str,
     content: object | None = None,
     attachments: tuple[DeliveryAttachmentPayload, ...] = (),
-) -> DeliveryProviderRequest:
+) -> ProviderSendRequest:
     if provider == "dashboard":
         provider_target = ImDeliveryTarget(
             kind=DeliveryTargetKind.IM,
@@ -314,12 +292,12 @@ def _request(
                 identity=_DELIVERY_IDENTITY,
             ),
         )
-    return DeliveryProviderRequest.model_validate(
+    return ProviderSendRequest.model_validate(
         {
             "context_id": str(_EMAIL_EXECUTION_OWNER.context_id)
             if provider == "email"
             else "delivery-context",
-            "delivery_id": "delivery-1",
+            "operation_id": "delivery-1",
             "message_id": "message-1",
             "attempt": 1,
             "endpoint_id": endpoint_id,
@@ -371,68 +349,12 @@ def _attachment() -> DeliveryAttachmentPayload:
 
 
 def _receipt(outcome: object) -> str:
-    assert isinstance(outcome, AcknowledgedDeliveryOutcome)
-    return outcome.receipt.receipt_id
+    assert isinstance(outcome, ProviderReceipt)
+    return outcome.receipt_id
 
 
 @pytest.mark.anyio
-async def test_dashboard_ack_uses_canonical_message_id_without_external_send() -> None:
-    resolver, im, email = _resolver()
-    request = _request(
-        provider="dashboard",
-        endpoint_id=dashboard_endpoint_id("task-1"),
-        target="task-1",
-    )
-    port = resolver(request.provider_target)
-
-    first = await port.send(request, idempotency_key="delivery-1:1")
-    second = await port.send(request, idempotency_key="delivery-1:1")
-
-    assert _receipt(first) == "message-1"
-    assert second == first
-
-
-@pytest.mark.anyio
-async def test_dashboard_delivery_rejects_non_dashboard_endpoint_without_external_send() -> (
-    None
-):
-    resolver, im, email = _resolver()
-    request = _request(
-        provider="dashboard",
-        endpoint_id=im_session_endpoint_id("telegram", "main", "chat-1"),
-        target="unused",
-    )
-
-    outcome = await resolver(request.provider_target).send(
-        request,
-        idempotency_key="dashboard:invalid-endpoint:1",
-    )
-
-    assert isinstance(outcome, FailedDeliveryOutcome)
-    assert outcome.error.category is DeliveryErrorCategory.VALIDATION
-
-
-@pytest.mark.anyio
-async def test_dashboard_idempotency_key_cannot_rebind_to_another_message() -> None:
-    resolver, im, email = _resolver()
-    first = _request(
-        provider="dashboard",
-        endpoint_id=dashboard_endpoint_id("task-1"),
-        target="task-1",
-    )
-    second = first.model_copy(update={"message_id": "message-2"})
-    port = resolver(first.provider_target)
-
-    acknowledged = await port.send(first, idempotency_key="dashboard:delivery:1")
-    rejected = await port.send(second, idempotency_key="dashboard:delivery:1")
-
-    assert _receipt(acknowledged) == "message-1"
-    assert isinstance(rejected, FailedDeliveryOutcome)
-    assert rejected.error.category is DeliveryErrorCategory.VALIDATION
-
-
-@pytest.mark.anyio
-async def test_im_maps_text_attachments_and_reuses_same_provider_receipt() -> None:
+async def test_im_maps_text_and_attachments() -> None:
     resolver, im, _ = _resolver()
     request = _request(
         provider="telegram",
@@ -442,13 +364,11 @@ async def test_im_maps_text_attachments_and_reuses_same_provider_receipt() -> No
     )
     port = resolver(request.provider_target)
 
-    first = await port.send(request, idempotency_key="delivery-1:1")
-    second = await port.send(request, idempotency_key="delivery-1:1")
+    receipt = await port.send(request, idempotency_key="delivery-1:1")
 
-    assert _receipt(first) == "provider-message-1"
-    assert second == first
+    assert _receipt(receipt) == "provider-message-1"
     assert len(im.calls) == 1
-    assert im.calls[0].native_delivery == request.native_reference
+    assert im.calls[0].native_delivery == request.reference
     assert im.calls[0].context_id == request.context_id
     assert im.calls[0].profile_id == GatewayProfileId("main")
     assert im.calls[0].profile_owner == IMProfileOwner.context(
@@ -512,7 +432,7 @@ async def test_email_maps_connection_recipient_content_and_attachments() -> None
 
     assert _receipt(outcome) == "<mail-1@example.com>"
     assert len(email.calls) == 1
-    assert email.calls[0].native_delivery == request.native_reference
+    assert email.calls[0].native_delivery == request.reference
     assert email.calls[0].route == request.provider_target.route
     assert email.calls[0].message.text == "hello"
     assert email.calls[0].attachments[0].content == b"data"
@@ -551,11 +471,11 @@ async def test_interaction_response_and_unknown_provider_fail_typed_without_send
         idempotency_key="delivery-1:1",
     )
 
-    assert isinstance(interaction_outcome, FailedDeliveryOutcome)
+    assert isinstance(interaction_outcome, FailedAttempt)
     assert interaction_outcome.error.category is (
         DeliveryErrorCategory.UNSUPPORTED_CAPABILITY
     )
-    assert isinstance(unknown_outcome, FailedDeliveryOutcome)
+    assert isinstance(unknown_outcome, FailedAttempt)
     assert (
         unknown_outcome.error.category is DeliveryErrorCategory.UNSUPPORTED_CAPABILITY
     )
@@ -582,9 +502,9 @@ async def test_provider_exception_and_missing_receipt_are_typed_failures() -> No
         idempotency_key="delivery-1:1",
     )
 
-    assert isinstance(timeout, FailedDeliveryOutcome)
+    assert isinstance(timeout, FailedAttempt)
     assert timeout.error.category is DeliveryErrorCategory.TIMEOUT
-    assert isinstance(missing, FailedDeliveryOutcome)
+    assert isinstance(missing, FailedAttempt)
     assert missing.error.category is DeliveryErrorCategory.UNSUPPORTED_CAPABILITY
 
 
@@ -700,7 +620,7 @@ async def test_provider_exception_states_whether_the_attempt_may_have_been_deliv
         idempotency_key="delivery-1:1",
     )
 
-    assert isinstance(outcome, FailedDeliveryOutcome)
+    assert isinstance(outcome, FailedAttempt)
     assert outcome.error.category is category
     assert outcome.error.possibly_delivered is possibly_delivered
 
@@ -738,7 +658,7 @@ async def test_http_rate_limit_preserves_only_finite_nonnegative_retry_delay(
     outcome = await resolver(request.provider_target).send(
         request, idempotency_key="delivery-1:1"
     )
-    assert isinstance(outcome, FailedDeliveryOutcome)
+    assert isinstance(outcome, FailedAttempt)
     assert outcome.error.category is DeliveryErrorCategory.RATE_LIMITED
     assert outcome.retry_after_seconds == delay
 
@@ -771,7 +691,7 @@ async def test_masked_email_failure_keeps_its_retry_classification() -> None:
         idempotency_key="delivery-1:1",
     )
 
-    assert isinstance(outcome, FailedDeliveryOutcome)
+    assert isinstance(outcome, FailedAttempt)
     assert outcome.error.category is DeliveryErrorCategory.TRANSPORT_UNAVAILABLE
     assert outcome.error.possibly_delivered is False
     assert outcome.error.retryable
@@ -779,7 +699,7 @@ async def test_masked_email_failure_keeps_its_retry_classification() -> None:
 
 
 @pytest.mark.anyio
-async def test_wholly_refused_email_is_abandoned_without_an_uncertain_note() -> None:
+async def test_a_wholly_refused_email_certainly_did_not_arrive() -> None:
     refusing_email = _Email()
     refusing_email.error = EmailRecipientsRefusedError("all recipients refused")
     resolver, _, _ = _resolver(email=refusing_email)
@@ -794,26 +714,5 @@ async def test_wholly_refused_email_is_abandoned_without_an_uncertain_note() -> 
         idempotency_key="delivery-1:1",
     )
 
-    assert isinstance(outcome, FailedDeliveryOutcome)
+    assert isinstance(outcome, FailedAttempt)
     assert outcome.error.possibly_delivered is False
-    abandoned = Message(
-        meta=MessageMeta(
-            id=MessageId("abandoned-1"),
-            name=DELIVERY_ABANDONED,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("provider-delivery-test"),
-            ),
-            at=OccurredAt(1.0),
-        ),
-        data=DeliveryAbandoned(
-            delivery_id=DeliveryId("delivery-1"),
-            message_id=MessageId("sent-1"),
-            reason=DeliveryAbandonReason.TERMINAL_FAILURE,
-            error=outcome.error,
-            subject="Status",
-        ),
-    )
-    mailbox_item = project_delivery_failure(abandoned, AgentViewContext())
-    assert mailbox_item.data["outcome_note"] is None

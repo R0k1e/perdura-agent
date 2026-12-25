@@ -24,7 +24,6 @@ from perdura.kernel.communication.models import (
 )
 from perdura.primitive.identities import (
     ChannelId,
-    DeliveryId,
     EndpointId,
     MessageId,
     SchemaVersion,
@@ -43,7 +42,6 @@ MEMBER_REMOVED: MessageName = parse_message_name("communication.member_removed")
 READ_CURSOR_ADVANCED: MessageName = parse_message_name(
     "communication.read_cursor_advanced"
 )
-DELIVERY_REQUESTED: MessageName = parse_message_name("communication.delivery_requested")
 
 
 class EndpointRegistered(BaseModel):
@@ -236,19 +234,10 @@ def decode_message_posted(
     return MessagePosted.model_validate(payload)
 
 
-class DeliveryRequested(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    delivery_id: DeliveryId
-    message_id: MessageId
-    endpoint_id: EndpointId
-    provider_target: ProviderTarget
-
-
 __all__ = [
     "CHANNEL_CLOSED",
     "CHANNEL_CREATED",
     "CHANNEL_RENAMED",
-    "DELIVERY_REQUESTED",
     "ENDPOINT_REGISTERED",
     "ENDPOINT_REMOVED",
     "MEMBER_ADDED",
@@ -259,7 +248,6 @@ __all__ = [
     "ChannelClosed",
     "ChannelCreated",
     "ChannelRenamed",
-    "DeliveryRequested",
     "DeliveryTargetKind",
     "EmailDeliveryTarget",
     "EndpointRegistered",

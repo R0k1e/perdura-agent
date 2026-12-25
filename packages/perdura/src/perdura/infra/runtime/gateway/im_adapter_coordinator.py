@@ -77,7 +77,7 @@ from perdura.abi.plugin.permission import MessagingAccountPermissionObject
 from perdura.abi.plugin.security import SecretResolverPort
 from perdura.app.gateway_session_use_cases import GatewayProfileActivationCancelled
 from perdura.app.im_delivery_use_cases import IMDeliveryAuthorizer
-from perdura.app.native_delivery_reference import NativeDeliveryReference
+from perdura.app.provider_request import SendAttempt
 from perdura.infra.runtime.gateway.im_connection_retry import (
     INITIAL_CONNECT_ATTEMPTS,
     transient_connection_failure,
@@ -764,7 +764,7 @@ class IMAdapterRuntime(IMTransportControlPort):
         expected_account: MessagingAccountPermissionObject | None,
         interaction: Interaction | None,
         request_message_id: str,
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
         authorize: IMDeliveryAuthorizer | None = None,
     ) -> IMSendResult:
         parsed = parse_endpoint_id(endpoint_id)
@@ -957,12 +957,6 @@ class IMAdapterRuntime(IMTransportControlPort):
                 f"interaction renderer; endpoint_id={endpoint_id!r}"
             )
         adapter.require_interaction_supported(interaction)
-
-    def supports_idempotency(self, provider: str) -> bool:
-        """Built-in IM transports expose no cross-restart send idempotency."""
-
-        del provider
-        return False
 
     async def aclose(self) -> None:
         self._closing = True
@@ -1964,9 +1958,6 @@ class ScopedIMRuntimeSupervisor:
             selection=await self._effective_profiles(context_id, run_id),
         )
 
-    def supports_idempotency(self, provider: str) -> bool:
-        return self._instance_transport.supports_idempotency(provider)
-
     def bound_account_permission_identity(
         self, *, profile_id: GatewayProfileId, owner: IMProfileOwner
     ) -> IMAccountPermissionIdentity:
@@ -1990,7 +1981,7 @@ class ScopedIMRuntimeSupervisor:
         expected_account: MessagingAccountPermissionObject | None,
         interaction: Interaction | None,
         request_message_id: str,
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
     ) -> IMSendResult:
         parsed = parse_endpoint_id(endpoint_id)
         if parsed is None or parsed.kind is not EndpointKind.IM:

@@ -70,9 +70,10 @@ again, whatever kind it is.
 
 ## Delivery outcomes
 
-A send reports how it ended, success included: an email or IM delivery that
-its service accepts commits `communication.delivery_succeeded`, and one given
-up commits `communication.delivery_abandoned`. Both name the message by the
+A send reports how it ended, success included: the end of its Operation is an
+input of the sending Context. The model reads an email or IM send that its
+service accepted as `communication.delivery_succeeded`, and one that ended
+without that as `communication.delivery_abandoned`. Both name the message by the
 `message_id` the send returned and by its subject, null for IM; the accepted
 one also lists in `refused_recipients` each recipient the server refused while
 accepting the rest, with the server's reply, which is always empty for an IM
@@ -102,7 +103,7 @@ and opaque request references without the model endpoint, credential references
 or provider arguments. This projection does not change permission resolution,
 request deduplication or the canonical approval card. Delivery-failure projection
 receives only the current input Messages' delivery-to-model bindings, derived
-from their actual delivery records and canonical requests; provider error text
+from their actual sends and canonical requests; provider error text
 cannot reintroduce the private card into an Agent observation.
 
 A Plugin package may declare Messages, a presentation and message guides.

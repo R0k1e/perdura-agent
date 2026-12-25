@@ -29,7 +29,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
-from perdura.abi.execution.syscall import OperationRecord
+from perdura.abi.execution.syscall import MessageOperationOrigin, OperationRecord
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.permission import ObjectPermissionRule
 from perdura.kernel.communication.models import (
@@ -51,7 +51,6 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.work.records import WorkItemRecord, WorkWaitKind
-from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunFacts
 from perdura.primitive.derived_index import DerivedIndex
@@ -72,7 +71,6 @@ class MessagePinSources:
     """The current partitions whose records name Messages a reader looks up."""
 
     inbox_entries: tuple[InboxEntry, ...]
-    deliveries: tuple[DeliveryRecord, ...]
     current_operations: tuple[OperationRecord, ...]
     permission_rules: tuple[ObjectPermissionRule, ...]
     work_items: tuple[WorkItemRecord, ...]
@@ -110,7 +108,6 @@ def counted_messages(view: NamespaceView | None) -> frozenset[MessageId]:
 
 
 _MESSAGE_ARGUMENTS = ("message_id", "request_message_id", "reply_to_message_id")
-_SETTLED_DELIVERY_PHASES = frozenset((DeliveryPhase.SUCCEEDED, DeliveryPhase.ABANDONED))
 
 
 def message_pins(sources: MessagePinSources) -> frozenset[MessageId]:
@@ -120,16 +117,13 @@ def message_pins(sources: MessagePinSources) -> frozenset[MessageId]:
     # A settled input is history: a reader of one reads the complete state.
     for item in sources.inbox_entries:
         pins.update((item.message_id, item.source_message_id))
-    pins.update(
-        delivery.message_id
-        for delivery in sources.deliveries
-        if delivery.phase not in _SETTLED_DELIVERY_PHASES
-    )
     for operation in sources.current_operations:
         if operation.outcome is not None:
             continue
         if operation.authorization is not None:
             pins.update(operation.authorization.request_message_ids)
+        if isinstance(operation.origin, MessageOperationOrigin):
+            pins.add(operation.origin.message_id)
         # The message a call awaits an answer to, or replies to.
         arguments = operation.request.arguments
         if isinstance(arguments, dict):

@@ -49,7 +49,6 @@ from perdura.kernel.communication.message_commands import (
     decide_post_message,
 )
 from perdura.kernel.communication.messages import (
-    DELIVERY_REQUESTED,
     MEMBER_ADDED,
 )
 from perdura.kernel.communication.models import (
@@ -59,7 +58,7 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
 )
 from perdura.kernel.communication.policy import (
-    plan_provider_deliveries,
+    requested_sends,
     validate_registered_context_resources,
 )
 from perdura.kernel.communication.queries import (
@@ -120,6 +119,7 @@ from perdura.kernel.syscall.commands import (
 )
 from perdura.kernel.syscall.messages import (
     SYSCALL_AUTHORIZATION_NOTED,
+    SYSCALL_REQUESTED,
     reduce_syscall_message,
 )
 from perdura.primitive.identities import (
@@ -495,28 +495,29 @@ def decide_resolve_interaction(
     current = _state(state)
     content = _require_request(command, current)
     policies = _policies(command, content, current)
-    messages = decide_post_message(
-        PostCommunicationMessage(
-            channel_id=command.channel_id,
-            sender_endpoint_id=command.sender_endpoint_id,
-            content=InteractionResponseContent(
-                kind=MessageContentKind.INTERACTION_RESPONSE,
-                response=command.response,
-                answered_by_policy=command.answered_by_policy,
-            ),
-            attachments=(),
-            message_id=command.response_message_id,
-            occurred_at=command.occurred_at,
-            reply_to=command.request_message_id,
-            origin=None,
+    post = PostCommunicationMessage(
+        channel_id=command.channel_id,
+        sender_endpoint_id=command.sender_endpoint_id,
+        content=InteractionResponseContent(
+            kind=MessageContentKind.INTERACTION_RESPONSE,
+            response=command.response,
+            answered_by_policy=command.answered_by_policy,
         ),
+        attachments=(),
+        message_id=command.response_message_id,
+        occurred_at=command.occurred_at,
+        reply_to=command.request_message_id,
+        origin=None,
+    )
+    posted = decide_post_message(
+        post,
         current.communication,
         resources=current.resources,
         resource_validator=validate_registered_context_resources,
-        delivery_planner=plan_provider_deliveries,
     )
+    sends = requested_sends(post, current.communication, current.record.context_id)
     workspace = _workspace_grants(command, content, current)
-    return (*messages, *policies, *workspace)
+    return (posted, *sends, *policies, *workspace)
 
 
 class AdmitPermissionApproval(BaseModel):
@@ -693,12 +694,11 @@ def decide_admit_permission_approval(
         )
         for membership in memberships:
             communication = reduce_communication(communication, membership)
-    messages = decide_post_message(
+    posted = decide_post_message(
         post,
         communication,
         resources=current.resources,
         resource_validator=validate_registered_context_resources,
-        delivery_planner=plan_provider_deliveries,
     )
     canonical: list[MessageId] = []
     for identity in selected:
@@ -707,7 +707,8 @@ def decide_admit_permission_approval(
             canonical.append(chosen)
     return (
         *memberships,
-        *messages,
+        posted,
+        *requested_sends(post, communication, current.record.context_id),
         *_linked_authorization_note(command, current, post, tuple(canonical)),
     )
 
@@ -1196,7 +1197,7 @@ def interaction_command_definitions(
             emitted_message_names=(
                 MEMBER_ADDED,
                 MESSAGE_POSTED,
-                DELIVERY_REQUESTED,
+                SYSCALL_REQUESTED,
                 SYSCALL_AUTHORIZATION_NOTED,
             ),
         ),
@@ -1210,7 +1211,7 @@ def interaction_command_definitions(
             decision=decide_resolve_interaction,
             emitted_message_names=(
                 MESSAGE_POSTED,
-                DELIVERY_REQUESTED,
+                SYSCALL_REQUESTED,
                 PERMISSIONS_CHANGED,
                 SECRET_CHANGED,
                 CONTEXT_WORKSPACE_GRANTED,

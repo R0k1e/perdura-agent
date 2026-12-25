@@ -30,10 +30,13 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
-    network_endpoint_rule,
     patch_context_permission_rules,
 )
 from perdura.abi.plugin.permission import (
+    ContextPermissionObject,
+    ObjectPermissionRuleDraft,
+    PermissionLevel,
+    PermissionRuleLifetime,
     PermissionRulesDraft,
 )
 from perdura.infra.coderun.code_residency import ContextCodeRuntimeFactory
@@ -41,6 +44,7 @@ from perdura.infra.inbox import scheduler
 from perdura.kernel.context.code_run_state import CodeRunSubmission
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     Client,
     ContextCreated,
@@ -49,7 +53,6 @@ from perdura.sdk import (
     IdempotencyKey,
 )
 from perdura.sdk import ContextId as SdkContextId
-from perdura.sdk._generated.models import NetworkNamespace
 from returns.result import Success
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -76,11 +79,12 @@ names = sorted(capabilities)
 
 _EDITED_RULES = PermissionRulesDraft(
     rules=[
-        network_endpoint_rule(
-            instance_id=str(LOCAL_INSTANCE_ID),
-            namespace=NetworkNamespace.TASK,
-            host="settings-edit.perdura.test",
-            port=443,
+        ObjectPermissionRuleDraft(
+            object=ContextPermissionObject(
+                instance_id=LOCAL_INSTANCE_ID, context_id=ContextId("another-agent")
+            ),
+            level=PermissionLevel.READ_WRITE,
+            lifetime=PermissionRuleLifetime.TASK,
         )
     ]
 )

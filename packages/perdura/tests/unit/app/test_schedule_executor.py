@@ -34,7 +34,6 @@ from perdura.kernel.context.events.commands import RECORD_MISSED_EVENT_TIMER
 from perdura.kernel.context.events.models import EventState
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.scheduling.models import (
-    DeliveryRetryTarget,
     EventTimerTarget,
     ScheduleCancelReason,
     SchedulePhase,
@@ -43,14 +42,10 @@ from perdura.kernel.context.scheduling.models import (
     ScheduleState,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import (
-    AttemptOrdinal,
-)
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.identities import (
     ContextId,
-    DeliveryId,
     LogPosition,
     MessageId,
     OccurredAt,
@@ -138,42 +133,11 @@ class _RecordingDiagnosticSink:
         self.published.append(diagnostic)
 
 
-class _Deliveries:
-    def __init__(self, runtime: _Runtime) -> None:
-        self._runtime = runtime
-        self.contexts: list[ContextId] = []
-
-    async def catch_up(self, context_id: ContextId) -> None:
-        self.contexts.append(context_id)
-        schedules = ScheduleState(
-            schedules=tuple(
-                schedule.model_copy(
-                    update={
-                        "phase": SchedulePhase.FIRED,
-                        "fired_at": self._runtime.now,
-                    }
-                )
-                if schedule.purpose is SchedulePurpose.DELIVERY_RETRY
-                else schedule
-                for schedule in self._runtime.state.schedules.schedules
-            )
-        )
-        self._runtime.state = self._runtime.state.model_copy(
-            update={"schedules": schedules}
-        )
-
-
 def _schedule(purpose: SchedulePurpose, *, due_at: float = 5.0) -> ScheduleRecord:
-    if purpose is SchedulePurpose.DELIVERY_RETRY:
-        target = DeliveryRetryTarget(
-            delivery_id=DeliveryId("delivery-1"),
-            next_attempt=AttemptOrdinal(2),
-        )
-    else:
-        target = EventTimerTarget(
-            subscription_id=SubscriptionId("subscription-1"),
-            fire_ordinal=FireOrdinal(1),
-        )
+    target = EventTimerTarget(
+        subscription_id=SubscriptionId("subscription-1"),
+        fire_ordinal=FireOrdinal(1),
+    )
     return ScheduleRecord(
         schedule_id=ScheduleId(f"schedule-{purpose.value}"),
         purpose=purpose,
@@ -217,8 +181,7 @@ async def test_due_schedule_submits_its_owning_typed_command(
 ) -> None:
     # The executor starts before the schedule comes due and finds it on time.
     runtime = _Runtime(_state(_schedule(purpose)), OccurredAt(1.0))
-    deliveries = _Deliveries(runtime)
-    executor = DurableScheduleExecutor(runtime=runtime, deliveries=deliveries)
+    executor = DurableScheduleExecutor(runtime=runtime)
     runtime.now = OccurredAt(10.0)
 
     assert await executor.reconcile(_CONTEXT_ID) is None
@@ -241,7 +204,7 @@ async def test_a_missed_timer_is_recorded_instead_of_fired(
     runtime = _Runtime(
         _state(_schedule(SchedulePurpose.EVENT_TIMER)), OccurredAt(started_at)
     )
-    executor = DurableScheduleExecutor(runtime=runtime, deliveries=_Deliveries(runtime))
+    executor = DurableScheduleExecutor(runtime=runtime)
     runtime.now = OccurredAt(found_at)
 
     await executor.reconcile(_CONTEXT_ID)
@@ -251,29 +214,12 @@ async def test_a_missed_timer_is_recorded_instead_of_fired(
 
 
 @pytest.mark.anyio
-async def test_delivery_retry_is_delegated_to_delivery_executor() -> None:
-    runtime = _Runtime(
-        _state(_schedule(SchedulePurpose.DELIVERY_RETRY)),
-        OccurredAt(10.0),
-    )
-    deliveries = _Deliveries(runtime)
-
-    await DurableScheduleExecutor(
-        runtime=runtime,
-        deliveries=deliveries,
-    ).reconcile(_CONTEXT_ID)
-
-    assert deliveries.contexts == [_CONTEXT_ID]
-    assert runtime.commands == []
-
-
-@pytest.mark.anyio
 async def test_restart_fires_overdue_once_and_duplicate_notification_is_noop() -> None:
     runtime = _Runtime(
         _state(_schedule(SchedulePurpose.EVENT_TIMER, due_at=1.0)),
         OccurredAt(20.0),
     )
-    executor = DurableScheduleExecutor(runtime=runtime, deliveries=_Deliveries(runtime))
+    executor = DurableScheduleExecutor(runtime=runtime)
 
     await executor.reconcile(_CONTEXT_ID)
     command_id = runtime.commands[0].command_id
@@ -287,8 +233,9 @@ async def test_restart_fires_overdue_once_and_duplicate_notification_is_noop() -
 async def test_cancelled_schedule_is_ignored_and_nearest_pending_due_is_returned() -> (
     None
 ):
-    cancelled = _schedule(SchedulePurpose.DELIVERY_RETRY).model_copy(
+    cancelled = _schedule(SchedulePurpose.EVENT_TIMER).model_copy(
         update={
+            "schedule_id": ScheduleId("schedule-cancelled"),
             "phase": SchedulePhase.CANCELLED,
             "cancel_reason": ScheduleCancelReason.REQUESTED,
         }
@@ -298,7 +245,6 @@ async def test_cancelled_schedule_is_ignored_and_nearest_pending_due_is_returned
 
     due_at = await DurableScheduleExecutor(
         runtime=runtime,
-        deliveries=_Deliveries(runtime),
     ).reconcile(_CONTEXT_ID)
 
     assert due_at == OccurredAt(30.0)
@@ -320,7 +266,6 @@ async def test_reconcile_failure_publishes_dedicated_diagnostic_before_raising(
     sink = _RecordingDiagnosticSink()
     executor = DurableScheduleExecutor(
         runtime=runtime,
-        deliveries=_Deliveries(runtime),
         diagnostic_sink=sink,
     )
 
@@ -352,7 +297,7 @@ async def test_reconcile_without_a_diagnostic_sink_still_raises() -> None:
     runtime = _StuckRuntime(
         _state(_schedule(SchedulePurpose.EVENT_TIMER)), OccurredAt(10.0)
     )
-    executor = DurableScheduleExecutor(runtime=runtime, deliveries=_Deliveries(runtime))
+    executor = DurableScheduleExecutor(runtime=runtime)
 
     with pytest.raises(ValueError):
         await executor.reconcile(_CONTEXT_ID)
@@ -375,28 +320,10 @@ async def test_successful_reconcile_publishes_no_diagnostic(
     sink = _RecordingDiagnosticSink()
     executor = DurableScheduleExecutor(
         runtime=runtime,
-        deliveries=_Deliveries(runtime),
         diagnostic_sink=sink,
     )
 
     assert await executor.reconcile(_CONTEXT_ID) is None
-
-    assert sink.published == []
-
-
-@pytest.mark.anyio
-async def test_delivery_retry_reconcile_publishes_no_diagnostic() -> None:
-    runtime = _Runtime(
-        _state(_schedule(SchedulePurpose.DELIVERY_RETRY)),
-        OccurredAt(10.0),
-    )
-    sink = _RecordingDiagnosticSink()
-
-    await DurableScheduleExecutor(
-        runtime=runtime,
-        deliveries=_Deliveries(runtime),
-        diagnostic_sink=sink,
-    ).reconcile(_CONTEXT_ID)
 
     assert sink.published == []
 
@@ -411,7 +338,6 @@ async def test_no_due_schedule_reconcile_publishes_no_diagnostic(
 
     due_at = await DurableScheduleExecutor(
         runtime=runtime,
-        deliveries=_Deliveries(runtime),
         diagnostic_sink=sink,
     ).reconcile(_CONTEXT_ID)
 

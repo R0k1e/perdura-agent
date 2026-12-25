@@ -356,6 +356,18 @@ def failure_clause(error: BaseException) -> FailureClause:
     return FailureClause.DID_NOT_COMPLETE
 
 
+def exception_text(error: BaseException, *, named: bool = False) -> str:
+    """An exception's own words, or its kind when it has none.
+
+    `named` puts the kind before the words as well.
+    """
+
+    kind, words = type(error).__name__, str(error).strip()
+    if not words:
+        return f"{failure_clause(error).value} ({kind})"
+    return f"{kind}: {words}" if named else words
+
+
 def generic_failure_sentence(
     tool: str | None, clause: FailureClause, *, subject: str = "This call"
 ) -> str:
@@ -587,6 +599,7 @@ __all__ = [
     "call_label",
     "call_outcome_sentence",
     "exception_failure_sentence",
+    "exception_text",
     "failure_clause",
     "generic_failure_sentence",
     "handle_call_label",

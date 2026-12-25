@@ -22,17 +22,8 @@ from helpers.queued_inference import (
 from helpers.tool_sandbox_lane_support import (
     allow_instance_leavings,
     create_agent_context,
-    patch_context_permission_rules,
-)
-from perdura.abi.plugin.permission import (
-    ObjectPermissionRuleDraft,
-    PermissionLevel,
-    PermissionRuleLifetime,
-    PermissionRulesDraft,
-    PluginBindingPermissionObject,
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId
@@ -210,25 +201,6 @@ async def test_the_agent_cannot_disable_a_core_plugin_and_keeps_working(
         async with open_lane_host(tmp_path / "instance") as host:
 
             async def configure(created) -> None:
-                await patch_context_permission_rules(
-                    host.http,
-                    created.context_id,
-                    PermissionRulesDraft(
-                        rules=tuple(
-                            ObjectPermissionRuleDraft(
-                                object=PluginBindingPermissionObject(
-                                    instance_id=LOCAL_INSTANCE_ID,
-                                    context_id=ContextId(created.context_id),
-                                    package_name=name,
-                                ),
-                                level=PermissionLevel.READ_WRITE,
-                                lifetime=PermissionRuleLifetime.CONTINUING,
-                            )
-                            for name in CORE
-                        )
-                    ),
-                    idempotency_key="core-plugin-authority",
-                )
                 await allow_instance_leavings(
                     host.http,
                     tuple(("plugin-change", name) for name in CORE),

@@ -11,7 +11,6 @@ class ActorStatePartition(StrEnum):
     CONTEXT_NAMESPACE = "context.namespace"
     CONTEXT_CHANNEL = "context.channel"
     CONTEXT_MESSAGE = "context.message"
-    CONTEXT_DELIVERY = "context.delivery"
     CONTEXT_INBOX = "context.inbox"
     CONTEXT_INFERENCE = "context.inference"
     CONTEXT_CODE_RUN = "context.code_run"

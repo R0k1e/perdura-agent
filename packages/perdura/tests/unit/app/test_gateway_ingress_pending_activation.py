@@ -20,7 +20,7 @@ from helpers.plugin_acquisition_context import CurrentLineage
 from helpers.prepared_communication import prepared_provider_call
 from perdura.abi.context import ContextRevision
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.syscall import OperationOutcome
+from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.abi.plugin.configuration_value_source import PluginConfigValueSource
 from perdura.abi.plugin.gateway import (
     GatewayProfile,
@@ -54,7 +54,7 @@ from perdura.infra.runtime.gateway.im_adapter_coordinator import (
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.delivery.models import DeliveryPhase
+from perdura.kernel.delivery.sends import open_sends
 from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.instance.settings_models import InstanceSettingsState
 from perdura.kernel.legacy.runs import run_by_id
@@ -287,12 +287,12 @@ async def test_first_discovery_requires_a_new_explicit_activation_call(
     assert identity.delivery is not None
     assert identity.delivery.session_id == "chat-1"
     [delivery] = [
-        record
-        for record in boundary.state.delivery.deliveries
-        if record.message_id == identity.delivery.message_id
+        send
+        for send in open_sends(boundary.state.operations)
+        if send.message_id == identity.delivery.message_id
     ]
-    assert delivery.phase is DeliveryPhase.PENDING
-    assert delivery.completed_attempts == 0
+    assert delivery.operation.phase is OperationPhase.REQUEST_COMMITTED
+    assert delivery.delivery.attempts == 0
     routed = await ingress.ingest_provider_event(
         profile,
         _first_message().model_copy(update={"message_id": "provider-message-2"}),
