@@ -6,7 +6,6 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Protocol
 
 from anyio import to_thread
 from perdura.abi.execution.process_boundary import ResolvedProcessBoundary
@@ -20,9 +19,8 @@ from perdura.abi.observability import (
 )
 from perdura.abi.plugin.provider import ProviderCapabilityResolver
 from perdura.abi.runtime_diagnostics import RuntimeDiagnosticRecord
-from perdura.app.settings_use_cases import InstanceSettingsRuntime, SettingsUseCases
+from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.infra.diagnostics.attention import (
-    AttentionReadPort,
     ContextOpenedAt,
     build_attention_view,
 )
@@ -34,6 +32,7 @@ from perdura.infra.diagnostics.observability_query import (
 from perdura.infra.diagnostics.runtime_stats import build_runtime_stats_view
 from perdura.infra.diagnostics.store_usage import StoreUsageReader
 from perdura.infra.runtime.config.model_price import read_configured_model_prices
+from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticFileReader
 from perdura.infra.telemetry.span_file import SpanFileReader
 from perdura.infra.telemetry.startup import StartupTrace
@@ -48,15 +47,11 @@ from perdura.kernel.execution.usage import ModelPrices
 from perdura.primitive.identities import ContextId, InferenceAddress
 
 
-class ObservabilityRuntime(AttentionReadPort, InstanceSettingsRuntime, Protocol):
-    """Reads from the same Instance and Context actors."""
-
-
 @dataclass(frozen=True)
 class LocalObservabilityReadAdapter(ObservabilityReadPort):
     """Compose existing read authorities without adding aggregate storage."""
 
-    runtime: ObservabilityRuntime
+    runtime: ContextHostRuntime
     settings: SettingsUseCases
     process_boundary: ResolvedProcessBoundary
     span_reader: SpanFileReader | None

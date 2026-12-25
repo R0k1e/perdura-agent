@@ -11,28 +11,11 @@ from perdura.infra.runtime.execution.provider_owned_tool_effects import (
     proof_owner_operation,
     provider_syscall_matches,
 )
+from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.kernel.execution.handle_authorities import (
-    HeldObjectAuthority,
     ResourceAuthorityIndex,
 )
 from perdura.primitive.identities import ContextId
-
-
-@runtime_checkable
-class ExecutionRegistrarIndex(Protocol):
-    def resolve_runtime_execution_registrar(
-        self,
-        operation_name: str,
-        *,
-        chain: ContributionOwnerChain,
-    ) -> PluginKernelOpRegistrar | None: ...
-
-    def resolve_runtime_held_object_authority(
-        self,
-        handle_type: str,
-        *,
-        chain: ContributionOwnerChain,
-    ) -> HeldObjectAuthority | None: ...
 
 
 @runtime_checkable
@@ -68,8 +51,8 @@ class RuntimeProviderSessionOwnership:
     index: ResourceAuthorityIndex
     chain: ContributionOwnerChain
 
-    def _runtime_index(self) -> ExecutionRegistrarIndex:
-        if not isinstance(self.index, ExecutionRegistrarIndex):
+    def _runtime_index(self) -> RuntimeDriverRegistry:
+        if not isinstance(self.index, RuntimeDriverRegistry):
             raise TypeError(
                 "Provider ownership requires the runtime's actual registrar index"
             )

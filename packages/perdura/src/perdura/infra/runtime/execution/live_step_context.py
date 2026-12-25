@@ -78,8 +78,8 @@ from perdura.infra.runtime.execution.host_execution_file_admission import (
     filesystem_refusal_error,
 )
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimeResolver
-from perdura.infra.runtime.execution.provider_owned_tool_effects import (
-    ProviderSessionOwnership,
+from perdura.infra.runtime.execution.provider_session_ownership import (
+    RuntimeProviderSessionOwnership,
 )
 from perdura.infra.runtime.filesystem_grant import (
     grant_filesystem_route,
@@ -146,7 +146,7 @@ class LiveStepKernelContext(HostExecutionFileAdmission, PreparedEffectAdmission)
     package_mcp_server_resolver: PackageMcpServerResolver | None = None
     active_model_metadata: SelectedProviderModelMetadata | None = None
     provider_capability_resolver: ProviderCapabilityResolver | None = None
-    provider_session_ownership: ProviderSessionOwnership | None = None
+    provider_session_ownership: RuntimeProviderSessionOwnership | None = None
     step_index: int | None = None
     publication_profile_resolver: (
         Callable[[CurrentFilePolicy], SandboxProfile] | None

@@ -48,6 +48,7 @@ from perdura.abi.plugin.permission import MessagingAccountPermissionObject
 from perdura.abi.plugin.secret_materialization import SecretMaterializationRequest
 from perdura.abi.plugin.security import SecretMask, SecretMaskedError, secret_mask
 from perdura.abi.plugin.upstream_error import upstream_error_text
+from perdura.app.email_delivery_use_cases import EmailDeliveryUseCases
 from perdura.app.provider_request import SendAttempt
 from perdura.app.source_supervision import (
     SourceFailureRuntime,
@@ -226,28 +227,6 @@ class _LiveEmailConnection:
     mask: SecretMask
 
 
-class EmailDeliveryTransportResolver(Protocol):
-    async def materialize(
-        self,
-        *,
-        route: EmailDeliveryRoute,
-        account: MessagingAccountPermissionObject,
-        credential_selection: SecretMaterializationRequest,
-        message: EmailOutboundMessage,
-        native_delivery: SendAttempt | None = None,
-    ) -> MaterializedEmailTransport: ...
-
-    async def authorize(
-        self,
-        *,
-        route: EmailDeliveryRoute,
-        account: MessagingAccountPermissionObject,
-        credential_selection: SecretMaterializationRequest,
-        message: EmailOutboundMessage,
-        native_delivery: SendAttempt | None = None,
-    ) -> None: ...
-
-
 class StandardEmailOperationPort(EmailOperationPort):
     """Live adapter cache whose lifecycle truth remains in InstanceActor facts."""
 
@@ -256,7 +235,7 @@ class StandardEmailOperationPort(EmailOperationPort):
         factory: EmailAdapterFactory,
         *,
         inbound: EmailInboundPort | None = None,
-        delivery_transport: EmailDeliveryTransportResolver | None = None,
+        delivery_transport: EmailDeliveryUseCases | None = None,
         delivery_configuration: Callable[
             [EmailDeliveryRoute], Awaitable[EmailOperationContext]
         ]

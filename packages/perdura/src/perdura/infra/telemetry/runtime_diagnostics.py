@@ -58,14 +58,6 @@ class RuntimeDiagnosticSink(Protocol):
     def publish(self, diagnostic: RuntimeDiagnosticDraft) -> None: ...
 
 
-class RuntimeDiagnosticLatest(Protocol):
-    """The newest record the running Host made for each Inference."""
-
-    def latest_record(
-        self, context_id: ContextId, identity: str
-    ) -> RuntimeDiagnosticRecord | None: ...
-
-
 class RuntimeDiagnosticFileReader:
     """Read the file pair; every read sees the records retained right now."""
 
@@ -336,7 +328,7 @@ class BindableRuntimeDiagnosticSink(RuntimeDiagnosticSink):
     def __init__(self) -> None:
         self._lock = Lock()
         self._target: RuntimeDiagnosticSink | None = None
-        self._latest: RuntimeDiagnosticLatest | None = None
+        self._latest: RuntimeDiagnosticFileStore | None = None
         self._pending: tuple[RuntimeDiagnosticDraft, ...] = ()
         self._listeners: tuple[Callable[[RuntimeDiagnosticDraft], None], ...] = ()
 
@@ -361,7 +353,7 @@ class BindableRuntimeDiagnosticSink(RuntimeDiagnosticSink):
         self,
         target: RuntimeDiagnosticSink,
         *,
-        latest: RuntimeDiagnosticLatest | None = None,
+        latest: RuntimeDiagnosticFileStore | None = None,
     ) -> None:
         with self._lock:
             if self._target is not None:

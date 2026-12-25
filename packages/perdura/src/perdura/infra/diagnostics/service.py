@@ -13,7 +13,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Protocol
 
 from anyio import to_thread
 from omegaconf import DictConfig, OmegaConf
@@ -24,9 +23,6 @@ from perdura.abi.plugin.provider import (
     ProviderAuthReadiness,
     ProviderCredentialMode,
     ProviderErrorCode,
-)
-from perdura.abi.plugin.ui import (
-    PluginUiRegistration,
 )
 from perdura.app.application_boundary import (
     BoundaryCallContext,
@@ -40,7 +36,7 @@ from perdura.app.health import (
     HealthReport,
     dashboard_health_report,
 )
-from perdura.app.plugin_host.registry_contracts import PluginPackageRegistration
+from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.status import (
     PluginLoadPhase,
     PluginLoadStatus,
@@ -84,14 +80,6 @@ from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.health import HealthProfile, HealthStatus
 from perdura.primitive.identities import PluginName
 from returns.result import Result
-
-
-class HealthPluginRegistryPort(Protocol):
-    def list_plugin_packages(self) -> tuple[PluginPackageRegistration, ...]: ...
-
-    def has_owner(self, owner: str) -> bool: ...
-
-    def list_plugin_ui_contributions(self) -> tuple[PluginUiRegistration, ...]: ...
 
 
 @dataclass(frozen=True)
@@ -162,7 +150,7 @@ class HealthService:
         setup_service: SetupService,
         dashboard_assets_dir: Path,
         unavailable_contexts: Callable[[], tuple[ContextRuntimeUnavailableError, ...]],
-        plugin_registry: HealthPluginRegistryPort | None = None,
+        plugin_registry: PluginRegistry | None = None,
         runtime_state: Callable[[], InstanceRows] | None = None,
         runtime_fault: Callable[[], BaseException | None] | None = None,
         process_boundary: ResolvedProcessBoundary | None = None,
@@ -1034,4 +1022,4 @@ def _aggregate_status(items: list[HealthItem] | tuple[HealthItem, ...]) -> Healt
     return HealthStatus.OK
 
 
-__all__ = ["HealthPluginRegistryPort", "HealthService"]
+__all__ = ["HealthService"]

@@ -7,13 +7,14 @@ import signal
 import socket
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import Protocol
 
 from anyio import CancelScope, create_task_group
 from loguru import logger
 from perdura.infra.process.process_broker import (
     BrokerProcessInput,
     BrokerSpawnedProcess,
+    ProcessBroker,
     ProcessBrokerLost,
 )
 from perdura.infra.process.process_liveness import (
@@ -77,21 +78,6 @@ class ProcessBrokerPort(Protocol):
         *,
         process_group: bool,
     ) -> None: ...
-
-
-@runtime_checkable
-class BootstrapExportBrokerPort(ProcessBrokerPort, Protocol):
-    """The Host broker's distinct immutable-bootstrap export capability."""
-
-    async def spawn_bootstrap(
-        self,
-        argv: tuple[str, ...] | list[str],
-        *,
-        cwd: str | None,
-        env: dict[str, str] | None,
-        inherited_descriptors: tuple[int, ...],
-        view_export: socket.socket,
-    ) -> BrokerSpawnedProcess: ...
 
 
 class ManagedProcess:
@@ -497,7 +483,7 @@ class ProcessRegistry:
         pass_fds: tuple[int, ...] = (),
     ) -> ManagedProcess:
         broker = self._broker
-        if not isinstance(broker, BootstrapExportBrokerPort):
+        if not isinstance(broker, ProcessBroker):
             raise RuntimeError(
                 "The process broker has no private bootstrap export capability"
             )

@@ -55,10 +55,6 @@ class IMProfileSnapshot(BaseModel):
     secret_refs: dict[str, str] = Field(default_factory=dict)
 
 
-class IMPresenceSource(Protocol):
-    def presence(self) -> tuple[IMConnectionPresence, ...]: ...
-
-
 class SetupDashboardPort(Protocol):
     def status(self) -> DashboardSetupStatusView: ...
 

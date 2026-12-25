@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Protocol
 
 from perdura.abi.execution.agent_failure import (
     TOOL_ARGUMENT_INVALID,
@@ -79,6 +78,7 @@ from perdura.app.plugin.activation import (
     PluginActivationFailedError,
     plugin_activation_failure_details,
 )
+from perdura.app.plugin_host.tool_surfaces import CallableDocumentation
 from perdura.infra.runtime.sandbox.held_filesystem_view import (
     UnpublishedHostStorageError,
 )
@@ -103,22 +103,14 @@ class FailingTool:
     signature: str | None
 
 
-class CallableDocumentationLike(Protocol):
-    @property
-    def doc_name(self) -> str: ...
-
-    @property
-    def signature(self) -> str: ...
-
-
-def no_callable_documentation(_tool_name: str) -> CallableDocumentationLike | None:
+def no_callable_documentation(_tool_name: str) -> CallableDocumentation | None:
     """A dispatcher with no registered callables knows no man() page."""
     return None
 
 
 def failing_tool(
     tool_name: str | None,
-    documentation: Callable[[str], CallableDocumentationLike | None],
+    documentation: Callable[[str], CallableDocumentation | None],
 ) -> FailingTool:
     """The failing callable as man() documents it, when it is registered."""
 

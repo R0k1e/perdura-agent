@@ -76,6 +76,7 @@ from perdura.abi.plugin.permission import MessagingAccountPermissionObject
 from perdura.abi.plugin.security import SecretResolverPort
 from perdura.app.gateway_session_use_cases import GatewayProfileActivationCancelled
 from perdura.app.im_delivery_use_cases import IMDeliveryAuthorizer
+from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.prepared_communication_targets import (
     approval_location,
     approval_review_notice,
@@ -99,10 +100,6 @@ from perdura.primitive.identities import (
 )
 from perdura.primitive.text_redaction import sanitize_diagnostic_text
 from transitions import Machine
-
-
-class IMProviderRegistry(GatewaySpecSource, Protocol):
-    def resolve_delivery_policy(self, provider: str) -> DeliveryPolicy: ...
 
 
 class IMAdapterConfigPort(Protocol):
@@ -1430,7 +1427,7 @@ class _ScopedIMRuntimeHolder:
     owner: IMProfileOwner
     sessions: RuntimeGatewaySessionProjection
     transport: IMAdapterRuntime
-    registry: IMProviderRegistry
+    registry: PluginRegistry
 
 
 @dataclass(frozen=True)
@@ -1767,8 +1764,8 @@ class ScopedIMRuntimeSupervisor:
     def __init__(
         self,
         *,
-        registry: IMProviderRegistry,
-        registry_factory: Callable[[IMProfileOwner], Awaitable[IMProviderRegistry]],
+        registry: PluginRegistry,
+        registry_factory: Callable[[IMProfileOwner], Awaitable[PluginRegistry]],
         ingress_queues: IngressQueuesConfig,
         public_base_url: str,
         instance_activator: ScopedProfileActivator,

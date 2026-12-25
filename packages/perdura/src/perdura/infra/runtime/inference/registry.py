@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
 
 from perdura.abi.plugin.ownership import ContributionOwnerChain, IMProfileOwner
 from perdura.abi.plugin.provider import (
@@ -17,6 +16,7 @@ from perdura.abi.plugin.security import SecretBindingMetadata, SecretNotBoundErr
 from perdura.abi.plugin.selected_model import SelectedProviderModelMetadata
 from perdura.app.config.derive import project_instance_model
 from perdura.app.config.secret_io import resolve_optional_env_ref
+from perdura.app.plugin_host.deferred_bindings import DeferredLLMService
 from perdura.app.plugin_host.provider_registry import (
     ProviderRegistry,
 )
@@ -38,11 +38,6 @@ from perdura.primitive.text_redaction import REDACTION_PLACEHOLDER
 # is restated here rather than guessed. Keep this literal in sync with that
 # constant's value.
 _CLAUDE_CODE_PROTOCOL_PROVIDER = "claude-code"
-
-
-@runtime_checkable
-class _PreparableProvider(Protocol):
-    async def prepare(self) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -96,7 +91,7 @@ class LLMRegistry:
     ) -> SingleCallInferenceService:
         """Acquire the selected provider before minting its request deadline."""
         entry = self._entry(model_name, chain=chain)
-        if isinstance(entry.provider, _PreparableProvider):
+        if isinstance(entry.provider, DeferredLLMService):
             await entry.provider.prepare()
         return entry.service
 

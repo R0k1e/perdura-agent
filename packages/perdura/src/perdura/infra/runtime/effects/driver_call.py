@@ -32,8 +32,8 @@ from perdura.abi.plugin.channel import ChannelOperation
 from perdura.abi.plugin.permission import PermissionCancelledError
 from perdura.abi.plugin.security import SecretMaskedError
 from perdura.abi.plugin.shell_runtime import ShellCommandOutcomeUnknown
+from perdura.app.plugin_host.tool_surfaces import CallableDocumentation
 from perdura.infra.runtime.effects.outcomes import (
-    CallableDocumentationLike,
     cancelled_authorization_error,
     failing_tool,
     no_callable_documentation,
@@ -81,7 +81,7 @@ class DriverCall:
 
     dispatcher: IVFSDispatcher
     context: StepKernelCtx
-    callable_documentation: Callable[[str], CallableDocumentationLike | None] = (
+    callable_documentation: Callable[[str], CallableDocumentation | None] = (
         no_callable_documentation
     )
 

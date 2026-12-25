@@ -32,7 +32,7 @@ from perdura.infra.runtime.event_source_binding import EventSourceBindingRuntime
 from perdura.infra.telemetry.runtime_diagnostics import (
     BindableRuntimeDiagnosticSink,
     RuntimeDiagnosticFileReader,
-    RuntimeDiagnosticLatest,
+    RuntimeDiagnosticFileStore,
     RuntimeDiagnosticSink,
     resolve_runtime_diagnostic_file_path,
 )
@@ -86,7 +86,7 @@ async def test_a_heartbeat_another_host_run_missed_is_not_attention(
         self: BindableRuntimeDiagnosticSink,
         target: RuntimeDiagnosticSink,
         *,
-        latest: RuntimeDiagnosticLatest | None = None,
+        latest: RuntimeDiagnosticFileStore | None = None,
     ) -> None:
         original_bind(self, target, latest=latest)
         bound.append(self)

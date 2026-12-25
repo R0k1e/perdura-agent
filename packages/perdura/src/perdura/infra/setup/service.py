@@ -36,7 +36,7 @@ from perdura.app.messaging_credential_admission import VerifiedMessagingProfile
 from perdura.app.operator_im_setup import OperatorIMSetupAdmission
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.settings_use_cases import InstanceSettingsRuntime, SettingsUseCases
-from perdura.app.setup_dashboard_service import IMPresenceSource, IMProfileSnapshot
+from perdura.app.setup_dashboard_service import IMProfileSnapshot
 from perdura.contracts.config.models import (
     ModelSettingsPatch,
     ModelSettingsView,
@@ -50,6 +50,9 @@ from perdura.contracts.dashboard.setup import (
     SetupCompletionView,
     SetupConfigPatch,
     SetupConfigView,
+)
+from perdura.infra.runtime.gateway.im_adapter_coordinator import (
+    ScopedIMRuntimeSupervisor,
 )
 from perdura.infra.setup.gateway_sessions import (
     GatewaySetupCoordinator,
@@ -138,7 +141,7 @@ class SetupService:
         self._change_setup_phase_command = change_setup_phase_command
         self._runtime_operation_timeout_seconds = runtime_operation_timeout_seconds
         self._apply_lock = anyio.Lock()
-        self._im_presence: IMPresenceSource | None = None
+        self._im_presence: ScopedIMRuntimeSupervisor | None = None
         self._gateway_coordinator = GatewaySetupCoordinator(
             self,
             plugin_registry,
@@ -556,7 +559,7 @@ class SetupService:
     ) -> None:
         self._gateway_coordinator.bind_profile_activator(activator)
 
-    def bind_im_presence(self, source: IMPresenceSource) -> None:
+    def bind_im_presence(self, source: ScopedIMRuntimeSupervisor) -> None:
         self._im_presence = source
 
     def im_presence(self) -> tuple[IMConnectionPresence, ...]:
