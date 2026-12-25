@@ -134,13 +134,12 @@ class PluginChangeLine(BaseModel):
 
 
 class WorkChangeLine(BaseModel):
-    """One WorkItem moved, named by its goal rather than by its id."""
+    """One WorkItem moved. The fact that states the line names the item."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     kind: Literal[ContextChangeKind.WORK] = ContextChangeKind.WORK
     transition: WorkChangeTransition
-    goal: str = Field(min_length=1)
     # Admission input, never projected: the Task whose WorkItem this is about.
     owner_context_id: ContextId
     # Admission input, never projected: whose call made this transition. Derived

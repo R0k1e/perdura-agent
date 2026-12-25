@@ -37,6 +37,8 @@ _RETIRED_LINE_FIELDS = (
     "work_item_id",
     "registration_id",
     "resolution_ids",
+    # The item says what it is about.
+    "goal",
 )
 _RETIRED_FACTS = frozenset(
     {

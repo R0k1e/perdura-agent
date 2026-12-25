@@ -218,16 +218,24 @@ class WorkItemRecord(BaseModel):
 
 
 class WorkItemDefinition(BaseModel):
+    """What the log says of a new item.
+
+    A delegated one has no goal here: the request Message, which the fact
+    cites, says it, and the item holds the rest of what was asked.
+    """
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     work_item_id: WorkItemId
     context_id: ContextId
     created_by_run_id: RunId | None = None
     created_from_step_id: StepId | None = None
-    goal: str = Field(min_length=1)
+    goal: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
     done_when: tuple[str, ...] | None = None
     origin: WorkItemOrigin
-    delegation: WorkDelegation | None = Field(
+    delegation_id: MessageId | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 

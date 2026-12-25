@@ -20,8 +20,8 @@ it is whole: the request holds all of it.
 
 Each store decides from the child's goal and the rows both logs keep: the
 child's store from its own, the creator's from the child's store as the
-release left it, or, once that store is upgraded, from the WorkItem fact its
-upgrade appended. The creator finds its children in the Instance directory,
+release left it, or, once that store is upgraded, from the request its
+upgrade posted. The creator finds its children in the Instance directory,
 which is published first.
 """
 
@@ -31,7 +31,7 @@ import json
 import sqlite3
 from collections.abc import Iterator, Sequence
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property, partial
 from pathlib import Path
 
@@ -50,6 +50,7 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import new_post
 from perdura.kernel.communication.messages import MessagePosted
+from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.change import (
     WorkChangeCause,
     WorkChangeLine,
@@ -70,6 +71,7 @@ from perdura.kernel.context.delegation_records import (
     Delegation,
 )
 from perdura.kernel.context.message_migrations import context_message_version
+from perdura.kernel.context.rows import MESSAGE
 from perdura.kernel.context.work.messages import WORK_CREATED, WORK_STARTED
 from perdura.kernel.context.work.models import WorkCreated, WorkStarted
 from perdura.kernel.context.work.origin import WorkItemOrigin
@@ -86,7 +88,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
     derive_message_id,
 )
-from perdura.kernel.messaging.rows import RowPage
+from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -304,9 +306,8 @@ def _receive(
     definition = WorkItemDefinition(
         work_item_id=hand_off.work_item_id,
         context_id=hand_off.receiver,
-        goal=hand_off.task,
         origin=WorkItemOrigin.RUNTIME,
-        delegation=delegation.asked,
+        delegation_id=delegation.delegation_id,
     )
     facts = (
         message(
@@ -327,7 +328,6 @@ def _receive(
     lines = tuple(
         WorkChangeLine(
             transition=transition,
-            goal=hand_off.task,
             owner_context_id=hand_off.receiver,
             cause=WorkChangeCause.RUNTIME,
         )
@@ -589,7 +589,7 @@ def _child_hand_off(
         if found is None or found.delegator != own:
             return None
         return found if _owed_in(found, ro, told) else None
-    # Upgraded already: its upgrade appended the WorkItem fact if it was open.
+    # Upgraded already: it holds the request if the hand-off was open.
     hand_off = _HandOff(
         delegator=own,
         receiver=ContextId(child),
@@ -597,20 +597,12 @@ def _child_hand_off(
         execution_id=creator.execution_id,
         goal="-",
     )
-    row = ro.execute(
-        "SELECT data_json FROM message_log WHERE message_id = ? AND name = ?",
-        (hand_off.created_message_id, WORK_CREATED),
-    ).fetchone()
-    if row is None:
-        return None
-    created = json.loads(decode_payload_bytes(row[0]))
-    return _HandOff(
-        delegator=own,
-        receiver=ContextId(child),
-        operation_id=creator.operation_id,
-        execution_id=creator.execution_id,
-        goal=str(created["work_item"]["goal"]),
+    request = RowReader(SQLiteRows(ro, LogPosition(0))).get(
+        MESSAGE, str(hand_off.request_message_id)
     )
+    if request is None or not isinstance(request.content, TextMessageContent):
+        return None
+    return replace(hand_off, goal=request.content.text)
 
 
 def _directory(instance: Path) -> tuple[_Intent, ...]:

@@ -167,6 +167,8 @@ class ActivityFactReads(Protocol):
 
     async def work_goal(self, work_item_id: WorkItemId) -> str | None: ...
 
+    async def requested_task(self, refs: tuple[MessageId, ...]) -> str | None: ...
+
     async def returned_inference(
         self, run_id: InferenceAddress, position: LogPosition
     ) -> tuple[str, DashboardWorkActivityTrigger, bool, int]: ...
@@ -725,6 +727,9 @@ async def _project_work_change(
                 raise ValueError("Work creation belongs to another Context")
             work_ids = (definition.work_item_id,)
             goal = definition.goal
+            if goal is None:
+                # The goal it was asked with; its owner may have changed it since.
+                goal = await facts.requested_task(payload.initial_refs)
             step_id = definition.created_from_step_id
         case WorkStarted() | WorkUpdated() | WorkCompleted() | WorkCancelled():
             work_ids = (payload.work_item_id,)

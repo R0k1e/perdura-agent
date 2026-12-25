@@ -13,7 +13,7 @@ from helpers.context_store import (
     reopen_context_store,
 )
 from helpers.row_commands import commit
-from perdura.kernel.context.rows import WORK_TERMINAL
+from perdura.kernel.context.rows import WORK_ITEM, WORK_TERMINAL
 from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK, START_WORK
 from perdura.kernel.context.work.end_rows import last_end, next_end, read_end
 from perdura.kernel.context.work.item_rows import WORK_COMMANDS
@@ -144,7 +144,8 @@ async def test_a_damaged_end_is_reported_with_its_place(tmp_path: Path) -> None:
     page = await store.log.read_history(after=LogPosition(0), limit=50)
     named = {record.message_id: record.named for record in page.records if record.named}
     await store.log.close()
-    assert set(named) == {"first", "second"}
+    assert set(named) == {"created", "first", "second"}
+    assert named[MessageId("created")].kind == WORK_ITEM.name
     assert "differs from its checksum" in str(named[MessageId("first")].unreadable)
     whole = named[MessageId("second")]
     assert (whole.kind, whole.unreadable) == (WORK_TERMINAL.name, None)

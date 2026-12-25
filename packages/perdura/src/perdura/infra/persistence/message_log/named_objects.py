@@ -10,8 +10,8 @@ from perdura.abi.notice.message_history import MessageHistoryRecord, NamedObject
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.kernel.context.delegation import WORK_DELEGATED
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
-from perdura.kernel.context.rows import DELEGATION, MESSAGE, WORK_TERMINAL
-from perdura.kernel.context.work.messages import WORK_COMPLETED
+from perdura.kernel.context.rows import DELEGATION, MESSAGE, WORK_ITEM, WORK_TERMINAL
+from perdura.kernel.context.work.messages import WORK_COMPLETED, WORK_CREATED
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowReader, StoredKind
 from pydantic import BaseModel
@@ -37,11 +37,18 @@ def _field(name: str) -> Callable[[MessageHistoryRecord], str]:
     return key
 
 
+def _created_item(record: MessageHistoryRecord) -> str:
+    data = record.data
+    item = data.get("work_item") if isinstance(data, dict) else None
+    return str(item.get("work_item_id")) if isinstance(item, dict) else ""
+
+
 # Earlier versions of these facts repeat the object in the record itself.
 _NAMED: Final[Mapping[str, _Names]] = MappingProxyType(
     {
         MESSAGE_POSTED: _Names(MESSAGE, _own_id, since=2),
         CONTEXT_MESSAGE_RECEIVED: _Names(MESSAGE, _field("source_message_id"), since=2),
+        WORK_CREATED: _Names(WORK_ITEM, _created_item, since=2),
         WORK_COMPLETED: _Names(WORK_TERMINAL, _own_id, since=2),
         WORK_DELEGATED: _Names(DELEGATION, _own_id, since=1),
     }

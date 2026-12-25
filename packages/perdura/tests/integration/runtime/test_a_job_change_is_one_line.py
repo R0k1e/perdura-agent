@@ -314,7 +314,6 @@ async def test_an_owner_caused_work_line_is_committed_but_reaches_no_run(
     line = payload.lines[0]
     assert isinstance(line, WorkChangeLine)
     assert line.cause is WorkChangeCause.OWNER_CALL
-    assert line.goal == _GOAL
 
 
 @pytest.mark.anyio

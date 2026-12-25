@@ -39,17 +39,23 @@ from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityFilter,
     DashboardWorkActivityKind,
     DashboardWorkActivityResultSubmission,
+    DashboardWorkActivityWorkChange,
 )
 from perdura.kernel.communication.message_commands import new_post
 from perdura.kernel.communication.messages import MessagePosted
+from perdura.kernel.context.delegation import RECEIVE_DELEGATION, ReceiveDelegation
+from perdura.kernel.context.delegation_records import Delegation
 from perdura.kernel.context.messages import (
     CONTEXT_OPENED,
     ContextOpened,
 )
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.work.commands import UPDATE_WORK
+from perdura.kernel.context.work.delegation_rows import DELEGATION_COMMANDS
 from perdura.kernel.context.work.messages import WORK_COMPLETED
 from perdura.kernel.context.work.models import (
+    UpdateWorkItem,
     WorkCompleted,
     WorkResultVersion,
 )
@@ -994,6 +1000,58 @@ async def test_briefing_filters_message_only_returns_and_replies_filter_selects_
     } == {mine, theirs}
     await personal.close()
     await workspace.close()
+
+
+@pytest.mark.anyio
+async def test_activity_shows_the_goal_delegated_work_was_asked_with(
+    tmp_path: Path,
+) -> None:
+    child = await open_worked_context(
+        tmp_path / "child.db", parent=ContextId("parent"), layer=AgentRole.CHILD
+    )
+    item = WorkItemId("mine")
+    await child.store.run(
+        DELEGATION_COMMANDS,
+        RECEIVE_DELEGATION,
+        ReceiveDelegation(
+            delegation=Delegation(
+                delegation_id=MessageId("delegation"),
+                delegator_context_id=ContextId("parent"),
+                receiver_context_id=child.store.context_id,
+                work_item_id=item,
+                request_message_id=MessageId("request"),
+                task="Read the notes",
+                sent_at=OccurredAt(2.0),
+            ),
+            created_message_id=MessageId("created"),
+            started_message_id=MessageId("started"),
+        ),
+        command_id="receive",
+    )
+    await child.happens(
+        UPDATE_WORK,
+        UpdateWorkItem(
+            work_item_id=item,
+            goal="Read half of the notes",
+            message_id=MessageId("narrowed"),
+            occurred_at=OccurredAt(3.0),
+        ),
+    )
+
+    page = await ContextActivityQueries(ActivityReads(child.store)).page(
+        CALL, child.store.context_id, limit=50
+    )
+
+    assert {
+        entry.message_id: entry.goal
+        for entry in page.items
+        if isinstance(entry, DashboardWorkActivityWorkChange)
+    } == {
+        "created": "Read the notes",
+        "started": "Read half of the notes",
+        "narrowed": "Read half of the notes",
+    }
+    await child.close()
 
 
 @pytest.mark.anyio

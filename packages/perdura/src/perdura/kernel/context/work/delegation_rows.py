@@ -140,7 +140,6 @@ def receive_delegation(tx: ContextTransaction, data: ReceiveDelegation) -> None:
     lines = tuple(
         WorkChangeLine(
             transition=transition,
-            goal=asked.task,
             owner_context_id=asked.receiver_context_id,
             cause=WorkChangeCause.RUNTIME,
         )

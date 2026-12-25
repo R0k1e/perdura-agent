@@ -149,7 +149,7 @@ async def _reopens(context: LivedContext) -> None:
     )
 
 
-async def test_a_work_line_reads_its_goal_from_the_fact_that_created_the_item(
+async def test_a_work_line_leaves_the_goal_to_the_item_its_fact_names(
     tmp_path: Path,
 ) -> None:
     context = await open_lived_context(tmp_path / "domain.db")
@@ -158,16 +158,20 @@ async def test_a_work_line_reads_its_goal_from_the_fact_that_created_the_item(
     await _reopens(context)
 
     told = [
-        (line.transition, line.goal, line.owner_context_id)
+        (line.transition, line.owner_context_id)
         for name in ("created", "started")
         for line in await _lines(context, name)
     ]
 
     owner = context.store.context_id
     assert told == [
-        (WorkChangeTransition.CREATED, _GOAL, owner),
-        (WorkChangeTransition.STARTED, _GOAL, owner),
+        (WorkChangeTransition.CREATED, owner),
+        (WorkChangeTransition.STARTED, owner),
     ]
+    for name, changes in (("created", 1), ("started", 0)):
+        found = await context.store.log.get(MessageId(name))
+        assert found is not None
+        assert found[2].data.model_dump_json().count(_GOAL) == changes
     await context.close()
 
 
@@ -321,7 +325,6 @@ def test_no_summarised_change_mints_no_fact_and_the_id_is_derived_once() -> None
     lines = (
         WorkChangeLine(
             transition=WorkChangeTransition.STARTED,
-            goal=_GOAL,
             owner_context_id=_OWNER,
         ),
     )
@@ -376,7 +379,6 @@ def test_a_native_line_without_cause_defaults_to_runtime() -> None:
     recorded = {
         "kind": "work",
         "transition": "started",
-        "goal": _GOAL,
         "owner_context_id": str(_OWNER),
     }
 
@@ -391,13 +393,11 @@ def test_lines_of_one_fact_must_share_one_cause() -> None:
             lines=(
                 WorkChangeLine(
                     transition=WorkChangeTransition.STARTED,
-                    goal=_GOAL,
                     owner_context_id=_OWNER,
                     cause=WorkChangeCause.OWNER_CALL,
                 ),
                 WorkChangeLine(
                     transition=WorkChangeTransition.CREATED,
-                    goal=_GOAL,
                     owner_context_id=_OWNER,
                     cause=WorkChangeCause.RUNTIME,
                 ),

@@ -19,7 +19,7 @@ ROWS: dict[str, PersistedStructure] = {
 
 STRUCTURES: dict[MessageName, PersistedStructure] = {
     MessageName("context.changed"): PersistedStructure(
-        digest="030fc953bdd40d1a9a7eea3226cca3013407b2d3dbea641128a8241530438123"
+        digest="15a7d8d9fa2584e71f90161338c678ba4c255ed4d522bad6f780c848f8801cce"
     ),
     MessageName("context.close_requested"): PersistedStructure(
         digest="66b198aea813142dabeae00a1d349ec33734e804e2f919296a7b9e871d5eb0ac"  # pragma: allowlist secret

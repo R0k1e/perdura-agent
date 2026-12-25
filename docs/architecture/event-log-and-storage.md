@@ -66,7 +66,9 @@ later how the work ended. The fact `work.delegated` names it by its own
 identity and states only the receiver and its WorkItem. What the receiver is
 handed is read from that row, also when the Host stopped in between. The
 receiver keeps the request Message and, on its WorkItem, who asked and what
-must be returned.
+must be returned. The fact `work.created` of that item cites the Message and
+names the delegation; a reader takes the first goal from the Message. A change
+line says which transition happened and who caused it, and no goal.
 
 Raw history and the diagnostics export show each record that names a row as
 stored and, beside it in `named`, the kind and the content of that row; a

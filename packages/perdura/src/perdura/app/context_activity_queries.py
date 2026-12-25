@@ -63,6 +63,7 @@ from perdura.kernel.communication.messages import MessagePosted
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
+    TextMessageContent,
 )
 from perdura.kernel.context.code_run_definitions import (
     CODE_RUN_SUBMITTED,
@@ -809,6 +810,15 @@ class _ScopedFacts:
     async def work_goal(self, work_item_id: WorkItemId) -> str | None:
         item = await self._ask(lambda rows: rows.get(WORK_ITEM, str(work_item_id)))
         return None if item is None else item.goal
+
+    async def requested_task(self, refs: tuple[MessageId, ...]) -> str | None:
+        """What the Message that asked for a WorkItem says."""
+
+        for ref in refs:
+            asked = await self.posted_message(ref)
+            if asked is not None and isinstance(asked.content, TextMessageContent):
+                return asked.content.text
+        return None
 
     async def inference_wake_message_id(
         self, run_id: InferenceAddress

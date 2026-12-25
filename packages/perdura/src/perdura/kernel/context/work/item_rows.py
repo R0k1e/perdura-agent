@@ -175,25 +175,28 @@ def new_item(
         )
     if len(data.initial_refs) != len(frozenset(data.initial_refs)):
         raise WorkTransitionError("initial WorkItem refs require unique MessageIds")
-    definition = WorkItemDefinition(
-        work_item_id=data.work_item_id,
-        context_id=data.context_id,
-        goal=data.goal,
-        done_when=data.done_when,
-        origin=data.origin,
-        delegation=data.delegation,
-    )
+    delegation = data.delegation
     return (
         WorkItemRecord(
-            work_item_id=definition.work_item_id,
-            context_id=definition.context_id,
-            goal=definition.goal,
-            done_when=definition.done_when,
-            origin=definition.origin,
-            delegation=definition.delegation,
+            work_item_id=data.work_item_id,
+            context_id=data.context_id,
+            goal=data.goal,
+            done_when=data.done_when,
+            origin=data.origin,
+            delegation=delegation,
             refs=refs,
         ),
-        WorkCreated(work_item=definition, initial_refs=data.initial_refs),
+        WorkCreated(
+            work_item=WorkItemDefinition(
+                work_item_id=data.work_item_id,
+                context_id=data.context_id,
+                goal=data.goal if delegation is None else None,
+                done_when=data.done_when,
+                origin=data.origin,
+                delegation_id=None if delegation is None else delegation.delegation_id,
+            ),
+            initial_refs=data.initial_refs,
+        ),
     )
 
 
@@ -205,7 +208,6 @@ def create_work(tx: ContextTransaction, data: CreateWorkItem) -> None:
     )
     line = WorkChangeLine(
         transition=WorkChangeTransition.CREATED,
-        goal=data.goal,
         owner_context_id=data.context_id,
         cause=WorkChangeCause.OWNER_CALL
         if data.origin is WorkItemOrigin.AGENT
@@ -524,7 +526,6 @@ def _change_line(
 ) -> WorkChangeLine:
     return WorkChangeLine(
         transition=transition,
-        goal=item.goal,
         owner_context_id=item.context_id,
         cause=cause,
     )

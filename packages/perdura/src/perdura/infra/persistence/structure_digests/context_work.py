@@ -52,15 +52,15 @@ STRUCTURES: dict[MessageName, PersistedStructure] = {
         digest="da4bcf654abd697f179f171322b79ebc1f88a83e64f7555eeb87a7936412bf80"
     ),
     MessageName("work.completed"): PersistedStructure(
-        digest="42a81b21b1e5ae3ebb45684bd2be82b5e33911a7c0b4246fa1a09eeac00b03c3"
+        digest="f2a2682959cf26e3ae320d4d7712ccc4ad3b3380adc697513571c1176815b553"
     ),
     MessageName("work.created"): PersistedStructure(
-        digest="6f8f5df35b83fe266b24ff31df71796a44a166302b1cf5874f02d95ec8236de8"
+        digest="52eef00535fa8a0cc990821a58c87e44aa0880fef2a8a7aa8daaa0902e50b432"
     ),
     MessageName("work.updated"): PersistedStructure(
         digest="6a9573e95359425e1a888922d0a238aa856a496ccb904931b0eb1e8ef94fadb2"
     ),
     MessageName("work.started"): PersistedStructure(
-        digest="5f92bd1b629408218acf1a709e8550b417e808d40065c6614bfe305c8f1b756a"
+        digest="20a4e2326aa753ff37dcb71f5df5945a57e00ef2c55b71d57791f82204b3fdb1"
     ),
 }
