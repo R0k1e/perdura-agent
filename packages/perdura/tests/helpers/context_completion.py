@@ -28,7 +28,7 @@ from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CodeRunOutcome,
     CodeRunRecord,
-    CodeRunSettlement,
+    CodeRunSettled,
 )
 from perdura.kernel.inbox.claims import find_input
 from perdura.kernel.run.models import RunPhase
@@ -115,8 +115,8 @@ def _code_runs_answered_by(
     entry = view.ask(lambda rows: find_input(rows, input_id))
     if entry is None or entry.name != CODE_RUN_SETTLED:
         return ()
-    settled = CodeRunSettlement.model_validate(entry.body)
-    record = view.code_run(settled.claim.code_run_id)
+    settled = CodeRunSettled.model_validate(entry.body)
+    record = view.code_run(settled.code_run_id)
     return () if record is None else (record,)
 
 

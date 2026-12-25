@@ -22,7 +22,7 @@ from perdura.kernel.execution.captured_file_operations import CapturedFileOperat
 from perdura.kernel.inbox.said_rows import what_input_says
 from perdura.primitive.identities import OperationId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.persistence")]
+pytestmark = pytest.mark.anyio
 
 _FILES = CapturedFileOperations(
     writes=(

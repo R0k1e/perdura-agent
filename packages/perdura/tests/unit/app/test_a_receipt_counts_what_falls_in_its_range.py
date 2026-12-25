@@ -37,7 +37,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
     CodeRunOrigin,
     CodeRunRecord,
-    code_run_id_forms,
+    code_run_id_of,
     event_code_command_id,
 )
 from perdura.kernel.context.events.messages import EVENT_FIRED
@@ -290,7 +290,7 @@ async def test_item_receipt_reports_exact_count_for_300_firings_without_scanning
                     action=EventFunctionAction(name="tick", code="print('tick')"),
                 )
                 tx.fact(fire_id, EVENT_FIRED, fired, at=fired_at, source=SOURCE)
-                code_run_id, _ = code_run_id_forms(event_code_command_id(fire_id))
+                code_run_id = code_run_id_of(event_code_command_id(fire_id))
                 sub_msg_id = MessageId(f"sub-run-{ordinal}:submitted")
                 tx.put(
                     CodeRunRecord(
@@ -462,7 +462,7 @@ async def test_item_receipt_reports_exact_count_for_300_firings_without_scanning
                     action=EventFunctionAction(name="tick", code="print('tick')"),
                 )
                 tx.fact(fire_id, EVENT_FIRED, fired, at=fired_at, source=SOURCE)
-                code_run_id, _ = code_run_id_forms(event_code_command_id(fire_id))
+                code_run_id = code_run_id_of(event_code_command_id(fire_id))
                 tx.put(
                     CodeRunRecord(
                         seq=ordinal + 10,

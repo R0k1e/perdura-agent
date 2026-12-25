@@ -319,7 +319,7 @@ describe("ChannelFlow — full activity", () => {
 
     const unreadableMarkup = fullActivityMarkup(
       <ChannelFlow
-        interactionContext={interactionContext}
+        messageRows={{ interactionContext }}
         hideOwnDensitySwitch={false}
         rows={[
           codeRunFixture({ codeRunId: "cr-1", sentAt: 1, status: "succeeded" }),

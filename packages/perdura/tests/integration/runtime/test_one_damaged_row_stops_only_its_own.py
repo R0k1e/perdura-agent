@@ -45,7 +45,7 @@ from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.rows import CODE_RUN, CODE_RUN_SETTLEMENT, DELEGATION
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _COUNTS = code_tool_turn("Counting.", "total = 6 * 7", title="Count")
 _ADDS = code_tool_turn("Adding.", "total = 40 + 2", title="Add")

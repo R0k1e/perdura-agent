@@ -18,12 +18,18 @@ from helpers.queued_inference import code_tool_turn, configure_local_provider
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.sdk import ContextCreateSpec
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.messaging")]
+pytestmark = pytest.mark.anyio
 
 _PARENT_GOAL = "Hand over the long text"
 _CHILD_GOAL = "Count what the parent sends."
 _LONG = "('entry ' * 8000)"
 _LENGTH = 48_000
+# The owner reads its whole input and returns how long it is.
+_COUNTS = (
+    "(kept,) = (await me.history(refs=[item.work_item_id]))['items']\n"
+    "text = kept['work_item']['delegation']['inputs']['text']\n"
+    "await item.complete(result=str(len(text)))"
+)
 
 
 async def _parent_value(host: LaneHost) -> str | None:
@@ -63,16 +69,18 @@ async def test_a_long_input_is_delegated(
             wait=600.0,
         ),
         *("Noted.",) * 6,
-        tasks={"count-entries": "await item.complete(result='Counted')"},
+        tasks={"count-entries": _COUNTS},
     ) as inference:
         await configure_local_provider(tmp_path, inference.port, monkeypatch)
         async with open_lane_host(tmp_path) as host:
-            assert await _parent_value(host) == repr("Counted")
-        # The owner of the task was shown the whole input.
-        assert any(
-            "entry " * 8000 in json.dumps(payload)
-            for payload in inference.received_payloads
-        )
+            assert await _parent_value(host) == repr(str(_LENGTH))
+    # The owner of the task was shown how it starts and the call that reads it.
+    shown = [json.dumps(payload) for payload in inference.received_payloads]
+    assert any(
+        "entry " * 4000 in prompt
+        and "characters omitted; next: await me.history(refs=" in prompt
+        for prompt in shown
+    )
 
 
 async def test_a_long_message_is_sent_and_its_reply_awaited(

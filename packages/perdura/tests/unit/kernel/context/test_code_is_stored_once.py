@@ -41,7 +41,7 @@ from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.primitive.identities import LogPosition, MessageId, OccurredAt
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.persistence")]
+pytestmark = pytest.mark.anyio
 
 _CODE = "total = 6 * 7\nprint('é', total)"
 

@@ -5,8 +5,6 @@ from __future__ import annotations
 import pytest
 from perdura.kernel.context.entry_text import entry_showing
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
 
 def test_what_fits_is_shown_as_it_is() -> None:
     entry = entry_showing("e", "work", "goal ", "x" * 95, sources=("w_1",), limit=100)

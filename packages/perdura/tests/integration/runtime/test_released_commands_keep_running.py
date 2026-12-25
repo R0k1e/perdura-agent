@@ -23,6 +23,7 @@ from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import scripted_inference
+from helpers.tool_sandbox_lane_support import json_object
 from perdura.abi.plugin.events import (
     EventSubscriptionOrigin,
     EventSubscriptionStatus,
@@ -31,7 +32,8 @@ from perdura.abi.plugin.events import (
 from perdura.kernel.context.code_run_state import CodeRunRecord, InferencePhase
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.rows import INPUT
-from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES, SyscallSucceeded
+from perdura.kernel.inbox.said_rows import what_input_says
+from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 
 pytestmark = pytest.mark.anyio
 
@@ -280,11 +282,16 @@ async def test_the_agent_answers_the_command_ends_it_was_given_once(
         )
     ]
     ends = [
-        SyscallSucceeded.model_validate(entry.frame.payload).result.value
+        json_object(
+            opened.ask(lambda rows, entry=entry: what_input_says(rows, entry)).body,
+            context="command end",
+        )["result"]
         for entry in told
         if entry is not None and entry.ended
     ]
-    assert [end["exit_code"] for end in ends if isinstance(end, dict)] == exit_codes
+    assert [
+        json_object(end, context="result")["value"]["exit_code"] for end in ends
+    ] == exit_codes
     assert len(again.inferences) == len(opened.inferences)
 
 

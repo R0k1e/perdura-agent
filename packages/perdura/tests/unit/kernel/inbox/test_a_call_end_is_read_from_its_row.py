@@ -20,7 +20,7 @@ from perdura.kernel.syscall.commands import (
 )
 from perdura.primitive.identities import MessageId, OccurredAt
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.persistence")]
+pytestmark = pytest.mark.anyio
 
 _End = Callable[[LivedContext, NativeOperationRecord], Awaitable[object]]
 

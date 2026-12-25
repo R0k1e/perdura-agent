@@ -34,7 +34,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 _TASK = "weigh-the-letters"
 _ONE_LONG = "inputs={'a': 'A' * 199990}"
