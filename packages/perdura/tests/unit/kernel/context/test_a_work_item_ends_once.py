@@ -24,7 +24,21 @@ from helpers.work_rows import (
 from perdura.abi.execution.run_owned_operations import WorkCancellationOutcome
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.abi.plugin.events import EventFunctionAction
+from perdura.abi.plugin.interaction_intent import InteractionIntent
+from perdura.abi.plugin.interaction_protocol import (
+    CollectSecretRequest,
+    CollectSecretResponse,
+    ConfirmationRequest,
+    SecretField,
+    SecretReferenceAnswer,
+)
+from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.kernel.communication.message_rows import write_post
+from perdura.kernel.communication.models import (
+    InteractionRequestContent,
+    InteractionResponseContent,
+    MessageContentKind,
+)
 from perdura.kernel.context.change import derive_context_changed_message_id
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.context_sections import (
@@ -74,6 +88,8 @@ from perdura.kernel.context.work.records import (
 from perdura.kernel.context.work.state import WorkRefusal, WorkTransitionError
 from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.context.work.wait_rows import end_waits, wait_ended, wait_for
+from perdura.kernel.execution.current_state_rows import StateReading, inbox_entries
+from perdura.kernel.inbox.said_rows import said_input_text
 from perdura.kernel.messaging.row_commands import row_command
 from perdura.primitive.identities import (
     ContextId,
@@ -422,6 +438,105 @@ async def test_a_handle_shows_what_the_item_cites(tmp_path: Path) -> None:
         "ref (not in this Context)",
     ]
     await store.log.close()
+
+
+async def test_a_handle_reads_typed_message_content_and_redacts_secret_responses(
+    tmp_path: Path,
+) -> None:
+    store = await open_context_store(tmp_path / "domain.db", *CONVERSATION_ROWS)
+    try:
+        confirm = post("req-confirm", sender=AGENT).model_copy(
+            update={
+                "content": InteractionRequestContent(
+                    kind=MessageContentKind.INTERACTION_REQUEST,
+                    context_id=CONTEXT,
+                    run_id=None,
+                    request=ConfirmationRequest(
+                        intent=InteractionIntent.CONFIRMATION,
+                        title="Approve production deploy?",
+                        body="Long body text that should not shadow the title",
+                    ),
+                )
+            }
+        )
+        secret_req = post("req-secret", sender=AGENT).model_copy(
+            update={
+                "content": InteractionRequestContent(
+                    kind=MessageContentKind.INTERACTION_REQUEST,
+                    context_id=CONTEXT,
+                    run_id=None,
+                    request=CollectSecretRequest(
+                        intent=InteractionIntent.COLLECT_SECRET,
+                        title="Provide API key",
+                        body="Paste the API key",
+                        fields=(SecretField(key="api_token", label="API token"),),
+                    ),
+                )
+            }
+        )
+        secret_reply = post(
+            "resp-secret", sender=PERSON
+        ).model_copy(
+            update={
+                "reply_to": MessageId("req-secret"),
+                "content": InteractionResponseContent(
+                    kind=MessageContentKind.INTERACTION_RESPONSE,
+                    response=CollectSecretResponse(
+                        intent=InteractionIntent.COLLECT_SECRET,
+                        answers=(
+                            SecretReferenceAnswer(
+                                field_key="api_token",
+                                secret_name="prod_secret_token_name",  # pragma: allowlist secret
+                                secret_revision="rev-42",  # pragma: allowlist secret
+                            ),
+                        ),
+                        scope=OwnerScopeKind.CONTEXT,
+                        comment="DO_NOT_LEAK_SECRET_COMMENT",
+                    ),
+                ),
+            }
+        )
+        await store.step(
+            lambda tx: (
+                write_post(tx, confirm),
+                write_post(tx, secret_req),
+                write_post(tx, secret_reply),
+            )
+        )
+        await store.run(
+            WORK_COMMANDS,
+            CREATE_WORK,
+            _creates("deploy", "created", "req-confirm", "resp-secret"),
+            command_id="create-deploy",
+        )
+        deploy = WorkItemId("deploy")
+
+        shown = await store.read(
+            lambda rows: work_item_handle_data(rows, require_item(rows, deploy))
+        )
+        displays = shown["ref_displays"]
+        assert displays == [
+            "ref Approve production deploy?",
+            "ref secret provided",
+        ]
+        joined = " ".join(str(line) for line in displays)
+        assert "prod_secret_token_name" not in joined
+        assert "rev-42" not in joined
+        assert "DO_NOT_LEAK_SECRET_COMMENT" not in joined
+        shared_confirm = await store.read(
+            lambda rows: said_input_text(rows, MessageId("req-confirm"))
+        )
+        shared_reply = await store.read(
+            lambda rows: said_input_text(rows, MessageId("resp-secret"))
+        )
+        assert shared_confirm == "Approve production deploy?"
+        assert shared_reply == "secret provided"
+        inbox_texts = await store.read(
+            lambda rows: [entry.text for entry in inbox_entries(StateReading(rows))]
+        )
+        assert all("prod_secret_token_name" not in text for text in inbox_texts)
+    finally:
+        await store.log.close()
 
 
 async def test_a_handle_shows_opening_place_and_excerpt(tmp_path: Path) -> None:

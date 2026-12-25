@@ -63,14 +63,11 @@ from perdura.infra.runtime.execution.eager_mcp_activation import (
 from perdura.infra.runtime.execution.memory_runtimes import BoundMemory
 from perdura.infra.runtime.sandbox.boundary_notice import agent_boundary_notice
 from perdura.infra.runtime.sandbox.workdir_traversal import walk_workdir
-from perdura.kernel.communication.models import (
-    PostedCommunicationMessage,
-    TextMessageContent,
-)
+from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.context.code_run_state import InferenceExecution
 from perdura.kernel.context.flag_rows import limit_beside_running_code
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.rows import INPUT, MESSAGE, RESOURCE, context_of
+from perdura.kernel.context.rows import MESSAGE, RESOURCE
 from perdura.kernel.execution.agent_prompt_instruction_entries import (
     instruction_changes_body,
     render_instruction_entries,
@@ -85,7 +82,7 @@ from perdura.kernel.execution.workdir_listing import (
     WorkdirListing,
     bound_workdir_listing,
 )
-from perdura.kernel.inbox.claims import is_opening_input
+from perdura.kernel.inbox.said_rows import said_input_text
 from perdura.kernel.memory.message_recall import recall_text_memory
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.run.runtime_projection import instance_flags
@@ -438,7 +435,7 @@ def _held_facts(
             if (record := rows.get(RESOURCE, str(attachment.resource_id))) is not None
             and str(record.media_type) in _IMAGE_TYPES
         ),
-        text=_input_text(rows, input_message_id, messages),
+        text=said_input_text(rows, input_message_id, messages=messages),
         connected_ahead=mcp_connected_ahead_lines(rows, servers),
         first_inference=is_first_inference(rows, inference_id),
     )
@@ -459,32 +456,6 @@ def _input_messages(
         if message_id is not None
         and (message := rows.get(MESSAGE, str(message_id))) is not None
     )
-
-
-def _input_text(
-    rows: RowReader,
-    input_message_id: MessageId,
-    messages: tuple[PostedCommunicationMessage, ...],
-) -> str:
-    """What the input says, in its author's words."""
-
-    said = [
-        message.content.text
-        for message in messages
-        if isinstance(message.content, TextMessageContent)
-    ]
-    if said:
-        return said[0]
-    if is_opening_input(rows, input_message_id):
-        return context_of(rows).instructions
-    entry = rows.get(INPUT, str(input_message_id))
-    if entry is None or not isinstance(entry.body, dict):
-        return ""
-    for key in ("text", "content"):
-        value = entry.body.get(key)
-        if isinstance(value, str) and value.strip():
-            return value
-    return ""
 
 
 __all__ = ["ContextInferenceFacts", "permission_lines"]
