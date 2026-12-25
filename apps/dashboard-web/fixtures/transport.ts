@@ -132,7 +132,7 @@ if (overviewReview) {
 }
 const reviewCodeRun = { context_id: "supplier", inference_id: "supplier-run-1", code_run_id: "code-run-3" };
 const reviewCode = "await me.mailbox[2][0].reply('已核对三家供应商的含税价格和交付时间。剩余的问题是送货范围、最小订单量以及退货条件，确认后就能确定采购建议。')\nawait suspend()";
-const codeRunDefaults = { origin: "inference", started_at: null, settled_at: null } as const;
+const codeRunDefaults = { origin: "inference", wake_kind: "message", started_at: null, settled_at: null } as const;
 /** Every CodeRun of one Context, from the recorded activity and the fixture's failed workspace. */
 function contextCodeRuns(id: string) {
   const recorded = activity.items.flatMap(item => item.kind === "code_run" && item.context_id === id ? [{
