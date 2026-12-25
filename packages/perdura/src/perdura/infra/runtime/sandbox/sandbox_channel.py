@@ -211,6 +211,17 @@ class SandboxChannel(asyncio.Protocol):
                 raise SandboxChannelClosed("the sandbox closed its end of the channel")
             transport.writelines(encode_message(msg))
 
+    @property
+    def is_open(self) -> bool:
+        """Whether both ends still hold the channel and nothing was refused."""
+
+        transport = self._transport
+        return (
+            transport is not None
+            and not transport.is_closing()
+            and self._failure is None
+        )
+
     def close(self) -> None:
         """Release this end without waiting for unsent messages."""
 

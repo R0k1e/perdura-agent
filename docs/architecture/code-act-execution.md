@@ -948,7 +948,8 @@ with a summary of how the process ended, including its signal or exit status,
 and no pending-future list or stderr. When the process died on its own, the
 error of the CodeRun also states a stable location; a Host stop, a cancellation
 and a stop at a declared limit record none. The next CodeRun runs in a fresh process
-restored from the latest commit. Repeated failures with one signature from the
+restored from the latest commit; it waits only until the interrupted CodeRuns
+have left the ended process. Repeated failures with one signature from the
 same inference are repeated observations and reach the no-progress ceiling; an
 firing lost with its process or a killed Host pauses its subscription at once if
 a call that may change something has no known end. A
