@@ -24,6 +24,7 @@ filter has meanwhile begun to admit.
 
 from __future__ import annotations
 
+import sys
 import types
 from collections.abc import Mapping
 from typing import Final
@@ -104,8 +105,8 @@ _OPERATION_SYSCALLS: Final[Mapping[str, tuple[str, ...]]] = {
 }
 
 
-def _unadmitted(operation: str, *, platform: str | None = None) -> tuple[str, ...]:
-    if platform == "darwin":
+def _unadmitted(operation: str) -> tuple[str, ...]:
+    if sys.platform == "darwin":
         if operation in SEATBELT_ADMITTED_OPERATIONS:
             return ()
         admitted: tuple[str, ...] = SEATBELT_ADMITTED_SYSCALLS
@@ -163,11 +164,7 @@ def operation_at_raise_site(exc: BaseException) -> str | None:
     return None
 
 
-def explain_syscall_refusal(
-    operation: str,
-    *,
-    platform: str | None = None,
-) -> str | None:
+def explain_syscall_refusal(operation: str) -> str | None:
     """Name the syscalls this boundary does not admit for *operation*.
 
     ``None`` when the operation is unknown here, and ``None`` when every
@@ -176,7 +173,7 @@ def explain_syscall_refusal(
     about it.
     """
 
-    unadmitted = _unadmitted(operation, platform=platform)
+    unadmitted = _unadmitted(operation)
     if not unadmitted:
         return None
     return (

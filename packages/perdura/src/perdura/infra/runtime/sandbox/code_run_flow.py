@@ -635,7 +635,7 @@ async def _settle_failure(
     report["exit"] = "failed"
     report["traceback"] = rendered
     report["exception_type"] = type(error).__name__
-    report["detail"] = failure_detail(error, run.filename, ns, platform=sys.platform)
+    report["detail"] = failure_detail(error, run.filename, ns)
     report["failed_line"] = line
 
 
@@ -669,9 +669,7 @@ def _failing_code_run_line(error: BaseException, filename: str) -> str:
     return ""
 
 
-def _syscall_refusal_remedy(
-    error: BaseException, line: str, *, platform: str | None = None
-) -> str | None:
+def _syscall_refusal_remedy(error: BaseException, line: str) -> str | None:
     """Name the unadmitted syscall when code fails with EPERM on a mapped call."""
 
     if not isinstance(error, OSError) or error.errno != errno.EPERM:
@@ -679,7 +677,7 @@ def _syscall_refusal_remedy(
     operation = operation_at_raise_site(error) or operation_named_in(line)
     if operation is None:
         return None
-    return explain_syscall_refusal(operation, platform=platform)
+    return explain_syscall_refusal(operation)
 
 
 def _runtime_module_remedy(
@@ -741,11 +739,7 @@ def _hidden_name_remedy(
 
 
 def failure_detail(
-    error: BaseException,
-    filename: str,
-    ns: Mapping[str, object],
-    *,
-    platform: str | None = None,
+    error: BaseException, filename: str, ns: Mapping[str, object]
 ) -> str:
     """What a failed CodeRun settles with: its error, and its remedy when known."""
 
@@ -763,7 +757,7 @@ def failure_detail(
     remedies = tuple(
         item
         for item in (
-            _syscall_refusal_remedy(error, line, platform=platform),
+            _syscall_refusal_remedy(error, line),
             _runtime_module_remedy(error, ns),
             _hidden_name_remedy(error, line, ns),
         )

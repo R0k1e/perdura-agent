@@ -8,6 +8,7 @@ import json
 import linecache
 import os
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -146,6 +147,7 @@ def test_eperm_from_unadmitted_syscall_names_the_syscall(
         if name not in {"utimensat", "utimes", "utime", "futimesat"}
     )
     monkeypatch.setattr(os, "utime", _refuse_utime)
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(
         syscall_refusal, "SECCOMP_ADMITTED_SYSCALLS", without_timestamps
     )
@@ -254,6 +256,7 @@ def test_eperm_on_admitted_call_gives_no_filter_hint_on_both_platform_rule_table
         raise PermissionError(errno.EPERM, "Operation not permitted", str(target))
 
     monkeypatch.setattr(os, call_name, _refuse_eperm, raising=False)
+    monkeypatch.setattr(sys, "platform", platform)
     lines = code.splitlines(keepends=True)
     filename = "<coderun:admitted>"
     linecache.cache[filename] = (len(code), None, lines, filename)
@@ -261,7 +264,7 @@ def test_eperm_on_admitted_call_gives_no_filter_hint_on_both_platform_rule_table
         builtins.__dict__["exec"](
             compile(code, filename, "exec"), {"os": os, "target": str(target)}
         )
-    detail = failure_detail(caught.value, filename, {}, platform=platform)
+    detail = failure_detail(caught.value, filename, {})
     assert "syscall filter" not in detail
     assert "does not admit" not in detail
 
@@ -286,6 +289,7 @@ def test_eperm_on_unadmitted_call_names_syscall_on_that_platform_rule_table(
         raise PermissionError(errno.EPERM, "Operation not permitted", str(tmp_path))
 
     monkeypatch.setattr(os, call_name, _refuse_eperm, raising=False)
+    monkeypatch.setattr(sys, "platform", platform)
     lines = code.splitlines(keepends=True)
     filename = "<coderun:unadmitted>"
     linecache.cache[filename] = (len(code), None, lines, filename)
@@ -293,7 +297,7 @@ def test_eperm_on_unadmitted_call_names_syscall_on_that_platform_rule_table(
         builtins.__dict__["exec"](
             compile(code, filename, "exec"), {"os": os, "target": str(tmp_path)}
         )
-    detail = failure_detail(caught.value, filename, {}, platform=platform)
+    detail = failure_detail(caught.value, filename, {})
     assert expected_syscall in detail
     assert "does not admit" in detail
 
