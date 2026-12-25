@@ -1,0 +1,218 @@
+"""A command a released build ran on a timer keeps running after the upgrade.
+
+Each store is one a v0.1.4 Host left with an Agent's timer subscription whose
+`spawn` action runs `bash -c 'echo x >> marks.txt'` (the paused one runs a
+command that fails with its run count). After the upgrade the same command
+runs at each firing, once; a used-up or cancelled one never runs; a paused one
+stays paused until it is resumed; a firing v0.1.4 selected while its Context
+was paused runs once when the Context is resumed.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from helpers.context_view import ContextView
+from helpers.host_context_observation import parked, wait_for_context_state
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.queued_inference import scripted_inference
+from perdura.abi.plugin.events import (
+    EventSubscriptionOrigin,
+    EventSubscriptionStatus,
+    SubscriptionId,
+)
+from perdura.kernel.context.code_run_state import CodeRunRecord
+from perdura.kernel.context.events.models import EventSubscriptionRecord
+
+pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.events")]
+
+_RELEASED = Path(__file__).parents[2] / "fixtures/persisted/released_commands_1"
+
+
+def _released(tmp_path: Path, scenario: str) -> tuple[Path, str]:
+    root = tmp_path / "instance"
+    shutil.copytree(_RELEASED / scenario / "instance", root)
+    identities = json.loads((_RELEASED / scenario / "identities.json").read_text())
+    return root, str(identities["context_id"])
+
+
+def _command(view: ContextView) -> EventSubscriptionRecord:
+    (record,) = [
+        record
+        for record in view.subscriptions
+        if record.subscription.origin is EventSubscriptionOrigin.AGENT
+    ]
+    return record
+
+
+def _runs(view: ContextView) -> list[CodeRunRecord]:
+    """The firings whose code ran to its end."""
+
+    subscription_id = _command(view).subscription.subscription_id
+    return [
+        run
+        for run in view.code_runs
+        if run.subscription_id == subscription_id and run.settled_message_id is not None
+    ]
+
+
+def _all_ran(view: ContextView) -> bool:
+    return (
+        not view.pending_firings and not view.open_code_runs and not view.running_code
+    )
+
+
+def _marks(root: Path, name: str = "marks.txt") -> list[str]:
+    files = list(root.rglob(name))
+    assert len(files) <= 1, files
+    return files[0].read_text().splitlines() if files else []
+
+
+async def _reached(
+    host: LaneHost,
+    context_id: str,
+    predicate: Callable[[ContextView], bool],
+    what: str,
+) -> ContextView:
+    return await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=context_id,
+        predicate=predicate,
+        what=what,
+    )
+
+
+async def test_a_live_command_runs_once_at_each_of_its_times(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, context_id = _released(tmp_path, "live_command")
+    async with scripted_inference(root, monkeypatch, ["Seen."] * 4) as inference:
+        async with open_lane_host(root) as host:
+            done = await _reached(
+                host,
+                context_id,
+                lambda view: _command(view).status is EventSubscriptionStatus.EXHAUSTED
+                and _all_ran(view)
+                and len(view.inferences) == 2
+                and parked(view),
+                "the command to use its last firing and the Agent to answer",
+            )
+        # The Agent is told once of the times that passed while the Host was
+        # stopped; no firing of the command asks it anything.
+        assert inference.request_count == 1
+    record = _command(done)
+    # v0.1.4 ran the first of three firings; the upgrade ran the other two.
+    assert record.fire_count == 3
+    assert record.subscription.name == "Mark the ledger"
+    assert len(_runs(done)) == 2
+    assert _marks(root) == ["x", "x"]
+
+
+@pytest.mark.parametrize(
+    ("scenario", "status"),
+    [
+        ("used_up_command", EventSubscriptionStatus.EXHAUSTED),
+        ("cancelled_command", EventSubscriptionStatus.CANCELLED),
+    ],
+)
+async def test_a_finished_command_never_runs_again(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
+    status: EventSubscriptionStatus,
+) -> None:
+    root, context_id = _released(tmp_path, scenario)
+    async with scripted_inference(root, monkeypatch, ["Seen."] * 4) as inference:
+        async with open_lane_host(root) as host:
+            opened = await _reached(
+                host, context_id, parked, "the upgraded Context to open and idle"
+            )
+        assert inference.request_count == 0
+    record = _command(opened)
+    assert record.status is status
+    subscription_id = record.subscription.subscription_id
+    assert not [
+        schedule
+        for schedule in opened.pending_schedules
+        if getattr(schedule.target, "subscription_id", None) == subscription_id
+    ]
+    assert _all_ran(opened)
+    assert not _runs(opened)
+    assert _marks(root) == []
+
+
+async def test_a_paused_command_stays_paused_until_it_is_resumed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, context_id = _released(tmp_path, "paused_trigger")
+    async with scripted_inference(root, monkeypatch, ["Seen."] * 8):
+        async with open_lane_host(root) as host:
+            opened = await _reached(
+                host, context_id, parked, "the upgraded Context to open and idle"
+            )
+            record = _command(opened)
+            assert record.status is EventSubscriptionStatus.PAUSED
+            assert record.hold is not None
+            assert not opened.pending_schedules
+            subscription_id = SubscriptionId(record.subscription.subscription_id)
+            resumed = await host.http.post(
+                f"/ui-api/v1/contexts/{context_id}/events/{subscription_id}/resume",
+                headers=headers("resume-command", "resume-command"),
+            )
+            assert resumed.status_code == 200, resumed.text
+            ran = await _reached(
+                host,
+                context_id,
+                lambda view: bool(_runs(view)),
+                "the resumed command to run",
+            )
+    assert _command(ran).fire_count > 15
+    # The command writes how often it ran into a file the upgrade did not keep,
+    # so it counts from 1 again; more runs may have ended since.
+    (count,) = _marks(root, "runs.txt")
+    assert int(count) >= len(_runs(ran))
+
+
+async def test_a_firing_selected_while_paused_runs_once_after_the_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, context_id = _released(tmp_path, "pending_command")
+    # The resume also lets the paused Task answer once.
+    async with scripted_inference(root, monkeypatch, ["Seen."] * 4):
+        async with open_lane_host(root) as host:
+            opened = await _reached(
+                host,
+                context_id,
+                lambda view: view.record.paused and bool(view.pending_firings),
+                "the upgraded Context to open paused",
+            )
+            (waiting,) = opened.pending_firings
+            assert (
+                waiting.subscription_id == _command(opened).subscription.subscription_id
+            )
+            assert _command(opened).fire_count == 2
+            assert not _runs(opened)
+            shown = await host.http.get(f"/ui-api/v1/contexts/{context_id}/state")
+            assert shown.status_code == 200, shown.text
+            resumed = await host.http.post(
+                f"/ui-api/v1/contexts/{context_id}:resume",
+                json={"expected_revision": shown.json()["control_revision"]},
+                headers=headers("resume-context", "resume-context"),
+            )
+            assert resumed.status_code == 200, resumed.text
+            done = await _reached(
+                host,
+                context_id,
+                lambda view: _command(view).status is EventSubscriptionStatus.EXHAUSTED
+                and _all_ran(view),
+                "the command to use its last firing",
+            )
+    # The selected firing ran once, then the three firings left.
+    assert _command(done).fire_count == 5
+    assert len(_runs(done)) == 4
+    assert _marks(root) == ["x"] * 4
