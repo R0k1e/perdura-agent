@@ -102,3 +102,17 @@ def test_writes_with_too_much_text_stay_recorded_without_it(
     ]
     with pytest.raises(SandboxMessageTooLarge):
         write_msg(context, {"type": "result", "text": "x" * 2000})
+
+
+@pytest.mark.asyncio
+async def test_a_call_too_long_to_send_fails_and_waits_for_nothing(
+    sandbox: tuple[SandboxProcessContext, _Sent], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    context, sent = sandbox
+    monkeypatch.setattr(syscall_bus, "MESSAGE_TEXT_LIMIT_BYTES", 1000)
+
+    with pytest.raises(SandboxMessageTooLarge):
+        await SandboxCtxBus(context).sys_call("tool.call", {"text": "x" * 2000})
+
+    assert sent.messages == []
+    assert context.pending_syscalls == {}

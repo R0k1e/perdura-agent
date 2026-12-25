@@ -355,25 +355,30 @@ async def _do_syscall(
     logger.debug(f"[syscall_bus] syscall name={name!r} operation_id={operation_id}")
     ctx.record_syscall_issued(name=name, operation_id=operation_id)
     tool_frame = ctx.current_tool()
-    write_msg(
-        ctx,
-        build_syscall_request(
-            ctx,
-            operation_id=str(operation_id),
-            name=name,
-            args=args,
-            tool_name=tool_frame.tool_name if tool_frame is not None else None,
-            invocation_key=(
-                tool_frame.invocation_key if tool_frame is not None else None
-            ),
-            tool_effect=(
-                None
-                if tool_frame is None or tool_frame.effect is None
-                else tool_frame.effect.value
-            ),
-        ),
-    )
+    # Before the request leaves: its answer must find it.
     ctx.pending_syscalls[str(operation_id)] = fut
+    try:
+        write_msg(
+            ctx,
+            build_syscall_request(
+                ctx,
+                operation_id=str(operation_id),
+                name=name,
+                args=args,
+                tool_name=tool_frame.tool_name if tool_frame is not None else None,
+                invocation_key=(
+                    tool_frame.invocation_key if tool_frame is not None else None
+                ),
+                tool_effect=(
+                    None
+                    if tool_frame is None or tool_frame.effect is None
+                    else tool_frame.effect.value
+                ),
+            ),
+        )
+    except BaseException:
+        ctx.pending_syscalls.pop(str(operation_id), None)
+        raise
 
     # The reply is awaited as long as the call runs: a call bounds itself
     # with its own timeout, and the code that awaits it can stop awaiting.
