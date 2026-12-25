@@ -76,6 +76,7 @@ from perdura.kernel.context.inference_prompt_record import (
     RecordInferencePrompt,
 )
 from perdura.kernel.context.maintenance_effect import measure_maintenance
+from perdura.kernel.context.open_code import open_code_run
 from perdura.kernel.context.rows import (
     CODE_RUN,
     CODE_RUN_CLAIM,
@@ -414,7 +415,7 @@ def claim_code_run(tx: ContextTransaction, data: ClaimCodeRun) -> None:
     """Start one submitted CodeRun; no other claim of it is ever admitted."""
 
     claim, context = data.claim, tx.context
-    submission = tx.get(CODE_RUN, str(claim.code_run_id))
+    submission = open_code_run(tx, claim.code_run_id)
     if claim.claim_id != data.message_id:
         raise ContextCommandRefused("Claim identity must match its committed message")
     if (
@@ -457,7 +458,7 @@ def cancel_code_run(tx: ContextTransaction, data: CancelCodeRun) -> None:
     """Ask one unsettled CodeRun to stop; the first reason given stays."""
 
     asked = data.cancellation
-    submission = tx.get(CODE_RUN, str(asked.code_run_id))
+    submission = open_code_run(tx, asked.code_run_id)
     if asked.context_id != tx.context.context_id or submission is None:
         raise ContextCommandRefused("Only an unsettled CodeRun can be cancelled")
     if submission.cancel_reason is None:

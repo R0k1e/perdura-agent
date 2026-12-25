@@ -45,18 +45,13 @@ from perdura.kernel.actor.log_advance import ContextChanges
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.now import ContextNow
-from perdura.kernel.context.reads import ContextReads, ContextRows
+from perdura.kernel.context.open_code import has_open_code
+from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.resolution import BuiltContext, ResolvedContext
-from perdura.kernel.context.rows import CODE_RUN
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.instance.rows import InstanceRows
-from perdura.kernel.messaging.rows import RowPage
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.primitive.identities import ContextId
-
-
-def _runs_code(rows: ContextRows) -> bool:
-    return bool(rows.page(CODE_RUN, RowPage(limit=1)))
 
 
 class ResidentContexts(ContextReads, Protocol):
@@ -559,7 +554,7 @@ class ContextResidencyCoordinator:
         current = await self._contexts.now(context_id)
         if current.record.lifecycle is not ContextLifecycle.CLOSING:
             raise ValueError("Context changed during close settlement")
-        if await self._contexts.read(context_id, _runs_code):
+        if await self._contexts.read(context_id, has_open_code):
             return
         if not await self._closing.descendants_closed(context_id):
             return

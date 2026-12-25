@@ -20,9 +20,9 @@ from perdura.kernel.context.events.firing_rows import (
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.events.pending_firings import PendingEventFiring
 from perdura.kernel.context.now import ContextNow, context_now
+from perdura.kernel.context.open_code import open_code_runs
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
-    CODE_RUN,
     CODE_RUN_CLAIM,
     INFERENCE,
     OPERATION,
@@ -64,7 +64,7 @@ def lane_work(rows: ContextRows) -> LaneWork:
         now=context_now(rows),
         goal_revision=goal_revision(rows),
         inference=active_inference(rows),
-        submitted=rows.all(CODE_RUN),
+        submitted=open_code_runs(rows),
         running=rows.all(CODE_RUN_CLAIM),
     )
 

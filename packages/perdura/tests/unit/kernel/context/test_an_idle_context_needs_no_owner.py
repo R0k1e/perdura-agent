@@ -419,8 +419,8 @@ async def test_maintenance_waits_for_code_unless_work_waits_for_it(
         )
 
     assert await due() == (asked, OccurredAt(6.0))
-    code = running_code("one")[0]
-    await store.step(lambda tx: tx.put(code))
+    submitted, _claim, record = running_code("one")
+    await store.step(lambda tx: tx.put(submitted, record))
     assert await due() is None
     full = InferenceContextFull(
         context_id=CONTEXT,

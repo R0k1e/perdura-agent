@@ -12,8 +12,8 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.context_sections import ContextSegment, MessageEntry
 from perdura.kernel.context.context_tail import CODE_KIND, SETTLEMENT_KIND
+from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.rows import (
-    CODE_RUN,
     INFERENCE,
     INPUT,
     SECTION_ENTRY,
@@ -88,7 +88,7 @@ def maintenance_to_start(
         context.lifecycle is not ContextLifecycle.OPEN
         or context.paused
         or rows.page(INFERENCE, RowPage(lookup=("live", "1"), limit=1))
-        or (rows.page(CODE_RUN, RowPage(limit=1)) and not work_waits(rows))
+        or (has_open_code(rows) and not work_waits(rows))
     ):
         return None
     return idle_maintenance(

@@ -38,8 +38,9 @@ from perdura.kernel.context.code_run_state import (
     CodeRunShown,
 )
 from perdura.kernel.context.context_tail import settlement_extra_detail
+from perdura.kernel.context.open_code import open_code_run
 from perdura.kernel.context.reads import ContextReads
-from perdura.kernel.context.rows import CODE_RUN, CODE_RUN_RECORD, CODE_RUN_SETTLEMENT
+from perdura.kernel.context.rows import CODE_RUN_RECORD, CODE_RUN_SETTLEMENT
 from perdura.kernel.execution.agent_provider_message import (
     AgentProviderMessage,
     AgentProviderRole,
@@ -190,10 +191,13 @@ async def messages_waiting(
 async def code_run_name_collisions(
     access: CodeRunReads, context_id: ContextId, receipt: CodeSubmissionReceipt
 ) -> tuple[CodeRunNameCollision, ...]:
-    """Top-level names this CodeRun shares with one running when it was admitted."""
+    """Top-level names this CodeRun shares with one running when it was admitted.
+
+    None are told once it has ended.
+    """
 
     submission = await access.read(
-        context_id, lambda rows: rows.get(CODE_RUN, str(receipt.code_run_id))
+        context_id, lambda rows: open_code_run(rows, receipt.code_run_id)
     )
     return () if submission is None else submission.name_collisions
 

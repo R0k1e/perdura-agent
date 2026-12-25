@@ -15,8 +15,9 @@ from perdura.infra.inbox.scheduler import ContextScheduler
 from perdura.infra.runtime.context_residency import ContextResidencyCoordinator
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
+from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.rows import CODE_RUN, INFERENCE, INPUT, latest
+from perdura.kernel.context.rows import INFERENCE, INPUT, latest
 from perdura.primitive.identities import ContextId
 
 from helpers.conversation_runs import post_directed_message
@@ -52,7 +53,7 @@ def returned(rows: ContextRows) -> bool:
         last is not None
         and last.lifecycle is not None
         and last.lifecycle.settled_at is not None
-        and not rows.all(CODE_RUN)
+        and not has_open_code(rows)
     )
 
 

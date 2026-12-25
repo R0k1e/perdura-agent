@@ -49,8 +49,8 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.transform import project_agent_interaction_request
 from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
 from perdura.kernel.context.idle_rows import awaits_nothing
+from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.rows import (
-    CODE_RUN,
     SUBSCRIPTION,
     active_inference,
     context_of,
@@ -62,7 +62,7 @@ from perdura.kernel.inbox.next_inference import forgotten_work, next_inference
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
-from perdura.kernel.messaging.rows import RowPage, RowReader
+from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import ContextId
 from returns.result import Failure, Result
@@ -113,7 +113,7 @@ def _holds_own_work(
     if context_of(rows).layer is AgentRole.PERSONAL:
         # Personal serves every conversation at once: what it delegated or
         # scheduled for another one says nothing about the turn that ended.
-        return bool(rows.page(CODE_RUN, RowPage(limit=1)))
+        return has_open_code(rows)
     return (
         not awaits_nothing(rows, waits_for=_goes_on)
         or forgotten_work(rows, definitions) is not None

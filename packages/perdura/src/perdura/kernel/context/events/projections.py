@@ -46,9 +46,9 @@ from perdura.kernel.context.events.source_failure import (
     SourceRestored,
     SourceUnavailable,
 )
+from perdura.kernel.context.open_code import open_code_run
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
-    CODE_RUN,
     CODE_RUN_CLAIM,
     CODE_RUN_SETTLEMENT,
     OPERATION,
@@ -624,8 +624,8 @@ def _command_end(
 def _code_execution(
     rows: RowReader, fire: _RecordedFire
 ) -> tuple[EventCodeExecutionRecord, OperationOutcome | None]:
-    code_run_id = str(code_run_id_of(event_code_command_id(MessageId(fire.message_id))))
-    settled = rows.get(CODE_RUN_SETTLEMENT, code_run_id)
+    code_run_id = code_run_id_of(event_code_command_id(MessageId(fire.message_id)))
+    settled = rows.get(CODE_RUN_SETTLEMENT, str(code_run_id))
     if settled is not None:
         outcome = _CODE_RUN_OUTCOMES[settled.outcome]
         return EventCodeExecutionRecord(
@@ -634,9 +634,9 @@ def _code_execution(
             if outcome is OperationOutcome.SUCCEEDED
             else settled.detail or None,
         ), outcome
-    if rows.where(CODE_RUN_CLAIM, "code_run", code_run_id):
+    if rows.where(CODE_RUN_CLAIM, "code_run", str(code_run_id)):
         return EventCodeExecutionRecord(phase=OperationPhase.EXECUTING), None
-    if rows.get(CODE_RUN, code_run_id) is not None:
+    if open_code_run(rows, code_run_id) is not None:
         return EventCodeExecutionRecord(phase=OperationPhase.REQUEST_COMMITTED), None
     return EventCodeExecutionRecord(), None
 

@@ -35,8 +35,8 @@ from perdura.kernel.context.idle_rows import (
     has_not_begun,
 )
 from perdura.kernel.context.maintenance_rows import work_waits, work_waits_for
+from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.rows import (
-    CODE_RUN,
     INFERENCE,
     INPUT,
     MESSAGE,
@@ -51,7 +51,7 @@ from perdura.kernel.inbox.wake_rows import entry_wakes
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
-from perdura.kernel.messaging.rows import RowPage, RowReader
+from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 
 
@@ -160,7 +160,7 @@ def forgotten_work(
         or last.lifecycle is None
         or last.lifecycle.settled_at is None
         or not may_start_inference(rows)
-        or rows.page(CODE_RUN, RowPage(limit=1))
+        or has_open_code(rows)
         or work_waits(rows)
         or _waiting(rows, definitions).said
     ):

@@ -30,16 +30,15 @@ from perdura.kernel.context.lifecycle_commands import (
     close_open_revision,
 )
 from perdura.kernel.context.models import ContextMetadata
+from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.open_lineage import require_open_ancestors
 from perdura.kernel.context.rows import (
-    CODE_RUN,
     PERMISSION_RULE,
     RECLAIM_ARCHIVE,
     WORKSPACE_GRANTS,
     ContextTransaction,
     active_inference,
     context_record,
-    latest,
 )
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
 from perdura.primitive.identities import CommandName
@@ -97,7 +96,7 @@ def finalize_close(tx: ContextTransaction, data: FinalizeContextClose) -> None:
     """Record the close, which ends the grants and rules made for its work."""
 
     context = _own_context(tx, data)
-    if latest(tx, CODE_RUN) is not None:
+    if has_open_code(tx):
         raise ContextCommandRefused(
             "Context closure requires every submitted CodeRun to settle"
         )

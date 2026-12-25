@@ -9,10 +9,10 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.api.http.deps import HostServerState
 from perdura.app.application_services import ApplicationServices
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.rows import CODE_RUN, active_inference
+from perdura.kernel.context.rows import active_inference
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
-from perdura.kernel.messaging.rows import RowPage
 from perdura.primitive.identities import ContextId, InferenceAddress
 
 from helpers.context_view import ContextView
@@ -29,7 +29,7 @@ _RECHECK_SECONDS = 0.25
 
 
 def _is_quiet(rows: ContextRows) -> bool:
-    return active_inference(rows) is None and not rows.page(CODE_RUN, RowPage(limit=1))
+    return active_inference(rows) is None and not has_open_code(rows)
 
 
 async def _host_is_quiet(services: ApplicationServices) -> bool:

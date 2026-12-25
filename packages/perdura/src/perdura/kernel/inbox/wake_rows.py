@@ -37,9 +37,9 @@ from perdura.kernel.context.events.source_failure import (
     SourceRestored,
     SourceUnavailable,
 )
+from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.rows import (
-    CODE_RUN,
     CODE_RUN_CLAIM,
     DELEGATION,
     GOAL_REVISION,
@@ -146,7 +146,7 @@ def work_has_ended(rows: RowReader) -> bool:
     ):
         return False
     return not (
-        rows.page(CODE_RUN, RowPage(limit=1))
+        has_open_code(rows)
         or rows.where(WORK_ITEM, "live", "1")
         or rows.where(DELEGATION, "live", "1")
         or any(

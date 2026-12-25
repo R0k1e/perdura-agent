@@ -49,9 +49,9 @@ from perdura.kernel.context.delegation import (
     DelegationSettled,
 )
 from perdura.kernel.context.message_migrations import context_message_version
+from perdura.kernel.context.open_code import open_code_runs
 from perdura.kernel.context.operation_source import only_waits
 from perdura.kernel.context.rows import (
-    CODE_RUN,
     CODE_RUN_CLAIM,
     CODE_RUN_RECORD,
     CODE_RUN_SETTLEMENT,
@@ -559,7 +559,11 @@ def _inference_ended(tx: ContextTransaction, inference_id: str) -> bool:
             _inference_ended(tx, str(item.origin.operation_id)) for item in later
         ):
             return False
-    return not tx.where(CODE_RUN, "inference", inference_id)
+    return all(
+        code.inference_origin is None
+        or str(code.inference_origin.operation_id) != inference_id
+        for code in open_code_runs(tx)
+    )
 
 
 __all__ = [

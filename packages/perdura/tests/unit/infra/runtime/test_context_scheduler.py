@@ -132,9 +132,9 @@ from perdura.kernel.context.models import (
 )
 from perdura.kernel.context.namespace_rows import namespace_lineage
 from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.open_code import open_code_runs
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.rows import (
-    CODE_RUN,
     CODE_RUN_CLAIM,
     CODE_RUN_SETTLEMENT,
     INFERENCE,
@@ -262,7 +262,7 @@ async def _code(contexts: ContextSupervisor) -> _Code:
     return await contexts.read(
         _OWNER,
         lambda rows: _Code(
-            pending=rows.all(CODE_RUN),
+            pending=open_code_runs(rows),
             running=rows.all(CODE_RUN_CLAIM),
             settled=rows.all(CODE_RUN_SETTLEMENT),
         ),

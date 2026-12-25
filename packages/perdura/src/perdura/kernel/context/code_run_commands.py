@@ -96,6 +96,7 @@ from perdura.kernel.context.inference_commands import (
     put_turn,
     require_open_inference,
 )
+from perdura.kernel.context.open_code import open_code_runs
 from perdura.kernel.context.rows import (
     CODE_RUN,
     CODE_RUN_CLAIM,
@@ -376,7 +377,7 @@ def _name_collisions(
         return ()
     return tuple(
         CodeRunNameCollision(name=name, code_run_id=other.code_run_id)
-        for other in tx.all(CODE_RUN)
+        for other in open_code_runs(tx)
         for name in sorted(written.intersection(other.write_names))
     )
 
