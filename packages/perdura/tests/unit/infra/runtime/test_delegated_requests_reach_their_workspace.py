@@ -5,6 +5,7 @@ from time import time
 
 import anyio
 import pytest
+from helpers.context_definitions import context_message_registry
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
 from helpers.native_run_execution import (
     build_native_scheduler,
@@ -43,7 +44,11 @@ from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     PostCommunicationMessage,
 )
-from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
+from perdura.kernel.communication.models import (
+    MessageContentKind,
+    PostedCommunicationMessage,
+    TextMessageContent,
+)
 from perdura.kernel.context.code_run_definitions import (
     SUBMIT_CODE_RUN,
     SubmitCodeRun,
@@ -56,23 +61,39 @@ from perdura.kernel.context.code_run_state import (
     CodeRunOutcome,
     CodeRunSettlement,
     CodeRunSubmission,
+    InferenceAdmission,
     InferenceExecution,
 )
-from perdura.kernel.context.execution_input import pending_context_event_origins
 from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
 )
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.received_message import ContextMessageReceived
 from perdura.kernel.context.routing import DeliveryBasis
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.rows import (
+    CODE_RUN_SETTLEMENT,
+    DELEGATION,
+    INFERENCE,
+    INPUT,
+    MESSAGE,
+    WORK_ITEM,
+    active_inference,
+    context_record,
+)
 from perdura.kernel.context.work.commands import COMPLETE_WORK
 from perdura.kernel.context.work.models import (
     CompleteWorkItem,
 )
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase, WorkReturn
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
+from perdura.kernel.inbox.claims import goal_revision
+from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.inbox.wake_rows import entry_wakes
 from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.definition_installation import (
+    EffectiveMessageDefinitionRegistry,
+)
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.syscall.commands import (
     RECORD_OPERATION,
@@ -100,6 +121,44 @@ _SOURCE = RuntimeMessageSource(
 
 def _now() -> OccurredAt:
     return OccurredAt(time())
+
+
+def _admissions(rows: ContextRows) -> tuple[InferenceAdmission, ...]:
+    return rows.all(INFERENCE)
+
+
+def _settled(rows: ContextRows) -> tuple[CodeRunSettlement, ...]:
+    return rows.all(CODE_RUN_SETTLEMENT)
+
+
+def _inputs(rows: ContextRows) -> tuple[InboxEntry, ...]:
+    return rows.all(INPUT)
+
+
+def _messages(rows: ContextRows) -> tuple[PostedCommunicationMessage, ...]:
+    return rows.all(MESSAGE)
+
+
+def _waiting_events(definitions: EffectiveMessageDefinitionRegistry):
+    """Events no Inference has taken that still wake the model."""
+
+    def question(rows: ContextRows) -> tuple[InboxEntry, ...]:
+        return tuple(
+            item
+            for item in rows.where(INPUT, "unclaimed", "1")
+            if item.channel_id is None and entry_wakes(rows, item, definitions)
+        )
+
+    return question
+
+
+def _work_item(work_item_id: WorkItemId):
+    def question(rows: ContextRows):
+        record = rows.get(WORK_ITEM, str(work_item_id))
+        assert record is not None
+        return record
+
+    return question
 
 
 async def _delegate_from_code(
@@ -210,8 +269,7 @@ async def test_code_judgment_is_a_durable_context_input(
                 )
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     while True:
-                        state = await contexts.current(_OWNER)
-                        if state.code_runs.settled:
+                        if await contexts.read(_OWNER, _settled):
                             break
                         await subscription.receive()
             finally:
@@ -220,15 +278,14 @@ async def test_code_judgment_is_a_durable_context_input(
     async with native_external_runs(tmp_path, recover=True) as opened:
         contexts = opened.contexts
         await contexts.submit(_OWNER, command, deadline=create_local_deadline(2))
-        state = await contexts.snapshot(_OWNER)
-        definitions = contexts.artifacts_for(_OWNER).message_definitions
-        items = pending_context_event_origins(state, definitions)
-        assert len(items) == 1
-        frame = state.inbox.get(items[0].message_id)
-        assert frame.meta.name == CODE_RUN_SETTLED
-        assert len(state.code_runs.settled) == 1
+        waiting = _waiting_events(context_message_registry())
+        (frame,) = await contexts.read(_OWNER, waiting)
+        assert frame.name == CODE_RUN_SETTLED
+        settled = await contexts.read(_OWNER, _settled)
+        assert len(settled) == 1
 
         if revise_goal:
+            record = await contexts.read(_OWNER, context_record)
             await contexts.submit(
                 _OWNER,
                 Command(
@@ -236,7 +293,7 @@ async def test_code_judgment_is_a_durable_context_input(
                     name=CHANGE_CONTEXT_METADATA,
                     data=ChangeContextMetadata(
                         context_id=_OWNER,
-                        expected_revision=state.record.revision,
+                        expected_revision=record.revision,
                         instructions="A different goal",
                         message_id=MessageId("code-judgment-goal-revised"),
                         occurred_at=OccurredAt(time()),
@@ -247,13 +304,17 @@ async def test_code_judgment_is_a_durable_context_input(
             )
         for _ in range(2):
             await opened.conversation.dispatch_pending_context_conversation(_OWNER)
-        admitted = await contexts.snapshot(_OWNER)
-        judgment_wakes = admitted.code_runs.admissions_reading(frame.meta.id)
+        judgment_wakes = tuple(
+            admission
+            for admission in await contexts.read(_OWNER, _admissions)
+            if frame.message_id
+            in (admission.origin.input_message_id, *admission.additional_input_ids)
+        )
         assert len(judgment_wakes) == (0 if revise_goal else 1)
-        assert admitted.code_runs.settled == state.code_runs.settled
+        assert await contexts.read(_OWNER, _settled) == settled
         assert all(
-            item.message_id != frame.meta.id
-            for item in pending_context_event_origins(admitted, definitions)
+            item.message_id != frame.message_id
+            for item in await contexts.read(_OWNER, waiting)
         )
 
 
@@ -313,15 +374,16 @@ async def _delegate_two_requests(
     delegated: dict[MessageId, WorkItemId] = {}
 
     async def route_inference(
-        state: ContextState, execution: InferenceExecution
+        context_id: ContextId, execution: InferenceExecution
     ) -> None:
         origin = execution.admission.origin
+        revision = await opened.contexts.read(context_id, goal_revision)
         if origin.input_message_id not in routes:
             await record_inference_end(
                 opened.commands,
                 context_id=_OWNER,
                 inference_id=origin.operation_id,
-                goal_revision=state.code_runs.goal_revision.value,
+                goal_revision=revision,
                 completion=ModelCompletion(finish_reason="stop", usage=UsageMetrics()),
                 occurred_at=_now(),
                 admission_deadline=create_local_deadline(2),
@@ -332,7 +394,7 @@ async def _delegate_two_requests(
             opened.commands,
             context_id=_OWNER,
             inference_id=origin.operation_id,
-            goal_revision=state.code_runs.goal_revision.value,
+            goal_revision=revision,
             inference_origin=origin,
             completion=ModelCompletion(
                 finish_reason="tool_calls",
@@ -408,15 +470,16 @@ async def _delegate_two_requests(
                     await opened.conversation.dispatch_pending_context_conversation(
                         _OWNER
                     )
-                    current = await opened.contexts.current(_OWNER)
-                    inputs = current.inbox.all_entries()
+                    inputs = await opened.contexts.read(_OWNER, _inputs)
                     if (
-                        len(current.code_runs.settled) == len(routes)
+                        len(await opened.contexts.read(_OWNER, _settled)) == len(routes)
                         and len(inputs) == 2 * len(routes)
                         and all(item.claimed for item in inputs)
                         and all(
                             admission.lifecycle.settled_at is not None
-                            for admission in current.code_runs.admissions
+                            for admission in await opened.contexts.read(
+                                _OWNER, _admissions
+                            )
                         )
                     ):
                         break
@@ -435,8 +498,7 @@ async def test_two_delegations_reach_their_own_requests_across_restart(
             _FIRST_ANCHOR: (first, "Check invoices"),
             _SECOND_ANCHOR: (second, "Check receipts"),
         }.items():
-            received = await opened.contexts.current(workspace)
-            item = received.work.require(delegated[anchor])
+            item = await opened.contexts.read(workspace, _work_item(delegated[anchor]))
             assert (item.goal, item.phase) == (task, WorkPhase.ACTIVE)
         # The later request finishes first; its result reaches its own request.
         await _complete_delegated(
@@ -451,17 +513,18 @@ async def test_two_delegations_reach_their_own_requests_across_restart(
     async with native_external_runs(tmp_path, recover=True) as reopened:
         for workspace in (first, second, first, second):
             await reopened.conversation.dispatch_pending_context_conversation(workspace)
-        personal = await reopened.contexts.snapshot(_OWNER)
         receipts = tuple(
             item.reply_to
-            for item in personal.communication.all_messages()
+            for item in await reopened.contexts.read(_OWNER, _messages)
             if item.sender_endpoint_id == context_endpoint_id(_OWNER)
         )
         assert sorted(receipts) == sorted((_FIRST_ANCHOR, _SECOND_ANCHOR))
         assert {
             record.anchor_message_id: record.outcome is not None
             and record.outcome.phase is WorkPhase.COMPLETED
-            for record in personal.delegations
+            for record in await reopened.contexts.read(
+                _OWNER, lambda rows: rows.all(DELEGATION)
+            )
         } == {_FIRST_ANCHOR: True, _SECOND_ANCHOR: True}
 
 
@@ -495,29 +558,29 @@ async def test_a_follow_up_under_a_delegated_request_reaches_its_workspace(
 ) -> None:
     async with native_external_runs(tmp_path) as opened:
         first, second, delegated = await _delegate_two_requests(opened, tmp_path)
-        admitted_before = len(
-            (await opened.contexts.current(_OWNER)).code_runs.admissions
-        )
+        admitted_before = len(await opened.contexts.read(_OWNER, _admissions))
         follow_up = MessageId("follow-up-invoices")
         await _post_from_person(opened, follow_up, _FIRST_ANCHOR)
         await opened.conversation.dispatch_pending_context_conversation(_OWNER)
 
-        personal = await opened.contexts.current(_OWNER)
-        assert len(personal.code_runs.admissions) == admitted_before
+        assert len(await opened.contexts.read(_OWNER, _admissions)) == admitted_before
         (pending,) = (
             item
-            for item in personal.inbox.all_entries()
+            for item in await opened.contexts.read(_OWNER, _inputs)
             if item.source_message_id == follow_up
         )
         assert pending.claimed
-        workspace = await opened.contexts.current(first)
         (routed,) = (
             item
-            for item in workspace.inbox.all_entries()
+            for item in await opened.contexts.read(first, _inputs)
             if item.source_message_id == follow_up
         )
-        copy = workspace.communication.posted_message(routed.source_message_id)
-        item = workspace.work.require(delegated[_FIRST_ANCHOR])
+        (copy,) = (
+            message
+            for message in await opened.contexts.read(first, _messages)
+            if message.message_id == routed.source_message_id
+        )
+        item = await opened.contexts.read(first, _work_item(delegated[_FIRST_ANCHOR]))
         assert item.delegation is not None
         assert copy.reply_to == item.delegation.request_message_id
         receipt = await opened.contexts.get_message(first, routed.message_id)
@@ -538,7 +601,7 @@ async def test_a_follow_up_under_a_delegated_request_reaches_its_workspace(
         )
         assert not any(
             received.source_message_id == follow_up
-            for received in (await opened.contexts.current(second)).inbox.all_entries()
+            for received in await opened.contexts.read(second, _inputs)
         )
 
         # The Workspace's answer shows under the person's follow-up.
@@ -564,14 +627,13 @@ async def test_a_follow_up_under_a_delegated_request_reaches_its_workspace(
             deadline=create_local_deadline(2),
         )
         await opened.conversation.dispatch_pending_context_conversation(first)
-        personal = await opened.contexts.snapshot(_OWNER)
         assert [
             message.content.text
-            for message in personal.communication.all_messages()
+            for message in await opened.contexts.read(_OWNER, _messages)
             if message.reply_to == follow_up
             and isinstance(message.content, TextMessageContent)
         ] == ["Found 3 invoices"]
-        assert len(personal.code_runs.admissions) == admitted_before
+        assert len(await opened.contexts.read(_OWNER, _admissions)) == admitted_before
 
 
 async def test_a_follow_up_under_a_request_nobody_delegated_wakes_personal(
@@ -584,15 +646,14 @@ async def test_a_follow_up_under_a_request_nobody_delegated_wakes_personal(
         follow_up = MessageId("follow-up-unrelated")
         await _post_from_person(opened, follow_up, unrelated)
         await opened.conversation.dispatch_pending_context_conversation(_OWNER)
-        personal = await opened.contexts.current(_OWNER)
         (pending,) = (
             item
-            for item in personal.inbox.all_entries()
+            for item in await opened.contexts.read(_OWNER, _inputs)
             if item.source_message_id == follow_up
         )
         # Personal keeps the follow-up as its own input: no Workspace gets it,
         # and the Inference Personal admits claims it beside the request.
-        active = personal.code_runs.active_inference()
+        active = await opened.contexts.read(_OWNER, active_inference)
         assert active is not None
         assert pending.claimed_by == InputClaim(
             kind=InputClaimKind.INFERENCE, consumer_id=str(active.origin.operation_id)
