@@ -727,7 +727,12 @@ The list changes only with the installed or active Skills. Each complete ACTIVE
 arrives with that CodeRun's result and is an entry from the next Inference on,
 and a deactivated Skill is a removed entry there. `skill.list()` remains the
 explicit inventory and lifecycle surface for both states, and [Capabilities]
-names no Skill and no MCP server. An ACTIVE binding pins the exact
+names no Skill and no MCP server. Beside `[Skills not active]`, the `[Agent]`
+part also lists effective MCP servers from `tool-mcp` and enabled Plugin
+packages (connect id, description, and `(waiting for authorization)` when a
+credential or authorization is missing), bounded at 24 lines of at most 320
+characters ordered by connect id, omitting callable servers already listed under
+`[MCP servers connected ahead]`. An ACTIVE binding pins the exact
 package version, digest, Resource, and member. `skill://` resolves only that
 binding through a verified immutable Sandbox binding snapshot and never exposes source
 or Catalog Host paths.

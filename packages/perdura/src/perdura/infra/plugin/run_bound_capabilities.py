@@ -38,11 +38,18 @@ MCP_SERVER_LINE_CHARS = 320
 
 def format_mcp_server_lines(
     servers: Sequence[EffectiveMcpServer],
+    *,
+    exclude: frozenset[str] = frozenset(),
 ) -> tuple[str, ...]:
     """Bounded prompt lines for effective MCP servers, marking unauthorized ones."""
 
+    listed = [
+        server
+        for server in sorted(servers, key=lambda item: item.connect_id)
+        if server.connect_id not in exclude
+    ]
     lines: list[str] = []
-    for server in servers[:MCP_SERVER_LISTING_LIMIT]:
+    for server in listed[:MCP_SERVER_LISTING_LIMIT]:
         suffix = "" if server.can_be_called else " (waiting for authorization)"
         description = " ".join(server.description.split())
         if description:
@@ -53,7 +60,7 @@ def format_mcp_server_lines(
         else:
             label = server.connect_id
         lines.append(f"{label}{suffix}")
-    if left_out := len(servers) - len(lines):
+    if left_out := len(listed) - len(lines):
         lines.append(f"{left_out} more: await mcp.list()")
     return tuple(lines)
 
@@ -132,19 +139,33 @@ class RunBoundCapabilities:
             lines.append(f"{left_out} more: await skill.list()")
         return tuple(lines)
 
-    def mcp_server_lines(
+    def effective_mcp_servers(
         self,
         configuration: BuiltContext,
         *,
         runtime_config: ToolRuntimeConfigServicePort,
-    ) -> tuple[str, ...]:
-        """Configured and package MCP servers, naming those waiting for authorization."""
+    ) -> tuple[EffectiveMcpServer, ...]:
+        """Configured and package MCP servers effective for this Context."""
 
         registry = self.configurations.runtime_for(configuration).registry
         servers = registry.read_mcp_effective_servers(
             runtime_config, self.package_servers_for(configuration)
         )
-        return format_mcp_server_lines(servers)
+        return tuple(sorted(servers, key=lambda item: item.connect_id))
+
+    def mcp_server_lines(
+        self,
+        configuration: BuiltContext,
+        *,
+        runtime_config: ToolRuntimeConfigServicePort,
+        exclude: frozenset[str] = frozenset(),
+    ) -> tuple[str, ...]:
+        """Configured and package MCP servers, naming those waiting for authorization."""
+
+        return format_mcp_server_lines(
+            self.effective_mcp_servers(configuration, runtime_config=runtime_config),
+            exclude=exclude,
+        )
 
     def skills_for_configuration(
         self,

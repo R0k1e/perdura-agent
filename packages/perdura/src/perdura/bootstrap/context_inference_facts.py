@@ -48,6 +48,7 @@ from perdura.infra.coderun.source_checks import (
     host_file_authority_held,
 )
 from perdura.infra.plugin.message_guides import GuideInputs, PluginMessageGuides
+from perdura.infra.plugin.run_bound_capabilities import format_mcp_server_lines
 from perdura.infra.runtime.execution.attachment_materialization import (
     HeldAttachment,
     context_attachments,
@@ -217,9 +218,24 @@ class ContextInferenceFacts:
             registry=registry,
             secret_backend=runtime.secret_backend,
         )
-        servers = mcp_servers_connected_ahead(mcp_config)
-        effective_mcp_servers = runtime.capabilities.mcp_server_lines(
+        effective_mcp = runtime.capabilities.effective_mcp_servers(
             authority.configuration, runtime_config=mcp_config
+        )
+        callable_mcp = frozenset(
+            item.connect_id for item in effective_mcp if item.can_be_called
+        )
+        servers = {
+            public_name: server
+            for public_name, server in mcp_servers_connected_ahead(mcp_config).items()
+            if server in callable_mcp
+        }
+        mcp_descriptions = {
+            item.connect_id: " ".join(item.description.split())
+            for item in effective_mcp
+            if item.description
+        }
+        effective_mcp_servers = format_mcp_server_lines(
+            effective_mcp, exclude=frozenset(servers.values())
         )
         held = await runtime.contexts.read(
             context_id,
@@ -228,6 +244,7 @@ class ContextInferenceFacts:
                 input_message_id=input_message_id,
                 anchor=None if maintenance else anchor,
                 servers=servers,
+                mcp_descriptions=mcp_descriptions,
                 inference_id=inference.admission.origin.operation_id,
                 guide_inputs=(
                     ()
@@ -445,6 +462,7 @@ def _held_facts(
     input_message_id: MessageId,
     anchor: MessageId | None,
     servers: dict[str, str],
+    mcp_descriptions: dict[str, str],
     inference_id: OperationId,
     guide_inputs: tuple[MessageId | None, ...],
     guides: PluginMessageGuides,
@@ -460,7 +478,7 @@ def _held_facts(
             and str(record.media_type) in _IMAGE_TYPES
         ),
         text=_input_text(rows, input_message_id, messages),
-        connected_ahead=mcp_connected_ahead_lines(rows, servers),
+        connected_ahead=mcp_connected_ahead_lines(rows, servers, mcp_descriptions),
         first_inference=is_first_inference(rows, inference_id),
         guides=guides.read_inputs(rows, guide_inputs)
         if guide_inputs

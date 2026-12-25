@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from perdura.abi.execution.syscall import (
     OperationOutcome,
 )
@@ -11,9 +13,11 @@ from perdura.abi.plugin.runtime_settings import (
 )
 from perdura.kernel.context.rows import OPERATION
 from perdura.kernel.messaging.rows import RowPage, RowReader
+from perdura.primitive.text import clip_cell
 
 _MCP_HANDLE_TYPE = "MCPHandle"
 _TOOL_MCP_PLUGIN = "tool-mcp"
+_AHEAD_DESCRIPTION_CHARS = 240
 
 
 def mcp_public_name(server_name: str) -> str:
@@ -45,7 +49,9 @@ def mcp_servers_connected_ahead(
 
 
 def mcp_connected_ahead_lines(
-    rows: RowReader, servers: dict[str, str]
+    rows: RowReader,
+    servers: dict[str, str],
+    descriptions: Mapping[str, str] | None = None,
 ) -> tuple[str, ...]:
     """Each pre-connected Handle, its server and how its connection went.
 
@@ -73,7 +79,14 @@ def mcp_connected_ahead_lines(
                 f"did not connect: {cause} "
                 f"`{public_name} = await mcp.connect({server!r})` tries again"
             )
-        lines.append(f"{public_name}: MCP server {server!r}, {status}")
+        line = f"{public_name}: MCP server {server!r}, {status}"
+        description = "" if descriptions is None else descriptions.get(server, "")
+        if description:
+            line = (
+                f"{line} — "
+                f"{clip_cell(description, _AHEAD_DESCRIPTION_CHARS, at_word=True)}"
+            )
+        lines.append(line)
     return tuple(lines)
 
 
