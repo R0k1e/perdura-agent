@@ -884,12 +884,20 @@ class ContextDelegations:
                     "Current delegated WorkItem has no committed owner terminal"
                 )
             return False
+        if terminal.publication is not None:
+            lifecycle = await self._contexts.read(
+                delegator_id, lambda rows: rows.context.lifecycle
+            )
+            if lifecycle is not ContextLifecycle.OPEN:
+                # A closed Agent takes no files; it hears this end when it reopens.
+                return True
         # Each source settlement advances its ledger and schedules the next
         # reconciliation. Reopened items cannot skip an earlier terminal.
         outcome = DelegationOutcome(
             terminal_message_id=terminal.terminal_message_id,
             phase=terminal.phase,
             cancellation=terminal.cancellation,
+            attachments=await self._take_files(delegator_id, record, terminal),
         )
         at = terminal.occurred_at
         command_id = CommandId(
@@ -899,7 +907,9 @@ class ContextDelegations:
                 str(outcome.terminal_message_id),
             )
         )
-        await self._post_receipt(delegator_id, record, item, terminal)
+        await self._post_receipt(
+            delegator_id, record, item, terminal, outcome.attachments
+        )
         await self._commands.submit_held(
             delegator_id,
             Command(
@@ -1070,12 +1080,56 @@ class ContextDelegations:
         except ContextCommandRefused:
             logger.debug("Delegation {} loss was not recorded", record.delegation_id)
 
+    async def _take_files(
+        self,
+        delegator_id: ContextId,
+        record: DelegationRecord,
+        terminal: WorkTerminal,
+    ) -> tuple[ResourceAttachment, ...]:
+        """Register the files this end delivered among the delegator's own."""
+
+        publication = terminal.publication
+        if publication is None:
+            return ()
+        source = self._resources(record.receiver_context_id)
+        target = self._resources(delegator_id)
+        versions = await self._contexts.read(
+            record.receiver_context_id,
+            lambda rows: [
+                (ref, result_version(rows, ref.version_id)) for ref in publication.refs
+            ],
+        )
+        attachments = []
+        for ref, version in versions:
+            if version is None:
+                raise ValueError("A published result has no recorded version")
+            resource = version.version.file.resource
+            stored = await source.resolve_record(resource.resource_id)
+            resource_id = await target.register(
+                idempotency_key=IdempotencyKey(
+                    derive_intent_digest(
+                        "work.settle_delegation.file",
+                        str(record.delegation_id),
+                        str(terminal.terminal_message_id),
+                        str(ref.version_id),
+                    )
+                ),
+                data=source.content(stored),
+                media_type=stored.media_type,
+                occurred_at=terminal.occurred_at,
+            )
+            attachments.append(
+                ResourceAttachment(resource_id=resource_id, name=resource.name)
+            )
+        return tuple(attachments)
+
     async def _post_receipt(
         self,
         personal_id: ContextId,
         record: DelegationRecord,
         item: WorkItemRecord,
         terminal: WorkTerminal,
+        attachments: tuple[ResourceAttachment, ...],
     ) -> None:
         """Post what a delegation brought back under the person's request.
 
@@ -1106,42 +1160,11 @@ class ContextDelegations:
             or posted is not None
         ):
             return
-        receiver_id = record.receiver_context_id
         at = terminal.occurred_at
         text = item.goal
-        attachments: list[ResourceAttachment] = []
         publication = terminal.publication
         if terminal.phase is WorkPhase.COMPLETED and publication is not None:
             text = publication.title or text
-            source = self._resources(receiver_id)
-            target = self._resources(personal_id)
-            versions = await self._contexts.read(
-                receiver_id,
-                lambda rows: [
-                    (ref, result_version(rows, ref.version_id))
-                    for ref in publication.refs
-                ],
-            )
-            for ref, version in versions:
-                if version is None:
-                    raise ValueError("A published result has no recorded version")
-                resource = version.version.file.resource
-                stored = await source.resolve_record(resource.resource_id)
-                resource_id = await target.register(
-                    idempotency_key=IdempotencyKey(
-                        derive_intent_digest(
-                            "work.delegation_receipt.file",
-                            str(command_id),
-                            str(ref.version_id),
-                        )
-                    ),
-                    data=source.content(stored),
-                    media_type=stored.media_type,
-                    occurred_at=at,
-                )
-                attachments.append(
-                    ResourceAttachment(resource_id=resource_id, name=resource.name)
-                )
         elif terminal.phase is WorkPhase.CANCELLED:
             ended = (
                 "abandoned"
@@ -1166,7 +1189,7 @@ class ContextDelegations:
                     channel_id=operator_channel_id(personal_id),
                     sender_endpoint_id=context_endpoint_id(personal_id),
                     content=TextMessageContent(kind=MessageContentKind.TEXT, text=text),
-                    attachments=tuple(attachments),
+                    attachments=attachments,
                     message_id=message_id,
                     occurred_at=at,
                     reply_to=anchor.message_id,

@@ -23,6 +23,7 @@ from perdura.infra.plugin.artifact_materializer import materialize_confined_file
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.kernel.context.rows import (
     CHANNEL,
+    DELEGATION,
     MEMBERSHIP,
     MESSAGE,
     RESOURCE,
@@ -36,7 +37,7 @@ HeldAttachment = tuple[ResourceAttachment, ResourceRecord]
 
 
 def context_attachments(rows: RowReader) -> tuple[HeldAttachment, ...]:
-    """The stored attachments of every Channel this Context takes part in."""
+    """The files of every Channel of this Context and of the tasks it delegated."""
 
     own = context_endpoint_id(context_of(rows).context_id)
     channels = {
@@ -45,11 +46,33 @@ def context_attachments(rows: RowReader) -> tuple[HeldAttachment, ...]:
         if (channel := rows.get(CHANNEL, str(row.channel_id))) is not None
         and channel.is_open
     }
+    return held_attachments(
+        rows,
+        (
+            *(
+                attachment
+                for message in rows.where(MESSAGE, "attached", "1")
+                if message.channel_id in channels
+                for attachment in message.attachments
+            ),
+            *(
+                attachment
+                for delegation in rows.where(DELEGATION, "attached", "1")
+                if delegation.outcome is not None
+                for attachment in delegation.outcome.attachments
+            ),
+        ),
+    )
+
+
+def held_attachments(
+    rows: RowReader, attachments: tuple[ResourceAttachment, ...]
+) -> tuple[HeldAttachment, ...]:
+    """These attachments with what the Context stores of each."""
+
     return tuple(
         (attachment, record)
-        for message in rows.where(MESSAGE, "attached", "1")
-        if message.channel_id in channels
-        for attachment in message.attachments
+        for attachment in attachments
         if (record := rows.get(RESOURCE, str(attachment.resource_id))) is not None
     )
 
@@ -79,5 +102,6 @@ def materialize_attachments(
 
 __all__ = [
     "context_attachments",
+    "held_attachments",
     "materialize_attachments",
 ]

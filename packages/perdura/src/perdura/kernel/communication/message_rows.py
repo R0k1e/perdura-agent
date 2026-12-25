@@ -24,6 +24,7 @@ from perdura.abi.plugin.endpoint import (
     dashboard_endpoint_id,
     imported_speaker_endpoint_id,
 )
+from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.kernel.communication.channel_commands import AddChannelMember
 from perdura.kernel.communication.channel_rows import (
     add_member,
@@ -213,6 +214,13 @@ def record_arrival(tx: ContextTransaction, posted: PostedCommunicationMessage) -
     append_to_tail(tx, message_entry(tx.context, posted))
 
 
+def attachment_expression(attachment: ResourceAttachment) -> str:
+    """The path of one attached file, as the Agent's code writes it."""
+
+    path = attachment_relative_path(str(attachment.resource_id), attachment.name)
+    return f"me.agentdir / {path!r}"
+
+
 def message_entry(
     context: ContextMetadata, posted: PostedCommunicationMessage
 ) -> ContextEntry:
@@ -233,8 +241,7 @@ def message_entry(
         head += f", replying to {posted.reply_to}"
     if posted.attachments:
         head += ", attached " + ", ".join(
-            f"me.agentdir / {attachment_relative_path(str(item.resource_id), item.name)!r}"
-            for item in posted.attachments
+            attachment_expression(item) for item in posted.attachments
         )
     return ContextEntry(
         id=context_entry_id("tail", "message", str(posted.message_id)),

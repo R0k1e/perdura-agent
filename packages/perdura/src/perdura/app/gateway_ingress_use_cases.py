@@ -281,6 +281,24 @@ def _provider_addressing(event: IMEvent) -> MessageAddressing:
     return MessageAddressing.AMBIENT
 
 
+def _source_account(
+    profile: GatewayProfile, event: IMEvent
+) -> MessagingAccountPermissionObject | None:
+    """The authenticated account that received this event, when it has one."""
+
+    identity = event.source_account_identity
+    if identity is None:
+        return None
+    return MessagingAccountPermissionObject(
+        instance_id=LOCAL_INSTANCE_ID,
+        owner=profile.owner,
+        platform=profile.platform,
+        profile_name=profile.connection_name,
+        account_identity=identity.principal,
+        service_identity=identity.service,
+    )
+
+
 def normalize_im_event(
     profile: GatewayProfile,
     event: IMEvent,
@@ -313,16 +331,7 @@ def normalize_im_event(
         encoding="utf-8",
     )
     event_key = sha256(raw_identity).hexdigest()[:32]
-    account = None
-    if event.source_account_identity is not None:
-        account = MessagingAccountPermissionObject(
-            instance_id=LOCAL_INSTANCE_ID,
-            owner=profile.owner,
-            platform=profile.platform,
-            profile_name=profile.connection_name,
-            account_identity=event.source_account_identity.principal,
-            service_identity=event.source_account_identity.service,
-        )
+    account = _source_account(profile, event)
     key = (
         IdempotencyKey(f"im-event:{event_key}")
         if account is None
@@ -1233,15 +1242,22 @@ class CommunicationIngressService:
     async def _state_refused_reply(
         self, profile: GatewayProfile, event: IMEvent
     ) -> None:
-        """Tell each Context whose message a refused command answered."""
+        """Tell the Context whose message a refused command answered.
 
+        It is told under the rule that routes an ordinary message: the account
+        that received the reply must be the one the chat was attached with.
+        """
+
+        account = _source_account(profile, event)
         reply_to = event.reply_to_message_id
-        if reply_to is None or not event.provider_key:
+        if account is None or reply_to is None or not event.provider_key:
             return
         endpoint_id = im_session_endpoint_id(
             profile.platform, profile.connection_name, event.chat_id
         )
-        for context_id, _channel_id in await self._ingress_routes(endpoint_id):
+        for context_id, _channel_id in await self._ingress_routes(
+            endpoint_id, account=account
+        ):
             answered = await self._runtime.read(
                 context_id, lambda rows: delivered_message(rows, endpoint_id, reply_to)
             )

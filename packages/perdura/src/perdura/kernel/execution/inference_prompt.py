@@ -36,6 +36,7 @@ from perdura.abi.notice.message_transform import (
 from perdura.abi.temporal import render_iso_timestamp
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.catalog import render_capability_catalog
+from perdura.kernel.communication.message_rows import attachment_expression
 from perdura.kernel.context.code_run_shown import shown_delivery, undelivered_shown
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
@@ -54,7 +55,12 @@ from perdura.kernel.context.context_tail import (
     SETTLEMENT_KIND,
     fact_entry_id,
 )
-from perdura.kernel.context.delegation import WORK_IDLE_REMINDED, WorkIdleReminded
+from perdura.kernel.context.delegation import (
+    DELEGATION_SETTLED,
+    WORK_IDLE_REMINDED,
+    DelegationSettled,
+    WorkIdleReminded,
+)
 from perdura.kernel.context.inference_commands import (
     continued_inference,
     replied_to,
@@ -635,6 +641,17 @@ def _idle_reminder_view(rows: RowReader, body: object) -> dict[str, object]:
     return {"idle_with_open_work": items}
 
 
+def _delegation_view(settled: DelegationSettled) -> dict[str, object]:
+    """The end of a delegated task, with the files it delivered as code opens them."""
+
+    view = settled.model_dump(mode="json")
+    if settled.outcome.attachments:
+        view["outcome"]["attachments"] = [
+            attachment_expression(item) for item in settled.outcome.attachments
+        ]
+    return view
+
+
 def _inbox_input(rows: RowReader, message_id: MessageId) -> dict[str, object]:
     """One Inbox input as the model reads it: its kind and committed body."""
 
@@ -657,6 +674,8 @@ def _inbox_input(rows: RowReader, message_id: MessageId) -> dict[str, object]:
             "message_id": str(message_id),
             "body": _idle_reminder_view(rows, body),
         }
+    if said.name == DELEGATION_SETTLED:
+        body = _delegation_view(DelegationSettled.model_validate(body))
     kind = str(said.name)
     if (send := ended_send(rows, said.name, body)) is not None:
         kind, body = send_notice(rows, send)

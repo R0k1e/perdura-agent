@@ -514,6 +514,9 @@ DELEGATION = RowKind(
     lambda row: (str(row.delegation_id),),
     lookups={
         "live": lambda row: _when(row.outcome is None),
+        "attached": lambda row: _when(
+            row.outcome is not None and bool(row.outcome.attachments)
+        ),
         "work_item": lambda row: str(row.work_item_id),
         "request": lambda row: str(row.request_message_id),
     },

@@ -140,6 +140,10 @@ from perdura.infra.runtime.effects.driver_call import DriverCall
 from perdura.infra.runtime.effects.outcomes import normalize_vfs_error
 from perdura.infra.runtime.effects.runner import ContextEffects
 from perdura.infra.runtime.effects.running import RunningEffects
+from perdura.infra.runtime.execution.attachment_materialization import (
+    held_attachments,
+    materialize_attachments,
+)
 from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
 from perdura.infra.runtime.execution.eager_mcp_activation import (
     mcp_servers_connected_ahead,
@@ -199,6 +203,7 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
     resolve_endpoint_authority,
 )
+from perdura.kernel.communication.transform import projected_attachments
 from perdura.kernel.context.code_run_binding_rows import code_run_context_binding
 from perdura.kernel.context.code_run_definitions import (
     code_run_settlement_command_id,
@@ -329,21 +334,22 @@ def _work_item_value(item: WorkItemRecord) -> JsonObject:
 
 
 def _delegated_item_value(
-    rows: RowReader, item: WorkItemRecord, terminal: WorkTerminal
+    rows: RowReader,
+    item: WorkItemRecord,
+    terminal: WorkTerminal,
+    paths: tuple[str, ...],
 ) -> JsonObject:
-    """A settled item as its delegator reads it, with the delivered file names.
+    """A settled item as its delegator reads it.
 
-    ``attachments`` name versions only the owner can attach; the delegator's
-    receipt already carries the files.
+    The owner's ``attachments`` name versions only the owner can attach; the
+    delegator reads the paths of its own copies there.
     """
 
     value = work_item_handle_data(rows, item, delegated=True)
     value.update(work_terminal_data(rows, item, terminal))
     result = value["result"]
     if isinstance(result, dict):
-        value["result"] = {
-            key: field for key, field in result.items() if key != "attachments"
-        }
+        value["result"] = {**result, "attachments": list(paths)}
     value["files"] = result.get("files", []) if isinstance(result, dict) else []
     value["progress"] = item.progress
     return value
@@ -1497,6 +1503,7 @@ class ContextCodeEffects:
                                 raise ValueError(
                                     "Delegation receipt has no matching owner terminal"
                                 )
+                            paths = await self._delivered_paths_held(source, outcome)
                             return {
                                 **await runtime.contexts.read(
                                     request.context_id,
@@ -1504,6 +1511,7 @@ class ContextCodeEffects:
                                         _delegated_item_value,
                                         item=item,
                                         terminal=terminal,
+                                        paths=paths,
                                     ),
                                 ),
                                 **terminal_result(terminal),
@@ -1570,6 +1578,34 @@ class ContextCodeEffects:
         finally:
             with CancelScope(shield=True):
                 await subscription.aclose()
+
+    async def _delivered_paths_held(
+        self, source: ContextNow, outcome: DelegationOutcome
+    ) -> tuple[str, ...]:
+        """Write the files this end delivered below the Agent; return their paths."""
+
+        if not outcome.attachments:
+            return ()
+        runtime = self.runtime
+        root = runtime.authorities.filesystems.context_projection_held(
+            await runtime.configurations.configuration_for_held(source)
+        ).shared_root
+        held = await runtime.contexts.read(
+            self.context_id, partial(held_attachments, attachments=outcome.attachments)
+        )
+        await to_thread.run_sync(
+            partial(
+                materialize_attachments,
+                held,
+                instance_root=runtime.instance_root,
+                context_id=self.context_id,
+                private_root=root,
+            )
+        )
+        return tuple(
+            item.path
+            for item in projected_attachments(outcome.attachments, private_root=root)
+        )
 
     async def _worker_policy(
         self,
