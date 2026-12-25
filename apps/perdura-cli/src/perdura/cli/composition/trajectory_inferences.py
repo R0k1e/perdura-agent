@@ -1,8 +1,8 @@
 """The trajectory members of native work: its model requests and its CodeRuns.
 
-The current state holds one index record per model request and per CodeRun.
+A Context holds one index row per model request and per CodeRun.
 What the model answered and the code it submitted stay in the Messages those
-records name, and what each request said in the Message recorded before it was
+rows name, and what each request said in the Message recorded before it was
 sent. The export reads both from the Context's log.
 """
 
@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 from perdura.abi.execution.syscall import OperationRecord
 from perdura.abi.notice.message import Message
@@ -37,7 +38,17 @@ from perdura.kernel.context.inference_prompt_record import (
     InferencePromptPurpose,
     InferencePromptRecorded,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import (
+    CODE_RUN_ARCHIVE,
+    CODE_RUN_RECORD,
+    CODE_RUN_SETTLEMENT,
+    INFERENCE,
+    OPERATION,
+    RESULT_VERSION,
+    TURN,
+    WORK_ITEM,
+)
 from perdura.kernel.execution.python_value import (
     PythonValueProducer,
     PythonValueProducerId,
@@ -59,7 +70,7 @@ REJECTED_ANSWER = "rejected_answer"
 class NativeMessages:
     """The Messages that hold the bodies of a Context's native work."""
 
-    # Each model request and CodeRun submission the state names.
+    # Each model request and CodeRun submission the rows name.
     by_id: Mapping[MessageId, Message] = field(default_factory=dict)
     # Each inference that ended because its context was full, oldest first.
     context_full: tuple[Message, ...] = ()
@@ -67,13 +78,36 @@ class NativeMessages:
     prompts: tuple[Row, ...] = ()
 
 
+def recorded_turns(rows: ContextRows) -> tuple[InferenceTurnRecord, ...]:
+    """Every model request of the Context, in the order they completed."""
+
+    return tuple(sorted(rows.all(TURN), key=lambda turn: turn.seq))
+
+
+def recorded_code_runs(rows: ContextRows) -> tuple[CodeRunRecord, ...]:
+    """Every CodeRun of the Context, in submission order."""
+
+    return tuple(sorted(rows.all(CODE_RUN_RECORD), key=lambda record: record.seq))
+
+
+class NativeWork(NamedTuple):
+    """The model requests and CodeRuns whose Messages the export reads."""
+
+    turns: tuple[InferenceTurnRecord, ...]
+    code_runs: tuple[CodeRunRecord, ...]
+
+    @classmethod
+    def of(cls, rows: ContextRows) -> NativeWork:
+        return cls(recorded_turns(rows), recorded_code_runs(rows))
+
+
 async def read_native_messages(
-    log: SQLiteMessageLog, state: ContextState
+    log: SQLiteMessageLog, work: NativeWork
 ) -> NativeMessages:
     named = dict.fromkeys(
         (
-            *(turn.message_id for turn in state.code_runs.turns),
-            *(record.submitted_message_id for record in state.code_runs.records),
+            *(turn.message_id for turn in work.turns),
+            *(record.submitted_message_id for record in work.code_runs),
         )
     )
     found = await log.get_many(tuple(named))
@@ -91,11 +125,13 @@ async def read_native_messages(
     return NativeMessages(
         by_id={identity: positioned[2] for identity, positioned in found.items()},
         context_full=tuple(full),
-        prompts=tuple(await _prompt_rows(log, state)),
+        prompts=tuple(await _prompt_rows(log, work.turns)),
     )
 
 
-async def _prompt_rows(log: SQLiteMessageLog, state: ContextState) -> list[Row]:
+async def _prompt_rows(
+    log: SQLiteMessageLog, turns: tuple[InferenceTurnRecord, ...]
+) -> list[Row]:
     """One line per recorded prompt; a turn's line extends the turn before it.
 
     The conversation of one inference only grows, so a line that names an
@@ -105,9 +141,7 @@ async def _prompt_rows(log: SQLiteMessageLog, state: ContextState) -> list[Row]:
     """
 
     inferences = {
-        turn.run_id: turn.inference_id
-        for turn in state.code_runs.turns
-        if turn.run_id is not None
+        turn.run_id: turn.inference_id for turn in turns if turn.run_id is not None
     }
     rows: list[Row] = []
     earlier: tuple[MessageId, OperationId, list[JsonValue]] | None = None
@@ -156,22 +190,22 @@ async def _prompt_rows(log: SQLiteMessageLog, state: ContextState) -> list[Row]:
             return rows
 
 
-def operation_code_runs(state: ContextState) -> dict[OperationId, CodeRunRecord]:
+def operation_code_runs(rows: ContextRows) -> dict[OperationId, CodeRunRecord]:
     """The CodeRun that committed each Operation, for those a CodeRun did."""
 
     return {
         operation.operation_id: record
-        for record in state.code_runs.records
-        for operation in _operations(state, record)
+        for record in recorded_code_runs(rows)
+        for operation in code_run_operations(rows, record)
     }
 
 
-def _operations(
-    state: ContextState, record: CodeRunRecord
+def code_run_operations(
+    rows: ContextRows, record: CodeRunRecord
 ) -> tuple[OperationRecord, ...]:
     if record.claim_id is None:
         return ()
-    return state.operations.of_code_run(record.claim_id)
+    return rows.where(OPERATION, "claim", str(record.claim_id))
 
 
 @dataclass(frozen=True)
@@ -237,14 +271,14 @@ def _model_request(
     return _ModelRequest(fact, completion, completion.prior_attempts)
 
 
-def _prompt_id(state: ContextState, turn: InferenceTurnRecord) -> str | None:
+def _prompt_id(rows: ContextRows, turn: InferenceTurnRecord) -> str | None:
     """The prompt of the sending that was answered, not of one before it."""
 
     if turn.requested_at is None:
         return None
     return str(
         inference_prompt_message_id(
-            context_id=state.record.context_id,
+            context_id=rows.context.context_id,
             run_id=turn.run_id,
             inference_id=turn.inference_id,
             turn=turn.turn,
@@ -253,8 +287,8 @@ def _prompt_id(state: ContextState, turn: InferenceTurnRecord) -> str | None:
     )
 
 
-def _maintenance(state: ContextState, turn: InferenceTurnRecord) -> bool:
-    admission = state.code_runs.inference_admission(turn.inference_id)
+def _maintenance(rows: ContextRows, turn: InferenceTurnRecord) -> bool:
+    admission = rows.get(INFERENCE, str(turn.inference_id))
     return admission is not None and admission.maintenance
 
 
@@ -273,16 +307,16 @@ def _released(messages: NativeMessages, turn: InferenceTurnRecord) -> bool:
     )
 
 
-def _released_row(state: ContextState, turn: InferenceTurnRecord) -> Row:
+def _released_row(rows: ContextRows, turn: InferenceTurnRecord) -> Row:
     """The line of a released model call, from what its turn kept."""
 
-    admission = state.code_runs.inference_admission(turn.inference_id)
+    admission = rows.get(INFERENCE, str(turn.inference_id))
     failed = turn.finish_reason == FAILED_REQUEST_FINISH_REASON
     answered = len(turn.usages) - (0 if failed else 1)
     return {
         "seq": turn.seq,
         "message_id": str(turn.message_id),
-        "context_id": str(state.record.context_id),
+        "context_id": str(rows.context.context_id),
         "inference_id": str(turn.inference_id),
         "run_id": None if turn.run_id is None else str(turn.run_id),
         "turn": turn.turn,
@@ -290,7 +324,7 @@ def _released_row(state: ContextState, turn: InferenceTurnRecord) -> Row:
         if admission is None
         else str(admission.origin.input_message_id),
         "prompt_message_id": None,
-        "maintenance": _maintenance(state, turn),
+        "maintenance": _maintenance(rows, turn),
         "model_id": turn.model_id,
         "requested_at": turn.requested_at,
         "completed_at": turn.completed_at,
@@ -319,24 +353,24 @@ def _released_row(state: ContextState, turn: InferenceTurnRecord) -> Row:
     }
 
 
-def inference_rows(state: ContextState, messages: NativeMessages) -> list[Row]:
+def inference_rows(rows: ContextRows, messages: NativeMessages) -> list[Row]:
     """One line per model request, in the order they completed."""
 
-    rows: list[Row] = []
+    lines: list[Row] = []
     prompts = {row["message_id"] for row in messages.prompts}
-    for turn in state.code_runs.turns:
+    for turn in recorded_turns(rows):
         if _released(messages, turn):
-            rows.append(_released_row(state, turn))
+            lines.append(_released_row(rows, turn))
             continue
-        prompt = _prompt_id(state, turn)
+        prompt = _prompt_id(rows, turn)
         request = _model_request(messages, turn)
         recorded, completion = request.recorded, request.completion
         origin = request.fact.inference_origin
-        rows.append(
+        lines.append(
             {
                 "seq": turn.seq,
                 "message_id": str(turn.message_id),
-                "context_id": str(state.record.context_id),
+                "context_id": str(rows.context.context_id),
                 "inference_id": str(turn.inference_id),
                 "run_id": None if turn.run_id is None else str(turn.run_id),
                 "turn": turn.turn,
@@ -344,7 +378,7 @@ def inference_rows(state: ContextState, messages: NativeMessages) -> list[Row]:
                 if origin is None
                 else str(origin.input_message_id),
                 "prompt_message_id": prompt if prompt in prompts else None,
-                "maintenance": _maintenance(state, turn),
+                "maintenance": _maintenance(rows, turn),
                 "model_id": turn.model_id,
                 "requested_at": turn.requested_at,
                 "completed_at": turn.completed_at,
@@ -362,14 +396,14 @@ def inference_rows(state: ContextState, messages: NativeMessages) -> list[Row]:
                 else str(turn.code_run_id),
             }
         )
-    return rows
+    return lines
 
 
-def request_deviations(state: ContextState, messages: NativeMessages) -> dict[str, int]:
+def request_deviations(rows: ContextRows, messages: NativeMessages) -> dict[str, int]:
     """How often a provider call failed or an answer could not run, by cause."""
 
     deviations: Counter[str] = Counter()
-    for turn in state.code_runs.turns:
+    for turn in recorded_turns(rows):
         if _released(messages, turn):
             deviations.update(str(code) for code in turn.failure_codes)
             continue
@@ -402,15 +436,15 @@ def _archived(archived: ArchivedCodeRun) -> Row:
 
 
 def code_run_rows(
-    state: ContextState,
+    rows: ContextRows,
     messages: NativeMessages,
     workspace_changed: Collection[str],
 ) -> list[Row]:
     """One line per CodeRun, in submission order, with its settlement."""
 
-    rows: list[Row] = []
-    archive = {item.code_run_id: item for item in state.archived_code_runs}
-    for record in state.code_runs.records:
+    lines: list[Row] = []
+    archive = {item.code_run_id: item for item in rows.all(CODE_RUN_ARCHIVE)}
+    for record in recorded_code_runs(rows):
         # A CodeRun a released build ran as a Step has no submission: its
         # code and what it did are archived.
         archived = archive.get(str(record.code_run_id))
@@ -430,14 +464,14 @@ def code_run_rows(
         turn = (
             None
             if record.turn_message_id is None
-            else state.code_runs.turn(record.turn_message_id)
+            else rows.get(TURN, str(record.turn_message_id))
         )
-        settlement = state.code_runs.settlement(record.code_run_id)
-        rows.append(
+        settlement = rows.get(CODE_RUN_SETTLEMENT, str(record.code_run_id))
+        lines.append(
             {
                 "seq": record.seq,
                 "code_run_id": str(record.code_run_id),
-                "context_id": str(state.record.context_id),
+                "context_id": str(rows.context.context_id),
                 "origin": record.origin.value,
                 "title": record.title,
                 "inference_id": None if turn is None else str(turn.inference_id),
@@ -456,14 +490,14 @@ def code_run_rows(
                 else settlement.model_dump(mode="json"),
                 "operation_ids": [
                     str(operation.operation_id)
-                    for operation in _operations(state, record)
+                    for operation in code_run_operations(rows, record)
                 ],
                 "work_item_ids": [str(item) for item in record.work_item_ids],
                 "workspace_changed": str(record.code_run_id) in workspace_changed,
                 "archived": None if archived is None else _archived(archived),
             }
         )
-    return rows
+    return lines
 
 
 def context_full_rows(messages: NativeMessages) -> list[Row]:
@@ -488,29 +522,36 @@ def context_full_rows(messages: NativeMessages) -> list[Row]:
     return rows
 
 
-def work_item_rows(state: ContextState) -> list[Row]:
+def work_item_rows(rows: ContextRows) -> list[Row]:
     """One line per WorkItem, with every result version published for it."""
 
     return [
         {
             **item.model_dump(mode="json"),
             "result_versions": [
-                version.model_dump(mode="json")
-                for version in state.results.versions
-                if version.work_item_id == item.work_item_id
+                stored.version.model_copy(update={"title": stored.title}).model_dump(
+                    mode="json"
+                )
+                for stored in rows.where(
+                    RESULT_VERSION, "work_item", str(item.work_item_id)
+                )
             ],
         }
-        for item in state.work.items
+        for item in rows.all(WORK_ITEM)
     ]
 
 
 __all__ = [
     "NativeMessages",
+    "NativeWork",
+    "code_run_operations",
     "code_run_rows",
     "context_full_rows",
     "inference_rows",
     "operation_code_runs",
     "read_native_messages",
+    "recorded_code_runs",
+    "recorded_turns",
     "request_deviations",
     "work_item_rows",
 ]

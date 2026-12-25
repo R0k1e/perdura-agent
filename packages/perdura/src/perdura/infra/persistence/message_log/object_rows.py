@@ -113,8 +113,16 @@ def _read_row(
 class SQLiteRows:
     """The rows of one store on one connection, inside its open transaction."""
 
-    def __init__(self, connection: sqlite3.Connection, changed: LogPosition) -> None:
+    def __init__(
+        self,
+        connection: sqlite3.Connection,
+        changed: LogPosition,
+        *,
+        owner_database: Path | None = None,
+    ) -> None:
         self._connection = connection
+        # The store a scratch copy was made of: its files stay beside it.
+        self._owner_database = owner_database
         # What a row written here says of when it last changed.
         self._changed = int(changed)
 
@@ -122,6 +130,8 @@ class SQLiteRows:
     def _database(self) -> Path:
         """The store's file. Results too large for a row are files beside it."""
 
+        if self._owner_database is not None:
+            return self._owner_database
         return Path(
             next(
                 str(path)

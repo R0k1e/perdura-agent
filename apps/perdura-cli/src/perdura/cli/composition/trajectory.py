@@ -8,7 +8,8 @@ import hashlib
 import json
 import os
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -20,18 +21,22 @@ from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.channel import (
     ChannelMessageView,
 )
-from perdura.app.channel_use_cases import (
+from perdura.app.channel_views import (
     addressable_channel_message_data,
     addressable_channel_message_meta,
-    channel_message_view,
+    message_views,
 )
 from perdura.cli.composition.trajectory_inferences import (
     NativeMessages,
+    NativeWork,
+    code_run_operations,
     code_run_rows,
     context_full_rows,
     inference_rows,
     operation_code_runs,
     read_native_messages,
+    recorded_code_runs,
+    recorded_turns,
     request_deviations,
     work_item_rows,
 )
@@ -50,6 +55,7 @@ from perdura.infra.persistence.instance.store_layout import (
     instance_cache_root,
     instance_message_log_path,
 )
+from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
 from perdura.infra.persistence.message_log.generation_materialization import (
     materialize_current_message_log,
 )
@@ -75,22 +81,25 @@ from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
     legacy_values,
 )
-from perdura.kernel.communication.models import PostedCommunicationMessage
-from perdura.kernel.communication.queries import (
-    context_operator_channel,
-    messages_for_channel,
-)
+from perdura.kernel.communication.channel_rows import operator_channel
 from perdura.kernel.context.code_run_state import CodeRunRecord
-from perdura.kernel.context.current_state import assemble_context_state
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.request_rows import recorded_requests
+from perdura.kernel.context.rows import (
+    CODE_RUN_ARCHIVE,
+    CODE_RUN_RECORD,
+    MESSAGE,
+    OPERATION,
+    VALUE,
+)
 from perdura.kernel.context.scheduling.status import context_execution_status
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.value_index import ValueKind
+from perdura.kernel.context.value_index import StoredValue, ValueKind
 from perdura.kernel.execution.python_value import (
     PythonValueCorrupt,
     PythonValueUnavailable,
 )
 from perdura.kernel.execution.usage import (
-    job_spend,
+    spend_of,
 )
 from perdura.kernel.instance.definitions import build_instance_message_definitions
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
@@ -137,18 +146,21 @@ def _json_line(value: object) -> bytes:
 
 
 def _usage_payload(
-    state: ContextState,
+    rows: ContextRows,
     request_deviation_counts: Mapping[str, int],
 ) -> dict[str, object]:
-    spend = job_spend(state)
+    spend = spend_of(
+        call for request in recorded_requests(rows) for call in request.calls
+    )
+    turns = recorded_turns(rows)
     return {
         **spend.usage.model_dump(mode="json"),
         "request_count": spend.model_calls,
         "unmeasured_request_count": spend.unmeasured_calls,
         "failed_requests": spend.failed.model_dump(mode="json"),
         "step_count": 0,
-        "inference_count": len({turn.inference_id for turn in state.code_runs.turns}),
-        "code_run_count": len(state.code_runs.records),
+        "inference_count": len({turn.inference_id for turn in turns}),
+        "code_run_count": len(recorded_code_runs(rows)),
         "deviation_counts": dict(request_deviation_counts),
     }
 
@@ -261,7 +273,7 @@ def _operation_record(
 
 
 def _merged_chat_entries(
-    state: ContextState,
+    rows: ContextRows,
     channel_views: Sequence[ChannelMessageView],
     operations: Sequence[dict[str, object]],
     answers: Sequence[dict[str, object]],
@@ -289,9 +301,9 @@ def _merged_chat_entries(
     return [
         {
             "source": "context",
-            "context_id": str(state.record.context_id),
-            "instructions": state.record.instructions,
-            "title": state.record.title,
+            "context_id": str(rows.context.context_id),
+            "instructions": rows.context.instructions,
+            "title": rows.context.title,
         },
         *middle,
     ]
@@ -371,7 +383,7 @@ class RecordedRunManifest(BaseModel):
 
 
 async def _recorded_run_manifests(
-    instance_root: Path,
+    path: Path,
 ) -> tuple[RecordedRunManifest, ...]:
     """Every run manifest the Instance recorded, in log order."""
 
@@ -379,7 +391,7 @@ async def _recorded_run_manifests(
         build_instance_message_definitions()
     )
     log = await SQLiteMessageLog.open_read_only(
-        instance_message_log_path(instance_root),
+        path,
         definitions=definitions,
         scope=MessageScope.INSTANCE,
         owner_id=ActorStateOwnerId(str(LOCAL_INSTANCE_ID)),
@@ -410,7 +422,7 @@ async def _recorded_run_manifests(
 
 
 def _run_manifests_in_effect(
-    state: ContextState,
+    rows: ContextRows,
     recorded: Sequence[RecordedRunManifest],
 ) -> list[dict[str, object]]:
     """The manifests the Context ran under, oldest first.
@@ -425,11 +437,11 @@ def _run_manifests_in_effect(
     instants = [
         float(instant)
         for instant in (
-            state.record.creation_occurred_at,
-            *(record.submitted_at for record in state.code_runs.records),
+            rows.context.creation_occurred_at,
+            *(record.submitted_at for record in recorded_code_runs(rows)),
             *(
                 turn.requested_at or turn.completed_at
-                for turn in state.code_runs.turns
+                for turn in recorded_turns(rows)
                 if turn.turn == 0
             ),
         )
@@ -450,15 +462,14 @@ def _run_manifests_in_effect(
     ]
 
 
-async def _load_context_current_state(
+async def _load_native_messages(
     instance_root: Path,
     context_id: str,
-    *,
-    database_path: Path | None = None,
-) -> tuple[ContextState, NativeMessages]:
+    path: Path,
+) -> NativeMessages:
     owner_database = context_store_path(instance_root, ContextId(context_id))
     log = await SQLiteMessageLog.open_read_only(
-        database_path or owner_database,
+        path,
         definitions=build_context_message_definitions(),
         scope=MessageScope.CONTEXT,
         owner_id=ActorStateOwnerId(context_id),
@@ -466,73 +477,53 @@ async def _load_context_current_state(
         owner_database=owner_database,
     )
     try:
-        # The export reads the whole history, so it loads it explicitly.
-        state = assemble_context_state(await log.read_complete_state())
         await log.validate_typed_history()
-        return state, await read_native_messages(log, state)
+        work = read_context_rows(
+            path, ContextId(context_id), NativeWork.of, owner_database=owner_database
+        )
+        return await read_native_messages(log, work)
     finally:
         await log.close()
 
 
-def _context_budget_crossings(state: ContextState) -> list[dict[str, object]]:
+def _context_budget_crossings(rows: ContextRows) -> list[dict[str, object]]:
     """Each prompt of a released build's Step that crossed its context budget."""
 
-    seqs = {str(record.code_run_id): record.seq for record in state.code_runs.records}
+    seqs = {str(record.code_run_id): record.seq for record in recorded_code_runs(rows)}
     return [
         {"step_index": seqs[item.code_run_id], **item.context_budget.model_dump()}
-        for item in state.archived_code_runs
+        for item in rows.all(CODE_RUN_ARCHIVE)
         if item.context_budget is not None
     ]
 
 
-def _recorded_files(state: ContextState) -> list[dict[str, object]]:
+def _recorded_files(rows: ContextRows) -> list[dict[str, object]]:
     events: list[dict[str, object]] = []
-    for record in state.code_runs.records:
-        if record.claim_id is None:
-            continue
+    for record in recorded_code_runs(rows):
         for operation, path, direction in recorded_file_operations(
-            state.operations.of_code_run(record.claim_id)
+            code_run_operations(rows, record)
         ):
             if direction is not None:
                 events.append(_file_event(operation, path, direction, record))
     return events
 
 
-def _channel_messages_oldest_first(state: ContextState) -> list[ChannelMessageView]:
-    """Project the Context's operator Channel history, oldest message first.
+def _channel_messages_oldest_first(rows: ContextRows) -> list[ChannelMessageView]:
+    """The Channel a Context and its person talk in, as the Dashboard shows it.
 
-    Composed exactly as the real caller `ChannelUseCases._message_page` composes
-    it: page every `communication.message_posted` Message on the Channel with
-    `messages_for_channel` (newest-first, until `has_more` is false), then
-    project each with `channel_message_view` using the same state slices and
-    reply-count resolution. A Context with no operator Channel yet projects no
-    messages, not a missing member.
+    A Context with no such Channel yet has no messages, not a missing member.
     """
 
-    channel = context_operator_channel(state.communication, state.record.context_id)
+    channel = operator_channel(rows, rows.context.context_id)
     if channel is None:
         return []
-    channel_id = channel.definition.channel_id
-    newest_first: list[PostedCommunicationMessage] = []
-    cursor: MessageId | None = None
-    while True:
-        page = messages_for_channel(
-            state.communication,
-            channel_id,
-            limit=200,
-            before_message_id=cursor,
-        )
-        newest_first.extend(page.messages)
-        if not page.has_more:
-            break
-        cursor = page.next_before_message_id
-    return [
-        channel_message_view(message, state=state) for message in reversed(newest_first)
-    ]
+    return message_views(
+        rows, rows.where(MESSAGE, "channel", str(channel.definition.channel_id))
+    )
 
 
 def _python_value_bodies_member(
-    state: ContextState,
+    rows: ContextRows,
     context_root: Path | None,
 ) -> bytes:
     """Each long text body the Context holds, once.
@@ -549,8 +540,10 @@ def _python_value_bodies_member(
         for value in legacy_values(context_root)
         if value.entry.kind is ValueKind.LONG_TEXT
     }
-    for entry in state.value_index.stored(ValueKind.LONG_TEXT):
-        reference = entry.ref
+    for value in rows.where(VALUE, "kind", ValueKind.LONG_TEXT.value):
+        if not isinstance(value, StoredValue):
+            continue
+        reference = value.ref
         try:
             bodies[str(reference.python_value_id)] = repository.read_text(reference)
         except (PythonValueCorrupt, PythonValueUnavailable):
@@ -563,42 +556,44 @@ def _python_value_bodies_member(
     )
 
 
-def _is_complete(state: ContextState) -> bool:
+def _is_complete(rows: ContextRows) -> bool:
     """Whether nothing this Context started still runs, waits or is paused."""
 
-    return not state.code_runs.pending and context_execution_status(state) in {
+    return not rows.count(CODE_RUN_RECORD, "live", "1") and context_execution_status(
+        rows
+    ) in {
         ContextExecutionStatus.IDLE,
         ContextExecutionStatus.FAILED,
     }
 
 
 def build_trajectory_files(
+    rows: ContextRows,
     *,
-    state: ContextState,
     context_id: str,
     context_root: Path | None = None,
     run_manifests: Sequence[RecordedRunManifest] = (),
     native: NativeMessages | None = None,
 ) -> tuple[dict[str, bytes], dict[str, object]]:
-    """Build canonical trajectory members from one recovered Context snapshot.
+    """Build canonical trajectory members from the rows of one Context.
 
-    `native` holds the bodies of the model requests and CodeRuns the snapshot
-    names; a Context without either needs none.
+    `native` holds the bodies of the model requests and CodeRuns the rows
+    name; a Context without either needs none.
     """
-    if state.record.context_id != context_id:
+    if rows.context.context_id != context_id:
         raise ValueError("Trajectory Context identity differs from the recovered store")
-    operations = list(state.operations.operations)
+    operations = list(rows.all(OPERATION))
     operations.sort(
         key=lambda operation: (
             float(operation.requested_at),
             str(operation.operation_id),
         )
     )
-    recorded_file_events = _recorded_files(state)
+    recorded_file_events = _recorded_files(rows)
     native = native or NativeMessages()
-    inferences = inference_rows(state, native)
+    inferences = inference_rows(rows, native)
     code_runs = code_run_rows(
-        state,
+        rows,
         native,
         {
             str(event["code_run_id"])
@@ -607,21 +602,21 @@ def build_trajectory_files(
         },
     )
     usage = _usage_payload(
-        state,
-        request_deviations(state, native),
+        rows,
+        request_deviations(rows, native),
     )
-    committed_by: Mapping[OperationId, CodeRunRecord] = operation_code_runs(state)
+    committed_by: Mapping[OperationId, CodeRunRecord] = operation_code_runs(rows)
     exported_operations = [
         _operation_record(operation, committed_by.get(operation.operation_id))
         for operation in operations
     ]
     context_projection = {
         "context_id": context_id,
-        "instructions": state.record.instructions,
-        "title": state.record.title,
-        "lifecycle": state.record.lifecycle.value,
-        "paused": state.record.paused,
-        "log_position": int(state.log_position),
+        "instructions": rows.context.instructions,
+        "title": rows.context.title,
+        "lifecycle": rows.context.lifecycle.value,
+        "paused": rows.context.paused,
+        "log_position": int(rows.position),
     }
     files: dict[str, bytes] = {
         "canonical/operations.jsonl": _jsonl(exported_operations),
@@ -629,22 +624,22 @@ def build_trajectory_files(
         "canonical/inference_prompts.jsonl": _jsonl(native.prompts),
         "canonical/context_full.jsonl": _jsonl(context_full_rows(native)),
         "canonical/code_runs.jsonl": _jsonl(code_runs),
-        "canonical/work_items.jsonl": _jsonl(work_item_rows(state)),
+        "canonical/work_items.jsonl": _jsonl(work_item_rows(rows)),
         "canonical/file_events.jsonl": _jsonl(recorded_file_events),
         "canonical/context_budget_crossings.jsonl": _jsonl(
-            _context_budget_crossings(state)
+            _context_budget_crossings(rows)
         ),
         "canonical/context.json": _json_line(context_projection),
         "canonical/usage.json": _json_line(usage),
         "canonical/chat.jsonl": _jsonl(
             _merged_chat_entries(
-                state,
-                _channel_messages_oldest_first(state),
+                rows,
+                _channel_messages_oldest_first(rows),
                 exported_operations,
                 inferences,
             )
         ),
-        _PYTHON_VALUE_BODIES_MEMBER: _python_value_bodies_member(state, context_root),
+        _PYTHON_VALUE_BODIES_MEMBER: _python_value_bodies_member(rows, context_root),
     }
     now = datetime.now(UTC).isoformat()
     manifest: dict[str, object] = {
@@ -657,10 +652,10 @@ def build_trajectory_files(
         "image": os.environ.get("PERDURA_IMAGE"),
         "perdura_revision": os.environ.get("PERDURA_REVISION"),
         "exported_at": now,
-        "lifecycle": state.record.lifecycle.value,
-        "complete": _is_complete(state),
+        "lifecycle": rows.context.lifecycle.value,
+        "complete": _is_complete(rows),
         "redacted": False,
-        "run_manifests": _run_manifests_in_effect(state, run_manifests),
+        "run_manifests": _run_manifests_in_effect(rows, run_manifests),
         "data_sources": [
             "Context current state",
             "OperationRecord",
@@ -740,26 +735,34 @@ def _export_current_files(
     context_id: str,
     context_root: Path,
 ) -> dict[str, bytes]:
-    lease = materialize_current_message_log(message_log_path, scratch=scratch)
-    try:
-        with lease.acquire() as current_log_path:
-            state, native = anyio.run(
-                functools.partial(
-                    _load_context_current_state,
-                    instance_dir,
-                    context_id,
-                    database_path=current_log_path,
-                )
-            )
-            run_manifests = anyio.run(_recorded_run_manifests, instance_dir)
-            files, _manifest = build_trajectory_files(
-                state=state,
+    # A store no Host of this build has opened yet is upgraded in a scratch copy.
+    with (
+        _current_log(message_log_path, scratch) as context_log,
+        _current_log(instance_message_log_path(instance_dir), scratch) as instance_log,
+    ):
+        native = anyio.run(_load_native_messages, instance_dir, context_id, context_log)
+        run_manifests = anyio.run(_recorded_run_manifests, instance_log)
+        files, _manifest = read_context_rows(
+            context_log,
+            ContextId(context_id),
+            functools.partial(
+                build_trajectory_files,
                 context_id=context_id,
                 context_root=context_root,
                 run_manifests=run_manifests,
                 native=native,
-            )
-            return files
+            ),
+            owner_database=message_log_path,
+        )
+        return files
+
+
+@contextmanager
+def _current_log(source: Path, scratch: ProcessScratch) -> Iterator[Path]:
+    lease = materialize_current_message_log(source, scratch=scratch)
+    try:
+        with lease.acquire() as path:
+            yield path
     finally:
         lease.retire()
 

@@ -18,12 +18,17 @@ from perdura.primitive.identities import ContextId, LogPosition
 
 
 def read_context_rows[AnswerT](
-    path: Path, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    path: Path,
+    context_id: ContextId,
+    question: Callable[[ContextRows], AnswerT],
+    *,
+    owner_database: Path | None = None,
 ) -> AnswerT:
     """Answer one question on the last committed rows of one Context's store.
 
     The connection is its own and only reads. It waits for no writer, sees every
-    commit whose submitter was answered, and never sees half of one.
+    commit whose submitter was answered, and never sees half of one. For a
+    scratch copy, `owner_database` names the store it was made of.
     """
 
     with translate_sqlite_errors(location="read_context_rows", path=path):
@@ -42,7 +47,8 @@ def read_context_rows[AnswerT](
                 )
             (high_water,) = connection.execute(HIGH_WATER_QUERY).fetchone()
             position = LogPosition(int(high_water))
-            return question(ContextRows(SQLiteRows(connection, position), position))
+            rows = SQLiteRows(connection, position, owner_database=owner_database)
+            return question(ContextRows(rows, position))
         finally:
             connection.close()
 

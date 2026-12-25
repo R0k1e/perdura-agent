@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+from functools import partial
 from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
 from helpers.context_execution import responsible_descriptor
+from helpers.history_rows import HeldRows
 from helpers.long_context_history import LONG_CONTEXT_ID, long_context
 from helpers.upgraded_history import upgraded_state, with_released_run
 from perdura.abi.execution.context import ExecutionSettings
@@ -117,6 +119,25 @@ from perdura.primitive.identities import (
 CONTEXT = ContextId("context-1")
 
 
+def _exported(
+    state: ContextState,
+    *,
+    context_id: str = "context-1",
+    run_manifests: tuple[trajectory.RecordedRunManifest, ...] = (),
+    context_root: Path | None = None,
+) -> tuple[dict[str, bytes], dict[str, object]]:
+    """What the export writes of a Context that holds this history."""
+
+    return HeldRows.of(state).ask(
+        partial(
+            trajectory.build_trajectory_files,
+            context_id=context_id,
+            run_manifests=run_manifests,
+            context_root=context_root,
+        )
+    )
+
+
 def _released_state(run_id: str) -> ContextState:
     """A Context one Run of a released build ended in, as that build stored it."""
 
@@ -158,9 +179,8 @@ def test_trajectory_export_writes_canonical_members_and_manifest(
     tmp_path: Path,
 ) -> None:
     output = tmp_path / "result" / "perdura-trajectory.zip"
-    files, manifest = trajectory.build_trajectory_files(
-        state=_state("run-1"),
-        context_id="context-1",
+    files, manifest = _exported(
+        _state("run-1"),
     )
     trajectory.write_zip_exclusive(output, files)
     with ZipFile(output) as archive:
@@ -447,9 +467,8 @@ def _state_with_channel_history(run_id: str) -> ContextState:
 
 
 def test_trajectory_export_chat_jsonl_covers_chat_and_interaction_in_order() -> None:
-    files, _manifest = trajectory.build_trajectory_files(
-        state=_state_with_channel_history(_CHAT_RUN_ID),
-        context_id="context-1",
+    files, _manifest = _exported(
+        _state_with_channel_history(_CHAT_RUN_ID),
     )
     lines = files["canonical/chat.jsonl"].decode("utf-8").splitlines()
     all_entries = [json.loads(line) for line in lines]
@@ -590,8 +609,8 @@ def test_a_trajectory_shows_where_its_context_could_not_be_compacted() -> None:
         }
     )
 
-    files, _manifest = trajectory.build_trajectory_files(
-        state=upgraded_state(state), context_id="context-1"
+    files, _manifest = _exported(
+        upgraded_state(state),
     )
 
     assert _jsonl_rows(files, "canonical/context_budget_crossings.jsonl") == [
@@ -635,9 +654,8 @@ def test_trajectory_export_chat_jsonl_merges_assistant_and_tool_call_when_channe
             steps=(_settled_step(step_id="step-1", run_id=run_id, index=0),),
         )
     )
-    files, _manifest = trajectory.build_trajectory_files(
-        state=state,
-        context_id="context-1",
+    files, _manifest = _exported(
+        state,
     )
     chat_entries = [
         json.loads(line)
@@ -696,9 +714,8 @@ def test_trajectory_export_names_the_execution_that_changed_the_workspace() -> N
         _released_operations(run_id, (write_operation,), steps=steps)
     )
 
-    files, _manifest = trajectory.build_trajectory_files(
-        state=state,
-        context_id="context-1",
+    files, _manifest = _exported(
+        state,
     )
 
     assert {
@@ -755,6 +772,7 @@ def test_trajectory_export_counts_every_provider_call_of_released_work() -> None
     failed = succeeded.model_copy(
         update={
             "operation_id": OperationId("op-failed"),
+            "terminal_message_id": MessageId("op-failed-terminal"),
             "origin": StepOperationOrigin(step_id=StepId("step-2")),
             "requested_at": OccurredAt(20.0),
             "terminal_at": OccurredAt(20.5),
@@ -790,9 +808,8 @@ def test_trajectory_export_counts_every_provider_call_of_released_work() -> None
         )
     )
 
-    files, _manifest = trajectory.build_trajectory_files(
-        state=state,
-        context_id="context-1",
+    files, _manifest = _exported(
+        state,
     )
 
     usage = json.loads(files["canonical/usage.json"])
@@ -854,9 +871,8 @@ def test_trajectory_export_context_usage_covers_every_context_inference() -> Non
         )
     )
 
-    files, _manifest = trajectory.build_trajectory_files(
-        state=state,
-        context_id="context-1",
+    files, _manifest = _exported(
+        state,
     )
 
     usage = json.loads(files["canonical/usage.json"])
@@ -896,8 +912,8 @@ def test_the_manifest_names_every_set_of_bounds_the_context_ran_under() -> None:
     restarted = _recorded_manifest("restarted", at=starts[1] - 1.0, bounds=_WIDER)
     later = _recorded_manifest("later", at=starts[-1] + 1.0, bounds=_BOUNDS)
 
-    _files, manifest = trajectory.build_trajectory_files(
-        state=state,
+    _files, manifest = _exported(
+        state,
         context_id=str(LONG_CONTEXT_ID),
         run_manifests=(later, restarted, superseded, first),
     )
@@ -919,8 +935,8 @@ def test_the_manifest_names_every_set_of_bounds_the_context_ran_under() -> None:
 
 
 def test_a_context_with_no_recorded_manifest_names_no_configuration() -> None:
-    _files, manifest = trajectory.build_trajectory_files(
-        state=_state("run-1"), context_id="context-1"
+    _files, manifest = _exported(
+        _state("run-1"),
     )
 
     assert manifest["run_manifests"] == []
