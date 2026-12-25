@@ -171,7 +171,7 @@ def build_code_run_write_receipt(
 
     effective_delta = delta if delta is not None else WorkdirSnapshotDelta()
     changes = _merged_changes(captures, effective_delta)
-    if not changes:
+    if not changes and not effective_delta.truncated:
         return None
     return _assemble(
         changes,
@@ -301,6 +301,7 @@ def _assemble(
             "content": [],
             "samples_not_listed": len(changes),
             "truncated": True,
+            "note": "workspace is too large to compare fully",
             "traversal_unavailable": True,
         }
     )
@@ -462,6 +463,7 @@ def agent_visible_receipt(receipt: WriteReceiptProjection) -> JsonObject:
         visible["samples_not_listed"] = receipt.samples_not_listed
     if receipt.truncated:
         visible["truncated"] = True
+        visible["note"] = "workspace is too large to compare fully"
     if receipt.traversal_unavailable:
         visible["traversal_unavailable"] = True
     return visible

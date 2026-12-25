@@ -46,7 +46,7 @@ def walk_workdir(root: str) -> WorkdirSnapshot:
     while pending and not truncated:
         absolute, relative = pending.pop()
         try:
-            entries = list(os.scandir(absolute))
+            entries = sorted(os.scandir(absolute), key=lambda item: item.name)
         except OSError:
             continue
         for entry in entries:
@@ -87,52 +87,69 @@ def workdir_snapshot_delta(
             available=False,
             truncated=current.truncated,
         )
+    truncated = current.truncated or previous.truncated
     changes: list[WorkdirChange] = []
-    for path, current_metadata in current.files.items():
-        before = previous.files.get(path)
-        if before is None:
+    if truncated:
+        # Either walk stopped at the entry ceiling, so the two passes cover
+        # different subsets of the tree. Comparing by set difference would
+        # invent additions and removals; report only paths both passes observed
+        # with changed metadata.
+        for path, current_metadata in current.files.items():
+            before = previous.files.get(path)
+            if before is not None and before != current_metadata:
+                changes.append(
+                    WorkdirChange(
+                        relative_path=path,
+                        kind=WorkdirChangeKind.FILE_MODIFIED,
+                        size_bytes=current_metadata[0],
+                    )
+                )
+    else:
+        for path, current_metadata in current.files.items():
+            before = previous.files.get(path)
+            if before is None:
+                changes.append(
+                    WorkdirChange(
+                        relative_path=path,
+                        kind=WorkdirChangeKind.FILE_ADDED,
+                        size_bytes=current_metadata[0],
+                    )
+                )
+                continue
+            if before != current_metadata:
+                changes.append(
+                    WorkdirChange(
+                        relative_path=path,
+                        kind=WorkdirChangeKind.FILE_MODIFIED,
+                        size_bytes=current_metadata[0],
+                    )
+                )
+        for path in previous.files:
+            if path not in current.files:
+                changes.append(
+                    WorkdirChange(
+                        relative_path=path,
+                        kind=WorkdirChangeKind.FILE_REMOVED,
+                    )
+                )
+        for path in current.directories - previous.directories:
             changes.append(
                 WorkdirChange(
                     relative_path=path,
-                    kind=WorkdirChangeKind.FILE_ADDED,
-                    size_bytes=current_metadata[0],
+                    kind=WorkdirChangeKind.DIRECTORY_ADDED,
                 )
             )
-            continue
-        if before != current_metadata:
+        for path in previous.directories - current.directories:
             changes.append(
                 WorkdirChange(
                     relative_path=path,
-                    kind=WorkdirChangeKind.FILE_MODIFIED,
-                    size_bytes=current_metadata[0],
+                    kind=WorkdirChangeKind.DIRECTORY_REMOVED,
                 )
             )
-    for path in previous.files:
-        if path not in current.files:
-            changes.append(
-                WorkdirChange(
-                    relative_path=path,
-                    kind=WorkdirChangeKind.FILE_REMOVED,
-                )
-            )
-    for path in current.directories - previous.directories:
-        changes.append(
-            WorkdirChange(
-                relative_path=path,
-                kind=WorkdirChangeKind.DIRECTORY_ADDED,
-            )
-        )
-    for path in previous.directories - current.directories:
-        changes.append(
-            WorkdirChange(
-                relative_path=path,
-                kind=WorkdirChangeKind.DIRECTORY_REMOVED,
-            )
-        )
     return WorkdirSnapshotDelta(
         root=root,
         available=True,
-        truncated=current.truncated or previous.truncated,
+        truncated=truncated,
         changes=tuple(
             sorted(
                 changes,

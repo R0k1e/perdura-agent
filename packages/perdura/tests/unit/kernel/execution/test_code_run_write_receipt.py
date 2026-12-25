@@ -25,6 +25,7 @@ from perdura.abi.execution.workdir_snapshot import (
 )
 from perdura.app.code_run_submission import CodeSubmissionReceipt
 from perdura.app.code_tool_loop import render_code_tool_result
+from perdura.infra.runtime.sandbox import workdir_traversal
 from perdura.infra.runtime.sandbox.code_run_flow import CodeRunHost, start_code_run
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.infra.runtime.sandbox.sandbox_channel import SandboxChannelWriter
@@ -553,3 +554,69 @@ async def test_shell_write_is_reported_under_changed_while_this_code_ran(
         assert isinstance(receipt, dict)
         paths = {entry["path"] for entry in receipt["changed"]}
         assert paths == {"shell_only.txt"}
+
+
+def test_truncated_walk_invents_no_additions_or_removals_and_reports_too_large(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(workdir_traversal, "WORKDIR_TRAVERSAL_ENTRY_CEILING", 20)
+    workspace = tmp_path / "large_workspace"
+    workspace.mkdir()
+    for index in range(1, 26):
+        (workspace / f"item_{index:03d}.txt").write_text(
+            f"v1-{index}\n", encoding="utf-8"
+        )
+
+    before = walk_workdir(str(workspace))
+    assert before.truncated is True
+
+    # Adding one new file early in the order pushes a previously seen file past
+    # the entry ceiling on the second walk.
+    (workspace / "000_early.txt").write_text("early\n", encoding="utf-8")
+    after_only_early = walk_workdir(str(workspace))
+    assert after_only_early.truncated is True
+
+    delta_only_early = workdir_snapshot_delta(
+        root=str(workspace), previous=before, current=after_only_early
+    )
+    assert delta_only_early.truncated is True
+    assert delta_only_early.changes == ()
+    receipt_only_early = build_code_run_write_receipt((), delta_only_early)
+    assert receipt_only_early is not None
+    assert receipt_only_early.changed == ()
+    assert "too large to compare fully" in json.dumps(
+        agent_visible_receipt(receipt_only_early), ensure_ascii=False
+    )
+
+    # Modifying a file seen by both walks plus a captured Python write still
+    # reports both without inventing removed files from the shifted tail.
+    (workspace / "item_001.txt").write_text("updated-content\n", encoding="utf-8")
+    captured_path = workspace / "captured_new.txt"
+    captured_path.write_text("from python\n", encoding="utf-8")
+    after_modified = walk_workdir(str(workspace))
+    delta_modified = workdir_snapshot_delta(
+        root=str(workspace), previous=before, current=after_modified
+    )
+    assert [change.relative_path for change in delta_modified.changes] == [
+        "item_001.txt"
+    ]
+    assert delta_modified.changes[0].kind is WorkdirChangeKind.FILE_MODIFIED
+    receipt = build_code_run_write_receipt(
+        (
+            _capture(
+                str(captured_path),
+                op_id="op-cap",
+                after_text="from python\n",
+                after_sha256="sha-cap",
+            ),
+        ),
+        delta_modified,
+    )
+    assert receipt is not None
+    assert {entry.path for entry in receipt.changed} == {
+        "item_001.txt",
+        "captured_new.txt",
+    }
+    assert "too large to compare fully" in json.dumps(
+        agent_visible_receipt(receipt), ensure_ascii=False
+    )
