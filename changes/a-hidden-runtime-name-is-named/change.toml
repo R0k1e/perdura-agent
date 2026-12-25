@@ -13,7 +13,7 @@ statement = "Directed that a failure caused by a variable hiding a runtime name 
 
 [change.contract]
 version = 1
-approved_base = "37fcac2b69b15844a3b630cfb165fc652a381015" # pragma: allowlist secret
+approved_base = "6577d0056c810edebb3e5324ce5f3a02d47b85e2" # pragma: allowlist secret
 
 [[change.contract.requirements]]
 id = "REQ-001"
