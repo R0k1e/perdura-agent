@@ -50,10 +50,10 @@ async def test_a_sibling_settles_while_the_card_is_open(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda state: bool(state.code_runs.settled),
+                predicate=lambda state: bool(state.code_run_ends),
                 what="the reading CodeRun to settle beside the open card",
             )
-            (settled,) = state.code_runs.settled
+            (settled,) = state.code_run_ends
             assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
             assert settled.value_excerpt == "'read'"
-            assert len(state.code_runs.pending) == 1
+            assert len(state.open_code_runs) == 1

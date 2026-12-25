@@ -3,15 +3,16 @@
 from pathlib import Path
 
 import pytest
-from helpers.context_execution import bind_responsible, read_responsible
+from helpers.context_execution import bind_responsible
+from helpers.native_work import CODE_CLAIM, CODE_RUN, with_code, with_inference
 from perdura.abi.execution.file_write_capture import CAPTURED_FILE_WRITE_OPS
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationOutcome,
     OperationPhase,
     OperationRecord,
     OperationState,
-    StepOperationOrigin,
     SyscallName,
     SyscallRequest,
     SyscallResult,
@@ -21,29 +22,22 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.app.code_run_facts import code_run_facts
 from perdura.app.code_run_files import code_run_files_view
 from perdura.contracts.dashboard.filesystem import DashboardFileTouchDirection
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import AttemptOrdinal
-from perdura.kernel.run.models import RunInvocation
-from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
     OperationId,
-    RunId,
-    StepId,
-    StepSeq,
 )
 
 
 def _recorded_workspace(
     tmp_path: Path,
 ) -> tuple[ContextState, ContextFilesystemProjection]:
-    owner, run_id, step_id = ContextId("owner"), RunId("run"), StepId("step")
+    owner = ContextId("owner")
     initial = bind_responsible(
         ContextState(
             record=ContextRecord(
@@ -56,44 +50,22 @@ def _recorded_workspace(
             ),
         )
     )
-    admitted = admit_run(
-        initial,
-        RunInvocation(
-            context_id=owner,
-            run_id=run_id,
-            operation_id=OperationId("invoke"),
-        ),
-        ContextLineage(nodes=(initial.record,)),
-        configuration=resolve_context(ContextLineage(nodes=(initial.record,))),
-        responsible=read_responsible(initial),
-        system_recovery_ceiling=3,
-    )
-    run = admitted.runs[0].model_copy(update={"step_ids": (step_id,)})
-    step = StepProjection(
-        context_id=owner,
-        run_id=run_id,
-        step_id=step_id,
-        seq=StepSeq(0),
-        attempt=AttemptOrdinal(1),
-        started_message_id=MessageId("started"),
-        started_at=OccurredAt(1),
-        inbox_message_ids=(),
-    )
+    working = with_code(with_inference(initial))
     roots = ContextFilesystemProjection(
         workspace_namespace=FilesystemNamespace.TASK,
         user_namespace=FilesystemNamespace.HOST,
         workspace_owner_context_id=owner,
         context_id=owner,
-        run_id=run_id,
+        run_id=None,
         user_root=tmp_path / "personal",
         workdir=tmp_path / "work",
         shared_root=tmp_path / "shared",
     )
     operation = OperationRecord(
         context_id=owner,
-        run_id=run_id,
+        run_id=None,
         operation_id=OperationId("write"),
-        origin=StepOperationOrigin(step_id=step_id),
+        origin=CodeRunOperationOrigin(claim_message_id=CODE_CLAIM),
         request=SyscallRequest(
             name=SyscallName("file.write"),
             result_authority=MessageAuthority.RUNTIME,
@@ -114,10 +86,8 @@ def _recorded_workspace(
         terminal_at=OccurredAt(2),
         result=SyscallResult(value={}),
     )
-    state = admitted.model_copy(
+    state = working.model_copy(
         update={
-            "runs": (run,),
-            "steps": (step,),
             "operations": OperationState(operations=(operation,)),
         }
     )
@@ -129,7 +99,6 @@ def test_workspace_evidence_uses_frozen_roots_and_capture_without_reading_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     state, roots = _recorded_workspace(tmp_path)
-    run = state.runs[0]
     operation = state.operations.operations[0]
 
     def refuse_io(*args: object, **kwargs: object) -> None:
@@ -137,12 +106,13 @@ def test_workspace_evidence_uses_frozen_roots_and_capture_without_reading_files(
 
     monkeypatch.setattr(Path, "read_bytes", refuse_io)
     monkeypatch.setattr(Path, "stat", refuse_io)
+    configuration = resolve_context(ContextLineage(nodes=(state.record,)))
     evidence = code_run_files_view(
-        state, code_run_facts(state)[0], run.configuration, roots
+        state, code_run_facts(state)[0], configuration, roots
     )
     assert (evidence.context_id, evidence.code_run_id) == (
         state.record.context_id,
-        str(state.steps[0].step_id),
+        str(CODE_RUN),
     )
     assert evidence.touched_files[0].operation_ids == (operation.operation_id,)
     assert evidence.touched_files[0].location is not None
@@ -175,9 +145,9 @@ def test_workspace_evidence_bounds_rows_without_shortening_recorded_paths(
     state = state.model_copy(
         update={"operations": OperationState(operations=operations)}
     )
-    run = state.runs[0]
+    configuration = resolve_context(ContextLineage(nodes=(state.record,)))
     evidence = code_run_files_view(
-        state, code_run_facts(state)[0], run.configuration, roots
+        state, code_run_facts(state)[0], configuration, roots
     )
     assert evidence.touched_file_count == 21
     assert len(evidence.touched_files) == 20
@@ -213,10 +183,8 @@ def test_workspace_evidence_classifies_every_captured_write_without_filesystem_i
 
     monkeypatch.setattr(Path, "stat", refuse_io)
     monkeypatch.setattr(Path, "read_bytes", refuse_io)
-    run = state.runs[0]
-    view = code_run_files_view(
-        state, code_run_facts(state)[0], run.configuration, roots
-    )
+    configuration = resolve_context(ContextLineage(nodes=(state.record,)))
+    view = code_run_files_view(state, code_run_facts(state)[0], configuration, roots)
     assert len(view.touched_files) == len(names)
     for index, row in enumerate(view.touched_files):
         assert row.path == str(roots.workdir / f"absent-{index}")

@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "nothing-unused-stays-in-the-core"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure, section 8.u of the architecture consolidation plan: what the core no longer uses is deleted. The coordinator scheduled the sorting of the unused callables and unreachable modules under that approval."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "The core keeps one form per fact, by replacement, with no feature lost."
+
+[change.contract]
+version = 1
+approved_base = "b7ff9329150b1c2f98344010205b9e3923a020e9" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Callables and modules that nothing in the product calls, and that no open change of the core waits for, are gone together with their tests."
+acceptance = ["The unused-callable and reachability checks name only what an open change of the core brings into use.", "No reviewed exception is added for a leftover."]
+
+[change.contract.autonomy]
+allowed = ["Delete unused code with its tests", "Let tests use the calls the product uses", "Correct comments and documents that name deleted code"]
+requires_confirmation = ["Removing a declaration external Plugins can make", "Losing a user-visible feature"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Sort each finding by its owner, delete the leftovers with their tests and list what stays."

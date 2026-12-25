@@ -18,7 +18,6 @@ from perdura.abi.execution.sandbox import SandboxProfile, sandbox_profile_allows
 from perdura.abi.plugin.capability import AccessScope
 from perdura.infra.persistence.context.layout import (
     runtime_environment_root,
-    step_output_root,
 )
 from perdura.infra.runtime.sandbox import patches
 from perdura.infra.runtime.sandbox.process_env import build_patch_config
@@ -256,13 +255,13 @@ def test_confinement_verdict_matches_profile_roots(tmp_path: Path) -> None:
     check(os.path.join(tmp_root, "t"), is_write=False)
     check(os.path.join(tmp_root, "t"), is_write=True)
 
-    # Runtime artifacts are readable but protected; only the Step output spool
-    # inside that root is writable by the runtime.
+    # Runtime artifacts are readable but protected; only the media inputs
+    # inside that root are writable by the runtime.
     check(os.path.join(runtime_artifacts_root, "artifact"), is_write=False)
     with pytest.raises(PermissionError):
         check(os.path.join(runtime_artifacts_root, "artifact"), is_write=True)
-    spool_root = str(step_output_root(Path(runtime_artifacts_root)))
-    check(os.path.join(spool_root, "step.txt"), is_write=True)
+    media_inputs = os.path.join(runtime_artifacts_root, "media-inputs")
+    check(os.path.join(media_inputs, "input.txt"), is_write=True)
     dump = core_dump_path(Path(runtime_artifacts_root), "current-residency")
     for path in (dump, dump.with_suffix(".json.tmp")):
         with pytest.raises(PermissionError):

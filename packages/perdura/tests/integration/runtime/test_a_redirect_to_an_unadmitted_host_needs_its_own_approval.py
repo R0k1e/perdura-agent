@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
+from helpers.context_view import ContextView
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
@@ -25,8 +26,6 @@ from helpers.tool_sandbox_lane_support import create_agent_context
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.permission import NetworkEndpointPermissionObject
 from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.communication.queries import interaction_response_for
-from perdura.kernel.context.state import ContextState
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -36,13 +35,13 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = pytest.mark.contract_family("runtime.web")
 
 
-def _pending(state: ContextState):
+def _pending(state: ContextView):
     return tuple(
         message
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
-        and interaction_response_for(state.communication, message.message_id) is None
+        and state.answer_to(message.message_id) is None
     )
 
 

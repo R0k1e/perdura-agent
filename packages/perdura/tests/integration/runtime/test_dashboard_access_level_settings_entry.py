@@ -107,17 +107,13 @@ async def _patch_then_run(
         or any(
             isinstance(message.content, InteractionRequestContent)
             and isinstance(message.content.request, ApprovalRequest)
-            for message in state.communication.all_messages()
-        )
-        or any(
-            step.terminal is not None and step.terminal.error is not None
-            for step in state.steps
+            for message in state.messages
         ),
         what="the settings-only execution returns without any sandbox leaving",
     )
     cards = [
         message.content.request
-        for message in observed.communication.all_messages()
+        for message in observed.messages
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
     ]
@@ -125,15 +121,10 @@ async def _patch_then_run(
         cards,
         [
             (operation.request.name, operation.request.arguments)
-            for operation in observed.operations.operations
+            for operation in observed.operations
             if operation.outcome is None
         ],
     )
-    assert not [
-        step.terminal.error
-        for step in observed.steps
-        if step.terminal is not None and step.terminal.error is not None
-    ]
     result = await wait_for_context_completion(client, ContextId(started.context_id))
     assert isinstance(result, Success), result
     run = result.unwrap()

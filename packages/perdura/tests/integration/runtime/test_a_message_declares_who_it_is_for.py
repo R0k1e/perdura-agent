@@ -8,6 +8,7 @@ import pytest
 from helpers.active_inference import admit_active_inference
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_definitions import context_message_registry
+from helpers.context_view import ContextView, view_context
 from helpers.native_external_runs import native_external_runs
 from perdura.abi.notice.message import (
     MessageAuthority,
@@ -29,7 +30,6 @@ from perdura.kernel.context.work.models import (
     CreateWorkItem,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
-from perdura.kernel.inbox.wakes import context_input_wakes
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.primitive.identities import (
@@ -54,17 +54,15 @@ def _command(name, data, *, command_id: str) -> Command:
     return Command(command_id=CommandId(command_id), name=name, data=data)
 
 
-def _delivery_ids(state) -> frozenset[MessageId]:
+def _delivery_ids(state: ContextView) -> frozenset[MessageId]:
     """The inputs a native Context holds for its own Inference."""
 
-    return frozenset(item.message_id for item in state.inbox.all_entries())
+    return frozenset(item.message_id for item in state.inputs)
 
 
-def _wake_ids(state) -> frozenset[MessageId]:
+def _wake_ids(state: ContextView) -> frozenset[MessageId]:
     return frozenset(
-        item.message_id
-        for item in state.inbox.all_entries()
-        if context_input_wakes(state, item.message_id, context_message_registry())
+        item.message_id for item in state.inputs if state.wakes(item.message_id)
     )
 
 
@@ -107,13 +105,13 @@ async def test_a_context_broadcast_fact_reaches_only_its_context_without_waking(
         bystander_context_id, _ = await admit_active_inference(
             opened, key="context-audience-bystander"
         )
-        actor_before = _delivery_ids(opened.contexts.resident_state(context_id))
+        actor_before = _delivery_ids(await view_context(opened.contexts, context_id))
         bystander_before = _delivery_ids(
-            opened.contexts.resident_state(bystander_context_id)
+            await view_context(opened.contexts, bystander_context_id)
         )
-        actor_wake_before = _wake_ids(opened.contexts.resident_state(context_id))
+        actor_wake_before = _wake_ids(await view_context(opened.contexts, context_id))
         bystander_wake_before = _wake_ids(
-            opened.contexts.resident_state(bystander_context_id)
+            await view_context(opened.contexts, bystander_context_id)
         )
 
         create, work_created_id = _create_work_item(context_id)
@@ -125,8 +123,8 @@ async def test_a_context_broadcast_fact_reaches_only_its_context_without_waking(
             if message.meta.caused_by == work_created_id
         )
 
-        actor_state = opened.contexts.resident_state(context_id)
-        bystander_state = opened.contexts.resident_state(bystander_context_id)
+        actor_state = await view_context(opened.contexts, context_id)
+        bystander_state = await view_context(opened.contexts, bystander_context_id)
         actor_after = _delivery_ids(actor_state)
         bystander_after = _delivery_ids(bystander_state)
         actor_wake_after = _wake_ids(actor_state)
@@ -154,13 +152,12 @@ async def test_context_lifecycle_facts_are_state_not_inference_input(
         context_id, _ = await admit_active_inference(opened)
         definitions = context_message_registry()
         context_opened = await _read_by_name(opened, context_id, CONTEXT_OPENED)
-        state = opened.contexts.resident_state(context_id)
+        state = await view_context(opened.contexts, context_id)
         delivered_ids = _delivery_ids(state)
 
     assert len(context_opened) == 1
     assert definitions.has_visibility(CONTEXT_OPENED) is False
     assert context_opened[0][2].meta.id not in delivered_ids
-    assert not state.runs
 
 
 pytestmark = pytest.mark.contract_family("runtime.messaging")

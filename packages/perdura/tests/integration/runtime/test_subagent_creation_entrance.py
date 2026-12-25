@@ -256,8 +256,8 @@ async def test_hiding_the_creation_entrance_keeps_existing_child_management(
     monkeypatch.setenv("HOME", str(isolated_home))
     store_root.mkdir(parents=True, exist_ok=True)
     with GoalRoutedInferenceServer(_PARENT_TURNS) as inference:
-        inference.enqueue_for(_CHILD_MARKER, _CHILD)
-        inference.enqueue_for(_CHILD_MARKER, _CHILD_DONE)
+        inference.enqueue_for(_CHILD_INSTRUCTIONS, _CHILD)
+        inference.enqueue_for(_CHILD_INSTRUCTIONS, _CHILD_DONE)
         await configure_local_provider(store_root, inference.port, monkeypatch)
         async with open_lane_host(store_root) as host:
             created = await host.sdk.contexts.create(

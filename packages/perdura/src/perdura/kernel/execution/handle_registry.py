@@ -48,38 +48,6 @@ class HandleClassRegistry:
             raise ValueError("Handle registry already has a package reference resolver")
         self._resolve_reference = resolver
 
-    def register_class(self, handle_cls: type[BaseHandle]) -> None:
-        """Declare one already-loaded handle class at tool load."""
-
-        spec = handle_spec_for_class(handle_cls)
-        if spec.handle_type != handle_cls.__name__:
-            raise ValueError(
-                "HandleClassRegistry.register_class: contract handle_type does not "
-                f"name its class; class={handle_cls.__module__}.{handle_cls.__name__} "
-                f"handle_type={spec.handle_type!r}"
-            )
-        registered = self._classes.get(spec.handle_type)
-        if registered is not None and registered is not handle_cls:
-            raise ValueError(
-                "HandleClassRegistry.register_class: conflicting classes for one "
-                f"handle type; handle_type={spec.handle_type!r} "
-                f"registered={registered.__module__}.{registered.__name__} "
-                f"incoming={handle_cls.__module__}.{handle_cls.__name__}"
-            )
-        self._classes[spec.handle_type] = handle_cls
-        if spec.handle_type not in self._contracts:
-            self._contracts[spec.handle_type] = spec
-        if spec.handle_type not in self._bindings:
-            self._bindings[spec.handle_type] = ClassBindingSpec(
-                module=handle_cls.__module__, cls=handle_cls.__name__
-            )
-        if spec.handle_type not in self._abi_identities:
-            self._abi_identities[spec.handle_type] = (
-                f"{handle_cls.__module__}:{handle_cls.__qualname__}"
-                if handle_cls.__module__.startswith("perdura.abi.")
-                else None
-            )
-
     def declare(
         self,
         binding: ClassBindingSpec,

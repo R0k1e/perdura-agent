@@ -18,6 +18,7 @@ from pathlib import Path
 import httpx
 import pytest
 from helpers.context_completion import wait_for_context_completion
+from helpers.context_view import view_context
 from helpers.host_context_observation import wait_for_context_state, wait_for_run_phase
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -48,7 +49,6 @@ from perdura.abi.plugin.security import (
 from perdura.api.http.deps import HostServerState
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import inference_public_id
-from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.web.http_request import INLINE_BODY_BYTES
 from perdura.primitive.identities import ContextId, MessageId
@@ -264,7 +264,7 @@ async def _configure_secret_owner(
     permissions = await dashboard.get(f"{context_path}/permissions")
     assert permissions.status_code == 200, permissions.text
     current = permissions.json()
-    owner_state = await state.services.runtime.snapshot(context_id)
+    owner_state = await view_context(state.services.runtime, context_id)
     binding = next(
         item
         for item in owner_state.record.declarations.secret_bindings
@@ -394,13 +394,11 @@ async def test_a_stored_secret_is_sent_by_the_host_and_never_read_back(
                         state,
                         context_id=context_id,
                         predicate=lambda snapshot: bool(
-                            snapshot.code_runs.admissions_reading(
-                                MessageId(query_message_id)
-                            )
+                            snapshot.inferences_reading(MessageId(query_message_id))
                         ),
                         what="the stored-secret inference to be admitted",
                     )
-                    (admitted_inference,) = admitted.code_runs.admissions_reading(
+                    (admitted_inference,) = admitted.inferences_reading(
                         MessageId(query_message_id)
                     )
                     await wait_for_run_phase(
@@ -414,10 +412,7 @@ async def test_a_stored_secret_is_sent_by_the_host_and_never_read_back(
                     )
                     assert isinstance(result, Success), result
                     run = result.unwrap()
-                    assert (
-                        context_execution_status(run.state)
-                        is ContextExecutionStatus.IDLE
-                    ), run.error
+                    assert run.state.status is ContextExecutionStatus.IDLE, run.error
                     report = await read_written_json_object(
                         store_root,
                         context_id,

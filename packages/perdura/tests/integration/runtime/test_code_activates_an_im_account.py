@@ -22,7 +22,6 @@ from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.plugin.gateway import IMChatType, IMDirectConversation, IMEvent
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.delivery.sends import sends
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.gateway")]
 
@@ -69,7 +68,7 @@ async def _authorize_account(host: LaneHost, context: str) -> None:
         lambda current: any(
             operation.request.name == "im.setup.lifecycle"
             and operation.outcome is OperationOutcome.SUCCEEDED
-            for operation in current.operations.operations
+            for operation in current.operations
         ),
         "the scanned account to be configured",
     )
@@ -127,7 +126,7 @@ async def test_native_activation_finishes_from_its_canonical_greeting(
             await _snapshot(
                 host,
                 context,
-                lambda state: len(state.code_runs.settled) == 1,
+                lambda state: len(state.code_run_ends) == 1,
                 "the setup challenge to be read",
             )
             scanned.set()
@@ -138,17 +137,16 @@ async def test_native_activation_finishes_from_its_canonical_greeting(
                     host,
                     context,
                     lambda current: any(
-                        record.progress == "abandoned"
-                        for record in sends(current.current_operations).values()
+                        record.progress == "abandoned" for record in current.sends
                     )
                     and any(
                         operation.request.name == "im.activation"
                         and operation.outcome is None
-                        for operation in current.operations.operations
+                        for operation in current.operations
                     ),
                     "the unsupported greeting to leave its activation waiting",
                 )
-                assert len(pending.code_runs.settled) == 1
+                assert len(pending.code_run_ends) == 1
                 transport = next(
                     double for double in doubles if double.app_id == "cli_scanned"
                 )
@@ -166,10 +164,10 @@ async def test_native_activation_finishes_from_its_canonical_greeting(
             final = await _snapshot(
                 host,
                 context,
-                lambda current: len(current.code_runs.settled) >= 2,
+                lambda current: len(current.code_run_ends) >= 2,
                 "the native activation Handle to settle",
             )
-            activation = final.code_runs.settled[-1]
+            activation = final.code_run_ends[-1]
             assert activation.outcome is CodeRunOutcome.SUCCEEDED, activation.traceback
             assert activation.value_excerpt == (
                 "['connected', 'oc_direct', True]"
@@ -178,7 +176,7 @@ async def test_native_activation_finishes_from_its_canonical_greeting(
             )
             (operation,) = (
                 operation
-                for operation in final.operations.operations
+                for operation in final.operations
                 if operation.request.name == "im.activation"
             )
             assert operation.run_id is None
@@ -193,7 +191,7 @@ async def test_native_activation_finishes_from_its_canonical_greeting(
                     sum(
                         isinstance(message.content, TextMessageContent)
                         and message.content.text == "My first message."
-                        for message in final.communication.all_messages()
+                        for message in final.messages
                     )
                     == 1
                 )

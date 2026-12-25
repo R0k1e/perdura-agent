@@ -43,14 +43,6 @@ def test_an_unbounded_window_retains_every_turn() -> None:
     assert RetainedTurnWindow.unbounded().retain(_TURNS) == _TURNS
 
 
-def test_a_bounded_window_evicts_everything_below_its_bound() -> None:
-    assert RetainedTurnWindow.bounded(3).evicted_before(10) == 7
-
-
-def test_an_unbounded_window_evicts_nothing_rather_than_a_small_index() -> None:
-    assert RetainedTurnWindow.unbounded().evicted_before(10) is None
-
-
 def test_a_window_cannot_state_a_mode_its_bound_contradicts() -> None:
     with pytest.raises(ValidationError, match="bounded window requires a bound"):
         RetainedTurnWindow(mode=RetainedTurnWindowMode.UNBOUNDED, bound=10)
@@ -87,17 +79,6 @@ def test_a_jumping_window_requires_items_carrying_a_step_index() -> None:
 
     with pytest.raises(ValueError, match="carrying step_index"):
         window.retain(_TURNS)
-
-
-def test_a_jumping_window_evicts_below_its_own_recorded_floor() -> None:
-    """The floor is read back, not recomputed from the Step index and bound --
-    the one property that closes the recovery-Step divergence (PROMPT-TAIL-005)."""
-
-    window = RetainedTurnWindow(
-        mode=RetainedTurnWindowMode.JUMPING, bound=10, ceiling=30, floor=17
-    )
-
-    assert window.evicted_before(52) == 17
 
 
 @pytest.mark.parametrize(

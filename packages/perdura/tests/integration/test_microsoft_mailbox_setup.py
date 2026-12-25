@@ -66,7 +66,6 @@ from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
 )
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.delivery.sends import sends
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.email.microsoft_oauth import MicrosoftMailConfig
 from perdura.primitive.identities import ContextId as RuntimeContextId
@@ -550,11 +549,8 @@ async def _verify_mail_round_trip(
     await wait_for_context_state(
         state,
         context_id=context_id.root,
-        predicate=lambda snapshot: len(sends(snapshot.current_operations)) == 2
-        and all(
-            delivery.delivered
-            for delivery in sends(snapshot.current_operations).values()
-        ),
+        predicate=lambda snapshot: len(snapshot.sends) == 2
+        and all(delivery.delivered for delivery in snapshot.sends),
         what="Graph to accept the outbound message and reply",
     )
     assert smtp.accepted_connections == 0
@@ -672,8 +668,8 @@ async def test_a_signed_in_microsoft_mailbox_connects(
                         state,
                         context_id=started.context_id,
                         predicate=lambda snapshot: (
-                            len(snapshot.code_runs.settled) >= 2
-                            and snapshot.code_runs.active_inference() is None
+                            len(snapshot.code_run_ends) >= 2
+                            and snapshot.active_inference is None
                         ),
                         what="the Outlook setup inference to end with its goal pending",
                     )
@@ -748,7 +744,7 @@ async def _wait_for_setup_code(
         context_id=context_id,
         predicate=lambda snapshot: any(
             operation.result is not None and has_code(operation.result.value)
-            for operation in snapshot.operations.operations
+            for operation in snapshot.operations
         ),
         what=f"the setup Handle to return browser code {code}",
     )
@@ -824,8 +820,8 @@ async def test_a_microsoft_mailbox_can_require_a_second_browser_confirmation(
             await wait_for_context_state(
                 state,
                 context_id=started.context_id,
-                predicate=lambda snapshot: len(snapshot.code_runs.settled) >= 2
-                and snapshot.code_runs.active_inference() is None,
+                predicate=lambda snapshot: len(snapshot.code_run_ends) >= 2
+                and snapshot.active_inference is None,
                 what="the setup inference to end",
             )
             await _grant_recipient(operator, started)
@@ -836,8 +832,7 @@ async def test_a_microsoft_mailbox_can_require_a_second_browser_confirmation(
                 state,
                 context_id=started.context_id,
                 predicate=lambda snapshot: any(
-                    delivery.delivered
-                    for delivery in sends(snapshot.current_operations).values()
+                    delivery.delivered for delivery in snapshot.sends
                 ),
                 what="Graph to accept mail after the second confirmation",
             )
@@ -890,8 +885,8 @@ async def test_microsoft_mailbox_setup_restarts_between_browser_confirmations(
                 state,
                 context_id=started.context_id,
                 predicate=lambda snapshot: (
-                    len(snapshot.code_runs.settled) >= 1
-                    and snapshot.code_runs.active_inference() is None
+                    len(snapshot.code_run_ends) >= 1
+                    and snapshot.active_inference is None
                 ),
                 what="the setup inference to end after reading the Outlook code",
             )
@@ -923,8 +918,7 @@ async def test_microsoft_mailbox_setup_restarts_between_browser_confirmations(
                 state,
                 context_id=started.context_id,
                 predicate=lambda snapshot: any(
-                    delivery.delivered
-                    for delivery in sends(snapshot.current_operations).values()
+                    delivery.delivered for delivery in snapshot.sends
                 ),
                 what="Graph to accept mail after the replacement setup",
             )
@@ -982,24 +976,21 @@ async def test_graph_response_drives_the_recorded_email_outcome(
                     state,
                     context_id=started.context_id,
                     predicate=lambda snapshot: any(
-                        item.progress == "retry_wait"
-                        for item in sends(snapshot.current_operations).values()
+                        item.progress == "retry_wait" for item in snapshot.sends
                     ),
                     what="the Graph throttle to schedule a delivery retry",
                 )
-                (waiting,) = sends(retry.current_operations).values()
+                (waiting,) = retry.sends
                 assert waiting.error is not None
                 assert waiting.error.category is DeliveryErrorCategory.RATE_LIMITED
                 assert not waiting.error.possibly_delivered
             finished = await wait_for_context_state(
                 state,
                 context_id=started.context_id,
-                predicate=lambda snapshot: any(
-                    item.settled for item in sends(snapshot.current_operations).values()
-                ),
+                predicate=lambda snapshot: any(item.settled for item in snapshot.sends),
                 what="the Graph delivery to settle",
             )
-            (record,) = sends(finished.current_operations).values()
+            (record,) = finished.sends
             if status == 429:
                 assert record.delivered
                 assert len(posts) == record.delivery.attempts == 2
@@ -1124,12 +1115,11 @@ async def test_graph_acceptance_before_host_kill_is_never_resent(
                     state,
                     context_id=evidence["context_id"],
                     predicate=lambda snapshot: any(
-                        item.progress == "abandoned"
-                        for item in sends(snapshot.current_operations).values()
+                        item.progress == "abandoned" for item in snapshot.sends
                     ),
                     what="the interrupted Graph delivery to become uncertain",
                 )
-                (record,) = sends(recovered.current_operations).values()
+                (record,) = recovered.sends
                 assert record.error is not None
                 assert record.error.possibly_delivered
                 assert record.operation.outcome is OperationOutcome.OUTCOME_UNKNOWN

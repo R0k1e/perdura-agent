@@ -19,6 +19,7 @@ from helpers.context_completion import (
     run_outcome,
     wait_for_context_completion,
 )
+from helpers.context_view import view_context
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import execute_python_turn, scripted_inference
@@ -138,8 +139,8 @@ async def test_a_code_run_is_committed_before_its_runtime_is_provisioned(
         shared_dir: Path,
     ) -> None:
         del self, shared_dir
-        snapshot = runtime_holder[0].resident_state(context_id)
-        claimed_at_provisioning.append(bool(snapshot.code_runs.running))
+        snapshot = await view_context(runtime_holder[0], context_id)
+        claimed_at_provisioning.append(bool(snapshot.running_code))
         raise RuntimeError("controlled Python-environment provisioning failure")
 
     monkeypatch.setattr(TaskEnvironmentManager, "ensure", failing_environment)
@@ -168,11 +169,11 @@ async def test_a_code_run_is_committed_before_its_runtime_is_provisioned(
                     client, SdkContextId(started.context_id)
                 )
                 assert isinstance(completed, Success), completed
-                snapshot = host.services.runtime.resident_state(
-                    ContextId(started.context_id)
+                snapshot = await view_context(
+                    host.services.runtime, ContextId(started.context_id)
                 )
 
-    settled = [(item.outcome, item.detail) for item in snapshot.code_runs.settled]
+    settled = [(item.outcome, item.detail) for item in snapshot.code_run_ends]
     assert claimed_at_provisioning[:1] == [True], (claimed_at_provisioning, settled)
     assert settled and settled[0][0] is not CodeRunOutcome.SUCCEEDED, settled
     assert snapshot.record.lifecycle is ContextLifecycle.OPEN, settled
@@ -248,10 +249,10 @@ async def _assert_predecision_boot_failure_continues(
                     client, SdkContextId(started.context_id)
                 )
                 assert isinstance(completed, Success), completed
-                snapshot = host.services.runtime.resident_state(context_id)
+                snapshot = await view_context(host.services.runtime, context_id)
 
     assert injector.failed_spawns == [1]
-    settled = [(item.outcome, item.detail) for item in snapshot.code_runs.settled]
+    settled = [(item.outcome, item.detail) for item in snapshot.code_run_ends]
     # The CodeRun whose process exited as it booted is interrupted; the next
     # one runs on a new process.
     assert [outcome for outcome, _detail in settled] == [

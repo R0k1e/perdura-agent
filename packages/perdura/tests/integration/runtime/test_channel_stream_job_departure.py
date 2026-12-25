@@ -17,7 +17,6 @@ from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import ContextId as PrimitiveContextId
 from perdura.sdk import (
     ChannelId,
@@ -152,19 +151,18 @@ async def test_context_channel_stream_survives_code_completion(
                     wait_for_context_state(
                         state,
                         context_id=run.context_id,
-                        predicate=lambda snapshot: bool(snapshot.code_runs.running)
-                        and bool(inference_read_facts(snapshot))
-                        and inference_read_facts(snapshot)[-1].phase
-                        is RunPhase.SUCCEEDED
+                        predicate=lambda snapshot: bool(snapshot.running_code)
+                        and bool(snapshot.inference_facts)
+                        and snapshot.inference_facts[-1].phase is RunPhase.SUCCEEDED
                         and any(
                             getattr(message.content, "text", None)
                             == "Code waiting for control."
-                            for message in snapshot.communication.all_messages()
+                            for message in snapshot.messages
                         ),
                         what="native code waiting for Context control",
                     ),
                 )
-                (claim,) = waiting.code_runs.running
+                (claim,) = waiting.running_code
                 exchange = _ChannelStreamExchange()
                 disconnect = asyncio.Event()
                 stream_task = asyncio.create_task(
@@ -203,11 +201,11 @@ async def test_context_channel_stream_survives_code_completion(
                         wait_for_context_state(
                             state,
                             context_id=run.context_id,
-                            predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                            predicate=lambda snapshot: bool(snapshot.code_run_ends),
                             what="the cancelled native CodeRun to settle",
                         ),
                     )
-                    (completion,) = settled.code_runs.settled
+                    (completion,) = settled.code_run_ends
                     assert completion.claim == claim
                     assert completion.outcome is CodeRunOutcome.CANCELLED
 

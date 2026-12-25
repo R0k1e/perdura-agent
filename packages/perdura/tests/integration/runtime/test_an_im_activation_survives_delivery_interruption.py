@@ -18,6 +18,7 @@ from helpers.builtin_plugins import (
 from helpers.context_completion import (
     wait_for_store_completion,
 )
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
@@ -66,8 +67,6 @@ from perdura.infra.runtime.builtin_plugin_packages import (
 )
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.kernel.communication.models import TextMessageContent
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.delivery.sends import open_sends, sends
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.handle_terminal_command import handle_public_identity
@@ -277,11 +276,11 @@ async def scripted_inference(root, monkeypatch, turns):
         yield inference
 
 
-def _activation(state: ContextState) -> OperationRecord | None:
+def _activation(state: ContextView) -> OperationRecord | None:
     return next(
         (
             operation
-            for operation in state.operations.operations
+            for operation in state.operations
             if operation.request.name == "im.activation"
         ),
         None,
@@ -303,8 +302,8 @@ async def _start_parked_activation(
     stage = await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda state: len(state.code_runs.settled) >= 2
-        and state.code_runs.active_inference() is None,
+        predicate=lambda state: len(state.code_run_ends) >= 2
+        and state.active_inference is None,
         what="the setup to complete and the Agent to park before activation",
     )
     [account] = [
@@ -364,8 +363,8 @@ async def _start_parked_activation(
         context_id=context_id,
         predicate=lambda state: (operation := _activation(state)) is not None
         and operation.outcome is None
-        and len(state.code_runs.settled) >= (3 if source_held else 4)
-        and state.code_runs.active_inference() is None,
+        and len(state.code_run_ends) >= (3 if source_held else 4)
+        and state.active_inference is None,
         what="the Agent to accept its preserved first message and park on activation",
     )
     operation = _activation(pending)
@@ -375,7 +374,7 @@ async def _start_parked_activation(
     assert identity.delivery is not None
     [delivery] = [
         record
-        for record in sends(pending.current_operations).values()
+        for record in pending.sends
         if record.message_id == identity.delivery.message_id
     ]
     if source_held:
@@ -398,7 +397,7 @@ class _CrashEvidence(BaseModel):
     message_id: MessageId
 
 
-def _evidence(state: ContextState) -> _CrashEvidence:
+def _evidence(state: ContextView) -> _CrashEvidence:
     operation = _activation(state)
     assert operation is not None and operation.outcome is None
     identity = handle_public_identity(operation)
@@ -416,15 +415,13 @@ class _SourceCrashEvidence(BaseModel):
     source_key: str
 
 
-def _send_phase(
-    state: ContextState, operation_id: OperationId
-) -> OperationPhase | None:
+def _send_phase(state: ContextView, operation_id: OperationId) -> OperationPhase | None:
     """The phase of an open send, None for any other Operation."""
 
     return next(
         (
             send.operation.phase
-            for send in open_sends(state.current_operations)
+            for send in state.open_sends
             if send.operation.operation_id == operation_id
         ),
         None,
@@ -446,17 +443,17 @@ def _host_at_delivery_cut(root: Path, connection: Connection, cut: str) -> None:
                 cut == "posted"
                 and isinstance(command.data, RecordOperation)
                 and command.data.started is not None
-                and (snapshot := self.resident_state(context_id)) is not None
+                and (snapshot := ContextView(self.resident_state(context_id)))
                 and _send_phase(snapshot, command.data.operation_id) is not None
             ):
                 # The greeting is committed, its send is open and has not started.
                 # The Agent first ends its turn, so the restart keeps its names.
                 while (
-                    len(snapshot.code_runs.settled) < 4
-                    or snapshot.code_runs.active_inference() is not None
+                    len(snapshot.code_run_ends) < 4
+                    or snapshot.active_inference is not None
                 ):
                     await anyio.sleep(0.01)
-                    snapshot = self.resident_state(context_id)
+                    snapshot = ContextView(self.resident_state(context_id))
                 assert _send_phase(snapshot, command.data.operation_id) is (
                     OperationPhase.REQUEST_COMMITTED
                 )
@@ -466,12 +463,9 @@ def _host_at_delivery_cut(root: Path, connection: Connection, cut: str) -> None:
             receipt = await original(self, context_id, command, deadline=deadline)
             if (
                 cut == "acknowledged"
-                and (snapshot := self.resident_state(context_id)) is not None
+                and (snapshot := ContextView(self.resident_state(context_id)))
                 and _activation(snapshot) is not None
-                and any(
-                    send.delivered
-                    for send in sends(snapshot.current_operations).values()
-                )
+                and any(send.delivered for send in snapshot.sends)
             ):
                 hold_host_at_cut(
                     connection, _evidence(snapshot).model_dump_json().encode()
@@ -481,10 +475,10 @@ def _host_at_delivery_cut(root: Path, connection: Connection, cut: str) -> None:
         if cut == "source_committed":
 
             async def consume_at_cut(source, record, context_id, command_id, receipt):
-                state = await source.runtime.snapshot(context_id)
+                state = await view_context(source.runtime, context_id)
                 assert any(
                     message.message_id in receipt.message_ids
-                    for message in state.communication.all_messages()
+                    for message in state.messages
                 )
                 assert any(
                     item.header.source_key == record.header.source_key
@@ -506,9 +500,9 @@ def _host_at_delivery_cut(root: Path, connection: Connection, cut: str) -> None:
             async with open_lane_host(root) as host:
                 context_id = await _start_parked_activation(host, gate)
                 if cut == "attempting":
-                    pending = host_server_state(
-                        host.app
-                    ).services.runtime.resident_state(context_id)
+                    pending = await view_context(
+                        host_server_state(host.app).services.runtime, context_id
+                    )
                     hold_host_at_cut(
                         connection, _evidence(pending).model_dump_json().encode()
                     )
@@ -570,13 +564,13 @@ async def test_cancelling_a_pending_activation_cannot_be_overwritten_by_a_late_a
                     gate.release.set()
                     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                         await completion_entered.wait()
-                    before_cancel = host_server_state(
-                        host.app
-                    ).services.runtime.resident_state(context_id)
+                    before_cancel = await view_context(
+                        host_server_state(host.app).services.runtime, context_id
+                    )
                     pending_activation = _activation(before_cancel)
                     assert pending_activation is not None
                     assert pending_activation.outcome is None
-                    [acknowledged] = sends(before_cancel.current_operations).values()
+                    [acknowledged] = before_cancel.sends
                     assert acknowledged.delivered
                 await post_directed_message(host, context_id, "Cancel this activation.")
                 cancelled = await wait_for_context_state(
@@ -597,15 +591,12 @@ async def test_cancelling_a_pending_activation_cannot_be_overwritten_by_a_late_a
                 final = await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=context_id,
-                    predicate=lambda state: len(sends(state.current_operations)) == 2
-                    and all(
-                        record.delivered
-                        for record in sends(state.current_operations).values()
-                    ),
+                    predicate=lambda state: len(state.sends) == 2
+                    and all(record.delivered for record in state.sends),
                     what="the observer to retain the confirmation acknowledgement and deliver the follow-up",
                 )
                 assert (
-                    final.operations.require(evidence.operation_id).outcome
+                    final.operation(evidence.operation_id).outcome
                     is OperationOutcome.CANCELLED
                 )
                 result = await wait_for_store_completion(
@@ -671,17 +662,15 @@ async def test_restart_uses_the_committed_delivery_outcome_without_resending(
             recovered = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=evidence.context_id,
-                predicate=lambda state: state.operations.require(
-                    evidence.operation_id
-                ).outcome
+                predicate=lambda state: state.operation(evidence.operation_id).outcome
                 is outcome,
                 what="the delivery observer to recover the pending activation from canonical evidence",
             )
-            activation = recovered.operations.require(evidence.operation_id)
+            activation = recovered.operation(evidence.operation_id)
             assert activation.outcome is outcome
             [delivery] = [
                 record
-                for record in sends(recovered.current_operations).values()
+                for record in recovered.sends
                 if record.message_id == evidence.message_id
             ]
             assert delivery.operation.outcome is outcome
@@ -694,8 +683,8 @@ async def test_restart_uses_the_committed_delivery_outcome_without_resending(
                     operation.request.name == "file.write"
                     and operation.outcome is OperationOutcome.SUCCEEDED
                     for operation in (
-                        await runtime.snapshot(evidence.context_id)
-                    ).operations.operations
+                        await view_context(runtime, evidence.context_id)
+                    ).operations
                 ):
                     await anyio.sleep(0.05)
             result = await wait_for_store_completion(
@@ -743,12 +732,12 @@ async def test_restart_consumes_a_discovery_source_after_its_context_receipt(
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await consumed.wait()
             runtime = host_server_state(host.app).services.runtime
-            state = await runtime.snapshot(evidence.context_id)
+            state = await view_context(runtime, evidence.context_id)
             assert (
                 sum(
                     isinstance(message.content, TextMessageContent)
                     and message.content.text == "Discover this test conversation."
-                    for message in state.communication.all_messages()
+                    for message in state.messages
                 )
                 == 1
             )
@@ -826,11 +815,11 @@ async def test_discovery_admission_observes_its_pending_activation(
                 )
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     await adapter.consumed.wait()
-                state = await runtime.snapshot(context_id)
+                state = await view_context(runtime, context_id)
                 assert sum(
                     isinstance(message.content, TextMessageContent)
                     and message.content.text == "Discover this test conversation."
-                    for message in state.communication.all_messages()
+                    for message in state.messages
                 ) == (0 if cancel_before_admission else 1)
                 assert runtime.state.gateways.im_discoveries == (
                     retained_before if cancel_before_admission else ()
@@ -849,12 +838,12 @@ async def test_discovery_admission_observes_its_pending_activation(
                     adapter.inbound.put_nowait(fresh)
                     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                         await adapter.consumed.wait()
-                state = await runtime.snapshot(context_id)
+                state = await view_context(runtime, context_id)
                 assert (
                     sum(
                         isinstance(message.content, TextMessageContent)
                         and message.content.text == fresh.text
-                        for message in state.communication.all_messages()
+                        for message in state.messages
                     )
                     == 1
                 )

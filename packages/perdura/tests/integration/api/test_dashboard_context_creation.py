@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import permitted_personal_context, post_directed_message
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
@@ -104,18 +105,17 @@ await child.send("Continue this manual" + " workspace")
             personal = await wait_for_context_state(
                 state,
                 context_id=personal_id,
-                predicate=lambda snapshot: bool(snapshot.code_runs.settled)
+                predicate=lambda snapshot: bool(snapshot.code_run_ends)
                 and parked(snapshot),
                 what="Personal to control manually created work",
             )
-            (opened,) = personal.code_runs.settled
+            (opened,) = personal.code_run_ends
             assert opened.outcome is CodeRunOutcome.SUCCEEDED, opened.traceback
             child = await wait_for_context_state(
                 state,
                 context_id=owner,
                 predicate=lambda snapshot: any(
-                    note.text == "Ready for another request."
-                    for note in snapshot.code_runs.notes
+                    note.text == "Ready for another request." for note in snapshot.notes
                 )
                 and parked(snapshot),
                 what="manual workspace to receive Personal's message",
@@ -189,23 +189,21 @@ else:
                 )
             )
             inference.enqueue_response("Revoked control respected.")
-            previous = len(personal.code_runs.settled)
+            previous = len(personal.code_run_ends)
             await post_directed_message(host, personal_id, "Check revoked control")
             revoked_personal = await wait_for_context_state(
                 state,
                 context_id=personal_id,
-                predicate=lambda snapshot: len(snapshot.code_runs.settled) > previous
+                predicate=lambda snapshot: len(snapshot.code_run_ends) > previous
                 and parked(snapshot),
                 what="Personal to observe control revocation",
             )
-            rejected = revoked_personal.code_runs.settled[-1]
+            rejected = revoked_personal.code_run_ends[-1]
             assert rejected.outcome is CodeRunOutcome.SUCCEEDED, rejected.traceback
-            after = await state.services.runtime.snapshot(ContextId(owner))
+            after = await view_context(state.services.runtime, ContextId(owner))
             assert after.record.lifecycle is ContextLifecycle.OPEN
-            assert (
-                after.communication.all_messages() == child.communication.all_messages()
-            )
-            assert after.work.items == child.work.items
+            assert after.messages == child.messages
+            assert after.work_items == child.work_items
         async with open_lane_host(root) as host:
             recovered = await host.http.get(path)
             assert recovered.status_code == 200, recovered.text
@@ -240,7 +238,7 @@ async def _wait_for_opening_run(host: LaneHost, context_id: str) -> None:
     await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda snapshot: bool(snapshot.code_runs.admissions),
+        predicate=lambda snapshot: bool(snapshot.inferences),
         what="the opening wake to admit an inference",
     )
 

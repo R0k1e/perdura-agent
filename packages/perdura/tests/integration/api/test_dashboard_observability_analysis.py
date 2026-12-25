@@ -29,7 +29,6 @@ from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.infra.diagnostics.native_diagnostics_adapter import (
     LocalObservabilityReadAdapter,
 )
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
@@ -190,13 +189,13 @@ async def test_inference_route_survives_a_restart_and_refuses_a_deleted_owner(
                 execution_state = await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=run.context_id,
-                    predicate=lambda snapshot: bool(inference_read_facts(snapshot))
-                    and snapshot.code_runs.active_inference() is None
-                    and inference_read_facts(snapshot)[-1].phase
+                    predicate=lambda snapshot: bool(snapshot.inference_facts)
+                    and snapshot.active_inference is None
+                    and snapshot.inference_facts[-1].phase
                     in {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED},
                     what="the inference settling",
                 )
-                last = inference_read_facts(execution_state)[-1]
+                last = execution_state.inference_facts[-1]
                 assert last.phase is RunPhase.SUCCEEDED, last
                 settled = await wait_for_store_completion(
                     host.store_root, ContextId(run.context_id)

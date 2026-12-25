@@ -9,6 +9,7 @@ from fastapi import FastAPI, Request
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_definitions import context_commands
 from helpers.context_plugin_services import _call
+from helpers.dashboard_queries import dashboard_queries
 from helpers.native_active_run import native_active_run
 from helpers.native_external_runs import native_external_runs
 from helpers.workspace_folders import workspace_folder_policy
@@ -147,7 +148,7 @@ def _dashboard_boundary(opened):
 
     class Services:
         contexts = ContextUseCases(
-            ContextDashboardQueries(
+            dashboard_queries(
                 opened.reads,
                 clock=clock,
                 result_queries=ContextResultQueries(opened.reads, clock=clock),

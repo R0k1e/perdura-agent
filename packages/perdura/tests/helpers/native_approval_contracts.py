@@ -1,9 +1,8 @@
-"""Current native approval commands over valid Context, Run and Step fixtures."""
+"""Current approval commands over a Context whose code asks."""
 
 from dataclasses import dataclass
 
 from perdura.abi.notice.message import Message
-from perdura.abi.plugin.channel import CommunicationOrigin
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
@@ -49,12 +48,12 @@ from perdura.primitive.identities import MessageId, OccurredAt, ResourceId
 
 from helpers.context_definitions import context_commands
 from helpers.context_execution import read_responsible
-from helpers.declared_waker_fixtures import (
+from helpers.native_work import (
     CONTEXT_ID,
-    RUN_ID,
-    STEP_ID,
-    project_context_batch,
-    state_with_prior_run,
+    folded,
+    opened_context,
+    with_code,
+    with_inference,
 )
 
 
@@ -77,7 +76,7 @@ def resolve_native_approval(
     waits_for_decision: bool = True,
 ) -> NativeApprovalResult:
     """Post a canonical request, then decide and project the registered answer."""
-    initial = state_with_prior_run()
+    initial = with_code(with_inference(opened_context()))
     declarations = initial.record.declarations
     if rules:
         declarations = declarations.model_copy(
@@ -107,7 +106,7 @@ def resolve_native_approval(
             ),
         }
     )
-    opened = project_context_batch(
+    opened = folded(
         seeded,
         opening_communication_facts(
             responsible=read_responsible(initial),
@@ -125,7 +124,7 @@ def resolve_native_approval(
         content=InteractionRequestContent(
             kind=MessageContentKind.INTERACTION_REQUEST,
             context_id=CONTEXT_ID,
-            run_id=RUN_ID,
+            run_id=None,
             request=ApprovalRequest(
                 intent=InteractionIntent.APPROVAL,
                 title="Approve release access",
@@ -139,19 +138,17 @@ def resolve_native_approval(
         message_id=MessageId("approval-request"),
         occurred_at=OccurredAt(4),
         reply_to=None,
-        origin=CommunicationOrigin(
-            context_id=CONTEXT_ID, run_id=RUN_ID, step_id=STEP_ID
-        ),
+        origin=None,
     )
     if not post_definition.authorizer(post, opened):
         raise ValueError("Native fixture must authorize its canonical request")
-    requested = project_context_batch(opened, post_definition.decision(post, opened))
+    requested = folded(opened, post_definition.decision(post, opened))
     policy_ids = tuple(
         MessageId(f"approval-policy-{index}") for index in range(len(permissions))
     )
     resolution = ResolveInteraction(
         context_id=CONTEXT_ID,
-        run_id=RUN_ID,
+        run_id=None,
         channel_id=operator_channel_id(CONTEXT_ID),
         sender_endpoint_id=dashboard_endpoint_id(CONTEXT_ID),
         request_message_id=post.message_id,
@@ -172,7 +169,7 @@ def resolve_native_approval(
     facts = definition.decision(resolution, requested)
     return NativeApprovalResult(
         before=requested,
-        after=project_context_batch(requested, facts),
+        after=folded(requested, facts),
         facts=facts,
         policy_ids=policy_ids,
     )

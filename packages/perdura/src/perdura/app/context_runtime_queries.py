@@ -465,11 +465,6 @@ class ContextRuntimeQueries:
             current, admission.origin.operation_id
         )
 
-    async def run_configuration(self, run: RunRecord) -> ResolvedContext:
-        """The configuration one Run was admitted with, read now if still stored."""
-
-        return (await self.run_with_configuration(run)).configuration
-
     async def inference_configuration(
         self, state: ContextState, inference_id: OperationId
     ) -> ResolvedContext:

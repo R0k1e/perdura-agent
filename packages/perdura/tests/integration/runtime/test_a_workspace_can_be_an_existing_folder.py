@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
+from helpers.context_view import ContextView
 from helpers.conversation_runs import permitted_personal_context
 from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
@@ -34,8 +35,6 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
     inference_public_id,
 )
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.inbox.inputs import conversation_input
 from perdura.primitive.identities import ContextId, MessageId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -102,8 +101,8 @@ async def _create(host: LaneHost, key: str, folder: Path) -> str:
     return created.json()["context_id"]
 
 
-def _latest_inference(state: ContextState) -> InferenceAdmission:
-    admitted = tuple(item for item in state.code_runs.admissions if item.lifecycle)
+def _latest_inference(state: ContextView) -> InferenceAdmission:
+    admitted = tuple(item for item in state.inferences if item.lifecycle)
     assert admitted, "no Inference was admitted"
     return max(admitted, key=lambda item: float(item.admitted_at))
 
@@ -129,12 +128,12 @@ async def _settled(
     if native_execution():
         outcome = run_outcome(settled)
         assert outcome.status is RunOutcomeStatus.RETURNED, outcome.error
-        records = settled.code_runs.records_of(
+        records = settled.code_runs_of(
             inference_public_id(_latest_inference(settled).origin)
         )
         assert records
         for record in records:
-            code = settled.code_runs.settlement(record.code_run_id)
+            code = settled.code_run_end(record.code_run_id)
             assert code is not None and code.outcome is CodeRunOutcome.SUCCEEDED
     return json.loads(
         (
@@ -244,15 +243,13 @@ async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
                     read_test_context_state, ContextId(child_id)
                 )
                 (child_inference_id,) = {
-                    code.inference_id for code in child_state.code_runs.records
+                    code.inference_id for code in child_state.code_runs
                 }
                 assert child_inference_id is not None
-                child_inference = child_state.code_runs.inference_admission(
-                    child_inference_id
-                )
+                child_inference = child_state.find_inference(child_inference_id)
                 assert child_inference is not None
                 assert child_inference.origin.input_message_id == child_request_id
-                incoming = conversation_input(child_state, child_request_id)
+                incoming = child_state.find_input(child_request_id)
                 assert incoming is not None
                 assert incoming.source_context_id == ContextId(child_id)
                 assert incoming.source_message_id == child_request_id
@@ -260,29 +257,26 @@ async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
                     ContextId(child_id), ContextId(first_id)
                 )
                 assert incoming.channel_id == parent_channel
-                activation = child_state.communication.posted_message(child_request_id)
+                activation = child_state.message(child_request_id)
                 assert activation.sender_endpoint_id == context_endpoint_id(
                     ContextId(first_id)
                 )
                 assert activation.channel_id == parent_channel
                 assert tuple(
                     message.message_id
-                    for message in child_state.communication.all_messages()
+                    for message in child_state.messages
                     if message.channel_id == parent_channel
                 ) == (child_request_id,)
-                assert child_state.work.items == ()
+                assert child_state.work_items == ()
                 (opening,) = (
                     admission
-                    for admission in child_state.code_runs.admissions
+                    for admission in child_state.inferences
                     if admission.origin.operation_id != child_inference_id
                 )
                 assert opening.lifecycle is not None
                 assert opening.lifecycle.phase is InferencePhase.SUCCEEDED
                 assert (
-                    child_state.code_runs.records_of(
-                        inference_public_id(opening.origin)
-                    )
-                    == ()
+                    child_state.code_runs_of(inference_public_id(opening.origin)) == ()
                 )
             assert (folder / "notes.txt").read_text() == "first line\nsecond line\n"
             assert (folder / ".perdura" / "memory" / "shared.md").is_file()

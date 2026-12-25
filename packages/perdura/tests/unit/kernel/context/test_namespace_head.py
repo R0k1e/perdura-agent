@@ -1,231 +1,91 @@
-"""The Context's namespace head moves with each generation-bearing terminal commit."""
+"""The Context's namespace is what the code that ended last left behind."""
 
-from __future__ import annotations
+from pathlib import Path
 
-from helpers.context_definitions import context_commands
-from helpers.context_execution import bind_responsible, read_responsible
-from helpers.historical_step_commands import (
-    RunOpeningFacts,
-    StartRun,
-    StartStep,
-    opening_brief_message_ids,
-)
-from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.notice.message import (
-    MessageAuthority,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
-from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.context.admission import admit_run
-from perdura.kernel.context.definitions import context_message_definitions
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import (
-    ErrorCategory,
-    StepOutput,
-    StepTerminal,
-    StepTerminalKind,
-)
+import pytest
+from helpers.lived_context import LivedContext, open_lived_context
+from perdura.kernel.context.code_run_state import CodeRunClaim, CodeRunOutcome
+from perdura.kernel.context.rows import CODE_RUN_SETTLEMENT, NAMESPACE
 from perdura.kernel.execution.namespace_generation import (
+    NamespaceGenerationCommit,
     NamespaceGenerationRef,
     NamespaceLineageEntry,
     NamespaceManifestChecksum,
 )
-from perdura.kernel.run.commands import (
-    RecordStepExit,
-    RunContinue,
-    RunFail,
-    RunTransition,
-)
-from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
-from perdura.kernel.run.generation_recovery import namespace_lineage
-from perdura.kernel.run.models import RunInvocation
-from perdura.primitive.identities import (
-    CommandId,
-    ContextId,
-    MessageId,
-    OccurredAt,
-    OperationId,
-    RunId,
-    RuntimeComponentId,
-    StepId,
-)
-
-_CONTEXT = ContextId("research")
-_FIRST = RunId("first")
-_SECOND = RunId("second")
-_SOURCE = RuntimeMessageSource(
-    kind=MessageSourceKind.RUNTIME,
-    content_authority=MessageAuthority.RUNTIME,
-    component_id=RuntimeComponentId("test"),
-)
+from perdura.primitive.identities import MessageId
 
 
-def _apply(state: ContextState, name: str, data: object) -> ContextState:
-    definition = next(item for item in context_commands() if str(item.name) == name)
-    for message in definition.decision(data, state):
-        reducer = next(
-            item.reducer
-            for item in context_message_definitions()
-            if item.name == message.meta.name
-        )
-        result = reducer(state, message)
-        assert isinstance(result, ContextState)
-        state = result
-    return state
+async def _head(context: LivedContext) -> NamespaceLineageEntry | None:
+    return await context.store.read(lambda rows: rows.get(NAMESPACE, "singleton"))
 
 
-def _admit(state: ContextState, run_id: RunId) -> ContextState:
-    lineage = ContextLineage(nodes=(state.record,))
-    return admit_run(
-        state,
-        RunInvocation(
-            context_id=_CONTEXT,
-            run_id=run_id,
-            operation_id=OperationId(f"invoke-{run_id}"),
-        ),
-        lineage,
-        configuration=resolve_context(lineage),
-        responsible=read_responsible(state),
-        system_recovery_ceiling=3,
-    )
-
-
-def _context() -> ContextState:
-    initial = bind_responsible(
-        ContextState(
-            record=ContextRecord(
-                context_id=_CONTEXT,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title="Research",
-                instructions="Durable goal",
-            ),
-        )
-    )
-    return _admit(initial, _FIRST)
-
-
-def _start(state: ContextState, run_id: RunId) -> ContextState:
-    return _apply(
-        state,
-        "run.start",
-        StartRun(
-            context_id=_CONTEXT,
-            run_id=run_id,
-            message_id=MessageId(f"{run_id}-started"),
-            occurred_at=OccurredAt(1),
-            source=_SOURCE,
-            opening_facts=RunOpeningFacts(),
-            opening_brief_message_ids=opening_brief_message_ids(
-                CommandId(f"{run_id}-start")
-            ),
-        ),
-    )
-
-
-def _settle_step(
-    state: ContextState,
-    run_id: RunId,
-    index: int,
-    *,
-    manifest: str | None,
-    transition: RunTransition | None = None,
-) -> ContextState:
-    step_id = StepId(f"{run_id}-step-{index}")
-    state = _apply(
-        state,
-        "run.start_step",
-        StartStep(
-            context_id=_CONTEXT,
-            run_id=run_id,
-            step_id=step_id,
-            seq=state.next_step_seq(),
-            attempt=1,
-            inbox_message_ids=(),
-            message_id=MessageId(f"{step_id}-started"),
-            occurred_at=OccurredAt(2 + index),
-            source=_SOURCE,
-        ),
-    )
-    return _apply(
-        state,
-        "run.record_step_exit",
-        RecordStepExit(
-            context_id=_CONTEXT,
-            run_id=run_id,
-            step_id=step_id,
-            attempt=1,
-            terminal=StepTerminal(
-                kind=StepTerminalKind.COMPLETED,
-                output=StepOutput(value=None),
-                error=None,
-                namespace_manifest_sha256=None
-                if manifest is None
-                else NamespaceManifestChecksum(manifest * 64),
-            ),
-            transition=transition or RunContinue(),
-            message_id=MessageId(f"{step_id}-terminal"),
-            occurred_at=OccurredAt(2.5 + index),
-            source=_SOURCE,
-        ),
-    )
-
-
-def _entry(run_id: RunId, index: int, manifest: str) -> NamespaceLineageEntry:
-    step_id = StepId(f"{run_id}-step-{index}")
+def _left_by(claim: CodeRunClaim, manifest: str) -> NamespaceLineageEntry:
     return NamespaceLineageEntry(
-        run_id=run_id,
-        step_id=step_id,
+        code_run_claim_id=claim.claim_id,
         generation=NamespaceGenerationRef(
-            step_terminal_message_id=MessageId(f"{step_id}-terminal"),
+            step_terminal_message_id=MessageId(f"{claim.code_run_id}:settled"),
             manifest_sha256=NamespaceManifestChecksum(manifest * 64),
         ),
     )
 
 
-def test_a_generation_bearing_terminal_commit_moves_the_head() -> None:
-    running = _start(_context(), _FIRST)
-    assert running.namespace_head is None
-    first = _settle_step(running, _FIRST, 0, manifest="a")
-    assert first.namespace_head == _entry(_FIRST, 0, "a")
-    assert first.step(StepId("first-step-0")).namespace_predecessor is None
-    second = _settle_step(first, _FIRST, 1, manifest="b")
-    assert second.namespace_head == _entry(_FIRST, 1, "b")
-    assert second.step(StepId("first-step-1")).namespace_predecessor == (
-        _entry(_FIRST, 0, "a")
-    )
+async def _saves(
+    context: LivedContext,
+    claim: CodeRunClaim,
+    manifest: str,
+    *,
+    outcome: CodeRunOutcome = CodeRunOutcome.SUCCEEDED,
+) -> None:
+    """The code ends and its names are saved over what the namespace held."""
 
-
-def test_a_terminal_without_a_generation_leaves_the_head() -> None:
-    first = _settle_step(_start(_context(), _FIRST), _FIRST, 0, manifest="a")
-    unchanged = _settle_step(first, _FIRST, 1, manifest=None)
-    assert unchanged.namespace_head == first.namespace_head
-
-
-def test_the_lineage_follows_execution_order_across_runs() -> None:
-    failed = _settle_step(
-        _settle_step(_start(_context(), _FIRST), _FIRST, 0, manifest="a"),
-        _FIRST,
-        1,
-        manifest="b",
-        transition=RunFail(
-            error=RunFailure(
-                category=ErrorCategory.EXECUTION_FAILED,
-                developer=DeveloperDiagnostic(summary="stop here"),
-                agent_sentence="stop here",
-                exit_code=1,
-            ),
-            origin=RunFailureClaimOrigin.AGENT_CLAIMED,
+    await context.ends(
+        claim,
+        outcome=outcome,
+        namespace_commit=NamespaceGenerationCommit(
+            generation=_left_by(claim, manifest).generation,
+            predecessor=await _head(context),
         ),
     )
-    later = _settle_step(
-        _start(_admit(failed, _SECOND), _SECOND), _SECOND, 0, manifest="c"
+
+
+@pytest.mark.parametrize("outcome", [CodeRunOutcome.SUCCEEDED, CodeRunOutcome.FAILED])
+async def test_code_that_saves_its_names_moves_the_head(
+    tmp_path: Path, outcome: CodeRunOutcome
+) -> None:
+    context = await open_lived_context(tmp_path / "domain.db")
+    inference = await context.answers(await context.hears("Set both names."))
+    first = await context.runs("first", inference)
+    assert await _head(context) is None
+    await _saves(context, first, "a")
+    assert await _head(context) == _left_by(first, "a")
+
+    second = await context.runs("second", inference, turn=1)
+    await _saves(context, second, "b", outcome=outcome)
+
+    assert await _head(context) == _left_by(second, "b")
+    settled = await context.store.read(
+        lambda rows: rows.get(CODE_RUN_SETTLEMENT, "second")
     )
-    assert namespace_lineage(later, 2) == (
-        _entry(_SECOND, 0, "c"),
-        _entry(_FIRST, 1, "b"),
-    )
-    assert namespace_lineage(later, 3)[2] == _entry(_FIRST, 0, "a")
+    assert settled is not None and settled.outcome is outcome
+    # What it replaced stays named, so an older save can still be found.
+    assert settled.namespace_commit is not None
+    assert settled.namespace_commit.predecessor == _left_by(first, "a")
+    await context.close()
+
+
+async def test_code_that_saves_nothing_leaves_the_head(tmp_path: Path) -> None:
+    context = await open_lived_context(tmp_path / "domain.db")
+    inference = await context.answers(await context.hears("Set a name."))
+    first = await context.runs("first", inference)
+    await _saves(context, first, "a")
+
+    await context.ends(await context.runs("second", inference, turn=1))
+    await context.concludes(inference, turn=2)
+
+    assert await _head(context) == _left_by(first, "a")
+    # The next work starts from the same names.
+    later = await context.answers(await context.hears("Go on."))
+    await _saves(context, await context.runs("third", later), "c")
+    head = await _head(context)
+    assert head is not None and head.generation.manifest_sha256 == "c" * 64
+    await context.close()

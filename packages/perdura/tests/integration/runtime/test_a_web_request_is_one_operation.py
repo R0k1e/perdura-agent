@@ -14,6 +14,7 @@ from pathlib import Path
 
 import aiosqlite
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
@@ -25,11 +26,9 @@ from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.abi.plugin.permission import PermissionRulesDraft
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
-from perdura.primitive.identities import ContextId
 from perdura.sdk._generated.models import NetworkNamespace
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.sandbox")]
@@ -154,7 +153,7 @@ True  # perdura-test: report returned
         )
     requests = [
         operation
-        for operation in run.state.operations.operations
+        for operation in run.state.operations
         if operation.request.name == "web.request"
     ]
     assert len(requests) == 15, [str(op.error) for op in requests if op.error]
@@ -165,8 +164,7 @@ True  # perdura-test: report returned
     ]
     # Every end in the log is the end of its own Operation: none has a second.
     assert sorted(_recorded_ends(run)) == sorted(
-        str(operation.terminal_message_id)
-        for operation in run.state.operations.operations
+        str(operation.terminal_message_id) for operation in run.state.operations
     )
     assert max(origin.hits.values()) == 1
 
@@ -249,11 +247,8 @@ async def test_a_killed_host_never_sends_a_request_again(
         async with reopened.router.lifespan_context(reopened):
             server = host_server_state(reopened)
 
-            def settled(state: ContextState) -> bool:
-                return not state.code_runs.running and all(
-                    operation.phase is OperationPhase.SETTLED
-                    for operation in state.current_operations.operations
-                )
+            def settled(state: ContextView) -> bool:
+                return not state.running_code and not (state.open_operations)
 
             await wait_for_context_state(
                 server,
@@ -261,7 +256,7 @@ async def test_a_killed_host_never_sends_a_request_again(
                 predicate=settled,
                 what="the interrupted request to settle",
             )
-            state = await server.services.runtime.snapshot(ContextId(killed.context_id))
-        found = state.operations.get(killed.operation_id)
+            state = await view_context(server.services.runtime, killed.context_id)
+        found = state.find_operation(killed.operation_id)
         assert (None if found is None else found.outcome) == outcome
         assert origin.hits["/once"] == sent

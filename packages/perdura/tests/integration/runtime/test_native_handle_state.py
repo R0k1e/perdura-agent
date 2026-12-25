@@ -6,6 +6,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import converse, personal_context_id
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -80,8 +81,8 @@ async def test_a_native_handle_observes_its_operation_without_reading_the_result
                     operation_id = OperationId(
                         (workspace / "operation.txt").read_text()
                     )
-                    admitted = await runtime.snapshot(owner)
-                    operation = admitted.operations.require(operation_id)
+                    admitted = await view_context(runtime, owner)
+                    operation = admitted.operation(operation_id)
                     assert operation.phase is OperationPhase.EXECUTING
                     assert operation.deadline_at is not None
                     deadline = round(
@@ -89,8 +90,8 @@ async def test_a_native_handle_observes_its_operation_without_reading_the_result
                     )
                     assert deadline == _TIMEOUT_SECONDS
                     await converse(host, context, "Observe the download")
-                    during = await runtime.snapshot(owner)
-                    assert during.operations.require(operation_id).outcome is None
+                    during = await view_context(runtime, owner)
+                    assert during.operation(operation_id).outcome is None
                     running = json.loads((workspace / "running.json").read_text())
                     assert running["reference"] == "present"
                     assert running["outcome"] is None
@@ -103,26 +104,24 @@ async def test_a_native_handle_observes_its_operation_without_reading_the_result
                 ended = await wait_for_context_state(
                     server,
                     context_id=context,
-                    predicate=lambda state: state.operations.require(
-                        operation_id
-                    ).outcome
+                    predicate=lambda state: state.operation(operation_id).outcome
                     is not None,
                     what="the gated download Operation to settle",
                 )
-                operation = ended.operations.require(operation_id)
+                operation = ended.operation(operation_id)
                 assert operation.outcome is OperationOutcome.SUCCEEDED
                 elapsed = math.floor(
                     float(operation.terminal_clock - operation.requested_at)
                 )
                 await converse(host, context, "Observe and read the downloaded result")
-                final = await runtime.snapshot(owner)
+                final = await view_context(runtime, owner)
                 assert all(
                     item.outcome is CodeRunOutcome.SUCCEEDED
-                    for item in final.code_runs.settled
-                ), [(item.outcome, item.traceback) for item in final.code_runs.settled]
+                    for item in final.code_run_ends
+                ), [(item.outcome, item.traceback) for item in final.code_run_ends]
                 (result_read,) = (
                     item
-                    for item in final.operations.operations
+                    for item in final.operations
                     if item.request.name == "operation.result.read"
                 )
                 assert result_read.outcome is OperationOutcome.SUCCEEDED

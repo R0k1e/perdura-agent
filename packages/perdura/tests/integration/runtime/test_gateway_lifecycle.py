@@ -17,7 +17,6 @@ import httpx
 import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_definitions import context_message_registry
-from helpers.context_execution import read_responsible
 from helpers.instance_rows import (
     after_commands,
     instance_receipt,
@@ -25,11 +24,11 @@ from helpers.instance_rows import (
     run_command,
 )
 from helpers.instance_state import build_empty_instance_settings
+from helpers.native_work import with_code, with_inference
 from helpers.network_egress import configured_transport_egress
 from helpers.outbound_sends import outbound_send, outbound_sends
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.driver_spec import LlmDriverSpec
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -137,10 +136,8 @@ from perdura.kernel.communication.reducer import (
     CommunicationTransitionError,
     reduce_communication,
 )
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.models import ProviderReceipt
 from perdura.kernel.instance.gateways import (
@@ -157,11 +154,9 @@ from perdura.kernel.instance.webhooks import (
     WebhookEndpointId,
     WebhookSecretRef,
 )
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import LocalDeadline
-from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.syscall.messages import reduce_syscall_message
 from perdura.plugins.builtin.telegram.adapter import (
     enrich_telegram_webhook_event,
@@ -180,9 +175,7 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
-    OperationId,
     ResourceId,
-    RunId,
     RuntimeComponentId,
     SecretBindingId,
 )
@@ -194,7 +187,6 @@ _CHAT = "chat-1"
 _CHANNEL = ChannelId("channel-1")
 _CONTEXT = ContextId("context-1")
 _OTHER_CONTEXT = ContextId("context-2")
-_RUN = RunId("run-1")
 _INTERACTION_REQUEST = TypeAdapter(InteractionRequest)
 
 
@@ -557,24 +549,7 @@ def _context_state(
         ),
         communication=communication,
     )
-    lineage = ContextLineage(nodes=(state.record,))
-    admitted = admit_run(
-        state,
-        RunInvocation(
-            context_id=context_id,
-            run_id=_RUN,
-            operation_id=OperationId(f"{context_id}-run"),
-        ),
-        lineage,
-        configuration=resolve_context(lineage),
-        responsible=read_responsible(state),
-        system_recovery_ceiling=3,
-    )
-    # An approval card belongs to a Run that is executing, not one still queued.
-    running = run_by_id(admitted, _RUN).model_copy(update={"phase": RunPhase.RUNNING})
-    started = admitted.with_execution(running)
-    assert isinstance(started, ContextState)
-    return started
+    return with_code(with_inference(state))
 
 
 def _bound_runtime() -> _GatewayRuntime:
@@ -1127,7 +1102,7 @@ def _with_interaction_request(
                 content=InteractionRequestContent(
                     kind=MessageContentKind.INTERACTION_REQUEST,
                     context_id=_CONTEXT,
-                    run_id=_RUN,
+                    run_id=None,
                     request=request,
                 ),
                 attachments=(),

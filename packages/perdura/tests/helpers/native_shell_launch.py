@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from perdura.abi.execution.context import ExecutionSettings, FilesystemDirectoryPort
-from perdura.abi.execution.driver_spec import DriverKind, LlmDriverSpec
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.process_environment import (
@@ -19,7 +18,6 @@ from perdura.abi.execution.process_environment import (
     HostExecutionSnapshot,
 )
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
-from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.permission import (
     FilesystemObjectExtent,
     FilesystemPermissionObject,
@@ -29,7 +27,6 @@ from perdura.abi.plugin.permission import (
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.context.layout import (
     runtime_environment_root,
-    writable_artifact_roots,
 )
 from perdura.infra.runtime.execution.process_environment_preparation import (
     capture_startup_task_dotenv,
@@ -42,15 +39,13 @@ from perdura.infra.runtime.sandbox.filesystem_launch_lease import (
     NativeFilesystemLaunchLease,
 )
 from perdura.infra.runtime.sandbox.held_filesystem_view import HostFilesystemResources
-from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.execution.directives import RunActivation
-from perdura.kernel.execution.models import AttemptOrdinal
+from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.run.models import RunInvocation, RunRecord
-from perdura.primitive.identities import ContextId, OperationId, RunId
+from perdura.primitive.identities import ContextId, RunId
+
+from helpers.context_sandbox_profile import code_authority, compiled_for_code
 
 
 @dataclass(frozen=True)
@@ -93,9 +88,6 @@ def native_shell_launch(
     # As the production launch and Task environment do, create the roots the
     # profile binds writable before any process is constructed over them.
     for root in (
-        *writable_artifact_roots(
-            runtime / "artifacts", media, is_symlink=Path.is_symlink
-        ),
         runtime_environment_root(environment),
         runtime / "package-cache",
     ):
@@ -108,12 +100,10 @@ def native_shell_launch(
     )
     lineage = ContextLineage(nodes=(record,))
     settings = ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE)
-    policy = CurrentFilePolicy(
-        instance_id=LOCAL_INSTANCE_ID,
-        context_id=context_id,
-        goal_epoch=record.permission_goal_epoch,
-        lineage=lineage,
+    authority = code_authority(
+        record, LOCAL_INSTANCE_ID, lineage=lineage, defaults=settings
     )
+    policy = authority.policy
     projection = ContextFilesystemProjection(
         context_id=context_id,
         run_id=run_id,
@@ -129,21 +119,7 @@ def native_shell_launch(
             context_id if workspace_namespace is FilesystemNamespace.TASK else None
         ),
     )
-    run = RunRecord(
-        permission_goal_epoch=record.permission_goal_epoch,
-        invocation=RunInvocation(
-            context_id=context_id,
-            run_id=run_id,
-            operation_id=OperationId("native-shell-fixture"),
-        ),
-        responsible_endpoint_id=context_endpoint_id(context_id),
-        driver=LlmDriverSpec(
-            kind=DriverKind.LLM, model_id=None, description="Native Shell fixture"
-        ),
-        configuration=resolve_context(lineage, defaults=settings),
-        system_recovery_ceiling=3,
-    )
-    plan = ContextRunSandboxProfileResolver(
+    resolver = ContextRunSandboxProfileResolver(
         instance_root=owner_root,
         task_environment_cache_root=owner_root / "task-cache",
         host_environment=host_environment,
@@ -152,13 +128,10 @@ def native_shell_launch(
         protected_storage_directories=lambda: (),
         sealed_runtime_roots=lambda _: runtime_ro_paths,
         plugin_packages=lambda _: (),
-    )(
-        activation=RunActivation(
-            run=run,
-            attempt=AttemptOrdinal(1),
-            settings=settings,
-            file_policy=policy,
-        ),
+    )
+    plan = compiled_for_code(
+        resolver,
+        authority,
         projection=projection,
         runtime_root=runtime,
         environment_root=environment,

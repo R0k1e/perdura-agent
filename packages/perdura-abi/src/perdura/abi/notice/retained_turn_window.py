@@ -144,23 +144,6 @@ class RetainedTurnWindow(BaseModel):
             return ()
         return prior[-(self.bound or 0) :]
 
-    def evicted_before(self, current_step_index: int) -> int | None:
-        """The Step index this window has already evicted everything below.
-
-        ``None`` when the window never evicts anything, which is what makes an
-        unbounded window's Code History stay empty rather than making its
-        eviction cursor an arbitrarily small number. A jumping window answers
-        its own recorded floor directly rather than recomputing one from
-        ``current_step_index`` and the bound, which is exactly the divergence
-        this mode exists to close.
-        """
-
-        if self.is_unbounded:
-            return None
-        if self.mode is RetainedTurnWindowMode.JUMPING:
-            return self.floor
-        return current_step_index - (self.bound or 0)
-
 
 def _at_or_above(item: object, floor: int) -> bool:
     if not isinstance(item, _StepIndexed):

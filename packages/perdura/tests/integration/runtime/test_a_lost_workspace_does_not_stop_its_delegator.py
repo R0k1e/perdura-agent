@@ -16,6 +16,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
     answered,
     personal_context_id,
@@ -38,9 +39,7 @@ from perdura.infra.runtime import context_artifacts
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.context import actor
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState, CurrentContextState
-from perdura.kernel.inbox.entries import inbox_entries_named
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
+from perdura.kernel.context.state import CurrentContextState
 from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import ContextId as SdkContextId
 from perdura.sdk import (
@@ -92,10 +91,8 @@ def _await_item(work_item_id: str) -> str:
     return f"await me.get({work_item_id!r})"
 
 
-def _idle(state: ContextState) -> bool:
-    return not state.code_runs.pending and all(
-        run.phase in SETTLED_RUN_PHASES for run in state.runs
-    )
+def _idle(state: ContextView) -> bool:
+    return not state.open_code_runs
 
 
 @local_launch_effect(
@@ -104,7 +101,7 @@ def _idle(state: ContextState) -> bool:
 )
 async def _delegate(
     host: LaneHost, inference: DelegatedWorkInference, program: str
-) -> tuple[str, ContextState]:
+) -> tuple[str, ContextView]:
     """Open both Workspaces, delegate to each and wait until each has started."""
 
     server = host_server_state(host.app)
@@ -113,7 +110,7 @@ async def _delegate(
     await wait_for_context_state(
         server,
         context_id=personal,
-        predicate=lambda state: bool(state.code_runs.settled),
+        predicate=lambda state: bool(state.code_run_ends),
         what="Personal to open both Workspaces",
     )
     inference.answer_when(
@@ -131,15 +128,15 @@ async def _delegate(
             server,
             context_id=str(delegation.receiver_context_id),
             predicate=lambda state: _idle(state)
-            and any(item.progress for item in state.work.items),
+            and any(item.progress for item in state.work_items),
             what="the Workspace to start its task and go idle",
         )
     return personal, state
 
 
-def _resident(host: LaneHost, context_id: str) -> ContextState:
+async def _resident(host: LaneHost, context_id: str) -> ContextView:
     runtime = host_server_state(host.app).services.runtime
-    return runtime.resident_state(ContextId(context_id))
+    return await view_context(runtime, ContextId(context_id))
 
 
 async def _archive(host: LaneHost, workspace: str) -> None:
@@ -178,10 +175,10 @@ def _quarantine(monkeypatch: pytest.MonkeyPatch, workspace: str) -> None:
     monkeypatch.setattr(context_artifacts, "require_context_packages", require)
 
 
-def _notices(state: ContextState) -> list[JsonObject]:
+def _notices(state: ContextView) -> list[JsonObject]:
     """The inputs that told this Context an owner of its delegated work is lost."""
 
-    return [dict(frame.body) for frame in inbox_entries_named(state, _OWNER_LOST)]
+    return [dict(frame.body) for frame in state.inputs_named(_OWNER_LOST)]
 
 
 @pytest.fixture
@@ -210,8 +207,7 @@ async def _told_and_idle(host: LaneHost, personal: str, losses: int = 1) -> None
         host_server_state(host.app),
         context_id=personal,
         predicate=lambda state: _idle(state)
-        and [key[3] for key in state.inbox.settled_key_set()].count(_OWNER_LOST)
-        == losses,
+        and [name for name, _ in state.ended_input_ids].count(_OWNER_LOST) == losses,
         what="Personal to have read each loss",
     )
 
@@ -245,7 +241,7 @@ async def _told_once(
         what="Personal to answer the message posted after the loss",
     )
     runtime = host_server_state(host.app).services.runtime
-    told = _notices(await runtime.snapshot(ContextId(personal)))
+    told = _notices(await view_context(runtime, ContextId(personal)))
     assert [notice["delegation_id"] for notice in told] == list(lost)
 
 
@@ -253,8 +249,8 @@ async def _continue_past_the_loss(
     host: LaneHost,
     inference: DelegatedWorkInference,
     personal: str,
-    state: ContextState,
-) -> ContextState:
+    state: ContextView,
+) -> ContextView:
     """A new message is admitted, beta's result arrives and alpha cannot be awaited."""
 
     server = host_server_state(host.app)
@@ -283,12 +279,12 @@ async def _continue_past_the_loss(
         "await-alpha",
         execute_python_turn("Await alpha.", _await_item(str(alpha.work_item_id))),
     )
-    settled = len((_resident(host, personal)).code_runs.settled)
+    settled = len((await _resident(host, personal)).code_run_ends)
     await post_directed_message(host, personal, "await-alpha")
     return await wait_for_context_state(
         server,
         context_id=personal,
-        predicate=lambda state: len(state.code_runs.settled) > settled,
+        predicate=lambda state: len(state.code_run_ends) > settled,
         what="the await on the lost WorkItem to end",
     )
 
@@ -305,29 +301,29 @@ async def test_a_closed_workspace_is_reported_once_to_its_delegator(
             server = host_server_state(host.app)
             personal, state = await _delegate(host, inference, _AWAIT_ALPHA)
             alpha = state.delegations[0]
-            waiting = len((_resident(host, personal)).code_runs.settled)
+            waiting = len((await _resident(host, personal)).code_run_ends)
             await _archive(host, str(alpha.receiver_context_id))
             # The `await alpha` that was already waiting raises.
             raised = await wait_for_context_state(
                 server,
                 context_id=personal,
-                predicate=lambda state: len(state.code_runs.settled) > waiting
+                predicate=lambda state: len(state.code_run_ends) > waiting
                 and bool(_notices(state)),
                 what="the waiting code to end and Personal to read the loss",
             )
-            ended = raised.code_runs.settled[-1]
+            ended = raised.code_run_ends[-1]
             assert ended.outcome is CodeRunOutcome.FAILED, ended
             assert "closed" in (ended.traceback or ""), ended.traceback
             (notice,) = _notices(raised)
             assert notice["work_item_id"] == alpha.work_item_id
             assert notice["last_progress"] == "alpha halfway"
-            owner = _resident(host, str(alpha.receiver_context_id))
+            owner = await _resident(host, str(alpha.receiver_context_id))
             assert owner.record.lifecycle is ContextLifecycle.CLOSED
-            assert not owner.work.require(alpha.work_item_id).phase.is_terminal
+            assert not owner.work_item(alpha.work_item_id).phase.is_terminal
             if deleted:
                 await _delete(host, str(alpha.receiver_context_id))
             read = await _continue_past_the_loss(host, inference, personal, state)
-            ended = read.code_runs.settled[-1]
+            ended = read.code_run_ends[-1]
             assert ended.outcome is CodeRunOutcome.FAILED, ended
             assert ("deleted" if deleted else "closed") in (ended.traceback or "")
             assert read.delegations[0].outcome is None
@@ -347,7 +343,7 @@ async def test_a_quarantined_workspace_does_not_stop_its_delegator(
         _quarantine(monkeypatch, str(alpha.receiver_context_id))
         async with open_lane_host(tmp_path) as host:
             read = await _continue_past_the_loss(host, inference, personal, state)
-            ended = read.code_runs.settled[-1]
+            ended = read.code_run_ends[-1]
             assert ended.outcome is CodeRunOutcome.FAILED, ended
             assert "unavailable" in (ended.traceback or ""), ended.traceback
             assert read.delegations[0].outcome is None

@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from helpers.context_execution import responsible_descriptor
+from helpers.context_view import view_context
 from helpers.instance_actor import open_instance_log, running_instance
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
 from helpers.sqlite_transaction import sqlite_transaction
@@ -152,10 +153,10 @@ async def test_store_admission_rejects_context_history_that_no_longer_decodes(
                     parent_endpoint=responsible_descriptor(parent),
                 )
             )
-        provisioned = await opened.contexts.snapshot(owner)
+        provisioned = await view_context(opened.contexts, owner)
         await _change_context_settings(opened, owner, "before-corruption", "retained")
-        committed = await opened.contexts.snapshot(owner)
-        assert committed.log_position == provisioned.log_position + 1
+        committed = await view_context(opened.contexts, owner)
+        assert committed.position == provisioned.position + 1
         assert committed.record.declarations.settings.default_model_id == "retained"
 
     path = context_store_path(tmp_path, owner)
@@ -171,19 +172,19 @@ async def test_store_admission_rejects_context_history_that_no_longer_decodes(
 
     async with native_external_runs(tmp_path, recover=True) as recovered:
         with pytest.raises(ContextRuntimeUnavailableError) as unavailable:
-            await recovered.contexts.snapshot(owner)
+            await view_context(recovered.contexts, owner)
         cause = unavailable.value.__cause__
         assert isinstance(cause, MessageLogDecodeFailed)
         assert cause.name == parse_message_name("retired.message")
         with pytest.raises(ContextRuntimeUnavailableError) as retried:
-            await recovered.contexts.snapshot(owner)
+            await view_context(recovered.contexts, owner)
         assert retried.value.__cause__ is cause
         assert _stored_state(path) == current_state_before
         await _change_context_settings(
             recovered, sibling, "after-corruption", "healthy"
         )
         assert (
-            await recovered.contexts.snapshot(sibling)
+            await view_context(recovered.contexts, sibling)
         ).record.declarations.settings.default_model_id == "healthy"
         command_id = CommandId("instance-after-context-corruption")
         await recovered.instance.submit_instance(
@@ -263,7 +264,7 @@ async def test_object_permission_updates_keep_their_authority_after_store_recove
                 parent_endpoint=responsible_descriptor(parent),
             )
         )
-        state = await opened.contexts.snapshot(owner)
+        state = await view_context(opened.contexts, owner)
         command_id = CommandId("update-permission-level")
         await opened.contexts.submit(
             owner,
@@ -286,13 +287,15 @@ async def test_object_permission_updates_keep_their_authority_after_store_recove
             ),
             deadline=actor_test_deadline(),
         )
-        committed = await opened.contexts.snapshot(owner)
+        committed = await view_context(opened.contexts, owner)
         assert committed.record.declarations.permissions.rules == updated
 
     async with native_external_runs(tmp_path, recover=True) as recovered:
         async with recovered.coordinator.hold():
-            restored = await recovered.contexts.snapshot(owner)
-            lineage = await recovered.configurations.lineage_for_held(restored)
+            restored = await view_context(recovered.contexts, owner)
+            lineage = await recovered.configurations.lineage_for_held(
+                await recovered.contexts.snapshot(owner)
+            )
             write = PermissionRequirement(
                 object=account, level=PermissionLevel.READ_WRITE
             )
@@ -306,7 +309,7 @@ async def test_object_permission_updates_keep_their_authority_after_store_recove
                 ownership=(forbidden,),
             )
         assert restored.record.declarations.permissions.rules == updated
-        assert restored.log_position == committed.log_position
+        assert restored.position == committed.position
         assert decision.allowed == (write,)
         assert decision.denied == (forbidden,)
 
@@ -354,12 +357,12 @@ async def test_corrupt_context_current_state_quarantines_only_its_owner(
 
     async with native_external_runs(tmp_path, recover=True) as recovered:
         with pytest.raises(ContextRuntimeUnavailableError) as unavailable:
-            await recovered.contexts.snapshot(owner)
+            await view_context(recovered.contexts, owner)
         cause = unavailable.value.__cause__
         assert isinstance(cause, ActorCurrentStateInvalid)
         assert "digest mismatch" in str(cause)
         with pytest.raises(ContextRuntimeUnavailableError) as retried:
-            await recovered.contexts.snapshot(owner)
+            await view_context(recovered.contexts, owner)
         assert retried.value.__cause__ is cause
         with sqlite_transaction(owner_path) as connection:
             corrupt_payload = connection.execute(
@@ -371,13 +374,13 @@ async def test_corrupt_context_current_state_quarantines_only_its_owner(
             ).fetchone()
         assert corrupt_payload == ('{"corrupt": true}',)
         assert (
-            await recovered.contexts.snapshot(sibling)
+            await view_context(recovered.contexts, sibling)
         ).record.declarations.settings.default_model_id == "sibling"
         await _change_context_settings(
             recovered, sibling, "sibling-after-corruption", "still-healthy"
         )
         assert (
-            await recovered.contexts.snapshot(sibling)
+            await view_context(recovered.contexts, sibling)
         ).record.declarations.settings.default_model_id == "still-healthy"
         assert recovered.instance.control_plane_fault is None
 
@@ -385,7 +388,7 @@ async def test_corrupt_context_current_state_quarantines_only_its_owner(
 async def _change_context_settings(
     opened: NativeExternalRuns, owner: ContextId, key: str, model: str
 ) -> None:
-    state = await opened.contexts.snapshot(owner)
+    state = await view_context(opened.contexts, owner)
     command_id = CommandId(key)
     await opened.contexts.submit(
         owner,

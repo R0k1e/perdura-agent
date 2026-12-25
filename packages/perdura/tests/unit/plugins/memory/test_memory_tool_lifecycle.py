@@ -40,7 +40,7 @@ from perdura.plugins.builtin.llm_wiki.memory_driver import (
     WriteMemoryTool,
 )
 from perdura.plugins.builtin.llm_wiki.store import INDEX_FILE_NAME
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, OperationId, RunId
 
 
 class _SandboxContextBase:
@@ -95,6 +95,7 @@ class _MemoryKernelContext:
     ) -> None:
         self.context_id = context_id
         self.run_id = run_id
+        self.operation_id = OperationId("memory-call")
         # Root first: the writer is its own workspace root here.
         self.context_lineage = (context_id,)
         self.workspace_context_id = None

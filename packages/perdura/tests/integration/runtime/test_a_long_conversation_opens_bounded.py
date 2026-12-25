@@ -28,7 +28,6 @@ from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.held_messages import RECENT_MESSAGES_PER_CHANNEL
 from perdura.kernel.context.history_not_loaded import MessageNotLoaded
 from perdura.kernel.context.state import CurrentContextState
-from perdura.kernel.delivery.sends import open_sends
 from perdura.primitive.identities import ContextId, MessageId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -93,13 +92,13 @@ async def test_a_long_conversation_opens_bounded_and_reads_old_messages(
             complete = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=personal_id,
-                predicate=lambda state: not open_sends(state.current_operations),
+                predicate=lambda state: not state.open_sends,
                 what="every posted Message to be delivered",
             )
             before = await _history(host, personal_id)
     logged = {
         message.content.text: message
-        for message in complete.communication.all_messages()
+        for message in complete.messages
         if isinstance(message.content, TextMessageContent)
         and message.content.text.startswith("log entry ")
     }
@@ -115,15 +114,11 @@ async def test_a_long_conversation_opens_bounded_and_reads_old_messages(
             assert isinstance(current, CurrentContextState)
             communication = current.communication
             assert not communication.is_complete
-            assert communication.message_count == len(
-                complete.communication.all_messages()
-            )
+            assert communication.message_count == len(complete.messages)
             # Each of the two Channels holds its recent Messages, and what
             # the person has not read yet; nothing near the whole log.
             assert len(communication.messages) < 4 * RECENT_MESSAGES_PER_CHANNEL
-            assert communication.latest_message() == (
-                complete.communication.latest_message()
-            )
+            assert communication.latest_message() == (complete.messages[-1])
             with pytest.raises(MessageNotLoaded):
                 communication.find_message(oldest.message_id)
             assert runtime.contexts.history_loads(context) == 0

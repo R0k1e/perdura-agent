@@ -9,18 +9,13 @@ from helpers.communication_state import with_messages
 from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _call
 from helpers.context_stream_reads import ContextStreamReads
-from helpers.conversation_state import validated_conversation_state
-from helpers.historical_step_commands import RECORD_STEP_EXIT
 from helpers.long_context_history import LONG_CONTEXT_ID
 from helpers.long_context_reads import call_context
 from helpers.native_external_runs import native_external_runs
 from helpers.native_run_communication import families, prepared_interaction
-from helpers.python_values import python_value_ref
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.run_owned_operations import InteractionOperation
-from perdura.abi.execution.syscall import OperationState
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -92,30 +87,10 @@ from perdura.kernel.communication.queries import (
 )
 from perdura.kernel.communication.read_index import communication_index
 from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.records import WorkState
-from perdura.kernel.execution.models import (
-    CancellationMode,
-    ErrorCategory,
-    StepOutput,
-    StepTerminal,
-    StepTerminalKind,
-)
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.idempotency import derive_message_id
-from perdura.kernel.run.commands import (
-    CancelRun,
-    RecordStepExit,
-    RunContinue,
-    RunFail,
-    RunReturn,
-)
-from perdura.kernel.run.definitions import CANCEL_RUN
-from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
 from perdura.kernel.run.models import RunPhase
 from perdura.primitive.identities import (
-    CommandId,
     ContextId,
     InstanceId,
     MessageId,
@@ -489,70 +464,38 @@ async def test_secret_reply_validates_required_fields_before_backend_or_domain_w
         assert not (tmp_path / "secrets.json").exists()
 
 
-@pytest.mark.parametrize(
-    "phase", [RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED]
-)
-async def test_interaction_reply_survives_settlement_of_requesting_run(tmp_path, phase):
-    async with _requested(tmp_path) as (runtime, context, request_id):
-        command_id = CommandId("settle-request-owner")
-        error = RunFailure(
-            category=ErrorCategory.UNKNOWN,
-            developer=DeveloperDiagnostic(summary="Failure"),
-            agent_sentence="Failure",
-            exit_code=1,
-        )
-        if phase is RunPhase.CANCELLED:
-            name = CANCEL_RUN
-            data = CancelRun(
-                context_id=context.context_id,
-                run_id=context.run_id,
-                mode=CancellationMode.HARD,
-                message_id=derive_message_id(command_id, 0),
-                occurred_at=context.clock(),
-                source=SOURCE,
-            )
-        else:
-            # A return settles only with no WorkItem open; the long history's
-            # plan is not this case's subject.
-            context.state = context.state.model_copy(update={"work": WorkState()})
-            name = RECORD_STEP_EXIT
-            data = RecordStepExit(
-                context_id=context.context_id,
-                run_id=context.run_id,
-                step_id=context.step_id,
-                attempt=run_by_id(context.state, context.run_id).attempt,
-                terminal=StepTerminal(
-                    kind=StepTerminalKind.COMPLETED,
-                    output=StepOutput(
-                        value=python_value_ref("result")
-                        if phase is RunPhase.SUCCEEDED
-                        else None
-                    ),
-                    error=None,
+def _requester_is(context, phase: RunPhase) -> None:
+    """The execution that asked, as an upgraded store may hold it."""
+
+    context.state = context.state.model_copy(
+        update={
+            "runs": (
+                run_by_id(context.state, context.run_id).model_copy(
+                    update={"phase": phase}
                 ),
-                transition=RunReturn(value=python_value_ref("result"))
-                if phase is RunPhase.SUCCEEDED
-                else RunFail(error=error, origin=RunFailureClaimOrigin.AGENT_CLAIMED),
-                message_id=derive_message_id(command_id, 0),
-                occurred_at=context.clock(),
-                source=SOURCE,
             )
-        await context.submit(Command(command_id=command_id, name=name, data=data))
-        assert run_by_id(context.state, context.run_id).phase is phase
-        context.commands.clear()
+        }
+    )
+
+
+@pytest.mark.parametrize("phase", tuple(RunPhase))
+async def test_a_reply_counts_once_whatever_became_of_the_requester(tmp_path, phase):
+    async with _requested(tmp_path) as (runtime, context, request_id):
+        _requester_is(context, phase)
         before = context.state
         result = await InteractionUseCases(
             runtime, approval_grants=HostApprovalGrants()
         ).respond(
             context.context_id,
             _confirmation(context, request_id),
-            call_context=_call("settled"),
+            call_context=_call("answer"),
         )
         assert isinstance(result, Success), result
-        assert run_by_id(context.state, context.run_id) == run_by_id(
-            before, context.run_id
-        )
+        assert result.unwrap().decision == "confirmed"
+        assert context.state.runs == before.runs
         assert len(_answers(context)) == 1
+        response = interaction_response_for(context.state.communication, request_id)
+        assert response.message_id == result.unwrap().message_id
 
 
 async def test_interaction_reply_refuses_a_second_resolution(tmp_path):
@@ -676,23 +619,8 @@ async def test_interaction_reply_refuses_an_unavailable_exact_request_owner(
 
 async def test_public_reply_survives_its_requesting_owner_cancelling(tmp_path):
     async with _requested(tmp_path) as (runtime, context, request_id):
-        command_id = CommandId("cancel-owner")
-        await context.submit(
-            Command(
-                command_id=command_id,
-                name=CANCEL_RUN,
-                data=CancelRun(
-                    context_id=context.context_id,
-                    run_id=context.run_id,
-                    message_id=derive_message_id(command_id, 0),
-                    occurred_at=context.clock(),
-                    source=SOURCE,
-                ),
-            )
-        )
-        assert run_by_id(context.state, context.run_id).phase is RunPhase.CANCELLING
+        _requester_is(context, RunPhase.CANCELLING)
         before = context.state
-        context.commands.clear()
         app = _http_boundary(runtime)
 
         async with httpx.AsyncClient(
@@ -707,49 +635,7 @@ async def test_public_reply_survives_its_requesting_owner_cancelling(tmp_path):
                 json=_confirmation(context, request_id).model_dump(mode="json"),
             )
         assert response.status_code == 200, response.text
-        assert run_by_id(context.state, context.run_id) == run_by_id(
-            before, context.run_id
-        )
-        assert len(_answers(context)) == 1
-
-
-def _queued_owner(context):
-    run = run_by_id(context.state, context.run_id).model_copy(
-        update={
-            "phase": RunPhase.QUEUED,
-            "step_ids": (),
-            "attempt": None,
-            "started_at": None,
-            "transition_message_id": None,
-            "transitioned_at": None,
-        }
-    )
-    context.state = validated_conversation_state(
-        context.state,
-        {
-            "runs": (run,),
-            "steps": (),
-            "operations": OperationState(),
-            "work": WorkState(),
-        },
-    )
-
-
-async def test_a_queued_owner_keeps_the_durable_reply_contract(tmp_path):
-    async with _requested(tmp_path) as (runtime, context, request_id):
-        _queued_owner(context)
-        before = context.state
-        result = await InteractionUseCases(
-            runtime, approval_grants=HostApprovalGrants()
-        ).respond(
-            context.context_id,
-            _confirmation(context, request_id),
-            call_context=_call("queued"),
-        )
-        assert isinstance(result, Success), result
-        assert run_by_id(context.state, context.run_id) == run_by_id(
-            before, context.run_id
-        )
+        assert context.state.runs == before.runs
         assert len(_answers(context)) == 1
 
 
@@ -763,15 +649,7 @@ async def test_request_lifecycle_and_attention_share_native_answerability(
 ):
     async with _requested(tmp_path) as (_runtime, context, request_id):
         if phase is not None:
-            context.state = context.state.model_copy(
-                update={
-                    "runs": (
-                        run_by_id(context.state, context.run_id).model_copy(
-                            update={"phase": phase}
-                        ),
-                    )
-                }
-            )
+            _requester_is(context, phase)
         lifecycle = interaction_request_lifecycle(
             communication=context.state.communication,
             operations=context.state.operations,
@@ -823,30 +701,13 @@ async def test_an_already_recorded_answer_outranks_unanswerable_owner_phase(
         assert lifecycle.state is InteractionRequestLifecycleState.ANSWERED
 
 
-@pytest.mark.parametrize("queued", [False, True])
+@pytest.mark.parametrize("phase", [RunPhase.QUEUED, RunPhase.CANCELLING])
 async def test_secret_reply_keeps_opaque_binding_across_execution_phase(
-    tmp_path, queued
+    tmp_path, phase
 ):
     settings, backend = _secrets(tmp_path)
     async with _requested(tmp_path, secret=True) as (runtime, context, request_id):
-        if queued:
-            _queued_owner(context)
-        else:
-            command_id = CommandId("cancel-secret-owner")
-            await context.submit(
-                Command(
-                    command_id=command_id,
-                    name=CANCEL_RUN,
-                    data=CancelRun(
-                        context_id=context.context_id,
-                        run_id=context.run_id,
-                        message_id=derive_message_id(command_id, 0),
-                        occurred_at=context.clock(),
-                        source=SOURCE,
-                    ),
-                )
-            )
-            assert run_by_id(context.state, context.run_id).phase is RunPhase.CANCELLING
+        _requester_is(context, phase)
         before = context.state
         context.commands.clear()
         result = await SecretInteractionUseCases(runtime, settings).respond(
@@ -865,9 +726,7 @@ async def test_secret_reply_keeps_opaque_binding_across_execution_phase(
             call_context=_call("unanswerable-secrets"),
         )
         assert isinstance(result, Success), result
-        assert run_by_id(context.state, context.run_id) == run_by_id(
-            before, context.run_id
-        )
+        assert context.state.runs == before.runs
         assert len(_answers(context)) == 1
 
 
@@ -1047,56 +906,6 @@ async def test_reply_intent_mismatch_refuses_before_new_domain_facts(tmp_path):
         assert isinstance(result, Failure)
         assert context.state == before
         assert context.commands == []
-
-
-async def test_reply_consumes_a_validated_waiting_owner_snapshot(tmp_path):
-    async with _requested(tmp_path) as (runtime, context, request_id):
-        command_id = CommandId("park-request-owner")
-        await context.submit(
-            Command(
-                command_id=command_id,
-                name=RECORD_STEP_EXIT,
-                data=RecordStepExit(
-                    context_id=context.context_id,
-                    run_id=context.run_id,
-                    step_id=context.step_id,
-                    attempt=run_by_id(context.state, context.run_id).attempt,
-                    terminal=StepTerminal(
-                        kind=StepTerminalKind.COMPLETED,
-                        output=StepOutput(value=None),
-                        error=None,
-                    ),
-                    transition=RunContinue(),
-                    message_id=derive_message_id(command_id, 0),
-                    occurred_at=context.clock(),
-                    source=SOURCE,
-                ),
-            )
-        )
-        # This unit case supplies a valid waiting read-model vector. Parking
-        # admission and its durable waker evidence are tested separately.
-        run = run_by_id(context.state, context.run_id).model_copy(
-            update={"phase": RunPhase.WAITING}
-        )
-        context.state = ContextState.model_validate(
-            {**context.state.model_dump(mode="python"), "runs": (run,)}
-        )
-        assert run_by_id(context.state, context.run_id).phase is RunPhase.WAITING
-        context.commands.clear()
-        result = await InteractionUseCases(
-            runtime, approval_grants=HostApprovalGrants()
-        ).respond(
-            context.context_id,
-            _confirmation(context, request_id),
-            call_context=_call("waiting-answer"),
-        )
-        assert isinstance(result, Success)
-        assert result.unwrap().decision == "confirmed"
-        assert len(_answers(context)) == 1
-        assert (
-            interaction_response_for(context.state.communication, request_id).message_id
-            == result.unwrap().message_id
-        )
 
 
 def _waiting_plugin_approval() -> ApprovalRequest:

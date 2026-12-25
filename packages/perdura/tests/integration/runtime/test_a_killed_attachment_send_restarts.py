@@ -14,7 +14,6 @@ from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import PostCommunicationMessage
-from perdura.kernel.delivery.sends import sends
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.identities import ContextId
@@ -103,7 +102,7 @@ async def test_a_committed_attachment_is_shown_once_after_restart(
             resource.raise_for_status()
             assert resource.text == "# Inspection notes"
             # Storing the Message is what shows it on the Dashboard.
-            assert not sends(state.current_operations)
+            assert not state.sends
             assert [
                 path.read_text()
                 for path in root.glob("contexts/*/shared/send-code-count")

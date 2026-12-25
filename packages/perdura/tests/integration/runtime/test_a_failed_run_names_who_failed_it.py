@@ -88,7 +88,7 @@ async def test_a_runtime_fault_reports_infra_failure(
     assert result.status is RunOutcomeStatus.FAILED, result
     assert result.error is not None
     assert "authentication_failed" in result.error, result.error
-    assert state.code_runs.records == ()
+    assert state.code_runs == ()
 
 
 @pytest.mark.anyio
@@ -115,10 +115,7 @@ async def test_the_consecutive_failure_ceiling_reports_limit_killed(
                 store_root, ContextId(result.context_id)
             )
 
-    settled = [
-        state.code_runs.settlement(record.code_run_id)
-        for record in state.code_runs.records
-    ]
+    settled = [state.code_run_end(record.code_run_id) for record in state.code_runs]
     assert [None if item is None else item.outcome for item in settled] == [
         CodeRunOutcome.FAILED
     ] * 4, settled

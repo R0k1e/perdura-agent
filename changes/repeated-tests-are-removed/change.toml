@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "repeated-tests-are-removed"
+
+[change.source]
+kind = "human_direction"
+summary = "Found while shortening the local gate within the architecture consolidation plan approved 2026-12-23/24: a test of a test helper and two cases that another file asks."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized, as part of the approved architecture consolidation work, removing tests that are certain to prove nothing beyond other tests, each with its covering test read."
+
+[change.contract]
+version = 1
+approved_base = "e26bdcbc415d4494be002f3089dbf4f860b37ff4" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "No behaviour loses its proof."
+acceptance = ["Each removed test is covered by a named test that was read."]
+
+[change.contract.autonomy]
+allowed = ["Remove test files, cases and helper options that only they use"]
+requires_confirmation = ["Removing a test whose behaviour no other test asks"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Remove the helper's own test with its option and the two repeated cases."

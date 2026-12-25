@@ -18,7 +18,6 @@ from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_command_admission import ContextCommandAdmission
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
-from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_plugin_use_cases import ContextPluginUseCases
 from perdura.app.context_provisioning import ContextProvisioningService
 from perdura.app.context_result_queries import ContextResultQueries
@@ -94,8 +93,8 @@ from helpers.builtin_plugins import (
 )
 from helpers.config_service import build_test_config_service
 from helpers.context_execution import responsible_descriptor
+from helpers.dashboard_queries import dashboard_queries
 from helpers.external_context_bootstrap import _refuse_egress, _RejectAgent
-from helpers.historical_step_commands import historical_step_writes
 from helpers.instance_actor import open_instance_log, running_instance
 from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.process_scratch import process_scratch_for_tests
@@ -319,7 +318,6 @@ async def native_external_runs(
                         state_selector=select_context_resources,
                         integrity_validator=partial(_verify_context_resource, root),
                     ),
-                    execution_config=resolved_execution_config,
                     skill_is_effective=lambda configuration, plugin, name: any(
                         item.plugin_name == plugin and item.declaration.name == name
                         for item in plugins.effective_skills(
@@ -446,7 +444,7 @@ async def native_external_runs(
                     services = ExternalRunServices(
                         context_creation=creation,
                         contexts=ContextUseCases(
-                            ContextDashboardQueries(
+                            dashboard_queries(
                                 reads,
                                 clock=control.command_time,
                                 result_queries=ContextResultQueries(
@@ -512,11 +510,3 @@ async def native_external_runs(
                         )
     finally:
         diagnostics.close()
-
-
-@asynccontextmanager
-async def historical_external_runs(root: Path, **kwargs):
-    """Open a writer for old seed facts; reopen its store with normal definitions."""
-    with historical_step_writes():
-        async with native_external_runs(root, **kwargs) as opened:
-            yield opened

@@ -30,7 +30,6 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.kernel.communication.context_opening import parent_context_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
 from perdura.sdk import FilesystemNamespace
@@ -80,29 +79,28 @@ async def test_the_personal_root_uses_the_workspace_creation_default(
             finished = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=personal_id,
-                predicate=lambda state: bool(inference_read_facts(state))
-                and inference_read_facts(state)[-1].phase.value
-                in {"succeeded", "failed"},
+                predicate=lambda state: bool(state.inference_facts)
+                and state.inference_facts[-1].phase.value in {"succeeded", "failed"},
                 what="Personal child creation",
             )
-            assert inference_read_facts(finished)[-1].error is None
+            assert finished.inference_facts[-1].error is None
             directory = host_server_state(host.app).services.runtime.state.contexts
             child_id = next(
                 entry.intent.context_id
                 for entry in directory.entries
                 if entry.intent.parent_context_id == personal_id
             )
-            (code,) = finished.code_runs.settled
+            (code,) = finished.code_run_ends
             assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
             child = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=child_id,
-                predicate=lambda state: bool(inference_read_facts(state))
-                and inference_read_facts(state)[-1].phase.value == "succeeded",
+                predicate=lambda state: bool(state.inference_facts)
+                and state.inference_facts[-1].phase.value == "succeeded",
                 what="the created Workspace's opening observation to finish",
             )
-            assert not child.work.items
-            assert not child.code_runs.records
+            assert not child.work_items
+            assert not child.code_runs
             assert child.record.parent_context_id == finished.record.context_id
             assert child.record.declarations.permissions.rules == ()
 
@@ -143,7 +141,7 @@ async def test_an_ordinary_host_read_needs_no_grant_and_a_stale_rule_does_not_st
         "source=events.source.timer.every(3600.0, max_fires=3))\n"
     )
     child_instructions = "Read the ordinary host report."
-    child_turns = f"instructions]\\n{child_instructions}"
+    child_turns = child_instructions
     child_call = (
         f"child = await workspace.open({child_instructions!r})\n"
         if owner_position == "personal"
@@ -198,14 +196,14 @@ async def test_an_ordinary_host_read_needs_no_grant_and_a_stale_rule_does_not_st
             waiting = await wait_for_context_state(
                 server,
                 context_id=owner_id,
-                predicate=lambda state: bool(inference_read_facts(state))
-                and inference_read_facts(state)[-1].phase.value == "succeeded",
+                predicate=lambda state: bool(state.inference_facts)
+                and state.inference_facts[-1].phase.value == "succeeded",
                 what="the ordinary host read and child open",
             )
-            assert inference_read_facts(waiting)[-1].error is None, (
-                inference_read_facts(waiting)[-1].error
-            )
-            (owner_code,) = waiting.code_runs.settled
+            assert waiting.inference_facts[-1].error is None, waiting.inference_facts[
+                -1
+            ].error
+            (owner_code,) = waiting.code_run_ends
             assert owner_code.outcome is CodeRunOutcome.SUCCEEDED, owner_code.traceback
             assert _approval_cards(waiting) == []
             directory = server.services.runtime.state.contexts
@@ -217,25 +215,25 @@ async def test_an_ordinary_host_read_needs_no_grant_and_a_stale_rule_does_not_st
             created_child = await wait_for_context_state(
                 server,
                 context_id=child_id,
-                predicate=lambda state: bool(inference_read_facts(state))
-                and inference_read_facts(state)[-1].phase.value == "succeeded",
+                predicate=lambda state: bool(state.inference_facts)
+                and state.inference_facts[-1].phase.value == "succeeded",
                 what="the child's opening observation to settle",
             )
-            assert not created_child.work.items
-            assert not created_child.code_runs.records
+            assert not created_child.work_items
+            assert not created_child.code_runs
             await post_directed_message(host, str(child_id), "Read the report first.")
             child = await wait_for_context_state(
                 server,
                 context_id=child_id,
-                predicate=lambda state: len(inference_read_facts(state))
-                == len(inference_read_facts(created_child)) + 1
-                and inference_read_facts(state)[-1].phase.value == "succeeded",
+                predicate=lambda state: len(state.inference_facts)
+                == len(created_child.inference_facts) + 1
+                and state.inference_facts[-1].phase.value == "succeeded",
                 what="the child's ordinary host read",
             )
-            assert inference_read_facts(child)[-1].error is None, inference_read_facts(
-                child
-            )[-1].error
-            (child_code,) = child.code_runs.settled
+            assert child.inference_facts[-1].error is None, child.inference_facts[
+                -1
+            ].error
+            (child_code,) = child.code_run_ends
             assert child_code.outcome is CodeRunOutcome.SUCCEEDED, child_code.traceback
             assert _approval_cards(child) == []
             after = await host.http.get(f"/ui-api/v1/contexts/{owner_id}/permissions")
@@ -274,19 +272,18 @@ async def test_an_ordinary_host_read_needs_no_grant_and_a_stale_rule_does_not_st
             finished = await wait_for_context_state(
                 server,
                 context_id=child_id,
-                predicate=lambda state: len(inference_read_facts(state))
-                > len(inference_read_facts(child))
-                and inference_read_facts(state)[-1].phase.value
-                in {"succeeded", "failed"},
+                predicate=lambda state: len(state.inference_facts)
+                > len(child.inference_facts)
+                and state.inference_facts[-1].phase.value in {"succeeded", "failed"},
                 what="the read after the stale filesystem none",
             )
-            assert inference_read_facts(finished)[-1].error is None, (
-                inference_read_facts(finished)[-1].error
-            )
+            assert finished.inference_facts[-1].error is None, finished.inference_facts[
+                -1
+            ].error
             returned = run_outcome(finished)
             assert returned.status is RunOutcomeStatus.RETURNED, finished
             assert returned.output == "approved", finished
-            assert finished.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
+            assert finished.code_run_ends[-1].outcome is CodeRunOutcome.SUCCEEDED
             assert _approval_cards(finished) == []
             assert report.read_text(encoding="utf-8") == "approved"
 
@@ -294,7 +291,7 @@ async def test_an_ordinary_host_read_needs_no_grant_and_a_stale_rule_does_not_st
 def _approval_cards(state) -> list[object]:
     return [
         message
-        for message in state.communication.all_messages()
+        for message in state.messages
         if message.content.kind.value == "interaction_request"
         and message.content.request.intent.value == "approval"
     ]
@@ -370,9 +367,9 @@ async def test_a_stored_context_none_does_not_refuse_owned_creation(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: bool(inference_read_facts(state))
-                and inference_read_facts(state)[-1].phase.value == "succeeded"
-                and inference_read_facts(state)[-1].error is None,
+                predicate=lambda state: bool(state.inference_facts)
+                and state.inference_facts[-1].phase.value == "succeeded"
+                and state.inference_facts[-1].error is None,
                 what="owned creation despite the stored context none",
             )
             directory = host_server_state(host.app).services.runtime.state.contexts
@@ -381,20 +378,20 @@ async def test_a_stored_context_none_does_not_refuse_owned_creation(
                 for entry in directory.entries
                 if entry.intent.parent_context_id == context_id
             )
-            (code,) = state.code_runs.settled
+            (code,) = state.code_run_ends
             assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
             child = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=child_id,
-                predicate=lambda state: bool(inference_read_facts(state))
-                and inference_read_facts(state)[-1].phase.value == "succeeded",
+                predicate=lambda state: bool(state.inference_facts)
+                and state.inference_facts[-1].phase.value == "succeeded",
                 what="the created child opening observation to settle",
             )
-            assert not child.work.items
-            assert not child.code_runs.records
+            assert not child.work_items
+            assert not child.code_runs
             refused = [
                 operation.error
-                for operation in state.operations.operations
+                for operation in state.operations
                 if operation.request.name == "agents.create"
                 and operation.outcome is not None
                 and operation.outcome.value != "succeeded"
@@ -418,8 +415,8 @@ async def test_owned_parent_child_hops_preserve_external_boundaries(
     outside.write_text("private", encoding="utf-8")
     parent_goal = "Own and communicate with a child."
     child_goal = "Check inherited boundaries and reply."
-    parent_route = f"instructions]\\n{parent_goal}"
-    child_route = f"instructions]\\n{child_goal}"
+    parent_route = parent_goal
+    child_route = child_goal
     with GoalRoutedInferenceServer(("Sibling is idle.",)) as inference:
         await configure_local_provider(root, inference.port, monkeypatch)
         async with open_lane_host(root) as host:
@@ -514,11 +511,11 @@ await me.get(request_id).reply("child-ready")""",
             opened = await wait_for_context_state(
                 server,
                 context_id=parent_id,
-                predicate=lambda state: bool(inference_read_facts(state))
-                and inference_read_facts(state)[-1].phase.value == "succeeded",
+                predicate=lambda state: bool(state.inference_facts)
+                and state.inference_facts[-1].phase.value == "succeeded",
                 what="the parent identity refusal checks and child creation",
             )
-            (opening_code,) = opened.code_runs.settled
+            (opening_code,) = opened.code_run_ends
             assert opening_code.outcome is CodeRunOutcome.SUCCEEDED, (
                 opening_code.traceback
             )
@@ -531,49 +528,49 @@ await me.get(request_id).reply("child-ready")""",
             child_opened = await wait_for_context_state(
                 server,
                 context_id=child_id,
-                predicate=lambda state: bool(inference_read_facts(state))
-                and inference_read_facts(state)[-1].phase.value == "succeeded",
+                predicate=lambda state: bool(state.inference_facts)
+                and state.inference_facts[-1].phase.value == "succeeded",
                 what="the child opening observation before assigned work",
             )
-            assert not child_opened.work.items
-            assert not child_opened.code_runs.records
+            assert not child_opened.work_items
+            assert not child_opened.code_runs
             await post_directed_message(
                 host, parent_id, "Send the verification request"
             )
             settled = await wait_for_context_state(
                 server,
                 context_id=parent_id,
-                predicate=lambda state: len(inference_read_facts(state)) == 3
-                and inference_read_facts(state)[-1].phase.value == "succeeded",
+                predicate=lambda state: len(state.inference_facts) == 3
+                and state.inference_facts[-1].phase.value == "succeeded",
                 what="the child reply and parent's state read",
             )
-            assert len(settled.code_runs.settled) == 3
-            for code in settled.code_runs.settled:
+            assert len(settled.code_run_ends) == 3
+            for code in settled.code_run_ends:
                 assert code.outcome is CodeRunOutcome.SUCCEEDED, (
                     code.traceback or code.detail
                 )
             first_child = await wait_for_context_state(
                 server,
                 context_id=child_id,
-                predicate=lambda state: len(inference_read_facts(state))
-                == len(inference_read_facts(child_opened)) + 1
-                and inference_read_facts(state)[-1].phase.value == "succeeded",
+                predicate=lambda state: len(state.inference_facts)
+                == len(child_opened.inference_facts) + 1
+                and state.inference_facts[-1].phase.value == "succeeded",
                 what="the child finishes the inherited boundary checks",
             )
-            (child_code,) = first_child.code_runs.settled
+            (child_code,) = first_child.code_run_ends
             assert child_code.outcome is CodeRunOutcome.SUCCEEDED, child_code.traceback
             assert _approval_cards(first_child) == []
             assert (
                 len(
                     [
                         event
-                        for event in first_child.events.subscriptions
+                        for event in first_child.subscriptions
                         if event.subscription.origin.value == "agent"
                     ]
                 )
                 == 2
             )
-            (outside_work,) = first_child.work.items
+            (outside_work,) = first_child.work_items
             assert outside_work.phase.value == "completed"
             # A child's idle inference makes no implicit return notification.
             # The child reports the verified result by an ordinary parent-channel Message.
@@ -599,21 +596,21 @@ await me.get(request_id).reply("child-ready")""",
             child_state = await wait_for_context_state(
                 server,
                 context_id=child_id,
-                predicate=lambda state: len(inference_read_facts(state))
-                == len(inference_read_facts(first_child)) + 1
-                and inference_read_facts(state)[-1].phase.value == "succeeded",
+                predicate=lambda state: len(state.inference_facts)
+                == len(first_child.inference_facts) + 1
+                and state.inference_facts[-1].phase.value == "succeeded",
                 what="child sends the verified result",
             )
             ready = await wait_for_context_state(
                 server,
                 context_id=parent_id,
-                predicate=lambda state: len(inference_read_facts(state))
-                == len(inference_read_facts(settled)) + 1
-                and inference_read_facts(state)[-1].phase.value == "succeeded",
+                predicate=lambda state: len(state.inference_facts)
+                == len(settled.inference_facts) + 1
+                and state.inference_facts[-1].phase.value == "succeeded",
                 what="the child Message wakes the idle parent once",
             )
-            assert ready.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
-            assert child_state.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
+            assert ready.code_run_ends[-1].outcome is CodeRunOutcome.SUCCEEDED
+            assert child_state.code_run_ends[-1].outcome is CodeRunOutcome.SUCCEEDED
             assert run_outcome(ready).output is True, ready
             assert run_outcome(child_state).output == 7, child_state
             inference.enqueue_for(
@@ -638,19 +635,18 @@ await me.get(request_id).reply("child-ready")""",
             continued = await wait_for_context_state(
                 server,
                 context_id=parent_id,
-                predicate=lambda state: len(inference_read_facts(state))
-                == len(inference_read_facts(ready)) + 1
-                and inference_read_facts(state)[-1].phase.value == "succeeded",
+                predicate=lambda state: len(state.inference_facts)
+                == len(ready.inference_facts) + 1
+                and state.inference_facts[-1].phase.value == "succeeded",
                 what="parent Channel send",
             )
-            assert continued.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
+            assert continued.code_run_ends[-1].outcome is CodeRunOutcome.SUCCEEDED
             last_child = await wait_for_context_state(
                 server,
                 context_id=child_id,
-                predicate=lambda state: len(inference_read_facts(state))
-                == len(inference_read_facts(child_state)) + 1
-                and inference_read_facts(state)[-1].phase.value == "succeeded",
+                predicate=lambda state: len(state.inference_facts)
+                == len(child_state.inference_facts) + 1
+                and state.inference_facts[-1].phase.value == "succeeded",
                 what="canonical child follow-up",
             )
-            assert last_child.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
-            assert not continued.steps and not last_child.steps
+            assert last_child.code_run_ends[-1].outcome is CodeRunOutcome.SUCCEEDED

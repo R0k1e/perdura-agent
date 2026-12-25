@@ -12,6 +12,7 @@ from types import TracebackType
 import anyio
 import httpx
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import (
     parked,
     wait_for_context_state,
@@ -43,7 +44,6 @@ from perdura.infra.runtime.native_notification import (
 )
 from perdura.kernel.context.code_run_state import inference_public_id
 from perdura.kernel.context.events.models import EventFired
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, RunId
 from perdura.sdk import (
     Client,
@@ -154,16 +154,16 @@ class _Run:
     run_id: RunId
     watches: _HeldWatches
 
-    def snapshot(self) -> ContextState:
-        return self.host.services.runtime.resident_state(self.context_id)
+    async def snapshot(self) -> ContextView:
+        return await view_context(self.host.services.runtime, self.context_id)
 
-    def events(self):
-        return self.snapshot().events.subscriptions
+    async def events(self):
+        return (await self.snapshot()).subscriptions
 
-    def agent_events(self):
+    async def agent_events(self):
         return tuple(
             record
-            for record in self.events()
+            for record in await self.events()
             if record.subscription.origin is EventSubscriptionOrigin.AGENT
         )
 
@@ -191,16 +191,14 @@ class _Session:
         snapshot = await wait_for_context_state(
             self.host,
             context_id=receipt.context_id,
-            predicate=lambda state: bool(state.code_runs.admissions),
+            predicate=lambda state: bool(state.inferences),
             what="the created Context's first execution",
         )
         return _Run(
             client=self.client,
             host=self.host,
             context_id=ContextId(receipt.context_id),
-            run_id=RunId(
-                str(inference_public_id(snapshot.code_runs.admissions[0].origin))
-            ),
+            run_id=RunId(str(inference_public_id(snapshot.inferences[0].origin))),
             watches=self.watches,
         )
 
@@ -315,7 +313,7 @@ async def test_separate_external_runs_keep_their_context_watchers(
         first = await session.start("run:watch-first")
         await _wait_for_parked(first)
         await _assert_context_watcher_is_armed(first)
-        [first_event] = first.agent_events()
+        [first_event] = await first.agent_events()
         assert first_event.status is EventSubscriptionStatus.ACTIVE
 
         cancelled_first = await first.client.contexts.cancel(
@@ -333,7 +331,7 @@ async def test_separate_external_runs_keep_their_context_watchers(
         )
         assert isinstance(cancelled_first, Success), cancelled_first
         await _wait_for_parked(first)
-        [first_event] = first.agent_events()
+        [first_event] = await first.agent_events()
         assert first_event.status is EventSubscriptionStatus.ACTIVE
 
         current = await session.start("run:watch-next")
@@ -344,7 +342,7 @@ async def test_separate_external_runs_keep_their_context_watchers(
             lambda roots: len(roots) >= 2,
             what="Context watchers for both external Runs",
         )
-        [current_event] = current.agent_events()
+        [current_event] = await current.agent_events()
         assert current_event.status is EventSubscriptionStatus.ACTIVE
 
         cancelled = await current.client.contexts.cancel(
@@ -362,7 +360,7 @@ async def test_separate_external_runs_keep_their_context_watchers(
         )
         assert isinstance(cancelled, Success), cancelled
         await _wait_for_parked(current)
-        [current_event] = current.agent_events()
+        [current_event] = await current.agent_events()
         assert current_event.status is EventSubscriptionStatus.ACTIVE
         await current.watches.wait_until(
             lambda roots: len(roots) >= 2,
@@ -382,19 +380,19 @@ async def test_closing_a_context_releases_its_native_watch_resources(
         run = await session.start("run:watch-context-close")
         await _wait_for_parked(run)
         await _assert_context_watcher_is_armed(run)
-        [event] = run.agent_events()
+        [event] = await run.agent_events()
         assert event.status is EventSubscriptionStatus.ACTIVE
 
         closed = await session.client.workspaces.archive(
             SDKContextId(str(run.context_id)),
             PublicWorkspaceArchiveRequest(
-                expected_revision=run.snapshot().record.revision
+                expected_revision=(await run.snapshot()).record.revision
             ),
             wait_for_archived=True,
             idempotency_key=IdempotencyKey("workspace:watch-context-close"),
         )
         assert isinstance(closed, Success), closed
-        assert run.snapshot().record.lifecycle is ContextLifecycle.CLOSED
+        assert (await run.snapshot()).record.lifecycle is ContextLifecycle.CLOSED
         await _assert_no_watcher(session.watches)
 
 
@@ -410,7 +408,7 @@ async def test_a_context_event_starts_a_run_after_its_registering_run_ends(
         registering_run = await session.start("run:watch-event-run")
         await _wait_for_parked(registering_run)
 
-        [event] = registering_run.agent_events()
+        [event] = await registering_run.agent_events()
         assert event.status is EventSubscriptionStatus.ACTIVE
         await _assert_context_watcher_is_armed(registering_run)
 
@@ -424,25 +422,25 @@ async def test_a_context_event_starts_a_run_after_its_registering_run_ends(
         fired_state = await wait_for_context_state(
             session.host,
             context_id=str(registering_run.context_id),
-            predicate=lambda state: state.events.require(
+            predicate=lambda state: state.subscription(
                 event.subscription.subscription_id
             ).last_fired_message_id
             is not None
             and any(
                 admission.origin.input_message_id
-                == state.events.require(
+                == state.subscription(
                     event.subscription.subscription_id
                 ).last_fired_message_id
-                for admission in state.code_runs.admissions
+                for admission in state.inferences
             ),
             what="a same-Context execution admitted by the persistent event input",
         )
-        fire_id = fired_state.events.require(
+        fire_id = fired_state.subscription(
             event.subscription.subscription_id
         ).last_fired_message_id
         [event_inference] = [
             admission
-            for admission in fired_state.code_runs.admissions
+            for admission in fired_state.inferences
             if admission.origin.input_message_id == fire_id
         ]
         assert event_inference.context_id == registering_run.context_id
@@ -460,7 +458,7 @@ async def test_a_context_event_starts_a_run_after_its_registering_run_ends(
         assert isinstance(source, FileEventValue)
         assert (source.path, str(source.change)) == ("arrivals/hit.txt", "created")
 
-        [event] = registering_run.agent_events()
+        [event] = await registering_run.agent_events()
         assert event.status is EventSubscriptionStatus.ACTIVE
         await session.watches.wait_until(
             lambda roots: workspace.resolve() in roots,
@@ -493,12 +491,12 @@ async def test_archiving_a_native_workspace_releases_its_file_watcher(
             and any(
                 record.subscription.origin is EventSubscriptionOrigin.AGENT
                 and record.status is EventSubscriptionStatus.ACTIVE
-                for record in current.events.subscriptions
+                for record in current.subscriptions
             ),
             what="the native workspace to settle with its watch active",
         )
         await _assert_context_watcher_is_armed(run)
-        revision = run.snapshot().record.revision
+        revision = (await run.snapshot()).record.revision
         closed = await session.client.workspaces.archive(
             SDKContextId(str(run.context_id)),
             PublicWorkspaceArchiveRequest(expected_revision=revision),

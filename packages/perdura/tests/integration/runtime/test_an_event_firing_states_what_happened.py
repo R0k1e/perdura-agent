@@ -75,14 +75,14 @@ async def _both_firings(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObje
                 host_server_state(host.app),
                 context_id=context,
                 predicate=lambda current: any(
-                    note.text == "The timer fired." for note in current.code_runs.notes
+                    note.text == "The timer fired." for note in current.notes
                 ),
                 what="the inference woken by the timer to finish",
             )
-            assert len(state.code_runs.settled) == 2
+            assert len(state.code_run_ends) == 2
             assert all(
                 settled.outcome is CodeRunOutcome.SUCCEEDED
-                for settled in state.code_runs.settled
+                for settled in state.code_run_ends
             )
             assert inference.request_count == 5
             file, continued, timer = native_input_facts(
@@ -93,12 +93,12 @@ async def _both_firings(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObje
             timer_fired = EventFired.model_validate(timer["body"])
             (watch_id,) = [
                 record.subscription.subscription_id
-                for record in state.events.subscriptions
+                for record in state.subscriptions
                 if isinstance(record.subscription.source, FileEventSource)
             ]
             (timer_id,) = [
                 record.subscription.subscription_id
-                for record in state.events.subscriptions
+                for record in state.subscriptions
                 if isinstance(record.subscription.source, TimerEventSource)
             ]
             assert file_fired.subscription_id == watch_id

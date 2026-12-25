@@ -12,16 +12,9 @@ from types import SimpleNamespace
 
 import pytest
 from helpers.communication_state import with_messages
-from helpers.context_definitions import context_message_registry
-from helpers.declared_waker_fixtures import (
-    CONTEXT_ID,
-    OTHER_RUN_ID,
-    OTHER_STEP_ID,
-    SOURCE,
-    project_context_batch,
-    state_with_prior_run,
-)
+from helpers.dashboard_queries import StateReceipts, dashboard_queries
 from helpers.long_context_reads import call_context
+from helpers.native_work import CONTEXT_ID, SOURCE, folded, opened_context
 from helpers.outbound_sends import outbound_send, outbound_sends
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
 from perdura.abi.execution.syscall import OperationPhase
@@ -30,7 +23,6 @@ from perdura.abi.plugin.channel import CommunicationOrigin
 from perdura.abi.plugin.delivery import DeliveryErrorCategory
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.tool.availability import AgentRole
-from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_result_queries import ContextResultQueries
 from perdura.kernel.communication.messages import (
     DeliveryTargetKind,
@@ -52,6 +44,8 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
+    RunId,
+    StepId,
 )
 
 _SENT = MessageId("weekly-report")
@@ -61,12 +55,11 @@ _NOTICE = MessageId("weekly-report-abandoned")
 def _sent_by_ended_execution(*, native: bool = False) -> ContextState:
     """A workspace whose ended execution sent a Message that then failed.
 
-    A native workspace has no Run: its sends are its CodeRuns' own.
+    A send recorded before native execution names its Run and Step; a native
+    one is its CodeRun's.
     """
 
-    state = state_with_prior_run()
-    if native:
-        state = ContextState(record=state.record, communication=state.communication)
+    state = opened_context()
     posted = PostedCommunicationMessage(
         message_id=_SENT,
         channel_id=ChannelId("im-chat"),
@@ -76,7 +69,7 @@ def _sent_by_ended_execution(*, native: bool = False) -> ContextState:
         reply_to=None,
         occurred_at=OccurredAt(1),
         origin=CommunicationOrigin(
-            context_id=CONTEXT_ID, run_id=OTHER_RUN_ID, step_id=OTHER_STEP_ID
+            context_id=CONTEXT_ID, run_id=RunId("prior"), step_id=StepId("prior-step")
         ),
     )
     send = outbound_send(
@@ -95,7 +88,10 @@ def _sent_by_ended_execution(*, native: bool = False) -> ContextState:
     if native:
         # A native send is its CodeRun's, and its outcome the CodeRun's input.
         posted = posted.model_copy(update={"code_run_id": "r_weekly", "origin": None})
-    record = state.record.model_copy(update={"layer": AgentRole.WORKSPACE})
+    # Its opening fact is in no log here, so the record names none.
+    record = state.record.model_copy(
+        update={"layer": AgentRole.WORKSPACE, "opened_message_id": None}
+    )
     return state.model_copy(
         update={
             "record": record,
@@ -103,17 +99,6 @@ def _sent_by_ended_execution(*, native: bool = False) -> ContextState:
                 state.communication, (*state.communication.all_messages(), posted)
             ),
             "operations": outbound_sends(*state.operations.operations, send),
-            "runs": tuple(
-                run.model_copy(
-                    update={
-                        "admitted_at": OccurredAt(0),
-                        "admitted_message_id": MessageId(
-                            f"{run.invocation.run_id}-admitted"
-                        ),
-                    }
-                )
-                for run in state.runs
-            ),
         }
     )
 
@@ -134,13 +119,11 @@ def _fail(state: ContextState) -> ContextState:
             ).recorded(),
         ),
     )
-    return project_context_batch(
-        state, (notice,), definitions=context_message_registry()
-    )
+    return folded(state, (notice,))
 
 
 async def _alerts(state):
-    class Reads:
+    class Reads(StateReceipts):
         async def directory(self, call):
             return SimpleNamespace(
                 entries=(
@@ -162,7 +145,7 @@ async def _alerts(state):
             return ()
 
     reads = Reads()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         reads,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(reads, clock=lambda: OccurredAt(10)),

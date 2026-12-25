@@ -15,8 +15,8 @@ from helpers.communication_state import (
 )
 from helpers.config_service import build_test_config_service
 from helpers.context_definitions import context_message_registry, no_effective_skills
-from helpers.context_execution import read_responsible
 from helpers.context_plugin_services import _call, _harness
+from helpers.native_work import with_code, with_inference
 from helpers.network_egress import configured_transport_egress
 from helpers.outbound_sends import no_secrets
 from helpers.scripted_mail_servers import ScriptedSMTPServer
@@ -40,7 +40,7 @@ from perdura.abi.plugin.email_credentials import (
     prepare_email_credentials,
     resolve_email_credential,
 )
-from perdura.abi.plugin.endpoint import email_endpoint_id
+from perdura.abi.plugin.endpoint import context_endpoint_id, email_endpoint_id
 from perdura.abi.plugin.gateway import (
     IMSetupSessionStartRequest,
     IngressQueueConfig,
@@ -122,24 +122,20 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import context_operator_channel
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.authorization import STALE_SETUP_REFUSAL
 from perdura.kernel.context.definitions import context_command_definitions
 from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
 )
-from perdura.kernel.context.resolution import resolve_context
 from perdura.kernel.delivery.notices import send_notice
 from perdura.kernel.delivery.sends import sends, sends_of
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.resource.models import (
     ByteCount,
     ResourceRecord,
     canonical_resource_locator,
 )
-from perdura.kernel.run.models import RunInvocation
 from perdura.plugins.builtin.email.adapter import StandardEmailAdapter
 from perdura.plugins.builtin.email.microsoft_oauth import (
     MicrosoftMailConfig,
@@ -156,11 +152,9 @@ from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
-    OperationId,
     PluginName,
     PluginVersion,
     ResourceId,
-    RunId,
 )
 from pydantic import SecretStr
 from returns.result import Success
@@ -312,21 +306,10 @@ async def configured_email(
     route = EmailDeliveryRoute(
         owner=account.owner,
         name="main",
-        execution=EmailExecutionOwner(context_id=owner, run_id=RunId("smtp-run")),
+        execution=EmailExecutionOwner(context_id=owner, run_id=None),
     )
     lineage = await host.queries.lineage(owner)
-    host.states[owner] = admit_run(
-        host.states[owner],
-        RunInvocation(
-            context_id=owner,
-            run_id=route.execution.run_id,
-            operation_id=OperationId("smtp-admission"),
-        ),
-        lineage,
-        configuration=resolve_context(lineage),
-        responsible=read_responsible(host.states[owner]),
-        system_recovery_ceiling=3,
-    )
+    host.states[owner] = with_code(with_inference(host.states[owner], lineage))
 
     async def configuration(actual_route):
         current = await host.queries.plugin_configuration(
@@ -448,9 +431,7 @@ async def queue_email(host, route, selection, message, policy, *, attachments=()
                 name=POST_MESSAGE,
                 data=PostCommunicationMessage(
                     channel_id=channel.definition.channel_id,
-                    sender_endpoint_id=run_by_id(
-                        host.states[owner], route.execution.run_id
-                    ).responsible_endpoint_id,
+                    sender_endpoint_id=context_endpoint_id(owner),
                     content=TextMessageContent(
                         kind=MessageContentKind.TEXT, text=message.text
                     ),
@@ -1082,9 +1063,7 @@ async def test_the_same_queued_smtp_effect_survives_revised_instructions_but_obe
                         occurred_at=OccurredAt(8),
                         source=EndpointMessageSource(
                             kind=MessageSourceKind.ENDPOINT,
-                            endpoint_id=run_by_id(
-                                before, route.execution.run_id
-                            ).responsible_endpoint_id,
+                            endpoint_id=context_endpoint_id(owner),
                         ),
                     ),
                 ),

@@ -116,25 +116,25 @@ async def test_provider_native_role_precedes_effect_and_all_object_grants(
                 predicate=lambda snapshot: any(
                     str(record.request.name) == operation
                     and record.phase is OperationPhase.SETTLED
-                    for record in snapshot.operations.operations
+                    for record in snapshot.operations
                 ),
                 what="actual provider Operation settlement",
             )
             calls = tuple(
                 record
-                for record in state.operations.operations
+                for record in state.operations
                 if str(record.request.name) == operation
             )
             assert len(calls) == 1
             assert not any(
                 isinstance(posted.content, InteractionRequestContent)
                 and isinstance(posted.content.request, ApprovalRequest)
-                for posted in state.communication.all_messages()
+                for posted in state.messages
             )
             record = calls[0]
             owned_subscriptions = tuple(
                 item.subscription
-                for item in state.events.subscriptions
+                for item in state.subscriptions
                 if item.subscription.origin is EventSubscriptionOrigin.AGENT
             )
             if role == "personal":
@@ -196,13 +196,13 @@ del native
                 and any(
                     str(record.request.name) == "unknown.handle_source"
                     and record.phase is OperationPhase.SETTLED
-                    for record in snapshot.operations.operations
+                    for record in snapshot.operations
                 ),
                 what="the original Agent request ended its code and parked",
             )
             targets = tuple(
                 record
-                for record in state.operations.operations
+                for record in state.operations
                 if str(record.request.name) == "unknown.handle_source"
             )
             assert len(targets) == 1
@@ -232,13 +232,13 @@ del native
                 predicate=lambda snapshot: any(
                     str(record.request.name) == "operation.result.read"
                     and record.phase is OperationPhase.SETTLED
-                    for record in snapshot.operations.operations
+                    for record in snapshot.operations
                 ),
                 what="the raw result read refused an Agent-supplied identity",
             )
             reads = tuple(
                 record
-                for record in state.operations.operations
+                for record in state.operations
                 if str(record.request.name) == "operation.result.read"
             )
             assert len(reads) == 1
@@ -284,13 +284,13 @@ await item.cancel()
                 predicate=lambda snapshot: any(
                     str(record.request.name) == "work.complete"
                     and record.phase is OperationPhase.SETTLED
-                    for record in snapshot.operations.operations
+                    for record in snapshot.operations
                 ),
                 what="the missing-receiver submission was structurally refused",
             )
             calls = tuple(
                 record
-                for record in state.operations.operations
+                for record in state.operations
                 if str(record.request.name) == "work.complete"
             )
             assert len(calls) == 1
@@ -302,4 +302,4 @@ await item.cancel()
             assert isinstance(issues, list) and len(issues) == 1
             assert isinstance(issues[0], dict)
             assert issues[0]["problem"] == "missing"
-            assert all(not item.results for item in state.work.items)
+            assert all(not item.results for item in state.work_items)

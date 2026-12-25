@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import (
     converse,
     permitted_workspace_context,
@@ -24,8 +25,6 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardNamespaceView,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -42,7 +41,7 @@ _SYNTHETIC_TOKEN = "fixture-only-secret-token"  # pragma: allowlist secret
 _PLACEHOLDER = secret_placeholder(_SECRET_NAME)
 
 
-async def _state(host: LaneHost, context: str) -> ContextState:
+async def _state(host: LaneHost, context: str) -> ContextView:
     return await wait_for_context_state(
         host_server_state(host.app),
         context_id=context,
@@ -108,11 +107,11 @@ async def test_expressions_are_evaluated_once_and_only_the_last_value_is_recorde
             context = await personal_context_id(host)
             await converse(host, context, "Evaluate, print and observe expressions")
             state = await _state(host, context)
-        (run,) = inference_read_facts(state)
+        (run,) = state.inference_facts
         assert run.phase is RunPhase.SUCCEEDED
         assert len(inference.received_payloads) == len(script)
-        binding, reading, printing, observed, failed, checked = state.code_runs.settled
-        assert [item.outcome for item in state.code_runs.settled] == [
+        binding, reading, printing, observed, failed, checked = state.code_run_ends
+        assert [item.outcome for item in state.code_run_ends] == [
             *([CodeRunOutcome.SUCCEEDED] * 4),
             CodeRunOutcome.FAILED,
             CodeRunOutcome.SUCCEEDED,
@@ -161,8 +160,8 @@ async def test_a_value_and_its_printed_and_shown_output_reach_the_next_request(
             context = await personal_context_id(host)
             await converse(host, context, "Show the note and evaluate the finding")
             state = await _state(host, context)
-        (run,) = inference_read_facts(state)
-        (settled,) = state.code_runs.settled
+        (run,) = state.inference_facts
+        (settled,) = state.code_run_ends
         assert run.phase is RunPhase.SUCCEEDED
         assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
         assert settled.value_excerpt == "{'checked': True}"
@@ -217,12 +216,10 @@ async def test_namespace_writers_follow_real_changes_beyond_the_excerpt(
             final = await _variables(host, context)
             state = await _state(host, context)
         assert len(inference.received_payloads) == len(script)
+        assert all(run.phase is RunPhase.SUCCEEDED for run in state.inference_facts)
+        built, changed, _, _ = state.code_run_ends
         assert all(
-            run.phase is RunPhase.SUCCEEDED for run in inference_read_facts(state)
-        )
-        built, changed, _, _ = state.code_runs.settled
-        assert all(
-            item.outcome is CodeRunOutcome.SUCCEEDED for item in state.code_runs.settled
+            item.outcome is CodeRunOutcome.SUCCEEDED for item in state.code_run_ends
         )
         assert initial["analysis"].excerpt == mutated["analysis"].excerpt
         assert "key_0499" not in initial["analysis"].excerpt
@@ -267,7 +264,7 @@ async def test_a_synthetic_secret_reference_is_displayed_by_name_and_placeholder
             await converse(host, context, "Read the synthetic secret reference")
             state = await _state(host, context)
             variables = await _variables(host, context)
-            stored, read = state.code_runs.settled
+            stored, read = state.code_run_ends
             detail = await _detail(host, context, stored.claim.code_run_id)
         assert len(inference.received_payloads) == len(script)
         assert stored.outcome is CodeRunOutcome.SUCCEEDED, stored.traceback

@@ -8,12 +8,10 @@ from helpers.context_completion import (
     run_outcome,
     wait_for_store_outcome,
 )
+from helpers.context_view import view_context
 from helpers.conversation_runs import permitted_workspace_context, post_directed_message
 from helpers.delegated_work import DelegatedWorkInference
-from helpers.host_context_observation import (
-    latest_inference_phase,
-    wait_for_context_state,
-)
+from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
@@ -25,7 +23,6 @@ from helpers.queued_inference import (
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
@@ -74,8 +71,8 @@ async def test_a_finished_workspace_keeps_its_value_when_the_operator_archives_i
             outcome = await wait_for_store_outcome(host.store_root, context_id)
             assert outcome.status is RunOutcomeStatus.RETURNED, outcome.error
             assert outcome.output == {"answer": 42}, outcome
-            finished = await host_server_state(host.app).services.runtime.current(
-                context_id
+            finished = await view_context(
+                host_server_state(host.app).services.runtime, context_id
             )
             assert finished.record.lifecycle is ContextLifecycle.OPEN
             archived = await host.http.post(
@@ -90,8 +87,8 @@ async def test_a_finished_workspace_keeps_its_value_when_the_operator_archives_i
             )
             assert lifecycle.status_code == 200, lifecycle.text
             assert lifecycle.json()["lifecycle"] == ContextLifecycle.CLOSED.value
-            closed = await host_server_state(host.app).services.runtime.current(
-                context_id
+            closed = await view_context(
+                host_server_state(host.app).services.runtime, context_id
             )
             reclaimed = run_outcome(closed)
             assert reclaimed.status is RunOutcomeStatus.RETURNED, reclaimed.error
@@ -128,13 +125,13 @@ async def test_a_parent_that_closes_an_unfinished_child_reads_it_closed(
             opened = await wait_for_context_state(
                 server,
                 context_id=parent_id,
-                predicate=lambda state: bool(state.code_runs.settled)
-                and latest_inference_phase(state)
+                predicate=lambda state: bool(state.code_run_ends)
+                and state.latest_phase
                 in {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED},
                 what="the Workspace to finish opening its child",
             )
-            assert latest_inference_phase(opened) is RunPhase.SUCCEEDED
-            (opening_code,) = opened.code_runs.settled
+            assert opened.latest_phase is RunPhase.SUCCEEDED
+            (opening_code,) = opened.code_run_ends
             assert opening_code.outcome is CodeRunOutcome.SUCCEEDED, (
                 opening_code.traceback
             )
@@ -147,16 +144,16 @@ async def test_a_parent_that_closes_an_unfinished_child_reads_it_closed(
             working = await wait_for_context_state(
                 server,
                 context_id=helper_id,
-                predicate=lambda state: bool(state.code_runs.settled)
-                and latest_inference_phase(state)
+                predicate=lambda state: bool(state.code_run_ends)
+                and state.latest_phase
                 in {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED}
-                and not state.code_runs.pending,
+                and not state.open_code_runs,
                 what="the helper to finish its inference",
             )
-            assert latest_inference_phase(working) is RunPhase.SUCCEEDED
-            (work_code,) = working.code_runs.settled
+            assert working.latest_phase is RunPhase.SUCCEEDED
+            (work_code,) = working.code_run_ends
             assert work_code.outcome is CodeRunOutcome.SUCCEEDED, work_code.traceback
-            assert [item.phase for item in working.work.items] == [WorkPhase.ACTIVE]
+            assert [item.phase for item in working.work_items] == [WorkPhase.ACTIVE]
             inference.answer_when(
                 "Stop the helper.",
                 code_tool_turn(
@@ -170,15 +167,15 @@ True""",
             settled = await wait_for_context_state(
                 server,
                 context_id=parent_id,
-                predicate=lambda state: len(state.code_runs.settled) >= 2
-                and latest_inference_phase(state)
+                predicate=lambda state: len(state.code_run_ends) >= 2
+                and state.latest_phase
                 in {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED},
                 what="the Workspace to finish closing its child",
             )
-            (last,) = inference_read_facts(settled)[-1:]
+            (last,) = settled.inference_facts[-1:]
             assert last.phase is RunPhase.SUCCEEDED, last
             assert last.error is None, last
-            close_code = settled.code_runs.settled[-1]
+            close_code = settled.code_run_ends[-1]
             assert close_code.outcome is CodeRunOutcome.SUCCEEDED, close_code.traceback
             closed = await wait_for_context_state(
                 server,
@@ -189,4 +186,4 @@ True""",
             )
 
             # Closing keeps state: the unfinished WorkItem stays for a reopen.
-            assert [item.phase for item in closed.work.items] == [WorkPhase.ACTIVE]
+            assert [item.phase for item in closed.work_items] == [WorkPhase.ACTIVE]

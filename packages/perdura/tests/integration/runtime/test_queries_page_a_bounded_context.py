@@ -16,6 +16,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import (
     converse,
     permitted_personal_context,
@@ -72,7 +73,6 @@ from perdura.kernel.communication.reply_queries import (
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.held_messages import RECENT_MESSAGES_PER_CHANNEL
 from perdura.kernel.context.state import ContextState, CurrentContextState
-from perdura.kernel.delivery.sends import open_sends
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -126,29 +126,29 @@ _CALL = BoundaryCallContext(
 )
 
 
-def _idle(state: ContextState) -> bool:
+def _idle(state: ContextView) -> bool:
     """Every inference ended, nothing waits to be taken, every send settled."""
 
     return (
-        bool(state.code_runs.admissions)
+        bool(state.inferences)
         and all(
             admission.lifecycle is not None and admission.lifecycle.phase in _ENDED
-            for admission in state.code_runs.admissions
+            for admission in state.inferences
         )
-        and not state.code_runs.pending
-        and not state.code_runs.running
-        and not open_sends(state.current_operations)
+        and not state.open_code_runs
+        and not state.running_code
+        and not state.open_sends
     )
 
 
-def _took(state: ContextState, message_id: MessageId) -> bool:
+def _took(state: ContextView, message_id: MessageId) -> bool:
     """Whether an inference that took this Message as input has ended.
 
     An input that another Context sent has an id of its own here, and an
     inference that takes several inputs at once names them by it.
     """
 
-    received = state.inbox.received_as(message_id)
+    received = state.received_as(message_id)
     return any(
         (
             admission.origin.input_message_id == message_id
@@ -158,23 +158,23 @@ def _took(state: ContextState, message_id: MessageId) -> bool:
         )
         and admission.lifecycle is not None
         and admission.lifecycle.phase in _ENDED
-        for admission in state.code_runs.admissions
+        for admission in state.inferences
     )
 
 
-def _side_channel(state: ContextState) -> tuple[ChannelId, ContextId]:
+def _side_channel(state: ContextView) -> tuple[ChannelId, ContextId]:
     """The Channel Personal shares with its child, and the child."""
 
     operator = operator_channel_id(state.record.context_id)
     (channel,) = (
         item.definition.channel_id
-        for item in state.communication.channels
+        for item in state.channels
         if item.definition.channel_id != operator
     )
     own = context_endpoint_id(state.record.context_id)
     (child,) = (
         membership.endpoint_id
-        for membership in state.communication.memberships
+        for membership in state.memberships
         if membership.channel_id == channel
         and membership.endpoint_id != own
         and str(membership.endpoint_id).startswith(CONTEXT_ENDPOINT_ROOT)
@@ -347,13 +347,13 @@ async def test_queries_over_a_bounded_context_page_the_store(
                 predicate=lambda state: any(
                     isinstance(message.content, TextMessageContent)
                     and message.content.text == f"side entry {_POSTED - 1}"
-                    for message in state.communication.messages
+                    for message in state.recent_messages
                 ),
                 what="the child's log to reach Personal",
             )
             (last_side,) = (
                 message.message_id
-                for message in posted.communication.messages
+                for message in posted.recent_messages
                 if isinstance(message.content, TextMessageContent)
                 and message.content.text == f"side entry {_POSTED - 1}"
             )
@@ -375,15 +375,11 @@ async def test_queries_over_a_bounded_context_page_the_store(
             )
             oldest = next(
                 message
-                for message in posted.communication.all_messages()
+                for message in posted.messages
                 if isinstance(message.content, TextMessageContent)
                 and message.content.text == "log entry 0"
             )
-            (sent,) = (
-                message
-                for message in posted.communication.all_messages()
-                if message.attachments
-            )
+            (sent,) = (message for message in posted.messages if message.attachments)
             channel = operator_channel_id(ContextId(personal_id))
             replied = await host.http.post(
                 f"/api/v1/contexts/{personal_id}/channels/{channel}/messages",
@@ -579,7 +575,7 @@ async def test_queries_over_a_bounded_context_page_the_store(
             )
             (took,) = (
                 admission
-                for admission in state.code_runs.admissions
+                for admission in state.inferences
                 if admission.origin.input_message_id == asked
                 or asked in admission.additional_input_ids
             )

@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import converse, personal_context_id
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
@@ -205,7 +206,7 @@ async def _bind_registration_secret(
         headers=headers("bind-registration-key", "bind-registration-key"),
     )
     assert bound.status_code == 200, bound.text
-    state = await host_server_state(host.app).services.runtime.snapshot(context_id)
+    state = await view_context(host_server_state(host.app).services.runtime, context_id)
     binding = next(
         item
         for item in state.record.declarations.secret_bindings
@@ -271,24 +272,24 @@ async def test_native_registers_a_credentialed_mcp_server_and_calls_it(
                 resolver=bindings,
             )
             await converse(host, context_id, "Register the server.")
-            first = await host_server_state(host.app).services.runtime.snapshot(
-                context_id
+            first = await view_context(
+                host_server_state(host.app).services.runtime, context_id
             )
-            (registered,) = first.code_runs.settled
+            (registered,) = first.code_run_ends
             assert registered.outcome is CodeRunOutcome.SUCCEEDED, registered.traceback
             (registration,) = [
                 operation
-                for operation in first.operations.operations
+                for operation in first.operations
                 if operation.request.name == "mcp.register"
             ]
             assert registration.run_id is None
             await converse(host, context_id, "Now add one to 41 with it.")
-            state = await host_server_state(host.app).services.runtime.snapshot(
-                context_id
+            state = await view_context(
+                host_server_state(host.app).services.runtime, context_id
             )
-            assert len(state.code_runs.settled) == 2
-            assert state.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED, (
-                state.code_runs.settled[-1].traceback
+            assert len(state.code_run_ends) == 2
+            assert state.code_run_ends[-1].outcome is CodeRunOutcome.SUCCEEDED, (
+                state.code_run_ends[-1].traceback
             )
             assert await _pending_requests(host) == []
             config = next(

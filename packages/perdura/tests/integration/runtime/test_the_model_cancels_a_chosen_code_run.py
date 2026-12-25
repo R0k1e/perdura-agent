@@ -40,12 +40,12 @@ async def test_the_model_cancels_the_code_run_it_names(
             running = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: len(state.code_runs.running) == 2,
+                predicate=lambda state: len(state.running_code) == 2,
                 what="both waits to run",
             )
             first, second = (
-                running.code_runs.running_submission(claim.claim_id)
-                for claim in running.code_runs.running
+                running.running_code_run(claim.claim_id)
+                for claim in running.running_code
             )
             assert first is not None and second is not None
             chosen = str(first.code_run_id)
@@ -64,18 +64,18 @@ async def test_the_model_cancels_the_code_run_it_names(
                 context_id=context,
                 predicate=lambda state: any(
                     item.claim.code_run_id == first.code_run_id
-                    for item in state.code_runs.settled
+                    for item in state.code_run_ends
                 ),
                 what="the chosen CodeRun to settle",
             )
             (cancelled,) = (
                 item
-                for item in settled.code_runs.settled
+                for item in settled.code_run_ends
                 if item.claim.code_run_id == first.code_run_id
             )
             assert cancelled.outcome is CodeRunOutcome.CANCELLED, cancelled
             assert "model" in cancelled.detail, cancelled.detail
             assert any(
                 claim.code_run_id == second.code_run_id
-                for claim in settled.code_runs.running
-            ), settled.code_runs.running
+                for claim in settled.running_code
+            ), settled.running_code
