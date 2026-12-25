@@ -90,12 +90,15 @@ class _Login:
     async def refresh(self) -> RemoteLoginState:
         return self.current
 
-    async def start_login(self) -> RemoteLoginState:
+    async def start_login(self, *, open_on_ready: bool = False) -> RemoteLoginState:
         self.current = RemoteLoginState(
             phase=RemoteLoginPhase.WAITING,
             login_url="https://login.tailscale.com/example",
         )
         return self.current
+
+    async def withdraw_open_wish(self) -> None:
+        return None
 
 
 @dataclass

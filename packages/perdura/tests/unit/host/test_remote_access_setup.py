@@ -281,7 +281,7 @@ async def test_completed_login_enables_remote_access_once_even_if_refresh_observ
             status_reader=authenticated,
             on_signed_in=enable_access,
         )
-        waiting = await controller.start_login()
+        waiting = await controller.start_login(open_on_ready=True)
         assert waiting.phase is RemoteLoginPhase.WAITING
         refreshed = await controller.refresh()
         terminal = await controller.wait_for_completion()
@@ -290,3 +290,117 @@ async def test_completed_login_enables_remote_access_once_even_if_refresh_observ
     assert refreshed.login_name == "owner@example.test"
     assert terminal.phase is RemoteLoginPhase.READY
     assert len(enabled) == 1
+
+
+async def test_login_without_open_wish_or_after_withdrawal_opens_nothing() -> None:
+    enabled: list[int] = []
+
+    async def enable_access() -> None:
+        enabled.append(1)
+
+    process_a = _FakeProcess(
+        ["To authenticate, visit https://login.tailscale.com/a/one"], 0
+    )
+    async with anyio.create_task_group() as task_group:
+        controller = RemoteLoginController(
+            task_group=task_group,
+            process_factory=_factory(process_a),
+            on_signed_in=enable_access,
+        )
+        # Sign-in started without open_on_ready opens nothing.
+        await controller.start_login()
+        terminal = await controller.wait_for_completion()
+    assert terminal.phase is RemoteLoginPhase.READY
+    assert enabled == []
+
+    # Failed sign-in followed by a second start without wish leaves no old wish.
+    processes = [
+        _FakeProcess(["denied"], 1),
+        _FakeProcess(["To authenticate, visit https://login.tailscale.com/a/two"], 0),
+    ]
+
+    async def next_process() -> LoginProcess:
+        return processes.pop(0)
+
+    async with anyio.create_task_group() as task_group:
+        controller = RemoteLoginController(
+            task_group=task_group,
+            process_factory=next_process,
+            on_signed_in=enable_access,
+        )
+        failed = await controller.start_login(open_on_ready=True)
+        assert failed.phase is RemoteLoginPhase.FAILED
+        await controller.start_login(open_on_ready=False)
+        terminal = await controller.wait_for_completion()
+    assert terminal.phase is RemoteLoginPhase.READY
+    assert enabled == []
+
+    # Withdrawing while waiting stops completion from opening access.
+    release = anyio.Event()
+
+    class _HeldProcess:
+        def __init__(self) -> None:
+            self._emitted = False
+
+        async def readline(self) -> str | None:
+            if not self._emitted:
+                self._emitted = True
+                return "To authenticate, visit https://login.tailscale.com/a/three"
+            await release.wait()
+            return None
+
+        async def wait(self) -> int:
+            return 0
+
+        async def aclose(self) -> None:
+            return None
+
+    async with anyio.create_task_group() as task_group:
+        controller = RemoteLoginController(
+            task_group=task_group,
+            process_factory=_factory(_HeldProcess()),
+            on_signed_in=enable_access,
+        )
+        waiting = await controller.start_login(open_on_ready=True)
+        assert waiting.phase is RemoteLoginPhase.WAITING
+        await controller.withdraw_open_wish()
+        release.set()
+        terminal = await controller.wait_for_completion()
+    assert terminal.phase is RemoteLoginPhase.READY
+    assert enabled == []
+
+
+async def test_failed_enable_during_refresh_records_enable_failure_and_persists_until_cleared() -> (
+    None
+):
+    async def broken_enable() -> None:
+        raise RuntimeError("tailscale funnel rejected")
+
+    async def authenticated() -> TailscaleAuthenticationObservation:
+        return TailscaleAuthenticationObservation(
+            state=TailscaleAuthenticationState.AUTHENTICATED,
+            login_name="owner@example.test",
+        )
+
+    process = _FakeProcess(
+        ["To authenticate, visit https://login.tailscale.com/a/err"], 0
+    )
+    async with anyio.create_task_group() as task_group:
+        controller = RemoteLoginController(
+            task_group=task_group,
+            process_factory=_factory(process),
+            status_reader=authenticated,
+            on_signed_in=broken_enable,
+        )
+        await controller.start_login(open_on_ready=True)
+        first = await controller.refresh()
+        second = await controller.refresh()
+        await controller.wait_for_completion()
+
+    assert first.phase is RemoteLoginPhase.READY
+    assert first.enable_failure is not None
+    assert first.enable_failure.kind is RemoteAccessReasonKind.FUNNEL_COMMAND_FAILED
+    assert first.enable_failure.detail == "tailscale funnel rejected"
+    assert second.enable_failure == first.enable_failure
+    await controller.withdraw_open_wish()
+    assert controller.state().enable_failure is None

@@ -37,8 +37,11 @@ class LocalOnlyRemoteLogin:
     async def refresh(self) -> RemoteLoginState:
         return self.state()
 
-    async def start_login(self) -> object:
+    async def start_login(self, *, open_on_ready: bool = False) -> object:
         raise ValueError("LocalOnlyRemoteLogin.start_login: login is unavailable")
+
+    async def withdraw_open_wish(self) -> None:
+        return None
 
 
 @dataclass(frozen=True)

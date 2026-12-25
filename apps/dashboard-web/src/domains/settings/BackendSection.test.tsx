@@ -602,6 +602,26 @@ describe("BackendSection remote access phases", () => {
 
     await unmount();
   });
+
+  it("sends disable when switching to Local only while sign-in waits", async () => {
+    accessView = {
+      ...DEMO_BACKEND_SECTIONS["signed-out"].access,
+      phase: "approval-required",
+      primary_action: null,
+      authorization_url: "https://login.tailscale.com/a/waiting",
+    };
+    disableRemoteAccess.mockResolvedValue(accessView);
+    const { container, unmount } = await mountConnections();
+
+    await chooseRemote(container);
+    const options = scopeOptions(container);
+    expect(options.remote.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => options.local.click());
+    expect(disableRemoteAccess).toHaveBeenCalledTimes(1);
+    expect(options.local.getAttribute("aria-pressed")).toBe("true");
+
+    await unmount();
+  });
 });
 
 describe("BackendSection phone pairing", () => {

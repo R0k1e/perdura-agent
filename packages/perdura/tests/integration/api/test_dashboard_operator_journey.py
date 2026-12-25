@@ -98,11 +98,18 @@ case "$1 $2" in
         "$(cat "$state.on")"
       printf '"AllowFunnel":{"desk.example.ts.net:8443":true}}'
     else printf '{}'; fi ;;
-  "funnel --yes") for last; do :; done; printf '%s' "$last" > "$state.on" ;;
+  "funnel --yes")
+    touch "$state.enable_tried"
+    if [ -f "$state.fail_enable" ]; then
+      echo "Funnel is not enabled on this tailnet" >&2
+      exit 1
+    fi
+    for last; do :; done; printf '%s' "$last" > "$state.on" ;;
   "funnel --https=8443") rm -f "$state.on" ;;
   "up "*)
     echo "To authenticate, visit https://login.tailscale.com/a/ledger"
-    while [ ! -f "$state.in" ]; do sleep 0.2; done ;;
+    while [ ! -f "$state.in" ]; do sleep 0.2; done
+    touch "$state.up_done" ;;
 esac
 """
 
@@ -181,7 +188,9 @@ class Desk:
 
 
 @asynccontextmanager
-async def _desk(root: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Desk]:
+async def _desk(
+    root: Path, monkeypatch: pytest.MonkeyPatch, *, sign_in_key: str = "sign-in"
+) -> AsyncIterator[Desk]:
     async with (
         scripted_inference(root, monkeypatch, ("Ready.",)) as inference,
         open_served_lane_host(root) as host,
@@ -191,7 +200,7 @@ async def _desk(root: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[De
         )
         completed.raise_for_status()
         issued = await host.http.post(
-            "/ui-api/v1/auth/sign-in-codes", headers={"Idempotency-Key": "sign-in"}
+            "/ui-api/v1/auth/sign-in-codes", headers={"Idempotency-Key": sign_in_key}
         )
         issued.raise_for_status()
 
@@ -583,6 +592,109 @@ async def test_access_can_be_chosen_once_the_host_is_able_to_open_it(
         await connection.get_by_role("button", name="Re-check").click()
         await expect(anywhere).to_have_attribute("aria-pressed", "false")
         await expect(connection).not_to_contain_text("Access from anywhere is ready.")
+        assert not (tailscale / "state.on").exists()
+        await anywhere.click()
+        await _until((tailscale / "state.on").exists)
+
+
+async def test_withdrawing_anywhere_before_signin_completes_publishes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tailscale = tmp_path / "bin"
+    _install_tailscale(tailscale, monkeypatch)
+    async with _desk(tmp_path / "instance", monkeypatch) as desk:
+        page = desk.page
+        await page.goto(f"{desk.base_url}/dashboard/ui?center=settings")
+        await page.get_by_role("tab", name="Connection").click()
+        connection = page.get_by_role("tabpanel", name="Connection")
+        scope = connection.get_by_role("group", name="Access scope")
+        local_only = scope.get_by_role("button", name="Local only")
+        anywhere = scope.get_by_role("button", name="Anywhere")
+        await anywhere.click()
+        await connection.get_by_role("button", name="Start sign-in").click()
+        await expect(
+            connection.get_by_role("link", name="https://login.tailscale.com/a/ledger")
+        ).to_be_visible()
+        # Withdraw Anywhere while sign-in is still waiting.
+        await local_only.click()
+        await expect(local_only).to_have_attribute("aria-pressed", "true")
+        # Complete the old sign-in later: nothing may be published.
+        (tailscale / "state.in").touch()
+        await _until((tailscale / "state.up_done").exists)
+        await page.reload()
+        await page.get_by_role("tab", name="Connection").click()
+        await expect(local_only).to_have_attribute("aria-pressed", "true")
+        assert not (tailscale / "state.enable_tried").exists()
+        assert not (tailscale / "state.on").exists()
+
+
+async def test_failed_enable_after_signin_reports_failure_and_allows_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tailscale = tmp_path / "bin"
+    _install_tailscale(tailscale, monkeypatch)
+    (tailscale / "state.fail_enable").touch()
+    async with _desk(tmp_path / "instance", monkeypatch) as desk:
+        page = desk.page
+        await page.goto(f"{desk.base_url}/dashboard/ui?center=settings")
+        await page.get_by_role("tab", name="Connection").click()
+        connection = page.get_by_role("tabpanel", name="Connection")
+        anywhere = connection.get_by_role("group", name="Access scope").get_by_role(
+            "button", name="Anywhere"
+        )
+        await anywhere.click()
+        await connection.get_by_role("button", name="Start sign-in").click()
+        await expect(
+            connection.get_by_role("link", name="https://login.tailscale.com/a/ledger")
+        ).to_be_visible()
+        (tailscale / "state.in").touch()
+        await _until((tailscale / "state.enable_tried").exists)
+        await connection.get_by_role("button", name="Re-check").click()
+        await expect(connection).to_contain_text(
+            "Funnel is not enabled on this tailnet"
+        )
+        await expect(anywhere).to_have_attribute("aria-pressed", "false")
+        assert not (tailscale / "state.on").exists()
+        # Fixing the cause lets a second choice of Anywhere succeed.
+        (tailscale / "state.fail_enable").unlink()
+        await anywhere.click()
+        await _until((tailscale / "state.on").exists)
+        await expect(connection).to_contain_text("Opening public access")
+
+
+async def test_restarting_the_host_while_signin_waits_leaves_no_old_wish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tailscale = tmp_path / "bin"
+    _install_tailscale(tailscale, monkeypatch)
+    instance = tmp_path / "instance"
+    async with _desk(instance, monkeypatch, sign_in_key="sign-in-1") as desk:
+        page = desk.page
+        await page.goto(f"{desk.base_url}/dashboard/ui?center=settings")
+        await page.get_by_role("tab", name="Connection").click()
+        connection = page.get_by_role("tabpanel", name="Connection")
+        await (
+            connection.get_by_role("group", name="Access scope")
+            .get_by_role("button", name="Anywhere")
+            .click()
+        )
+        await connection.get_by_role("button", name="Start sign-in").click()
+        await expect(
+            connection.get_by_role("link", name="https://login.tailscale.com/a/ledger")
+        ).to_be_visible()
+    # The Host stopped while sign-in waited; sign-in finishes before restart.
+    (tailscale / "state.in").touch()
+    async with _desk(instance, monkeypatch, sign_in_key="sign-in-2") as desk:
+        page = desk.page
+        await page.goto(f"{desk.base_url}/dashboard/ui?center=settings")
+        await page.get_by_role("tab", name="Connection").click()
+        connection = page.get_by_role("tabpanel", name="Connection")
+        scope = connection.get_by_role("group", name="Access scope")
+        local_only = scope.get_by_role("button", name="Local only")
+        anywhere = scope.get_by_role("button", name="Anywhere")
+        await expect(connection).not_to_contain_text("Loading remote access")
+        await expect(local_only).to_have_attribute("aria-pressed", "true")
+        assert not (tailscale / "state.enable_tried").exists()
         assert not (tailscale / "state.on").exists()
         await anywhere.click()
         await _until((tailscale / "state.on").exists)

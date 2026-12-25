@@ -72,13 +72,18 @@ class BackendLoginState(Protocol):
     @property
     def login_name(self) -> str | None: ...
 
+    @property
+    def enable_failure(self) -> RemoteAccessReason | None: ...
+
 
 class BackendRemoteLogin(Protocol):
     def state(self) -> BackendLoginState: ...
 
     async def refresh(self) -> BackendLoginState: ...
 
-    async def start_login(self) -> object: ...
+    async def start_login(self, *, open_on_ready: bool = False) -> object: ...
+
+    async def withdraw_open_wish(self) -> None: ...
 
 
 class BackendPendingAdmission(Protocol):
@@ -480,6 +485,13 @@ class BackendSurfaceService:
             )
         listener_state = self.server_state.remote_listener.state()
         listener_failure = listener_state.failure
+        if (
+            listener_failure is None
+            and not listener_state.enabled
+            and listener_state.authorization_url is None
+            and login_state.phase is RemoteLoginPhase.READY
+        ):
+            listener_failure = login_state.enable_failure
         login_failure = login_state.failure
         remote_url = listener_state.remote_url
         authorization_url = login_state.login_url or listener_state.authorization_url
@@ -561,7 +573,7 @@ class BackendSurfaceService:
         local_url: str,
     ) -> BackendAccessView:
         await self.setup_remote_access_action()
-        await self.server_state.remote_login.start_login()
+        await self.server_state.remote_login.start_login(open_on_ready=True)
         return await self.refresh_access_view(
             actions_allowed=True,
             local_url=local_url,
@@ -572,7 +584,7 @@ class BackendSurfaceService:
         *,
         local_url: str,
     ) -> BackendAccessView:
-        await self.server_state.remote_login.start_login()
+        await self.server_state.remote_login.start_login(open_on_ready=True)
         return await self.refresh_access_view(
             actions_allowed=True,
             local_url=local_url,
@@ -583,6 +595,7 @@ class BackendSurfaceService:
         *,
         local_url: str,
     ) -> BackendAccessView:
+        await self.server_state.remote_login.withdraw_open_wish()
         listener_state = await self.server_state.remote_listener.enable()
         if (
             listener_state.failure is not None
@@ -606,6 +619,7 @@ class BackendSurfaceService:
         *,
         local_url: str,
     ) -> BackendAccessView:
+        await self.server_state.remote_login.withdraw_open_wish()
         listener_state = await self.server_state.remote_listener.disable()
         if listener_state.failure is not None:
             await self.server_state.remote_login.refresh()
@@ -633,6 +647,8 @@ class BackendSurfaceService:
 
         await self.server_state.remote_login.refresh()
         await self.server_state.remote_listener.refresh()
+        if self.server_state.remote_listener.state().enabled:
+            await self.server_state.remote_login.withdraw_open_wish()
         return self.read_access_view(
             actions_allowed=actions_allowed,
             local_url=local_url,

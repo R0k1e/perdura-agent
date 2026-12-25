@@ -509,11 +509,11 @@ function DashboardAccessGroup({
       ? projectedAction
       : null;
   // A choice made before the Host could enable access stops reading as selected
-  // once it can, so choosing it again enables it.
+  // once it can (or once auto-enable failed), so choosing it again enables it.
   if (
     choosingRemote &&
     chosenEarly &&
-    liveAccess?.phase === "disabled" &&
+    (liveAccess?.phase === "disabled" || liveAccess?.phase === "failed") &&
     scopeCommand === "enable"
   ) {
     setChoosingRemote(false);
@@ -571,7 +571,7 @@ function DashboardAccessGroup({
         setChoosingRemote(false);
         setChosenEarly(false);
         setLocalError(null);
-        if (scopeCommand === "disable") void runAction("disable");
+        void runAction("disable");
       }}
       onSelectRemote={() => {
         setChoosingRemote(true);
@@ -667,7 +667,11 @@ function DashboardAccessBlock({
             aria-pressed={remoteChosen}
             className={`settings-scope-option${remoteChosen ? " is-active" : ""}`}
             disabled={busy}
-            onClick={() => { if (!remoteChosen) onSelectRemote(); }}
+            onClick={() => {
+              if (!remoteChosen || (status.isFailure && accessMutable && !accessEnabled)) {
+                onSelectRemote();
+              }
+            }}
             {...hint(t("settings.backendSection.access.remoteDetail"))}
             variant="row"
           >

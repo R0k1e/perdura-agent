@@ -41,8 +41,11 @@ class _ReadyLogin:
     async def refresh(self) -> RemoteLoginState:
         return self.state()
 
-    async def start_login(self) -> RemoteLoginState:
+    async def start_login(self, *, open_on_ready: bool = False) -> RemoteLoginState:
         return self.state()
+
+    async def withdraw_open_wish(self) -> None:
+        return None
 
 
 @dataclass
