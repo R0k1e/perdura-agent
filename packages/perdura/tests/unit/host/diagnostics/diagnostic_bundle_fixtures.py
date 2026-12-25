@@ -166,7 +166,7 @@ async def _register_resource(context: LivedContext, content_root: Path) -> None:
     content.parent.mkdir(parents=True, exist_ok=True)
     content.write_bytes(b"abc")
     await context.store.run(
-        context_resource_commands(lambda record: record.digest == digest),
+        context_resource_commands(lambda _context, record: record.digest == digest),
         register_resource_command_name(ResourceScope.CONTEXT),
         RegisterResource(
             record=ResourceRecord(

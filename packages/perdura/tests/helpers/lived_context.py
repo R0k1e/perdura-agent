@@ -103,7 +103,7 @@ from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
 )
-from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.received_rows import RECEIVED_COMMANDS
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.result_delivered_rows import RESULT_DELIVERED_COMMANDS
@@ -218,7 +218,7 @@ class LivedContext(StoredContext):
         """An Inference is admitted to answer one message."""
 
         context_id = self.store.context_id
-        lineage = ContextLineage(nodes=(await self.store.read(context_record),))
+        lineage = await self._lineage()
         identity = OperationId(inference_id or f"answers-{message_id}")
         await self.happens(
             ADMIT_CONVERSATION_INFERENCE,
@@ -257,11 +257,26 @@ class LivedContext(StoredContext):
 
         return await self._wakes(OperationId(f"answers-{wake}"), wake)
 
+    async def _lineage(self) -> ContextLineage:
+        """This Context below its parent, which declares nothing."""
+
+        record = await self.store.read(context_record)
+        if record.parent_context_id is None:
+            return ContextLineage(nodes=(record,))
+        parent = record.model_copy(
+            update={
+                "context_id": record.parent_context_id,
+                "parent_context_id": None,
+                "declarations": ContextDeclarations(),
+            }
+        )
+        return ContextLineage(nodes=(parent, record))
+
     async def _wakes(
         self, identity: OperationId, wake: MessageId, *, maintenance: bool = False
     ) -> InferenceAdmission:
         context_id = self.store.context_id
-        lineage = ContextLineage(nodes=(await self.store.read(context_record),))
+        lineage = await self._lineage()
         await self.happens(
             ADMIT_INFERENCE,
             AdmitInference(

@@ -11,7 +11,10 @@ from perdura.infra.diagnostics.message_log_access import (
     SqliteDiagnosticsMessageLogReader,
 )
 from perdura.kernel.context.code_run_definitions import INFERENCE_ENDED, InferenceEnded
-from perdura.kernel.context.code_run_state import inference_turn_public_id
+from perdura.kernel.context.code_run_state import (
+    InferenceAdmission,
+    inference_turn_public_id,
+)
 from perdura.kernel.context.context_sections import (
     ContextEdit,
     ContextEditEntry,
@@ -24,7 +27,7 @@ from perdura.kernel.context.maintenance_report import (
     maintenance_settlements,
 )
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.rows import TURN
+from perdura.kernel.context.rows import INFERENCE, TURN
 from perdura.kernel.context.section_rows import read_sections
 from perdura.kernel.context.wake_ledger import (
     LoggedMessage,
@@ -83,10 +86,15 @@ def _maintenances(path: Path) -> tuple[MaintenanceRun, ...]:
     )
 
 
-async def _folded(context: LivedContext) -> None:
+async def _folded(context: LivedContext, last: InferenceAdmission) -> None:
     """A Maintenance replaces the whole tail by one line that names its sources."""
 
-    maintenance = await context.maintains(MessageId("Thanks"))
+    ended = await context.read(
+        lambda rows: rows.get(INFERENCE, last.origin.operation_id)
+    )
+    assert ended is not None and ended.lifecycle is not None
+    assert ended.lifecycle.terminal_message_id is not None
+    maintenance = await context.maintains(ended.lifecycle.terminal_message_id)
     sections = await context.store.read(read_sections)
     staged = sections.head.maintenance
     assert staged is not None
@@ -105,7 +113,7 @@ async def _folded(context: LivedContext) -> None:
             ),
             tail=ContextSegmentEdit(
                 base=tuple(
-                    ContextEntryRead(id=entry.id, digest=entry.digest)
+                    ContextEntryRead(id=entry.id, digest=entry.digest())
                     for entry in staged.tail
                 )
             ),
@@ -125,7 +133,7 @@ async def test_the_reports_name_what_woke_and_what_it_led_to(tmp_path: Path) -> 
     await context.concludes(second, "Reported.")
     third = await context.answers(await context.hears("Thanks"))
     await context.concludes(third, "Nothing to do.")
-    await _folded(context)
+    await _folded(context, third)
     fourth = await context.answers(await context.hears("What did we say?"))
     asks = await context.runs("asking", fourth)
     await context.returns(

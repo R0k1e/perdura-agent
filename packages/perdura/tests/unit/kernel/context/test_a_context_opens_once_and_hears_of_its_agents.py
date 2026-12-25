@@ -9,7 +9,11 @@ from helpers.lived_context import PROVISIONED, LivedContext, open_lived_context
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import InferenceAdmission
-from perdura.kernel.context.commands import OPEN_CONTEXT, OpenContext
+from perdura.kernel.context.commands import (
+    OPEN_CONTEXT,
+    ContextCommandRefused,
+    OpenContext,
+)
 from perdura.kernel.context.creation import (
     ACTIVATE_CONTEXT_CREATION,
     ActivateContextCreation,
@@ -104,7 +108,7 @@ async def test_a_prepared_creation_is_activated_once(tmp_path: Path) -> None:
     assert record.creation_skills == (skill,)
     # The instructions are what the first Inference answers, not an input.
     assert await context.read(lambda rows: rows.all(INPUT)) == ()
-    with pytest.raises(CommandDecisionRefused, match="already activated"):
+    with pytest.raises(ContextCommandRefused, match="already activated"):
         await activate("activated-again", PROVISIONED)
     await context.close()
 
@@ -143,7 +147,7 @@ async def test_an_input_is_routed_to_one_agent(tmp_path: Path) -> None:
     assert held.claimed_by == InputClaim(
         kind=InputClaimKind.ROUTED, consumer_id=str(_CHILD)
     )
-    with pytest.raises(CommandDecisionRefused, match="already been taken"):
+    with pytest.raises(ContextCommandRefused, match="already been taken"):
         await _route(context, heard, "routed-again")
     await context.close()
 

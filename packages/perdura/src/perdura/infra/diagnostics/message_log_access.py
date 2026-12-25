@@ -32,15 +32,9 @@ from perdura.kernel.messaging.actor_current_state import (
     ActorStateOwnerId,
 )
 from perdura.primitive.identities import LogPosition, MessageId
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import JsonValue
 
 type DiagnosticsMessageRecord = MessageHistoryRecord
-
-
-class DiagnosticsContextSnapshot(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    state: ContextState
-    records: tuple[DiagnosticsMessageRecord, ...]
 
 
 class SqliteDiagnosticsMessageLogReader:
@@ -52,17 +46,6 @@ class SqliteDiagnosticsMessageLogReader:
     @property
     def path(self) -> Path:
         return self._path
-
-    def read_snapshot(self) -> DiagnosticsContextSnapshot:
-        state = self.read_state()
-        return DiagnosticsContextSnapshot(
-            state=state,
-            records=tuple(
-                self.iter_records(
-                    through=state.log_position, owner_id=str(state.record.context_id)
-                )
-            ),
-        )
 
     def read[AnswerT](self, question: Callable[[ContextRows], AnswerT]) -> AnswerT:
         """Put one question to a stored Context, whether or not a Host runs it."""
@@ -111,25 +94,6 @@ class SqliteDiagnosticsMessageLogReader:
             state = assemble_context_state(materialization)
         return state
 
-    def read_records(
-        self, message_ids: Sequence[MessageId]
-    ) -> dict[MessageId, DiagnosticsMessageRecord]:
-        """The committed Messages with these ids, those the log holds."""
-
-        validate_existing_store(self._path)
-        with closing(sqlite3.connect(readonly_uri(self._path), uri=True)) as connection:
-            connection.execute("PRAGMA query_only = ON")
-            connection.execute("BEGIN")
-            identity = connection.execute(CURRENT_STATE_ROOT_QUERY).fetchone()
-            if (
-                identity is None
-                or MessageScope(identity[0]) is not MessageScope.CONTEXT
-            ):
-                raise ValueError("Diagnostics requires a native Context store")
-            return self._records_on(
-                connection, message_ids, ActorStateOwnerId(identity[1])
-            )
-
     def _records_on(
         self,
         connection: sqlite3.Connection,
@@ -159,19 +123,14 @@ class SqliteDiagnosticsMessageLogReader:
         with closing(sqlite3.connect(readonly_uri(self._path), uri=True)) as connection:
             connection.execute("PRAGMA query_only = ON")
             connection.execute("BEGIN")
-            identity = connection.execute(CURRENT_STATE_ROOT_QUERY).fetchone()
-            if (
-                identity is None
-                or MessageScope(identity[0]) is not MessageScope.CONTEXT
-            ):
-                raise ValueError("Diagnostics requires a native Context store")
-            actual_owner = ActorStateOwnerId(identity[1])
+            high_water = LogPosition(connection.execute(HIGH_WATER_QUERY).fetchone()[0])
+            rows = ContextRows(SQLiteRows(connection, high_water), high_water)
+            actual_owner = ActorStateOwnerId(str(context_of(rows).context_id))
             if owner_id is not None and str(actual_owner) != owner_id:
                 raise ValueError("Diagnostics history owner changed")
-            high_water = connection.execute(HIGH_WATER_QUERY).fetchone()
-            if high_water is None or (through is not None and high_water[0] < through):
+            if through is not None and high_water < through:
                 raise ValueError("Diagnostics captured history is unavailable")
-            position = high_water[0] if through is None else through
+            position = high_water if through is None else through
             for row in connection.execute(
                 "SELECT * FROM message_log WHERE seq <= ? ORDER BY seq", (position,)
             ):
@@ -180,9 +139,6 @@ class SqliteDiagnosticsMessageLogReader:
                     scope=MessageScope.CONTEXT,
                     owner_id=actual_owner,
                 )
-
-    def read_all(self) -> tuple[DiagnosticsMessageRecord, ...]:
-        return self.read_snapshot().records
 
 
 def iter_context_roots(store_root: Path) -> Iterator[Path]:
