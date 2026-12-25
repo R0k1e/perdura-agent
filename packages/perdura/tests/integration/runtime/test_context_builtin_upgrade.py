@@ -39,7 +39,9 @@ def _stored_context(store: Path, context_id: str) -> ContextState:
     path = context_store_path(store, ContextId(context_id))
     with sqlite_transaction(path) as connection:
         return assemble_context_state(
-            read_current_state_on(connection, path=path, scope=MessageScope.CONTEXT)
+            read_current_state_on(
+                connection, path=path, owner_database=path, scope=MessageScope.CONTEXT
+            )
         )
 
 

@@ -166,6 +166,7 @@ async def test_two_reads_share_exact_fetched_bytes_and_survive_reopen(
                 decoded = decode_stored_message(
                     stored_row(row, path=path, scope=MessageScope.CONTEXT),
                     path=path,
+                    owner_database=path,
                     scope=MessageScope.CONTEXT,
                     definitions=definitions,
                 )

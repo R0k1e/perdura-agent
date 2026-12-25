@@ -453,6 +453,7 @@ def test_native_error_row_without_optional_execution_evidence_decodes() -> None:
     message = decode_stored_message(
         row,
         path=Path("domain.db"),
+        owner_database=Path("domain.db"),
         scope=MessageScope.CONTEXT,
         definitions=EffectiveMessageDefinitionRegistry(_closed_registry()),
     )

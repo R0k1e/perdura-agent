@@ -199,7 +199,9 @@ async def test_frozen_current_context_is_admitted_and_survives_restart(
         with sqlite3.connect(
             f"file:{path}?mode=ro&immutable=1", uri=True
         ) as connection:
-            materialization = read_current_state_on(connection, path=path, scope=scope)
+            materialization = read_current_state_on(
+                connection, path=path, owner_database=path, scope=scope
+            )
         if scope is MessageScope.INSTANCE:
             resources = INSTANCE_RESOURCE.payloads(materialization)
             registered_ids = {record.resource_id for record in resources}
@@ -253,7 +255,7 @@ async def test_runner_applies_a_registered_adjacent_step_and_preserves_state(
     source = CURRENT_MESSAGE_LOG_GENERATION
     target = source + 1
 
-    def upgrade(connection: sqlite3.Connection) -> None:
+    def upgrade(connection: sqlite3.Connection, _owner_database: Path) -> None:
         connection.execute(f"PRAGMA user_version = {target}")
 
     chain = build_generation_migrator_chain(
@@ -333,7 +335,7 @@ async def test_readiness_upgrades_both_instance_and_context_stores(
     source = CURRENT_MESSAGE_LOG_GENERATION
     target = source + 1
 
-    def upgrade(connection: sqlite3.Connection) -> None:
+    def upgrade(connection: sqlite3.Connection, _owner_database: Path) -> None:
         connection.execute(f"PRAGMA user_version = {target}")
 
     step = GenerationMigrator(
@@ -381,7 +383,7 @@ async def test_retained_read_upgrades_a_leased_copy_and_keeps_source_unchanged(
     source = CURRENT_MESSAGE_LOG_GENERATION
     target = source + 1
 
-    def upgrade(connection: sqlite3.Connection) -> None:
+    def upgrade(connection: sqlite3.Connection, _owner_database: Path) -> None:
         connection.execute(f"PRAGMA user_version = {target}")
 
     chain = build_generation_migrator_chain(
@@ -429,7 +431,7 @@ async def test_runner_never_publishes_an_invalid_upgrade(
     source = CURRENT_MESSAGE_LOG_GENERATION
     target = source + 1
 
-    def break_structure(connection: sqlite3.Connection) -> None:
+    def break_structure(connection: sqlite3.Connection, _owner_database: Path) -> None:
         connection.execute("DROP TABLE actor_state_record")
         connection.execute(f"PRAGMA user_version = {target}")
 

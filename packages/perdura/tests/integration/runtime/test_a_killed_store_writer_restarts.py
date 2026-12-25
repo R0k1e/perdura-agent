@@ -91,7 +91,7 @@ def _test_upgrade(monkeypatch: pytest.MonkeyPatch) -> None:
     source = schema.CURRENT_MESSAGE_LOG_GENERATION
     target = source + 1
 
-    def upgrade(connection: sqlite3.Connection) -> None:
+    def upgrade(connection: sqlite3.Connection, _owner_database: Path) -> None:
         connection.execute(f"PRAGMA user_version = {target}")
 
     monkeypatch.setattr(generation_upgrade, "CURRENT_MESSAGE_LOG_GENERATION", target)
@@ -134,8 +134,13 @@ def _store_writer(root: Path, connection: Connection, cut: str) -> None:
             _test_upgrade(monkeypatch)
             original_apply = materialization.apply_generation_plan
 
-            def apply(target: Path, plan: generation_upgrade.UpgradePlan) -> None:
-                original_apply(target, plan)
+            def apply(
+                target: Path,
+                plan: generation_upgrade.UpgradePlan,
+                *,
+                owner_database: Path,
+            ) -> None:
+                original_apply(target, plan, owner_database=owner_database)
                 if target.parent.parent.name == "contexts":
                     hold_host_at_cut(connection, str(target.relative_to(root)).encode())
 

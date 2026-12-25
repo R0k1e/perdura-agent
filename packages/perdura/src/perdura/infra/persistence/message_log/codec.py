@@ -138,10 +138,10 @@ def decode_stored_message(
     row: StoredRow,
     *,
     path: Path,
+    owner_database: Path,
     scope: MessageScope,
     definitions: EffectiveMessageDefinitionRegistry | MessageDefinitionRegistry,
     generation: int = CURRENT_MESSAGE_LOG_GENERATION,
-    owner_database: Path | None = None,
     run_configuration: Callable[[RunConfigurationRef], ResolvedContext] | None = None,
     step_exit: Callable[[StoredStepExit], StepExitRecorded] | None = None,
     prompt_sections: Callable[[object], object] | None = None,
@@ -160,7 +160,7 @@ def decode_stored_message(
         raw_payload: object = json.loads(row.data_json)
         if name == SYSCALL_SUCCEEDED and scope is MessageScope.CONTEXT:
             raw_payload = hydrate_result_payload(
-                raw_payload, database=path, owner_database=owner_database
+                raw_payload, owner_database=owner_database
             )
         if name == INFERENCE_PROMPT_RECORDED:
             if prompt_sections is None:

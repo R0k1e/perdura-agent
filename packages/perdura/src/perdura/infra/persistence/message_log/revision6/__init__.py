@@ -10,8 +10,10 @@ rule reads the whole Context, which only the merged store reads as one state.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
+from pathlib import Path
 
-from ..generation_upgrade import StructuralUpgrade, register_generation_migrator
+from ..generation_upgrade import register_generation_migrator
 from .inbox import build_inbox
 from .inference_admissions import materialize_inference_admissions
 from .instance_merge import merge_instance_objects
@@ -25,7 +27,7 @@ from .settled_inbox import settle_inbox
 from .value_index import index_values
 from .work_terminal_index import materialize_work_terminal_index
 
-REVISION6_TRANSFORMS: tuple[StructuralUpgrade, ...] = (
+REVISION6_TRANSFORMS: tuple[Callable[[sqlite3.Connection], None], ...] = (
     materialize_pending_event_firings,
     materialize_work_terminal_index,
     materialize_inference_admissions,
@@ -36,15 +38,17 @@ REVISION6_TRANSFORMS: tuple[StructuralUpgrade, ...] = (
     move_legacy_execution,
     merge_context_objects,
     merge_instance_objects,
-    settle_inbox,
-    seal_revision6,
 )
 
 
 @register_generation_migrator(from_generation=5, to_generation=6)
-def upgrade_to_native_runtime(connection: sqlite3.Connection) -> None:
+def upgrade_to_native_runtime(
+    connection: sqlite3.Connection, owner_database: Path
+) -> None:
     for transform in REVISION6_TRANSFORMS:
         transform(connection)
+    settle_inbox(connection, owner_database)
+    seal_revision6(connection)
 
 
 __all__ = ["REVISION6_TRANSFORMS", "upgrade_to_native_runtime"]

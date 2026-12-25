@@ -34,6 +34,7 @@ import sqlite3
 from collections.abc import Callable
 from functools import partial
 from hashlib import sha256
+from pathlib import Path
 
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message_name import parse_message_name
@@ -74,7 +75,9 @@ _EVENT_SHOWN_CHARS = 3000
 
 
 @register_generation_migrator(from_generation=3, to_generation=4)
-def retire_waits_and_event_actions(connection: sqlite3.Connection) -> None:
+def retire_waits_and_event_actions(
+    connection: sqlite3.Connection, _owner_database: Path
+) -> None:
     connection.execute(f"DROP INDEX IF EXISTS {_RETIRED_INDEX}")
     scope = connection.execute(
         "SELECT scope FROM actor_state_root WHERE singleton = 1"

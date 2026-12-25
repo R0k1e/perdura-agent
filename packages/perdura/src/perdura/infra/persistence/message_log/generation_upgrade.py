@@ -11,6 +11,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable, Iterable
 from enum import StrEnum, unique
+from pathlib import Path
 from typing import Self
 
 from pydantic import BaseModel, ConfigDict, model_validator
@@ -18,7 +19,9 @@ from pydantic import BaseModel, ConfigDict, model_validator
 from .schema import CURRENT_MESSAGE_LOG_GENERATION
 
 MESSAGE_LOG_MIGRATION_BASELINE = 1
-type StructuralUpgrade = Callable[[sqlite3.Connection], None]
+# A step changes the copy it is connected to. The path is the store the copy was
+# made of, which keeps the result bodies beside it.
+type StructuralUpgrade = Callable[[sqlite3.Connection, Path], None]
 
 
 @unique

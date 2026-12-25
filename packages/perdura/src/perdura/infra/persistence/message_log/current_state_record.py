@@ -280,8 +280,7 @@ def read_configuration_records(
 def _hydrate_record(
     record: ActorStateStoredRecord,
     *,
-    path: Path,
-    owner_database: Path | None,
+    owner_database: Path,
     connection: sqlite3.Connection,
     bodies: dict[HistoryBlob, bytes] | None = None,
 ) -> ActorStateStoredRecord:
@@ -308,7 +307,7 @@ def _hydrate_record(
         return record
     payload: object = json.loads(record.payload_json)
     hydrated = hydrate_result_payload(
-        payload, database=path, owner_database=owner_database, bodies=bodies
+        payload, owner_database=owner_database, bodies=bodies
     )
     if hydrated is payload:
         return record
@@ -328,12 +327,16 @@ def read_current_state_on(
     *,
     path: Path,
     scope: MessageScope,
-    owner_database: Path | None = None,
+    owner_database: Path,
     omitted_partitions: tuple[ActorStatePartition, ...] = (),
     unread_kinds: Mapping[ActorStatePartition, frozenset[str]] | None = None,
     held_messages: bool = False,
 ) -> ActorCurrentStateMaterialization:
     """Read one materialization on the caller's coherent snapshot.
+
+    `path` is the database that is read. `owner_database` is the store it belongs
+    to, which keeps the result bodies beside it: the same file, or the source of
+    a copy.
 
     The records of `omitted_partitions` are not read; their descriptors are. Of
     the Run configurations of a Context only those in use are read. With
@@ -390,7 +393,6 @@ def read_current_state_on(
     records = tuple(
         _hydrate_record(
             stored_record(tuple(row)),
-            path=path,
             owner_database=owner_database,
             connection=connection,
             bodies=bodies,
@@ -605,6 +607,7 @@ def read_current_state_partitions(
             connection,
             path=path,
             scope=scope,
+            owner_database=path,
             omitted_partitions=tuple(
                 sorted(
                     set(scope_partitions).difference(partitions),
@@ -655,8 +658,7 @@ def read_current_state_record(
             if record_row is None
             else _hydrate_record(
                 stored_record(tuple(record_row)),
-                path=path,
-                owner_database=None,
+                owner_database=path,
                 connection=connection,
             )
         )

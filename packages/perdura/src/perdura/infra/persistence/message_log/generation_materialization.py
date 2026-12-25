@@ -136,7 +136,7 @@ def materialize_current_message_log(
     target = scratch_directory / source.name
     try:
         _copy_database(source, target)
-        apply_generation_plan(target, plan)
+        apply_generation_plan(target, plan, owner_database=source)
         return CurrentMessageLogLease(
             path=target,
             scratch_directory=scratch_directory,
@@ -156,13 +156,15 @@ def publish_message_log_upgrade(
     target, identity = reserve_store_exclusively(source)
     try:
         _copy_database(source, target)
-        apply_generation_plan(target, plan)
+        apply_generation_plan(target, plan, owner_database=source)
         publish_owned_reservation(target, source, identity, replace=True)
     finally:
         remove_owned_reservation(target, identity)
 
 
-def apply_generation_plan(target: Path, plan: UpgradePlan) -> None:
+def apply_generation_plan(
+    target: Path, plan: UpgradePlan, *, owner_database: Path
+) -> None:
     """Apply every adjacent registered step to one copy, then validate it.
 
     Only the current revision has a structural contract, so the copy is
@@ -170,7 +172,7 @@ def apply_generation_plan(target: Path, plan: UpgradePlan) -> None:
     """
 
     for step in plan.steps:
-        _apply_step(target, step)
+        _apply_step(target, step, owner_database)
     if plan.steps:
         validate_store_at_generation(target, plan.to_generation)
 
@@ -189,10 +191,10 @@ def _copy_database(source_path: Path, target_path: Path) -> None:
             shutil.copy2(sidecar, Path(f"{target_path}{suffix}"))
 
 
-def _apply_step(target: Path, step: GenerationMigrator) -> None:
+def _apply_step(target: Path, step: GenerationMigrator, owner_database: Path) -> None:
     connection = sqlite3.connect(target)
     try:
-        step.upgrade(connection)
+        step.upgrade(connection, owner_database)
         connection.commit()
     finally:
         connection.close()
