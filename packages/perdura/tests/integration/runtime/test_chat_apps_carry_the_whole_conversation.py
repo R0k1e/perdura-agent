@@ -13,11 +13,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from helpers.http_app import read_test_context_state
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.person_at_the_host import AgentScript, Json, Person, member
+from helpers.person_at_the_host import AgentScript, Json, Person
 from helpers.queued_inference import configure_local_provider
 from helpers.scripted_chat_vendors import Phone, TelegramPhone, WeChatPhone
 from helpers.scripted_vendors import ScriptedVendors
+from perdura.kernel.communication.models import TextMessageContent
+from perdura.kernel.communication.queries import message_by_id
+from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -126,11 +130,17 @@ class _Chat:
         """Wait until the Agent has this message among those it will read."""
 
         async def held() -> bool | None:
-            for channel in await self.person.channels(self.context):
-                name = str(channel["channel_id"])
-                for row in await self.person.messages(self.context, name):
-                    if member(row, "data").get("text") == text:
-                        return True
+            state = await self.person.host.read(
+                read_test_context_state, ContextId(self.context)
+            )
+            for item in state.inbox.entries:
+                posted = message_by_id(state.communication, item.source_message_id)
+                if (
+                    posted is not None
+                    and isinstance(posted.content, TextMessageContent)
+                    and posted.content.text == text
+                ):
+                    return True
             return None
 
         await self.person.until(held, f"the message {text!r}", context=self.context)
@@ -224,13 +234,17 @@ async def test_an_approval_that_dashboard_work_may_share_waits_on_the_dashboard(
         await chat.activate("telegram", phone)
 
         # The Agent has been told that its code waits, and says nothing yet.
-        before = len(chat.script.received_payloads)
         chat.script.pause_after("Say one here")
         await chat.ask("Say one here", _SAY_ONE)
         [card] = await chat.person.asked(chat.context)
 
         async def told() -> bool | None:
-            return len(chat.script.received_payloads) >= before + 2 or None
+            shown = [
+                payload
+                for payload in chat.script.received_payloads
+                if "Say one here" in str(payload)
+            ]
+            return len(shown) >= 2 or None
 
         await chat.person.until(told, "the request after the program")
         await chat.person.approve(chat.context, card)
