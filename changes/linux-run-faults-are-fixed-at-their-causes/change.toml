@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "linux-run-faults-are-fixed-at-their-causes"
+
+[change.source]
+kind = "agent_direction"
+summary = "A hosted Linux run of the main batch failed five tests: an expected user id the sandbox does not use, a Host killed before the command under test was asked for, process ids that repeat between sandboxes, and a CPU bound on resource sampling."
+
+[change.approval]
+actor = "coordinating agent"
+recorded_at = 2026-12-25
+statement = "Directed the diagnosis of these failures, the correction of the tests at fault and a cheap saving in the sampler if one exists, without raising its bound. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "48429b98dd5299b2a890a5afcb414206ea6836f6" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Each test whose failure is its own fault states the same contract on Linux and on macOS, without depending on which call happens to be running or on process ids."
+acceptance = ["The corrected tests pass here; the hosted Linux run of them passes."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Sampling an open Context costs less CPU, and its cost bound is measured on stores held open as the product holds them."
+acceptance = ["The sampler test passes within its unchanged bound of one CPU second an hour."]
+
+[change.contract.autonomy]
+allowed = ["Change tests", "Reduce the cost of resource sampling without changing what a sample states"]
+requires_confirmation = ["Raising the cost bound", "Any other change to the product"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Correct each test at the order of events that made it fail and remove waste from one record count."
