@@ -18,7 +18,6 @@ from types import TracebackType
 from typing import Protocol
 
 import anyio
-from anyio import to_thread
 from anyio.abc import TaskGroup, TaskStatus
 from loguru import logger
 from perdura.abi.context import ContextControlAction, ContextLifecycle
@@ -60,7 +59,6 @@ from perdura.app.context_actor_access import (
 from perdura.app.im_setup_restart import is_code_setup_call
 from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
-    context_store_root,
 )
 from perdura.infra.runtime.code_residency_pool import CodeResidencyPool
 from perdura.infra.runtime.context_observer_supervisor import (
@@ -68,9 +66,6 @@ from perdura.infra.runtime.context_observer_supervisor import (
     ObserverRestartPolicy,
 )
 from perdura.infra.runtime.execution.code_run_sandbox import code_run_peer_loss_detail
-from perdura.infra.runtime.python_value_repository import (
-    FilesystemPythonValueRepository,
-)
 from perdura.infra.runtime.sandbox.code_run_protocol import (
     CodeRunLoopBlock,
     read_code_run_positions,
@@ -147,14 +142,12 @@ from perdura.kernel.context.rows import (
     SUBSCRIPTION,
     active_inference,
 )
-from perdura.kernel.context.value_rows import discardable_digests
 from perdura.kernel.execution.namespace_generation import (
     NamespaceLineageEntry,
     dump_namespace,
 )
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.python_value import (
-    PythonValueCorrupt,
     PythonValueGraph,
 )
 from perdura.kernel.execution.sandbox_errors import (
@@ -466,9 +459,8 @@ class ContextLanes:
         self._reconcile_scope: anyio.CancelScope | None = None
         # Admission is not a Step. Stop cancels only this wait.
         self._done = anyio.Event()
-        # Once after the lanes start: values nothing names are deleted, and the
-        # Agent hears which subscriptions an update cancelled.
-        self._values_unpruned = True
+        # Once after the lanes start, the Agent hears which subscriptions an
+        # update cancelled.
         self._cancelled_unnamed = True
         self.resource_release = _ExecutionResourceRelease()
         self._group: TaskGroup | None = None
@@ -688,7 +680,6 @@ class ContextLanes:
         if self._dispatching is None:
             async with self._code_value_lock:
                 await self._release_generations()
-                await self._prune_values()
         work = await self._work()
         if self._dispatching is not None or self._stopping:
             return
@@ -736,40 +727,6 @@ class ContextLanes:
         self._generations.remove_orphans(
             self.context_id, tuple(entry.generation for entry in lineage)
         )
-
-    async def _prune_values(self) -> None:
-        """Delete the Python values nothing names, once after the lanes start.
-
-        The caller holds the lock that a claim takes: code writes a value
-        before the fact that names it.
-        """
-
-        if not self._values_unpruned:
-            return
-        digests = await self._read(discardable_digests)
-        if digests is None:
-            return
-        repository = FilesystemPythonValueRepository(
-            context_store_root(self._instance_root, self.context_id)
-        )
-        self._values_unpruned = False
-        try:
-            removed = await to_thread.run_sync(repository.discard, digests)
-        except (OSError, PythonValueCorrupt) as error:
-            # The store is left as found; the next start of the lanes retries.
-            logger.warning(
-                "[context-execution] value prune failed context_id={} error={}: {}",
-                self.context_id,
-                type(error).__name__,
-                error,
-            )
-            return
-        if removed:
-            logger.info(
-                "[context-execution] pruned unreferenced values context_id={} count={}",
-                self.context_id,
-                len(removed),
-            )
 
     async def _reconcile_code_effects(
         self,

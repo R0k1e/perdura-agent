@@ -14,15 +14,13 @@ from hashlib import sha256
 from perdura.abi.context_reference import ReferenceRecord
 from perdura.abi.context_resources import ContextResourceGrant
 from perdura.abi.execution.context import ExecutionSettings
-from perdura.abi.execution.python_value import PythonValueRef
 from perdura.abi.execution.run_owned_operations import OperationOperation
-from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationOutcome
+from perdura.abi.execution.syscall import CodeRunOperationOrigin
 from perdura.abi.notice.message import Message, MessageMeta, MessageSource
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.plugin.permission import ObjectPermissionRule, PermissionConfiguration
-from perdura.abi.tool.handle_ready import CodeHandleIdentity
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     InteractionResponseContent,
@@ -118,7 +116,6 @@ from perdura.kernel.messaging.rows import (
     Transaction,
     row_key,
 )
-from perdura.kernel.operation.handle_identity import handle_public_identity
 from perdura.kernel.operation.records import (
     NativeOperationRecord,
     operation_figures,
@@ -184,21 +181,6 @@ def _message_figures(row: PostedCommunicationMessage) -> str | None:
 
 def _when(holds: bool) -> str | None:
     return "1" if holds else None
-
-
-def _handle_value(row: NativeOperationRecord) -> str | None:
-    """The Python value a code Handle settled with, which its owner reads back."""
-
-    if row.outcome is not OperationOutcome.SUCCEEDED or not isinstance(
-        handle_public_identity(row), CodeHandleIdentity
-    ):
-        return None
-    value = row.succeeded_result.value
-    if not isinstance(value, dict) or not (
-        {"python_value_id"} <= value.keys() <= {"python_value_id", "digest"}
-    ):
-        return None
-    return str(PythonValueRef.model_validate(value).python_value_id)
 
 
 def _approval_goal(row: PostedCommunicationMessage) -> str | None:
@@ -459,11 +441,6 @@ CODE_RUN_SETTLEMENT = RowKind(
             row.outcome in {CodeRunOutcome.FAILED, CodeRunOutcome.INTERRUPTED}
         ),
         "chain": lambda row: _text(row.progress_chain),
-        "value": lambda row: (
-            str(row.result.python_value_id)
-            if isinstance(row.result, PythonValueRef)
-            else None
-        ),
     },
 )
 CODE_RUN_RECORD = RowKind(
@@ -499,7 +476,6 @@ OPERATION = RowKind(
             if isinstance(row.origin, CodeRunOperationOrigin)
             else None
         ),
-        "value": _handle_value,
         # The Message a call posted, which another Agent's store may keep alone.
         "sent": _sent_message,
         "connects_to": _connects_to,
@@ -594,7 +570,6 @@ RESOURCE = RowKind(
     "resource",
     (ResourceRecord,),
     lambda row: (str(row.resource_id),),
-    lookups={"digest": lambda row: str(row.digest)},
 )
 RESOURCE_EXPORT = RowKind(
     "resource_export", (ResourceExportHead,), lambda row: (str(row.export_id),)
@@ -618,10 +593,6 @@ VALUE = RowKind[ResultBodyValue | StoredValue](
     (ResultBodyValue, StoredValue),
     lambda row: parse_actor_state_record_key(value_record_key(row)),
     annotation=ContextValue,
-    lookups={
-        "kind": lambda row: row.kind.value,
-        "digest": lambda row: str(row.digest),
-    },
 )
 
 CONTEXT_KINDS = KindTable(
