@@ -21,6 +21,7 @@ from helpers.host_context_observation import (
 )
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app
+from helpers.inference_phases import SETTLED_PHASES
 from helpers.queued_inference import (
     ExecutePythonTurn,
     QueuedInferenceServer,
@@ -62,7 +63,6 @@ from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.transport.remote_access.access import PERDURA_DASHBOARD_PORT_ENV
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId as RuntimeContextId
 from perdura.sdk import (
     ChannelId,
@@ -783,7 +783,7 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                     state,
                     context_id=started.context_id,
                     predicate=lambda snapshot: any(
-                        execution.phase in SETTLED_RUN_PHASES
+                        execution.phase in SETTLED_PHASES
                         for execution in snapshot.inference_facts[
                             goal_execution_index + 1 :
                         ]
@@ -1044,8 +1044,7 @@ async def _refused_and_cancelled(
                     context_id=cancelled.context_id,
                     predicate=lambda current: not current.running_code
                     and all(
-                        fact.phase in SETTLED_RUN_PHASES
-                        for fact in current.inference_facts
+                        fact.phase in SETTLED_PHASES for fact in current.inference_facts
                     ),
                     what="the cancelled Context's code and Inference to stop",
                 )

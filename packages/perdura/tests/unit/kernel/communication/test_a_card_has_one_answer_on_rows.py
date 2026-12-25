@@ -49,7 +49,6 @@ from perdura.kernel.communication.card_queries import (
     code_waits_on_card,
     covered_by_a_standing_grant,
     denied_card,
-    unanswered_cards,
     unspent_approval,
 )
 from perdura.kernel.communication.interaction_commands import (
@@ -85,6 +84,7 @@ from perdura.kernel.context.rows import (
     WORKSPACE_GRANTS,
     context_of,
 )
+from perdura.kernel.execution.current_state_rows import unanswered_cards
 from perdura.kernel.messaging.command_refusal import CommandDecisionRefused
 from perdura.primitive.identities import (
     ChannelId,

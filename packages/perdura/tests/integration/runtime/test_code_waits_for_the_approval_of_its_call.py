@@ -26,6 +26,7 @@ from helpers.conversation_runs import post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.inference_phases import SETTLED_PHASES
 from helpers.marked_process import IS_THE_MARKED_PROCESS, MARK_THIS_PROCESS
 from helpers.queued_inference import (
     QueuedInferenceServer,
@@ -69,7 +70,6 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -243,9 +243,7 @@ class _Chat:
         state = await self.wait(
             lambda current: len(current.code_run_ends) >= _ATTACHING + count
             and not current.open_code_runs
-            and all(
-                fact.phase in SETTLED_RUN_PHASES for fact in current.inference_facts
-            ),
+            and all(fact.phase in SETTLED_PHASES for fact in current.inference_facts),
             f"CodeRun {count} and its request to end",
         )
         return state.code_run_ends[_ATTACHING + count - 1]
@@ -320,9 +318,7 @@ class _Chat:
                 if operation.request.name == ChannelOperation.SEND.value
                 and operation.run_id is None
             )
-            and all(
-                fact.phase in SETTLED_RUN_PHASES for fact in current.inference_facts
-            ),
+            and all(fact.phase in SETTLED_PHASES for fact in current.inference_facts),
             "the code's call to end",
         )
         call = _send_call(
@@ -801,7 +797,7 @@ async def test_the_person_who_asked_in_the_chat_is_asked_there(
         # An inference that answers two people names no single requester.
         await chat.wait(
             lambda state: all(
-                fact.phase in SETTLED_RUN_PHASES for fact in state.inference_facts
+                fact.phase in SETTLED_PHASES for fact in state.inference_facts
             )
             and all(item.claimed_by is not None for item in state.inputs),
             "the operator's own message to be answered",

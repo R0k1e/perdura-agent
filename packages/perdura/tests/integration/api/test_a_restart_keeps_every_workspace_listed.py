@@ -24,6 +24,7 @@ from helpers.conversation_runs import (
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.inference_phases import SETTLED_PHASES
 from helpers.json_narrowing import as_dict, as_list
 from helpers.queued_inference import (
     QueuedInferenceServer,
@@ -37,7 +38,6 @@ from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.observability import ContextOwnerFailure
 from perdura.infra.persistence.context.layout import context_store_path
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
@@ -115,7 +115,7 @@ async def _hand_off(
         context_id=workspace_id,
         predicate=lambda state: inference.unserved_turns == 0
         and bool(facts := state.inference_facts)
-        and all(fact.phase in SETTLED_RUN_PHASES for fact in facts),
+        and all(fact.phase in SETTLED_PHASES for fact in facts),
         what="the workspace to take its turns and end its Inference",
     )
     return workspace_id

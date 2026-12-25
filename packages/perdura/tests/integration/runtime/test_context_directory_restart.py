@@ -56,9 +56,7 @@ from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosti
 from perdura.kernel.actor.instance import InstanceActor
 from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.context.definitions import (
-    OPEN_CONTEXT,
-)
+from perdura.kernel.context.commands import OPEN_CONTEXT
 from perdura.kernel.context.messages import CONTEXT_OPENED
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.instance.context_provisioning import (

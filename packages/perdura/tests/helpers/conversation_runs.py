@@ -17,7 +17,6 @@ from perdura.abi.notice.agent_context import (
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import inference_public_id
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId, InferenceAddress, RunId, StepId
 
 from helpers.context_view import ContextView
@@ -25,6 +24,7 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import read_test_context_step_context, read_test_run_steps
 from helpers.http_sdk_lane_app import LaneHost, headers
+from helpers.inference_phases import SETTLED_PHASES
 from helpers.recorded_step import RecordedStep, RecordedStepPrompt
 from helpers.tool_sandbox_lane_support import owned_context_permissions
 
@@ -97,7 +97,7 @@ def answered(view: ContextView, message_id: str) -> bool:
 
     run_id = _originated(view, str(message_id))
     return run_id is not None and any(
-        fact.inference_id == run_id and fact.phase in SETTLED_RUN_PHASES
+        fact.inference_id == run_id and fact.phase in SETTLED_PHASES
         for fact in view.inference_facts
     )
 

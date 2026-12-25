@@ -34,6 +34,7 @@ from helpers.computing_step import (
 from helpers.context_view import ContextView, InferenceReadFacts, view_context
 from helpers.execution_path import native_execution
 from helpers.http_app import create_test_http_app, http_app_token
+from helpers.inference_phases import SETTLED_PHASES
 from helpers.queued_inference import (
     execute_python_turn,
     return_expression,
@@ -49,7 +50,6 @@ from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.run.failure import RunFailure
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId, InferenceAddress, LogPosition
 from perdura.sdk import (
     Client,
@@ -285,7 +285,7 @@ async def _await_run_at_rest(
         context_id,
         expectation="the Run reached a settled phase",
         reached=lambda _messages: _run_phase(runtime, context_id, run_id)
-        in SETTLED_RUN_PHASES,
+        in SETTLED_PHASES,
     )
 
 
@@ -491,7 +491,7 @@ async def test_a_sandbox_that_stops_answering_is_named_unreachable(
                             )
                             >= 2
                             and all(
-                                fact.phase in SETTLED_RUN_PHASES
+                                fact.phase in SETTLED_PHASES
                                 for fact in _inferences(runtime, context_id)
                             ),
                         )

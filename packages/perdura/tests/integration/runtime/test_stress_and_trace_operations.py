@@ -32,6 +32,7 @@ from helpers.host_context_observation import (
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app
 from helpers.http_sdk_lane_app import LaneHost, application_services, headers
+from helpers.inference_phases import SETTLED_PHASES
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from loguru import logger
 from opentelemetry.sdk.resources import SERVICE_NAME, Resource
@@ -73,7 +74,6 @@ from perdura.kernel.execution.profile_config import OTelConfig, OTelExporterType
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
 from perdura.kernel.instance.settings_models import InstanceSettingsState
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId, MessageId, OperationId
 from perdura.sdk import (
     ChannelId as SdkChannelId,
@@ -636,8 +636,7 @@ async def test_concurrent_public_delivery_and_resumable_sse_produce_stress_repor
                     for message_id in expected
                 )
                 and all(
-                    fact.phase in SETTLED_RUN_PHASES
-                    for fact in snapshot.inference_facts
+                    fact.phase in SETTLED_PHASES for fact in snapshot.inference_facts
                 )
             )
 

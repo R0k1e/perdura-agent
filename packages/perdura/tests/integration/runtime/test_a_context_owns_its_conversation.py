@@ -23,6 +23,7 @@ from helpers.conversation_runs import (
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.inference_phases import SETTLED_PHASES
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     SCRIPTED_PROVIDER_API_KEY,
@@ -39,7 +40,6 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.persistence.context.layout import context_store_root
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome, inference_public_id
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from perdura.primitive.text import OBSERVATION_TEXT_CHAR_LIMIT
 
@@ -108,9 +108,7 @@ def _settled(snapshot: ContextView, count: int) -> bool:
     """Whether exactly `count` inferences ran and every one has settled."""
 
     facts = snapshot.inference_facts
-    return len(facts) == count and all(
-        fact.phase in SETTLED_RUN_PHASES for fact in facts
-    )
+    return len(facts) == count and all(fact.phase in SETTLED_PHASES for fact in facts)
 
 
 async def _create_unnamed_context(host: LaneHost, goal: str) -> str:

@@ -100,11 +100,8 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
 )
 from perdura.kernel.context.command_table import context_commands
-from perdura.kernel.context.commands import AdmitInference
+from perdura.kernel.context.commands import ADMIT_INFERENCE, AdmitInference
 from perdura.kernel.context.conversation import InferenceInvocation
-from perdura.kernel.context.definitions import (
-    ADMIT_INFERENCE,
-)
 from perdura.kernel.context.events.commands import derive_event_schedule_id
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.inference_admission import (

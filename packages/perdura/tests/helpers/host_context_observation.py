@@ -13,11 +13,11 @@ from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import CODE_RUN, active_inference
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.messaging.rows import RowPage
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId, InferenceAddress
 
 from helpers.context_view import ContextView
 from helpers.http_app import on_host_loop
+from helpers.inference_phases import SETTLED_PHASES
 from helpers.queued_inference import NATIVE_REPORT_RETURN_MARKER
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 
@@ -163,7 +163,7 @@ async def wait_for_run_phase(
         state,
         context_id=context_id,
         predicate=lambda current: observed_phase(current) is phase
-        or observed_phase(current) in SETTLED_RUN_PHASES,
+        or observed_phase(current) in SETTLED_PHASES,
         what=f"Inference {run_id} phase {phase.value}",
     )
     if observed_phase(view) is not phase:

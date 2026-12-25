@@ -49,10 +49,7 @@ from perdura.kernel.context.work.commands import (
     START_WORK,
     UPDATE_WORK,
 )
-from perdura.kernel.context.work.handle_rows import (
-    work_handle_data,
-    work_terminal_data,
-)
+from perdura.kernel.context.work.handle_rows import work_handle_data
 from perdura.kernel.context.work.item_rows import WORK_COMMANDS
 from perdura.kernel.context.work.models import (
     CancelWorkItem,
@@ -62,6 +59,7 @@ from perdura.kernel.context.work.models import (
     UpdateWorkItem,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
+from perdura.kernel.context.work.projection import work_terminal_data
 from perdura.kernel.context.work.records import (
     WORK_CANCELLATION_NOTE_CHARS,
     WorkCancellationReason,

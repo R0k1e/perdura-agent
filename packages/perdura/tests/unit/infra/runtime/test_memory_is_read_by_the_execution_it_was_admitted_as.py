@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from helpers.context_store import CONTEXT, open_context_store
 from helpers.conversation_rows import code_call, running_code
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_memory_access import NativeMemoryCaller
@@ -16,7 +17,6 @@ from perdura.kernel.context.code_run_state import (
     InferenceLifecycle,
 )
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
-from perdura.kernel.context.request_flags import RequestFlags
 from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 

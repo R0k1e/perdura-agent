@@ -20,6 +20,7 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.idle_maintenance import worth_folding
+from helpers.inference_phases import SETTLED_PHASES
 from helpers.marked_process import IS_THE_MARKED_PROCESS, MARK_THIS_PROCESS
 from helpers.permissions_preview import run_permissions_preview
 from helpers.queued_inference import (
@@ -101,7 +102,6 @@ from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.context.work.records import WorkCancellationReason
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -449,7 +449,7 @@ async def test_native_code_restores_the_committed_context_namespace(
                 predicate=lambda snapshot: (
                     len(snapshot.code_run_ends) == 2
                     and all(
-                        fact.phase in SETTLED_RUN_PHASES
+                        fact.phase in SETTLED_PHASES
                         for fact in snapshot.inference_facts
                     )
                 ),
@@ -929,8 +929,7 @@ async def test_host_runs_code_submissions_in_the_native_context_sandbox(
                 context_id=context,
                 predicate=lambda snapshot: bool(snapshot.code_run_ends)
                 and all(
-                    fact.phase in SETTLED_RUN_PHASES
-                    for fact in snapshot.inference_facts
+                    fact.phase in SETTLED_PHASES for fact in snapshot.inference_facts
                 ),
                 what="the CodeRun and its inference to end on the production Host",
             )
@@ -1002,7 +1001,7 @@ async def _opened_workspace(host: LaneHost, *, instructions: str, key: str) -> s
         host_server_state(host.app),
         context_id=workspace,
         predicate=lambda state: bool(state.inference_facts)
-        and state.inference_facts[-1].phase in SETTLED_RUN_PHASES,
+        and state.inference_facts[-1].phase in SETTLED_PHASES,
         what="the Workspace to finish opening",
     )
     return workspace
@@ -1052,7 +1051,7 @@ async def test_two_handoffs_to_one_workspace_have_distinct_delivery_ids(
                 server,
                 context_id=workspace,
                 predicate=lambda snapshot: bool(snapshot.inference_facts)
-                and snapshot.inference_facts[-1].phase in SETTLED_RUN_PHASES,
+                and snapshot.inference_facts[-1].phase in SETTLED_PHASES,
                 what="the Workspace to complete opening",
             )
             recipient = ContextId(workspace)
@@ -1073,8 +1072,7 @@ async def test_two_handoffs_to_one_workspace_have_distinct_delivery_ids(
                 context_id=personal,
                 predicate=lambda snapshot: bool(snapshot.code_run_ends)
                 and all(
-                    fact.phase in SETTLED_RUN_PHASES
-                    for fact in snapshot.inference_facts
+                    fact.phase in SETTLED_PHASES for fact in snapshot.inference_facts
                 ),
                 what="the CodeRun to submit both deliveries",
             )
@@ -1107,8 +1105,7 @@ async def test_two_handoffs_to_one_workspace_have_distinct_delivery_ids(
                 context_id=personal,
                 predicate=lambda snapshot: len(snapshot.code_run_ends) == 2
                 and all(
-                    fact.phase in SETTLED_RUN_PHASES
-                    for fact in snapshot.inference_facts
+                    fact.phase in SETTLED_PHASES for fact in snapshot.inference_facts
                 ),
                 what="the second Personal request to complete its delegation",
             )
@@ -1211,7 +1208,7 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                     server,
                     context_id=workspace,
                     predicate=lambda state: bool(state.inference_facts)
-                    and state.inference_facts[-1].phase in SETTLED_RUN_PHASES,
+                    and state.inference_facts[-1].phase in SETTLED_PHASES,
                     what="the Workspace to finish opening",
                 )
                 inference.load(
@@ -1293,7 +1290,7 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                         predicate=lambda state: not state.running_code
                         and bool(state.inference_facts)
                         and all(
-                            fact.phase in SETTLED_RUN_PHASES
+                            fact.phase in SETTLED_PHASES
                             for fact in state.inference_facts
                         ),
                         what="the delegation's Runs to settle",
@@ -1309,8 +1306,7 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                     context_id=personal,
                     predicate=lambda state: bool(state.inference_facts)
                     and all(
-                        fact.phase in SETTLED_RUN_PHASES
-                        for fact in state.inference_facts
+                        fact.phase in SETTLED_PHASES for fact in state.inference_facts
                     ),
                     what="the verdict conversation to finish before Maintenance",
                 )
@@ -1400,7 +1396,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 server,
                 context_id=workspace,
                 predicate=lambda snapshot: bool(snapshot.inference_facts)
-                and snapshot.inference_facts[-1].phase in SETTLED_RUN_PHASES,
+                and snapshot.inference_facts[-1].phase in SETTLED_PHASES,
                 what="the Workspace to complete opening",
             )
             permission_path = f"/ui-api/v1/contexts/{workspace}/permissions"
@@ -1453,8 +1449,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 context_id=personal,
                 predicate=lambda snapshot: bool(snapshot.code_run_ends)
                 and all(
-                    fact.phase in SETTLED_RUN_PHASES
-                    for fact in snapshot.inference_facts
+                    fact.phase in SETTLED_PHASES for fact in snapshot.inference_facts
                 ),
                 what="Personal to delegate and end its inference",
             )
@@ -1525,8 +1520,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                     for message in snapshot.messages
                 )
                 and all(
-                    fact.phase in SETTLED_RUN_PHASES
-                    for fact in snapshot.inference_facts
+                    fact.phase in SETTLED_PHASES for fact in snapshot.inference_facts
                 )
                 and bool(snapshot.code_run_ends),
                 what="the forwarded Workspace reply and the settled handoff",
@@ -1616,7 +1610,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 server,
                 context_id=str(second_owner),
                 predicate=lambda snapshot: bool(snapshot.inference_facts)
-                and snapshot.inference_facts[-1].phase in SETTLED_RUN_PHASES,
+                and snapshot.inference_facts[-1].phase in SETTLED_PHASES,
                 what="the second Workspace to complete opening",
             )
             delayed_reply_owner = second_owner
@@ -1684,7 +1678,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 server,
                 context_id=str(second_owner),
                 predicate=lambda snapshot: bool(snapshot.inference_facts)
-                and snapshot.inference_facts[-1].phase in SETTLED_RUN_PHASES,
+                and snapshot.inference_facts[-1].phase in SETTLED_PHASES,
                 what="the second Workspace to end its turn",
             )
 
@@ -1780,8 +1774,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 )
                 and not snapshot.open_code_runs
                 and all(
-                    fact.phase in SETTLED_RUN_PHASES
-                    for fact in snapshot.inference_facts
+                    fact.phase in SETTLED_PHASES for fact in snapshot.inference_facts
                 )
                 and held_requests + inference.request_count >= 5,
                 what="Personal to take the settled task",
@@ -1843,8 +1836,7 @@ async def test_native_host_replies_during_code_and_recovers_its_interrupted_clai
                 predicate=lambda snapshot: bool(snapshot.code_run_ends)
                 and len(snapshot.inference_facts) > len(replied.inference_facts)
                 and all(
-                    fact.phase in SETTLED_RUN_PHASES
-                    for fact in snapshot.inference_facts
+                    fact.phase in SETTLED_PHASES for fact in snapshot.inference_facts
                 ),
                 what="the recovered CodeRun outcome to wake an inference",
             )
@@ -2821,7 +2813,7 @@ async def test_parent_instruction_change_leaves_workspace_code_running(
                 server,
                 context_id=workspace,
                 predicate=lambda snapshot: bool(snapshot.inference_facts)
-                and snapshot.inference_facts[-1].phase in SETTLED_RUN_PHASES,
+                and snapshot.inference_facts[-1].phase in SETTLED_PHASES,
                 what="the Workspace to finish opening",
             )
             await post_directed_message(host, workspace, "Begin the check")

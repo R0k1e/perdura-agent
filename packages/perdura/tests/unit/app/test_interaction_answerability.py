@@ -32,13 +32,13 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
 )
 from perdura.app.interaction_use_cases import interaction_request_lifecycle
-from perdura.kernel.communication.channel_commands import MemberAdded
-from perdura.kernel.communication.endpoint_commands import EndpointRegistered
 from perdura.kernel.communication.messages import (
     CHANNEL_CREATED,
     ENDPOINT_REGISTERED,
     MEMBER_ADDED,
     ChannelCreated,
+    EndpointRegistered,
+    MemberAdded,
     MessagePosted,
 )
 from perdura.kernel.communication.models import (

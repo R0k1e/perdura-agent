@@ -14,6 +14,7 @@ from helpers.conversation_runs import post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.inference_phases import SETTLED_PHASES
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     code_tool_turn,
@@ -39,7 +40,6 @@ from perdura.contracts.public.context_creation import (
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
 from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.sdk import IdempotencyKey
 from returns.result import Success
 
@@ -112,7 +112,7 @@ async def _settled(
         host_server_state(host.app),
         context_id=context_id,
         predicate=lambda current: len(current.code_run_ends) >= count
-        and all(fact.phase in SETTLED_RUN_PHASES for fact in current.inference_facts),
+        and all(fact.phase in SETTLED_PHASES for fact in current.inference_facts),
         what=f"CodeRun {count} and its request to end",
     )
     return state.code_run_ends
@@ -213,7 +213,7 @@ await asyncio.sleep(3600)""",
             host_server_state(host.app),
             context_id=context_id,
             predicate=lambda current: len(current.inference_facts) == 1
-            and current.inference_facts[0].phase in SETTLED_RUN_PHASES,
+            and current.inference_facts[0].phase in SETTLED_PHASES,
             what="the background code to be left running",
         )
         await post_directed_message(host, context_id, "Set a timer")

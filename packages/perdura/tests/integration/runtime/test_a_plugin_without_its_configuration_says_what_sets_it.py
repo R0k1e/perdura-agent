@@ -11,6 +11,7 @@ from helpers.conversation_runs import converse
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
+from helpers.inference_phases import SETTLED_PHASES
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     execute_python_turn,
@@ -18,7 +19,6 @@ from helpers.queued_inference import (
 )
 from helpers.tool_sandbox_lane_support import allow_instance_leavings
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -87,7 +87,7 @@ async def test_the_refusal_names_a_secret_that_makes_the_plugin_enable(
             host_server_state(host.app),
             context_id=context_id,
             predicate=lambda view: any(
-                fact.phase in SETTLED_RUN_PHASES for fact in view.inference_facts
+                fact.phase in SETTLED_PHASES for fact in view.inference_facts
             ),
             what="the end of the first turn",
         )

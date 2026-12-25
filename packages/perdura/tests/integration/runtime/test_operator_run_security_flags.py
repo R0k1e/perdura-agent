@@ -9,6 +9,7 @@ from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
+from helpers.inference_phases import SETTLED_PHASES
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     execute_python_turn,
@@ -28,7 +29,6 @@ from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import InferenceAdmission
 from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import ChannelId, IdempotencyKey, MessageRequest
 from perdura.sdk import ContextId as SdkContextId
@@ -69,7 +69,7 @@ def _settled_reader_of(
                 *admission.additional_input_ids,
             )
             and admission.lifecycle is not None
-            and RunPhase(admission.lifecycle.phase.value) in SETTLED_RUN_PHASES
+            and RunPhase(admission.lifecycle.phase.value) in SETTLED_PHASES
         ),
         None,
     )

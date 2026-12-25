@@ -36,11 +36,8 @@ from perdura.kernel.delivery.models import (
     ProviderReceipt,
     RefusedRecipient,
 )
-from perdura.kernel.delivery.notices import (
-    UNCERTAIN_DELIVERY_NOTE,
-    send_notice,
-    tells_its_sender,
-)
+from perdura.kernel.delivery.notices import UNCERTAIN_DELIVERY_NOTE, tells_its_sender
+from perdura.kernel.delivery.send_rows import send_notice
 from perdura.kernel.delivery.sends import Send, sends
 from perdura.primitive.identities import (
     ChannelId,

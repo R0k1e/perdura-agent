@@ -13,6 +13,7 @@ from helpers.host_context_observation import (
 )
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
+from helpers.inference_phases import SETTLED_PHASES
 from helpers.queued_inference import (
     QueuedInferenceServer,
     configure_local_provider,
@@ -37,7 +38,6 @@ from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
 )
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -84,7 +84,7 @@ def _command(card: PostedCommunicationMessage) -> CommandAction:
 
 
 def _settled(state: ContextView) -> bool:
-    return state.latest_phase in SETTLED_RUN_PHASES
+    return state.latest_phase in SETTLED_PHASES
 
 
 async def _respond(

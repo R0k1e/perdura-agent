@@ -22,6 +22,7 @@ from helpers.host_context_observation import (
 )
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
+from helpers.inference_phases import SETTLED_PHASES
 from helpers.queued_inference import (
     QueuedInferenceServer,
     ScriptedTurn,
@@ -46,7 +47,6 @@ from perdura.abi.plugin.permission import PermissionLevel
 from perdura.infra.persistence.instance.store_layout import instance_api_token_path
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import inference_public_id
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import InferenceAddress, MessageId
 from perdura.sdk import (
     ContextCreateRequest,
@@ -204,7 +204,7 @@ def _calling_code(operation: OperationRecord) -> MessageId:
 
 def _inference_open(state: ContextView, inference_id: InferenceAddress) -> bool:
     return any(
-        fact.inference_id == inference_id and fact.phase not in SETTLED_RUN_PHASES
+        fact.inference_id == inference_id and fact.phase not in SETTLED_PHASES
         for fact in state.inference_facts
     )
 

@@ -27,6 +27,7 @@ from helpers.host_context_observation import (
 from helpers.host_state import host_server_state
 from helpers.http_app import read_test_context_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.inference_phases import SETTLED_PHASES
 from helpers.package_cache import LocalDistributionWheels, install_wheels_and_wait_turn
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
@@ -59,7 +60,6 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunSettlement
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ContextCreateRequest,
@@ -192,7 +192,7 @@ async def _follow_up(
         host_server_state(host.app),
         context_id=context_id,
         predicate=lambda snapshot: any(
-            str(fact.inference_id) not in before and fact.phase in SETTLED_RUN_PHASES
+            str(fact.inference_id) not in before and fact.phase in SETTLED_PHASES
             for fact in snapshot.inference_facts
         ),
         what="the message-admitted execution to settle",

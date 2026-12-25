@@ -15,6 +15,7 @@ from perdura.abi.plugin.endpoint import (
     context_endpoint_id,
     dashboard_endpoint_id,
 )
+from perdura.kernel.communication.channel_reads import CommunicationQueryError
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.messages import (
     CHANNEL_CLOSED,
@@ -33,7 +34,6 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import (
-    CommunicationQueryError,
     channel_by_id,
     channel_summary,
     context_channels,

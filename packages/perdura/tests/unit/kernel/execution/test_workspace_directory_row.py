@@ -7,7 +7,7 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.code_run_state import CodeRunClaim, CodeRunId
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.context_state_elements import (
+from perdura.kernel.execution.current_state_rows import (
     StateReading,
     WorkspaceStatus,
     workspace_directory_entries,

@@ -23,6 +23,7 @@ from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.inference_phases import SETTLED_PHASES
 from helpers.queued_inference import (
     execute_python_turn,
     return_expression,
@@ -30,7 +31,6 @@ from helpers.queued_inference import (
 )
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.context.state import CurrentContextState
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -79,7 +79,7 @@ def _settled(state: ContextView) -> bool:
     facts = state.inference_facts
     return (
         bool(facts)
-        and all(fact.phase in SETTLED_RUN_PHASES for fact in facts)
+        and all(fact.phase in SETTLED_PHASES for fact in facts)
         and state.active_inference is None
         and not state.open_code_runs
     )

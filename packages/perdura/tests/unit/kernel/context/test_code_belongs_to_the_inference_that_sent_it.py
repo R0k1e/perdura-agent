@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from helpers.context_store import CONTEXT, open_context_store
 from helpers.conversation_rows import running_code
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.kernel.context.code_inference import inference_of_code
 from perdura.kernel.context.code_run_state import (
@@ -16,7 +17,6 @@ from perdura.kernel.context.code_run_state import (
     InferenceTurnRecord,
 )
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
-from perdura.kernel.context.request_flags import RequestFlags
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId, RunId
 
 pytestmark = [

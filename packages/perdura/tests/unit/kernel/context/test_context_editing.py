@@ -34,11 +34,9 @@ from perdura.kernel.context.context_sections import (
     StateOverride,
     context_entry_id,
 )
-from perdura.kernel.context.context_tail import (
-    discard_maintenance,
-    publish_maintenance,
-)
+from perdura.kernel.context.context_tail import discard_maintenance
 from perdura.kernel.context.context_view_rows import context_view
+from perdura.kernel.context.maintenance_effect import publish_maintenance
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.section_rows import write_sections
 from perdura.kernel.execution.current_state_rows import overridden

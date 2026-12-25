@@ -16,6 +16,7 @@ from helpers.conversation_runs import (
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
+from helpers.inference_phases import SETTLED_PHASES
 from helpers.queued_inference import (
     OutputLimitTurn,
     ProviderRefusal,
@@ -33,7 +34,6 @@ from perdura.kernel.context.code_run_state import (
     InferenceContextFull,
 )
 from perdura.kernel.context.inference_commands import continuation_progress_limited
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
@@ -261,7 +261,7 @@ async def test_maintenance_preserves_rejected_answer_progress(
                 context_id=context,
                 predicate=lambda snapshot: len(_admitted(snapshot)) == 3
                 and all(
-                    _phase(admission) in SETTLED_RUN_PHASES
+                    _phase(admission) in SETTLED_PHASES
                     for admission in _admitted(snapshot)
                 ),
                 what="Maintenance and the continuing inference to settle",

@@ -35,7 +35,7 @@ from perdura.infra.runtime.execution import code_inference
 from perdura.infra.runtime.execution.code_inference import RegistryCodeInference
 from perdura.kernel.context.code_run_definitions import CLAIM_CODE_RUN
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
-from perdura.kernel.context.definitions import ADMIT_CONVERSATION_INFERENCE
+from perdura.kernel.context.commands import ADMIT_CONVERSATION_INFERENCE
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 

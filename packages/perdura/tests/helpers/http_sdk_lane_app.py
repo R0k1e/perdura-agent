@@ -30,7 +30,6 @@ from anyio.from_thread import BlockingPortal
 from fastapi import FastAPI
 from loguru import logger
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.api.http.deps import SERVER_STATE_KEY, HostServerState
 from perdura.app.application_boundary import (
     BoundaryCallContext,
@@ -46,7 +45,6 @@ from perdura.contracts.dashboard.contexts import (
 from perdura.contracts.public.workspace_lifecycle import PublicWorkspaceLifecycleView
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.runtime.execution.task_environment_cache import remove_tree
-from perdura.kernel.run.models import MUTATING_RUN_PHASES
 from perdura.primitive.identities import ContextId, RequestId
 from perdura.sdk import Client
 
@@ -56,6 +54,7 @@ from helpers.http_app import (
     known_test_client,
     test_operator_http,
 )
+from helpers.inference_phases import WORKING_PHASES
 from helpers.permissions_preview import run_permissions_preview
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
@@ -655,10 +654,7 @@ class WorkerHostLane:
         return (
             state.active_inference is not None
             or bool(state.open_code_runs)
-            or any(
-                fact.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
-                for fact in state.inference_facts
-            )
+            or any(fact.phase in WORKING_PHASES for fact in state.inference_facts)
         )
 
     async def _check_health(self, host: LaneHost) -> None:

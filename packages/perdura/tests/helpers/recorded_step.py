@@ -26,15 +26,12 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunView,
     DashboardOperationView,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt import (
     AgentPromptSnapshot,
     AgentProviderMessage,
-    render_agent_provider_messages,
 )
 from perdura.kernel.execution.agent_prompt_segments import StateSegmentForm
 from perdura.kernel.execution.agent_provider_message import AgentProviderRole
-from perdura.kernel.legacy.step_prompt import assemble_recorded_prompt
 from perdura.primitive.identities import ContextId, RunId, StepId
 from pydantic import BaseModel
 
@@ -198,22 +195,6 @@ class RecordedStepPrompt(BaseModel, frozen=True):
         return state.form
 
 
-def step_decision_prompt(state: ContextState, step_id: StepId) -> RecordedStepPrompt:
-    """The recorded prompt of one Step; fails when none was recorded."""
-
-    step = state.step(step_id)
-    snapshot = assemble_recorded_prompt(step_id, state)
-    assert snapshot is not None, f"no prompt was recorded for Step {step_id}"
-    return RecordedStepPrompt(
-        context_id=step.context_id,
-        run_id=step.run_id,
-        step_id=step_id,
-        step_seq=int(step.seq),
-        step_snapshot=snapshot,
-        full_context=render_agent_provider_messages(snapshot),
-    )
-
-
 def native_code_run_prompt(
     code_run: RecordedStep, prompt: DashboardCodeRunPromptView
 ) -> RecordedStepPrompt:
@@ -251,5 +232,4 @@ __all__ = [
     "RecordedStep",
     "RecordedStepPrompt",
     "native_code_run_prompt",
-    "step_decision_prompt",
 ]

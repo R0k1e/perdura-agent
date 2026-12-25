@@ -18,6 +18,7 @@ from perdura.abi.plugin.interaction_protocol import (
     InteractionIntent,
 )
 from perdura.kernel.communication.channel_reads import (
+    CommunicationQueryError,
     channel_messages,
     reply_count,
     reply_thread,
@@ -31,7 +32,6 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.pending_requests import unanswered_requests
-from perdura.kernel.communication.queries import CommunicationQueryError
 from perdura.kernel.communication.reducer import ChannelMembership, ChannelReadCursor
 from perdura.kernel.context.rows import MESSAGE
 from perdura.primitive.identities import ChannelId, MessageId, OccurredAt

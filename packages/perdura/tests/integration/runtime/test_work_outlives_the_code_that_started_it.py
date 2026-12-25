@@ -16,6 +16,7 @@ from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.inference_phases import SETTLED_PHASES
 from helpers.marked_process import IS_THE_MARKED_PROCESS, MARK_THIS_PROCESS
 from helpers.queued_inference import (
     QueuedInferenceServer,
@@ -33,7 +34,6 @@ from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.now import ContextNow
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextId as SdkContextId
 from perdura.sdk import IdempotencyKey, PublicContextControlRequest
@@ -67,9 +67,7 @@ class _Conversation:
         state = await self.wait(
             lambda current: len(current.code_run_ends) >= count
             and not current.open_code_runs
-            and all(
-                fact.phase in SETTLED_RUN_PHASES for fact in current.inference_facts
-            ),
+            and all(fact.phase in SETTLED_PHASES for fact in current.inference_facts),
             f"CodeRun {count} and its request to end",
         )
         return state.code_run_ends[count - 1]

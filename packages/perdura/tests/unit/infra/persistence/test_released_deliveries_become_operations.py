@@ -30,8 +30,8 @@ from perdura.infra.persistence.message_log.released_upgrade.retired import (
 )
 from perdura.kernel.context.current_state import assemble_context_state
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.delivery.notices import ended_send
-from perdura.kernel.delivery.sends import Send, open_sends, sends
+from perdura.kernel.delivery.send_rows import ended_send, open_sends
+from perdura.kernel.delivery.sends import Send, sends
 from perdura.kernel.messaging.actor_current_state import actor_state_record_key
 from perdura.kernel.messaging.actor_state_partitions import CONTEXT_STATE_PARTITIONS
 from perdura.primitive.identities import MessageId, OccurredAt, RuntimeComponentId

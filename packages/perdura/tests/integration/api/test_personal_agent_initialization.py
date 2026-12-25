@@ -29,6 +29,7 @@ from helpers.host_context_observation import (
 )
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.inference_phases import SETTLED_PHASES
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     QueuedInferenceServer,
@@ -75,7 +76,6 @@ from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
     derive_message_id,
 )
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import (
     ContextCreateRequest,
@@ -2486,7 +2486,7 @@ async def test_failed_answer_admission_waits_for_new_channel_input_across_restar
                 predicate=lambda snapshot: _idle(snapshot)
                 and any(
                     str(fact.inference_id) == receiver_id
-                    and fact.phase in SETTLED_RUN_PHASES
+                    and fact.phase in SETTLED_PHASES
                     for fact in snapshot.inference_facts
                 ),
                 what="settlement of the recovered answer's receiver",

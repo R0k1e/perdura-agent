@@ -10,12 +10,12 @@ from helpers.context_view import view_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
+from helpers.inference_phases import SETTLED_PHASES
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.served_http_app import serve_http_app, served_app_client
 from helpers.subprocess_environment import node_executable, subprocess_environment
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     Client,
@@ -181,7 +181,7 @@ async def test_workspace_archive_and_restore_from_the_directory(
                         for fact in after.inference_facts
                         if fact.inference_id == inference_id
                     )
-                    assert inference.phase in SETTLED_RUN_PHASES
+                    assert inference.phase in SETTLED_PHASES
                     assert not after.running_code
                     (settlement,) = after.code_run_ends
                     assert settlement.claim == claim
