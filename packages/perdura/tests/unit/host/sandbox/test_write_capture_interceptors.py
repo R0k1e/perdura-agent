@@ -49,7 +49,7 @@ from perdura.kernel.vfs.policy.access_policy import (
     file_operation_direction,
 )
 from perdura.primitive.hash import sha256_hex
-from perdura.primitive.identities import ContextId, RunId, StepId, StepSeq
+from perdura.primitive.identities import ContextId, RunId, StepId
 
 
 def _patch_config(workdir: Path, task_id: str) -> dict[str, object]:
@@ -99,11 +99,7 @@ def agent_ctx(tmp_path: Path) -> Iterator[SandboxProcessContext]:
     # MANAGED_PROCESS-shaped config (no FILESYSTEM_ISOLATION guarantee) so
     # the Python confinement -- and therefore write capture -- installs.
     install_patches(_patch_config(tmp_path, "w3c"), ctx)
-    ctx.begin_step_identity(
-        step_id=StepId("step-1"),
-        step_index=StepSeq(0),
-        first_operation_ordinal=2,
-    )
+    ctx.current_step_id = StepId("step-1")
     try:
         yield ctx
     finally:

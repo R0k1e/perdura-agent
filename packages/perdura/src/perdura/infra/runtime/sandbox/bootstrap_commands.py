@@ -75,10 +75,10 @@ if TYPE_CHECKING:
     from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 
 
-def _largest_in_band_contributors(
+def _largest_contributors(
     shares: Mapping[str, int], size_bytes: int, limit_bytes: int
 ) -> tuple[NamespaceSizeContribution, ...]:
-    """The fewest largest names whose in-band bytes take the skeleton over the limit."""
+    """The fewest largest names whose bytes take the whole over the limit."""
 
     contributors: list[NamespaceSizeContribution] = []
     remaining = size_bytes
@@ -124,14 +124,16 @@ def _hand_over_generation(
     namespace: TaskExecutionNamespace,
     ctx: SandboxProcessContext,
     held_buffers: AbstractSet[str],
+    attached_limit: int,
 ) -> dict[str, object]:
     """Dump the namespace: the envelope and the out-of-band buffers, attached.
 
     ``held_buffers`` are the digests of the buffers the Host can take over
     from the generation before; a buffer with one of them crosses as that
     digest alone. Every value-related failure is an unavailable generation,
-    never an error reply: a graph that cannot be pickled outside every name and
-    an envelope over the file-size limit. A value that cannot be pickled and a
+    never an error reply: a graph that cannot be pickled outside every name, an
+    envelope over the file-size limit and more new bytes than the Host accepts
+    in one dump, which is ``attached_limit``. A value that cannot be pickled and a
     buffer over the limit only omit the names that reach them.
     """
 
@@ -163,25 +165,39 @@ def _hand_over_generation(
                     f"the value graph's in-band part is {len(envelope)} bytes, over "
                     f"the sandbox file-size limit of {limit_bytes} bytes"
                 ),
-                contributors=_largest_in_band_contributors(
+                contributors=_largest_contributors(
                     dumped.in_band_shares, len(envelope), limit_bytes
                 ),
                 limit_bytes=limit_bytes,
             )
-    if unavailable is not None:
-        envelope = encode_generation(
-            _unavailable_generation(unavailable, namespace=namespace, ctx=ctx)
+    if unavailable is None:
+        attachments: list[bytes | memoryview] = [envelope]
+        described: list[dict[str, object]] = []
+        new_bytes: dict[str, int] = {}
+        for buffer in dumped.buffers:
+            digest = sha256(buffer.view).hexdigest()
+            size, held = buffer.view.nbytes, digest in held_buffers
+            described.append({"sha256": digest, "size": size, "held": held})
+            if not held:
+                attachments.append(buffer.view)
+                name = buffer.public_path
+                new_bytes[name] = new_bytes.get(name, 0) + size
+        attached = len(envelope) + sum(new_bytes.values())
+        if attached <= attached_limit:
+            return {"buffers": described, "attachments": attachments}
+        unavailable = UnavailableNamespaceValueGraph(
+            reason=NamespaceValueGraphUnavailableReason.TRANSPORT_FAILED,
+            summary=(
+                f"the values changed since the last commit are {attached} bytes, "
+                f"over the {attached_limit} bytes the Host accepts at once"
+            ),
+            contributors=_largest_contributors(new_bytes, attached, attached_limit),
+            limit_bytes=attached_limit,
         )
-        return {"buffers": [], "attachments": [envelope]}
-    attachments: list[bytes | memoryview] = [envelope]
-    described: list[dict[str, object]] = []
-    for buffer in dumped.buffers:
-        digest = sha256(buffer.view).hexdigest()
-        held = digest in held_buffers
-        described.append({"sha256": digest, "size": buffer.view.nbytes, "held": held})
-        if not held:
-            attachments.append(buffer.view)
-    return {"buffers": described, "attachments": attachments}
+    envelope = encode_generation(
+        _unavailable_generation(unavailable, namespace=namespace, ctx=ctx)
+    )
+    return {"buffers": [], "attachments": [envelope]}
 
 
 def _dispatch_dump_current_task_namespace(
@@ -198,7 +214,9 @@ def _dispatch_dump_current_task_namespace(
             {
                 "type": "dump_current_task_namespace_ok",
                 "_seq": seq_key,
-                **_hand_over_generation(ns, ctx, held_buffers),
+                **_hand_over_generation(
+                    ns, ctx, held_buffers, int(msg["attached_limit"])
+                ),
             },
         )
         # The buffers are views of the live values: no code runs on this loop

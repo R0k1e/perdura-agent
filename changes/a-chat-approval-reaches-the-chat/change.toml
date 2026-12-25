@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-chat-approval-reaches-the-chat"
+
+[change.source]
+kind = "human_direction"
+summary = "The feature proof of 2026-12-25 found that an approval asked for in a chat is shown on the Dashboard alone when the Agent reads the message together with the notice of an earlier delivery."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "The defects that the feature proof found are fixed before the core is replaced, each with the test that shows it."
+
+[change.contract]
+version = 1
+approved_base = "3be5c086b5ce980a7be98dc68dfa946974547130" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An approval for work that a person asked for in a chat is asked for in that chat, also when the Agent read the message together with the notice that an earlier send was delivered or given up."
+acceptance = ["A Telegram message read beside a delivery notice gets its approval request in the chat, and the answer pressed there lets the call run.", "An input of another conversation still keeps the approval on the Dashboard."]
+
+[change.contract.autonomy]
+allowed = ["Change how the requester of an approval is chosen", "Change its tests"]
+requires_confirmation = ["A change to who may answer an approval"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Leave the notices of ended deliveries out of the inputs that decide whether one conversation asked for the work."

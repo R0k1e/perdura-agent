@@ -50,7 +50,6 @@ from perdura.primitive.identities import (
     OperationId,
     RunId,
     StepId,
-    StepSeq,
 )
 from perdura.primitive.operation_identity import (
     FIRST_SANDBOX_OPERATION_ORDINAL,
@@ -133,12 +132,11 @@ class SubmissionScope:
     # What the CodeRun awaits right now, for its stop point.
     waiting_for: str | None = None
     current_step_id: StepId | None = None
-    current_step_index: StepSeq | None = None
     recent_syscalls: deque[RecordedSyscall] = field(
         default_factory=lambda: deque(maxlen=CORE_DUMP_SYSCALL_HISTORY)
     )
     """The most recent syscalls this Step issued, retained for a core dump."""
-    _step_operation_ordinal: int = 0
+    _step_operation_ordinal: int = FIRST_SANDBOX_OPERATION_ORDINAL - 1
     _step_invocation_ordinal: int = 0
     current_output_buf: Any = None
     current_line: int = 0
@@ -323,7 +321,6 @@ class SandboxProcessContext(SandboxSubprocessResources):
 
     current_step_id = _Scoped[StepId | None]()
     code_run_id = _Scoped[str | None]()
-    current_step_index = _Scoped[StepSeq | None]()
     recent_syscalls = _Scoped[deque[RecordedSyscall]]()
     _step_operation_ordinal = _Scoped[int]()
     _step_invocation_ordinal = _Scoped[int]()
@@ -364,39 +361,6 @@ class SandboxProcessContext(SandboxSubprocessResources):
         if self.channel_writer is not None:
             self.channel_writer.flush()
 
-    def begin_step_identity(
-        self,
-        *,
-        step_id: StepId,
-        step_index: StepSeq,
-        first_operation_ordinal: int,
-    ) -> None:
-        if str(step_id).strip() == "":
-            raise ValueError(
-                "SandboxProcessContext.begin_step_identity: expected non-empty StepId"
-            )
-        if type(step_index) is not int or step_index < 0:
-            raise ValueError(
-                "SandboxProcessContext.begin_step_identity: expected a non-negative "
-                f"StepSeq; actual={step_index!r} step_id={str(step_id)!r}"
-            )
-        if (
-            type(first_operation_ordinal) is not int
-            or first_operation_ordinal != FIRST_SANDBOX_OPERATION_ORDINAL
-        ):
-            raise ValueError(
-                "SandboxProcessContext.begin_step_identity: first sandbox operation "
-                "must follow the committed decision operation; "
-                f"expected={FIRST_SANDBOX_OPERATION_ORDINAL} "
-                f"actual={first_operation_ordinal!r}"
-            )
-        self.current_step_id = step_id
-        self.current_step_index = step_index
-        self._step_operation_ordinal = first_operation_ordinal - 1
-        self._step_invocation_ordinal = 0
-        self.recent_syscalls.clear()
-        self._tool_invocation.set(None)
-
     def record_syscall_issued(self, *, name: str, operation_id: OperationId) -> None:
         """Retain one issued syscall, oldest dropped, for the core dump."""
         self.recent_syscalls.append(
@@ -420,7 +384,7 @@ class SandboxProcessContext(SandboxSubprocessResources):
     def next_operation_id(self) -> OperationId:
         if self.current_step_id is None:
             raise RuntimeError(
-                "SandboxProcessContext.next_operation_id() called before begin_step_identity()"
+                "SandboxProcessContext.next_operation_id() called without a current step"
             )
         self._step_operation_ordinal += 1
         return OperationId(
@@ -433,7 +397,7 @@ class SandboxProcessContext(SandboxSubprocessResources):
     def next_invocation_key(self) -> str:
         if not self.current_step_id:
             raise RuntimeError(
-                "SandboxProcessContext.next_invocation_key() called before begin_step_identity()"
+                "SandboxProcessContext.next_invocation_key() called without a current step"
             )
         self._step_invocation_ordinal += 1
         return build_invocation_key(

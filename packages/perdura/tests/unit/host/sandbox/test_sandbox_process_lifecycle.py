@@ -1,29 +1,42 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
+import pickle
 import signal
 import sys
 import sysconfig
+from collections.abc import Callable
+from hashlib import sha256
 from pathlib import Path
-from typing import Any
 from unittest.mock import AsyncMock
 
 import anyio
 import pytest
 from helpers.host_environment import real_host_execution_snapshot
 from helpers.native_shell_launch import native_shell_launch
+from helpers.python_values import encoded_python_value
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.sandbox_channel import StandInChannel
+from helpers.sandbox_channel import SandboxMessage, StandInChannel
 from helpers.sandbox_run_admission import NoTaskNetworkEffects
 from loguru import logger
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+    InMemorySpanExporter,
+)
+from opentelemetry.trace import StatusCode
 from perdura.abi.execution.process_boundary import (
     ProcessBoundaryGuarantee,
     ProcessBoundaryKind,
     ResolvedProcessBoundary,
 )
 from perdura.abi.execution.process_environment import HostExecutionPolicy
+from perdura.abi.execution.sandbox_submission import (
+    SandboxSubmission,
+    SandboxSubmissionKind,
+    SubmissionToken,
+)
 from perdura.abi.plugin.provider_stream_liveness import (
     ProviderStop,
     bind_provider_stop,
@@ -31,7 +44,6 @@ from perdura.abi.plugin.provider_stream_liveness import (
 from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
     context_runtime_root,
-    sandbox_boot_path,
 )
 from perdura.infra.process.managed_process import ManagedProcess, ProcessRegistry
 from perdura.infra.runtime.execution.python_runtime_source import (
@@ -39,6 +51,10 @@ from perdura.infra.runtime.execution.python_runtime_source import (
 )
 from perdura.infra.runtime.sandbox import isolated_bootstrap
 from perdura.infra.runtime.sandbox import process as sandbox_process
+from perdura.infra.runtime.sandbox.code_run_protocol import (
+    CODE_RUN_RESULT,
+    CODE_RUN_START,
+)
 from perdura.infra.runtime.sandbox.process import (
     SandboxLaunchConfig,
     SandboxProcess,
@@ -48,10 +64,16 @@ from perdura.infra.runtime.sandbox.process import (
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_host_execution_policy,
 )
+from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
+from perdura.kernel.execution.namespace_state import (
+    CodeRunContextBinding,
+    CodeRuntimePreparation,
+)
 from perdura.kernel.execution.sandbox_errors import (
     SandboxCrashError,
+    SandboxUnreachable,
 )
 from perdura.primitive.identities import (
     ContextId,
@@ -85,8 +107,14 @@ class _LifecycleChannel(StandInChannel):
         connected: bool = False,
         ready: bool = True,
         ready_payload: dict[str, object] | None = None,
+        responder: Callable[[SandboxMessage], SandboxMessage | None] | None = None,
     ) -> None:
-        super().__init__(connected=connected, ready=ready, ready_payload=ready_payload)
+        super().__init__(
+            connected=connected,
+            ready=ready,
+            ready_payload=ready_payload,
+            responder=responder,
+        )
         self.exit_observed = anyio.Event()
 
 
@@ -210,7 +238,7 @@ def test_sandbox_process_lifecycle_rejects_illegal_connected_transition() -> Non
     lifecycle = SandboxProcessLifecycle()
 
     with pytest.raises(MachineError):
-        lifecycle.receive_connected()
+        lifecycle.connect()
 
     assert lifecycle.state is SandboxProcessState.NEW
 
@@ -241,18 +269,6 @@ async def test_connected_timeout_closes_all_owned_resources(
     assert sandbox.lifecycle_state is SandboxProcessState.CLOSED
     assert not channel.is_open
     assert registry.live_count == 0
-    boot_state = json.loads(
-        sandbox_boot_path(
-            _runtime_artifacts_root(tmp_path), "task-lifecycle"
-        ).read_text(encoding="utf-8")
-    )
-    assert boot_state["task_id"] == "task-lifecycle"
-    assert boot_state["backend"] == "managed_process"
-    assert boot_state["lifecycle_state"] == "closed"
-    assert boot_state["spawn_status"] == "spawned"
-    assert boot_state["handshake_status"] == "timed_out"
-    assert boot_state["cleanup_status"] == "succeeded"
-    assert boot_state["boot_error"]["code"] == "sandbox_connection_timed_out"
 
 
 async def test_ready_timeout_distinguishes_connected_child_from_unready_runtime(
@@ -276,20 +292,10 @@ async def test_ready_timeout_distinguishes_connected_child_from_unready_runtime(
         await sandbox.start()
 
     assert type(failure.value) is SandboxCrashError
-
-    boot_state = json.loads(
-        sandbox_boot_path(
-            _runtime_artifacts_root(tmp_path), "task-lifecycle"
-        ).read_text(encoding="utf-8")
-    )
-    assert boot_state["boot_error"]["code"] == "sandbox_ready_timed_out"
-    assert (
-        "the sandbox connected but sandbox_ready was not"
-        in boot_state["boot_error"]["observed_condition"]
-    )
+    assert sandbox.lifecycle_state is SandboxProcessState.CLOSED
 
 
-async def test_child_exit_before_connected_fails_immediately_and_closes(
+async def test_child_exit_before_connected_is_recorded_and_closes(
     tmp_path: Path,
     process_registry: ProcessRegistry,
     monkeypatch: pytest.MonkeyPatch,
@@ -307,13 +313,33 @@ async def test_child_exit_before_connected_fails_immediately_and_closes(
         ),
     )
 
-    with pytest.raises(SandboxCrashError, match="rc=7") as failure:
-        await sandbox.start()
+    spans = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(spans))
+    monkeypatch.setattr(
+        sandbox_process, "get_tracer", lambda: provider.get_tracer("sandbox")
+    )
+
+    errors: list[str] = []
+    sink = logger.add(errors.append, level="ERROR", format="{message}")
+    try:
+        with pytest.raises(SandboxCrashError, match="rc=7") as failure:
+            await sandbox.start()
+    finally:
+        logger.remove(sink)
 
     assert "bootstrap exploded" in str(failure.value)
     assert sandbox.lifecycle_state is SandboxProcessState.CLOSED
     assert not channel.is_open
     assert registry.live_count == 0
+    [start] = spans.get_finished_spans()
+    assert start.name == "sandbox.boot"
+    assert start.status.status_code is StatusCode.ERROR
+    assert start.status.description == str(failure.value)
+    # A Host that exports no spans still says why in its own log.
+    assert any(str(failure.value) in line for line in errors)
+    assert start.attributes is not None
+    assert start.attributes["sandbox.child_returncode"] == 7
 
 
 async def test_cancellation_while_awaiting_connected_closes_resources(
@@ -462,10 +488,8 @@ def test_sandbox_lifecycle_failure_is_idempotent_and_still_closes() -> None:
     """
 
     lifecycle = SandboxProcessLifecycle()
-    lifecycle.prepare()
-    lifecycle.spawn_child()
-    lifecycle.await_connected()
-    lifecycle.receive_connected()
+    lifecycle.begin()
+    lifecycle.connect()
 
     lifecycle.fail()
     lifecycle.fail()
@@ -502,104 +526,6 @@ async def test_connected_then_close_uses_same_lifecycle_owner(
     assert sandbox.lifecycle_state is SandboxProcessState.CLOSED
     assert not channel.is_open
     assert registry.live_count == 0
-
-
-async def test_ready_payload_landlock_not_applicable_is_carried_into_boot_state(
-    tmp_path: Path,
-    process_registry: ProcessRegistry,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A sandbox that never attempts Landlock reports not_applicable."""
-
-    channel = _LifecycleChannel(
-        connected=True,
-        ready=True,
-        ready_payload={"type": "sandbox_ready", "landlock_outcome": "not_applicable"},
-    )
-    sandbox = _sandbox(tmp_path, channel, process_registry, monkeypatch)
-    monkeypatch.setattr(
-        sandbox_process,
-        "build_subprocess_cmd",
-        AsyncMock(return_value=_bootstrap_peer("import time; time.sleep(60)")),
-    )
-
-    await sandbox.start()
-
-    boot_state = json.loads(
-        sandbox_boot_path(
-            _runtime_artifacts_root(tmp_path), "task-lifecycle"
-        ).read_text(encoding="utf-8")
-    )
-    assert boot_state["landlock_outcome"] == "not_applicable"
-
-    await sandbox.aclose()
-
-
-async def test_ready_payload_landlock_outcome_is_carried_into_boot_state(
-    tmp_path: Path,
-    process_registry: ProcessRegistry,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A historical applied/failed value still decodes; it is not inferred."""
-
-    channel = _LifecycleChannel(
-        connected=True,
-        ready=True,
-        ready_payload={"type": "sandbox_ready", "landlock_outcome": "failed"},
-    )
-    sandbox = _sandbox(tmp_path, channel, process_registry, monkeypatch)
-    monkeypatch.setattr(
-        sandbox_process,
-        "build_subprocess_cmd",
-        AsyncMock(return_value=_bootstrap_peer("import time; time.sleep(60)")),
-    )
-
-    await sandbox.start()
-
-    boot_state = json.loads(
-        sandbox_boot_path(
-            _runtime_artifacts_root(tmp_path), "task-lifecycle"
-        ).read_text(encoding="utf-8")
-    )
-    assert boot_state["landlock_outcome"] == "failed"
-
-    await sandbox.aclose()
-
-
-async def test_ready_payload_with_no_landlock_outcome_stays_unknown(
-    tmp_path: Path,
-    process_registry: ProcessRegistry,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """An older sandbox build that predates this field reports UNKNOWN, never
-    a silently assumed APPLIED or FAILED."""
-
-    channel = _LifecycleChannel(connected=True, ready=True)
-    sandbox = _sandbox(tmp_path, channel, process_registry, monkeypatch)
-    monkeypatch.setattr(
-        sandbox_process,
-        "build_subprocess_cmd",
-        AsyncMock(return_value=_bootstrap_peer("import time; time.sleep(60)")),
-    )
-
-    await sandbox.start()
-
-    boot_state = json.loads(
-        sandbox_boot_path(
-            _runtime_artifacts_root(tmp_path), "task-lifecycle"
-        ).read_text(encoding="utf-8")
-    )
-    assert boot_state["landlock_outcome"] == "unknown"
-
-    await sandbox.aclose()
-
-
-def _read_boot_state(tmp_path: Path) -> dict[str, Any]:
-    return json.loads(
-        sandbox_boot_path(
-            _runtime_artifacts_root(tmp_path), "task-lifecycle"
-        ).read_text(encoding="utf-8")
-    )
 
 
 async def test_host_stop_after_an_await_is_refused_before_submission(
@@ -657,12 +583,7 @@ async def test_host_stop_after_an_await_is_refused_before_submission(
     assert registry.live_count == 0
     assert sandbox.lifecycle_state is SandboxProcessState.CLOSED
     assert not channel.is_open
-    boot_state = _read_boot_state(tmp_path)
-    assert boot_state["spawn_status"] == "not_started"
-    assert boot_state["boot_error"]["code"] == "sandbox_boot_cancelled"
-    assert boot_state["boot_error"]["observed_condition"] == (
-        "shared host stop marked before the sandbox child was submitted"
-    )
+    assert "before the sandbox child was submitted" in str(failure.value)
 
 
 async def test_host_stop_marked_as_ready_completes_cancels_the_boot(
@@ -700,11 +621,6 @@ async def test_host_stop_marked_as_ready_completes_cancels_the_boot(
     assert sandbox.lifecycle_state is SandboxProcessState.CLOSED
     assert registry.live_count == 0
     assert not channel.is_open
-    boot_state = _read_boot_state(tmp_path)
-    assert boot_state["spawn_status"] == "spawned"
-    assert boot_state["handshake_status"] == "cancelled"
-    assert boot_state["boot_error"]["code"] == "sandbox_boot_cancelled"
-    assert boot_state["cleanup_status"] == "succeeded"
 
 
 async def test_zero_silence_unfinished_boot_ends_when_the_host_stop_is_marked(
@@ -753,8 +669,103 @@ async def test_zero_silence_unfinished_boot_ends_when_the_host_stop_is_marked(
     assert registry.live_count == 0
     assert sandbox.lifecycle_state is SandboxProcessState.CLOSED
     assert not channel.is_open
-    boot_state = _read_boot_state(tmp_path)
-    assert boot_state["connection_deadline_seconds"] == 0
-    assert boot_state["spawn_status"] == "spawned"
-    assert boot_state["boot_error"]["code"] == "sandbox_boot_cancelled"
-    assert boot_state["cleanup_status"] == "succeeded"
+
+
+class _WritesWhenLoaded:
+    """A pickle of this runs code in whichever process loads it."""
+
+    def __init__(self, marker: Path) -> None:
+        self._marker = marker
+
+    def __reduce__(self) -> tuple[Callable[[str], None], tuple[str]]:
+        return os.mkdir, (str(self._marker),)
+
+
+async def test_the_host_never_loads_what_a_sandbox_sends(
+    tmp_path: Path,
+    process_registry: ProcessRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marker = tmp_path / "loaded"
+    executable = pickle.dumps(_WritesWhenLoaded(marker))
+
+    def answer(message: SandboxMessage) -> SandboxMessage | None:
+        kind = message["type"]
+        if kind == "dump_current_task_namespace":
+            return {
+                "type": f"{kind}_ok",
+                "_seq": message["_seq"],
+                "buffers": [
+                    {
+                        "sha256": sha256(executable).hexdigest(),
+                        "size": len(executable),
+                        "held": False,
+                    }
+                ],
+                "attachments": [executable, executable],
+            }
+        if kind == CODE_RUN_START:
+            return {
+                "type": CODE_RUN_RESULT,
+                "submission_token": message["submission_token"],
+                "exit": "succeeded",
+                "attachments": [executable],
+            }
+        return None
+
+    channel = _LifecycleChannel(connected=True, responder=answer)
+    sandbox = _sandbox(tmp_path, channel, process_registry, monkeypatch)
+    await sandbox.start()
+    try:
+        with pytest.raises(ValueError, match="Invalid namespace metadata frame"):
+            await sandbox.dump_current_task_namespace()
+        ended = await sandbox.run_code(
+            submission=SandboxSubmission(
+                kind=SandboxSubmissionKind.CODE_RESOURCE,
+                token=SubmissionToken("executable"),
+                ordinal=0,
+            ),
+            canonical_code="pass",
+            code_preparation=CodeRuntimePreparation(args=encoded_python_value({})),
+            context=CodeRunContextBinding(
+                context_id=_CONTEXT_ID,
+                instructions="",
+                workspace=tmp_path,
+                agentdir=tmp_path,
+                userdir=tmp_path,
+                dashboard_channel_id=operator_channel_id(_CONTEXT_ID),
+            ),
+        )
+    finally:
+        await sandbox.aclose()
+
+    assert ended.value is not None
+    assert ended.value.payload == executable
+    assert not marker.exists()
+
+
+class _FullChannel(_LifecycleChannel):
+    """A sandbox that reads nothing, so no command ever leaves the queue."""
+
+    async def send(self, msg: SandboxMessage) -> None:
+        self.sent.append(msg)
+        await anyio.sleep_forever()
+
+
+async def test_a_command_waiting_for_a_stopped_sandbox_is_not_waited_for_forever(
+    tmp_path: Path,
+    process_registry: ProcessRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    channel = _FullChannel(connected=True)
+    sandbox = _sandbox(
+        tmp_path, channel, process_registry, monkeypatch, silence_timeout=2.0
+    )
+    await sandbox.start()
+    try:
+        assert sandbox.pid is not None
+        os.kill(sandbox.pid, signal.SIGSTOP)
+        with pytest.raises(SandboxUnreachable):
+            await sandbox.observe_data_plane_namespace(value_limit=10)
+    finally:
+        await sandbox.aclose()

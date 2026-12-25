@@ -21,6 +21,7 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.idle_maintenance import worth_folding
+from helpers.marked_process import IS_THE_MARKED_PROCESS, MARK_THIS_PROCESS
 from helpers.permissions_preview import run_permissions_preview
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
@@ -879,13 +880,13 @@ async def test_code_exception_preserves_the_resident_namespace(
         (
             execute_python_turn(
                 "Prepare two values before reporting a failed calculation.",
-                "import os\nprocess_id = os.getpid()\nvalues = [40, 2]\n"
+                f"{MARK_THIS_PROCESS}values = [40, 2]\n"
                 "raise ValueError('The original calculation failed')",
             ),
             "The first calculation failed.",
             execute_python_turn(
                 "Retry using the values already in the live interpreter.",
-                "assert os.getpid() == process_id\nsum(values)",
+                f"assert {IS_THE_MARKED_PROCESS}\nsum(values)",
             ),
             "The saved values total 42.",
         ),
@@ -2727,12 +2728,12 @@ async def test_policy_change_replaces_idle_code_residency(
         (
             execute_python_turn(
                 "Remember the prior interpreter and invoice value.",
-                "import os\nprior_pid = os.getpid()\ninvoice_value = 42\ninvoice_value",
+                f"{MARK_THIS_PROCESS}invoice_value = 42\ninvoice_value",
             ),
             "The amount is 42.",
             execute_python_turn(
                 "Check the replacement interpreter can read committed values.",
-                "import os\nassert os.getpid() != prior_pid\ninvoice_value",
+                f"assert not {IS_THE_MARKED_PROCESS}\ninvoice_value",
             ),
             "The amount is still 42.",
         ),

@@ -49,7 +49,6 @@ from typing import (
 from loguru import logger
 from perdura.abi.execution.namespace import VariableMemoryItem
 from perdura.abi.execution.process_boundary import (
-    LandlockApplicationOutcome,
     ProcessBoundaryGuarantee,
 )
 from perdura.abi.execution.run_failure import RunFailed
@@ -2130,12 +2129,7 @@ async def _async_main(endpoint: socket.socket) -> None:
     # task-visible state can update it in place.
     ctx.namespace_ref = ns
 
-    ctx.write_msg(
-        {
-            "type": SANDBOX_READY,
-            "landlock_outcome": LandlockApplicationOutcome.NOT_APPLICABLE.value,
-        }
-    )
+    ctx.write_msg({"type": SANDBOX_READY})
     _boot("sandbox_ready sent")
 
     await _read_commands(reader, ctx, ns)

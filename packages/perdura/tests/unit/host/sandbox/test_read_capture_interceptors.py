@@ -39,7 +39,7 @@ from perdura.kernel.vfs.policy.access_policy import (
     FileOperationDirection,
     file_operation_direction,
 )
-from perdura.primitive.identities import ContextId, RunId, StepId, StepSeq
+from perdura.primitive.identities import ContextId, RunId, StepId
 
 # Captured before any test in this module installs patches, so it is
 # guaranteed to be the true built-in `open` regardless of test order.
@@ -92,11 +92,7 @@ def agent_ctx(tmp_path: Path) -> Iterator[SandboxProcessContext]:
     # MANAGED_PROCESS-shaped config (no FILESYSTEM_ISOLATION guarantee) so
     # the Python confinement -- and therefore read capture -- installs.
     install_patches(_patch_config(tmp_path, "read-capture"), ctx)
-    ctx.begin_step_identity(
-        step_id=StepId("step-1"),
-        step_index=StepSeq(0),
-        first_operation_ordinal=2,
-    )
+    ctx.current_step_id = StepId("step-1")
     try:
         yield ctx
     finally:

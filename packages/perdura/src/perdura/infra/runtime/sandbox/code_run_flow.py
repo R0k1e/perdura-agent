@@ -84,8 +84,7 @@ from perdura.kernel.execution.observation_render import (
 from perdura.kernel.execution.public_value_projection import project_python_value
 from perdura.kernel.execution.python_value import PythonValueGraph
 from perdura.primitive.durable_io import make_directories
-from perdura.primitive.identities import StepId, StepSeq
-from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL
+from perdura.primitive.identities import StepId
 from perdura.primitive.text import omission_line, whole_at
 
 STACK_DUMP_SIGNAL = signal.SIGUSR2
@@ -464,8 +463,6 @@ def start_code_run(
     scope.current_step_id = StepId(token)
     if (file_limit := msg.get("file_limit")) is not None:
         scope.file_limit = code_run_file_check(ctx.patch, file_limit)
-    scope.current_step_index = StepSeq(0)
-    scope._step_operation_ordinal = FIRST_SANDBOX_OPERATION_ORDINAL - 1
     raw_trace = msg.get("trace_context")
     scope.trace_context = raw_trace if isinstance(raw_trace, str) else None
     context = contextvars.copy_context()

@@ -24,7 +24,7 @@ from perdura.infra.runtime.sandbox.patches import (
 from perdura.infra.runtime.sandbox.process_env import build_patch_config
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.kernel.config import SecurityConfig
-from perdura.primitive.identities import ContextId, RunId, StepId, StepSeq
+from perdura.primitive.identities import ContextId, RunId, StepId
 
 
 def _patch_config(workdir: Path, task_id: str) -> dict[str, object]:
@@ -69,11 +69,7 @@ def agent_ctx(tmp_path: Path) -> Iterator[SandboxProcessContext]:
     (tmp_path / "runtime").mkdir(parents=True, exist_ok=True)
     originals = snapshot_file_surface()
     install_patches(_patch_config(tmp_path, "work-gate"), ctx)
-    ctx.begin_step_identity(
-        step_id=StepId("step-1"),
-        step_index=StepSeq(0),
-        first_operation_ordinal=2,
-    )
+    ctx.current_step_id = StepId("step-1")
     try:
         yield ctx
     finally:

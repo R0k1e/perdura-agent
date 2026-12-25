@@ -25,6 +25,7 @@ from helpers.conversation_runs import post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.marked_process import IS_THE_MARKED_PROCESS, MARK_THIS_PROCESS
 from helpers.queued_inference import (
     QueuedInferenceServer,
     execute_python_turn,
@@ -98,7 +99,6 @@ _SOURCE = RuntimeMessageSource(
     content_authority=MessageAuthority.RUNTIME,
     component_id=RuntimeComponentId("test"),
 )
-_SAME_PROCESS = "import os\nos.getpid() == first_pid"
 # The code that attached the chat ran first.
 _ATTACHING = 1
 
@@ -112,8 +112,7 @@ def _send(channel_id: str, *, bound: str = "", options: str = "") -> str:
 
     call = f"await chat.send('Written by code'{options})"
     return (
-        "import asyncio, os\n"
-        "first_pid = os.getpid()\n"
+        f"import asyncio\n{MARK_THIS_PROCESS}"
         f"chat = me.get({channel_id!r})\n"
         "try:\n"
         + (
@@ -859,7 +858,7 @@ async def test_an_approval_continues_the_call_of_code_that_ended(
 ) -> None:
     async with _chat(tmp_path, monkeypatch) as chat:
         card = await _end_the_code(chat, how)
-        await chat.ask("look-again", _SAME_PROCESS)
+        await chat.ask("look-again", IS_THE_MARKED_PROCESS)
         same = await chat.settled(2)
         assert same.value_excerpt == "True", same.traceback
         assert chat.sent() == 0

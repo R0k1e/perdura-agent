@@ -77,6 +77,8 @@ names = [
   "packages/perdura/src/perdura/infra/runtime/sandbox/sandbox_channel.py:connection_lost",
   "packages/perdura/src/perdura/infra/runtime/sandbox/sandbox_channel.py:connection_made",
   "packages/perdura/src/perdura/infra/runtime/sandbox/sandbox_channel.py:data_received",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/sandbox_channel.py:pause_writing",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/sandbox_channel.py:resume_writing",
   "packages/perdura/src/perdura/plugins/builtin/email/transport.py:_create_socket",
   "packages/perdura/src/perdura/plugins/builtin/email/transport.py:_get_socket",
   "packages/perdura/src/perdura/plugins/network_httpx.py:handle_request",
@@ -87,7 +89,6 @@ reason = "Called from a module excluded from vulture in [tool.vulture] exclude (
 names = [
   "packages/perdura/src/perdura/infra/runtime/sandbox/bootstrap.py:flush_memory_accounting",
   "packages/perdura/src/perdura/infra/runtime/sandbox/network_gateway.py:task_local_socket_path",
-  "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:begin_step_identity",
   "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:capture_write_before",
   "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:configure_write_capture",
   "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:record_pending_write",

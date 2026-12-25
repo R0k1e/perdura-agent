@@ -92,12 +92,11 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
 )
-from perdura.kernel.legacy.runs import run_by_id, run_position
 from perdura.kernel.resource.models import (
     ResourceStoreLocator,
     validate_resource_locator,
 )
-from perdura.primitive.identities import ContextId, InferenceAddress, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress
 from pydantic import BaseModel
 
 _PROCESS_LOG_MAX_BYTES = 32 * 1024 * 1024
@@ -814,17 +813,9 @@ def _context_evidence(
         if generation_diagnostic is not None:
             diagnostics.append(generation_diagnostic)
         sandbox = collect_diagnostic_bundle_sandbox(
-            store_root=store_root,
-            context_id=context_id,
-            run_id=run_id,
-            attempt=None
-            if run_position(state, RunId(run_id)) is None
-            else run_by_id(state, RunId(run_id)).attempt,
+            store_root=store_root, context_id=context_id
         )
-        boot_state: object = {"exists": False}
         for payload in sandbox.files:
-            if payload.relative_path == "boot_state":
-                boot_state = _json_payload(payload.content)
             if payload.relative_path == "profile" and not payload.content.startswith(
                 b"No sandbox profile captured"
             ):
@@ -838,15 +829,12 @@ def _context_evidence(
         diagnostics.extend(
             CollectorDiagnostic(code=warning.code, message=warning.message)
             for warning in sandbox.warnings
-            if warning.code
-            not in {"sandbox_boot_logs_missing", "sandbox_boot_logs_no_match"}
-            and warning.code != "sandbox_profile_missing"
+            if warning.code != "sandbox_profile_missing"
         )
         run_entries.append(
             {
                 "run_id": run_id,
                 "namespace_generation": generation,
-                "sandbox_boot": boot_state,
             }
         )
     # A dump names the CodeRun whose code was on the stack when its process

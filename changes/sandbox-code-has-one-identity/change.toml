@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "sandbox-code-has-one-identity"
+
+[change.source]
+kind = "human_direction"
+summary = "Member D4d (runtime internals: sandbox process and IPC) of the architecture consolidation plan approved 2026-12-23/24, in the sandbox line the plan records on 2026-12-25: one mechanism per need. The identity of running code is set by its submission scope; a second setter, a step index and a path function serve only tests. The Windows job object serves a platform no release supports."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized simplifying the sandbox process and its protocol without a user-visible change, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "559960cada0758fe32e2eb8c90761f0be77a770c" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The identity of running code comes from its submission scope alone. No setter, field or path function in the sandbox package exists only for tests."
+acceptance = ["Operation identities of a CodeRun stay the same.", "Two submissions with the same token derive the same operation identities."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The sandbox contains no code for Windows, which no release, installer or CI job supports."
+acceptance = ["The restrictions installed on macOS and Linux stay the same."]
+
+[change.contract.autonomy]
+allowed = ["Set the identity in tests the way the runtime sets it"]
+requires_confirmation = ["Any lost feature", "Any wider access for Agent code"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Delete the test-only names and the Windows branches, and set the identity in tests through the submission scope."

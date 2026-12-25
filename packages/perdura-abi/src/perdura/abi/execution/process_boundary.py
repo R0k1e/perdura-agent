@@ -64,22 +64,6 @@ class ProcessBoundaryGuarantee(StrEnum):
     ISOLATED_TASK_NETWORK = "isolated_task_network"
 
 
-class LandlockApplicationOutcome(StrEnum):
-    """Boot-handshake report of one sandbox subprocess's Landlock outcome.
-
-    Live sandboxes never attempt a ruleset and report ``NOT_APPLICABLE``.
-    ``APPLIED`` and ``FAILED`` remain so the Host can decode boot-state from
-    older builds that still applied Landlock ABI 1. ``UNKNOWN`` is a missing
-    field from an older build or a process that crashed before handshake.
-    This value is diagnostic; it does not upgrade file-enforcement strength.
-    """
-
-    APPLIED = "applied"
-    FAILED = "failed"
-    NOT_APPLICABLE = "not_applicable"
-    UNKNOWN = "unknown"
-
-
 class FileEnforcementStrength(StrEnum):
     """The Dashboard-visible reading of how strongly a boundary confines files.
 
@@ -176,7 +160,6 @@ def resolve_run_file_enforcement_strength(
 
 __all__ = [
     "FileEnforcementStrength",
-    "LandlockApplicationOutcome",
     "ProcessBoundaryDegradation",
     "ProcessBoundaryDegradationCode",
     "ProcessBoundaryGuarantee",

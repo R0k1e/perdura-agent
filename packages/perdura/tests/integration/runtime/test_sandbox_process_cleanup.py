@@ -39,15 +39,12 @@ from perdura.abi.execution.syscall import (
     OperationOutcomeUnknown,
 )
 from perdura.abi.execution.tool_invocation import set_tool_invoker
-from perdura.infra.persistence.context.layout import sandbox_boot_path
 from perdura.infra.process.managed_process import ManagedProcess, ProcessRegistry
 from perdura.infra.process.process_broker import ProcessBroker
 from perdura.infra.runtime.sandbox.bootstrap_builtins import invoke_visible_tool_async
 from perdura.infra.runtime.sandbox.held_filesystem_view import HeldDirectoryAnchor
 from perdura.infra.runtime.sandbox.patches import resolve_compute_ceilings
 from perdura.infra.runtime.sandbox.process import (
-    SandboxBootState,
-    SandboxCleanupStatus,
     SandboxLaunchConfig,
     SandboxProcess,
     SandboxProcessState,
@@ -69,9 +66,7 @@ from perdura.primitive.identities import (
     ContextId,
     RunId,
     StepId,
-    StepSeq,
 )
-from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL
 
 _CONTEXT_ID = ContextId("context-sandbox-process")
 _RUN_ID = RunId("run-sandbox-process")
@@ -265,12 +260,6 @@ async def test_unconfirmed_child_exit_retains_the_process_home(
                 runtime_identity=_RUNTIME_IDENTITY, process_home=home
             ),
         )
-        boot = SandboxBootState.model_validate_json(
-            sandbox_boot_path(workdir / "runtime", _RUNTIME_IDENTITY).read_text(
-                encoding="utf-8"
-            )
-        )
-        assert boot.cleanup_status is SandboxCleanupStatus.FAILED
     finally:
         monkeypatch.setattr(ManagedProcess, "hard_kill", real_hard_kill)
         if managed is not None:
@@ -303,12 +292,6 @@ async def test_failed_home_release_remains_a_failed_sandbox_close(
                 runtime_identity=_RUNTIME_IDENTITY, process_home=home
             ),
         )
-        boot = SandboxBootState.model_validate_json(
-            sandbox_boot_path(workdir / "runtime", _RUNTIME_IDENTITY).read_text(
-                encoding="utf-8"
-            )
-        )
-        assert boot.cleanup_status is SandboxCleanupStatus.FAILED
     finally:
         occupied.unlink(missing_ok=True)
         await sandbox.aclose()
@@ -387,11 +370,7 @@ def _outcome_unknown_context(workdir: Path) -> SandboxProcessContext:
         runtime_identity=_RUNTIME_IDENTITY,
     )
     context.channel_writer = _OutcomeUnknownChannel(context)
-    context.begin_step_identity(
-        step_id=StepId("step-lost-result"),
-        step_index=StepSeq(0),
-        first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-    )
+    context.current_step_id = StepId("step-lost-result")
     return context
 
 

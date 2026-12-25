@@ -6,7 +6,7 @@ import asyncio
 import json
 import socket
 import struct
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import anyio
@@ -14,6 +14,7 @@ import pytest
 from perdura.infra.runtime.sandbox.sandbox_channel import (
     SANDBOX_CONNECTED,
     SANDBOX_READY,
+    AttachmentLimit,
     SandboxChannel,
 )
 
@@ -71,9 +72,10 @@ class StandInChannel:
         endpoint: socket.socket,
         *,
         on_message: Callable[[SandboxMessage], None],
-        on_end: Callable[[], None],
+        on_end: Callable[[Exception | None], None],
+        attachment_limits: Mapping[str, AttachmentLimit],
     ) -> StandInChannel:
-        del on_end
+        del on_end, attachment_limits
         self._endpoint = endpoint
         self.deliver = on_message
         loop = asyncio.get_running_loop()
@@ -88,7 +90,7 @@ class StandInChannel:
         self.opened.set()
         return self
 
-    def send(self, msg: SandboxMessage) -> None:
+    async def send(self, msg: SandboxMessage) -> None:
         self.sent.append(msg)
         self._sent_event.set()
         reply = None if self._responder is None else self._responder(msg)

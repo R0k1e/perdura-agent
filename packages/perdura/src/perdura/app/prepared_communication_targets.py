@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
@@ -42,8 +43,18 @@ from perdura.kernel.communication.models import (
     ImEndpointDescriptor,
 )
 from perdura.kernel.communication.queries import channel_by_id, message_by_id
-from perdura.kernel.context.code_run_state import ContextInferenceOrigin
+from perdura.kernel.context.code_run_definitions import continued_inference
+from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
+    CODE_RUN_STILL_RUNNING,
+    CodeRunSettlement,
+    CodeRunStillRunning,
+    ContextInferenceOrigin,
+    InferenceAdmission,
+)
+from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.delivery.messages import DELIVERY_ABANDONED, DELIVERY_SUCCEEDED
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.legacy.runs import run_by_id, run_position
 from perdura.primitive.identities import (
@@ -51,6 +62,7 @@ from perdura.primitive.identities import (
     ContextId,
     EndpointId,
     InstanceId,
+    OperationId,
     PluginName,
     RunId,
     SecretRevision,
@@ -264,6 +276,111 @@ class RequesterApprovalTargets(Protocol):
     ) -> PreparedRequesterApprovalRoute | None: ...
 
 
+def _inputs_read_by(
+    state: ContextState, admission: InferenceAdmission
+) -> tuple[InboxEntry, ...] | None:
+    """The inputs an Inference and those it continues claimed, when proven."""
+
+    origin = admission.communication_origin
+    predecessors = {str(admission.origin.operation_id)}
+    previous = admission.continued_from
+    while previous is not None:
+        prior = state.code_runs.inference_admission(previous)
+        if (
+            prior is None
+            or str(previous) in predecessors
+            or prior.origin.input_message_id != admission.origin.input_message_id
+            or prior.communication_origin != origin
+        ):
+            return None
+        predecessors.add(str(previous))
+        previous = prior.continued_from
+    inputs = tuple(
+        item
+        for item in state.inbox.all_entries()
+        if item.claimed_by is not None
+        and item.claimed_by.kind is InputClaimKind.INFERENCE
+        and item.claimed_by.consumer_id in predecessors
+    )
+    if (
+        not inputs
+        and admission.legacy_proof_message_id is not None
+        and admission.origin.run_id is not None
+    ):
+        return tuple(
+            item
+            for item in state.inbox.all_entries()
+            if _read_by_run(item, admission.origin.run_id)
+        )
+    if not inputs or (
+        origin is not None
+        and not any(
+            item.source_message_id == origin.message_id
+            and item.source_context_id == origin.source_context_id
+            and item.channel_id == origin.channel_id
+            for item in inputs
+        )
+    ):
+        return None
+    return inputs
+
+
+def _inference_carried_on(
+    state: ContextState, item: InboxEntry
+) -> InferenceAdmission | None:
+    """The Inference whose own work this input reports, when it reports one."""
+
+    if item.name == CODE_RUN_SETTLED:
+        settled = CodeRunSettlement.model_validate(item.body)
+        return state.code_runs.admitted_inference_for_code_run(
+            settled.claim.code_run_id
+        )
+    if item.name == CODE_RUN_STILL_RUNNING:
+        reminder = CodeRunStillRunning.model_validate(item.body)
+        return state.code_runs.admitted_inference_for_code_run(reminder.code_run_id)
+    full = continued_inference(state, item.message_id)
+    return (
+        None
+        if full is None
+        else state.code_runs.inference_admission(full.inference_origin.operation_id)
+    )
+
+
+def _asking_inputs(
+    state: ContextState, admission: InferenceAdmission
+) -> tuple[RunCommunicationOrigin, tuple[InboxEntry, ...]] | None:
+    """The message this work answers, and every input that asked for the work.
+
+    A message is the request of the Inference it opens; what the Agent's own
+    earlier work reports beside it asks for nothing. An Inference that only
+    such a report opened goes on with that work, so whoever asked for the work
+    asks still.
+    """
+
+    origin: RunCommunicationOrigin | None = None
+    asked: list[InboxEntry] = []
+    seen: set[OperationId] = set()
+    pending = deque((admission,))
+    while pending:
+        current = pending.popleft()
+        if current.origin.operation_id in seen:
+            continue
+        seen.add(current.origin.operation_id)
+        inputs = _inputs_read_by(state, current)
+        if inputs is None:
+            return None
+        origin = origin or current.communication_origin
+        for item in inputs:
+            earlier = _inference_carried_on(state, item)
+            if earlier is None:
+                asked.append(item)
+            elif current.communication_origin is None:
+                pending.append(earlier)
+    if origin is None or origin.source_context_id != state.record.context_id:
+        return None
+    return origin, tuple(asked)
+
+
 def requester_approval_source(
     state: ContextState, asker: ApprovalAsker
 ) -> tuple[ChannelId, CommunicationEndpoint] | None:
@@ -279,49 +396,13 @@ def requester_approval_source(
     if admission is not None:
         if admission.origin != asker:
             return None
-        origin = admission.communication_origin
-        if origin is None or origin.source_context_id != context_id:
+        asked = _asking_inputs(state, admission)
+        if asked is None:
             return None
+        origin, inputs = asked
         answering = admission.responsible_endpoint_id
         message = message_by_id(communication, origin.message_id)
         channel_id = origin.channel_id
-        predecessors = {str(admission.origin.operation_id)}
-        previous = admission.continued_from
-        while previous is not None:
-            prior = state.code_runs.inference_admission(previous)
-            if (
-                prior is None
-                or str(previous) in predecessors
-                or prior.origin.input_message_id != admission.origin.input_message_id
-                or prior.communication_origin != origin
-            ):
-                return None
-            predecessors.add(str(previous))
-            previous = prior.continued_from
-        inputs = tuple(
-            item
-            for item in state.inbox.all_entries()
-            if item.claimed_by is not None
-            and item.claimed_by.kind is InputClaimKind.INFERENCE
-            and item.claimed_by.consumer_id in predecessors
-        )
-        if (
-            not inputs
-            and admission.legacy_proof_message_id is not None
-            and admission.origin.run_id is not None
-        ):
-            inputs = tuple(
-                item
-                for item in state.inbox.all_entries()
-                if _read_by_run(item, admission.origin.run_id)
-            )
-        elif not any(
-            item.source_message_id == origin.message_id
-            and item.source_context_id == context_id
-            and item.channel_id == channel_id
-            for item in inputs
-        ):
-            return None
     elif isinstance(asker, ContextInferenceOrigin):
         run_id = asker.run_id
         if run_id is None or run_position(state, run_id) is None:
@@ -353,9 +434,12 @@ def requester_approval_source(
     ):
         return None
     channel_id = message.channel_id
-    if {(item.source_context_id, item.channel_id) for item in inputs} - {
-        (context_id, channel_id)
-    }:
+    # The notice that an earlier send ended asks for nothing.
+    if {
+        (item.source_context_id, item.channel_id)
+        for item in inputs
+        if item.name not in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}
+    } - {(context_id, channel_id)}:
         return None
     channel = channel_by_id(communication, channel_id)
     if channel is None or not channel.is_open:
