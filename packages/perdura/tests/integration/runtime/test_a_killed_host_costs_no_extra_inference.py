@@ -109,6 +109,8 @@ def _host_until_cut(root: Path, connection: Connection, cut: str) -> None:
 _SPARE = "Nothing more."
 _LAST = "Anything else?"
 _HOST_STOPPED = "The Host stopped while this CodeRun ran"
+# A stop may come between the claim of the code and its start.
+_HOST_STOPPED_FIRST = "The Host stopped before this code started"
 
 
 def _idle(state: ContextView) -> bool:
@@ -148,9 +150,9 @@ def _require_one_inference_each(
     told = [
         payload
         for payload in map(json.dumps, inference.received_payloads)
-        if _HOST_STOPPED in payload
+        if _HOST_STOPPED in payload or _HOST_STOPPED_FIRST in payload
     ]
-    # Code that ran at the kill is told; one test cut kills before any ran.
+    # Code claimed at the stop is told; one test cut kills before any was.
     assert bool(told) is bool(state.code_run_ends)
     assert all(
         item.outcome is CodeRunOutcome.INTERRUPTED for item in state.code_run_ends
