@@ -123,6 +123,7 @@ class CallbackCodeRuns:
     def __init__(self, execute: SimpleCodeExecutor) -> None:
         self._execute = execute
         self.cancelled: list[CodeRunClaim] = []
+        self.accepts_code = True
 
     async def __call__(
         self,

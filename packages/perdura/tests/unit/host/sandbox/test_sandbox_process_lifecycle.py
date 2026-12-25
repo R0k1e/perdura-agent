@@ -383,7 +383,9 @@ async def test_settle_scenario_005_requested_exit_is_not_a_failure(
     registry = process_registry
     sandbox = await _connected_sandbox(tmp_path, channel, registry, monkeypatch)
 
+    assert sandbox.accepts_code
     sandbox.kill_process(reason="test_requested_termination")
+    assert not sandbox.accepts_code
     await _await_exit_observed(channel)
 
     assert sandbox.lifecycle_state is SandboxProcessState.CONNECTED, (

@@ -17,6 +17,7 @@ from helpers.context_execution import responsible_descriptor
 from helpers.file_watch_authority import prepared_host_watch_source
 from helpers.native_run_execution import (
     CallbackCodeRuns,
+    SimpleCodeExecutor,
     build_native_scheduler,
 )
 from helpers.python_values import encoded_python_value
@@ -61,7 +62,7 @@ from perdura.abi.runtime_diagnostics import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.code_run_submission import submit_model_code
-from perdura.infra.inbox.scheduler import ContextLanes
+from perdura.infra.inbox.scheduler import ContextLanes, SettleCodeRunCallback
 from perdura.infra.runtime.context_observer_supervisor import (
     ObserverRestartPolicy,
 )
@@ -262,6 +263,21 @@ async def _settled(contexts: ContextSupervisor, count: int = 1) -> _Code:
             while len((code := await _code(contexts)).settled) < count:
                 await subscription.receive()
             return code
+    finally:
+        await subscription.aclose()
+
+
+async def _claimed(contexts: ContextSupervisor, code_run_id: CodeRunId) -> None:
+    """Return once this CodeRun was claimed."""
+
+    subscription = contexts.subscribe(_OWNER)
+    try:
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            while all(
+                claim.code_run_id != code_run_id
+                for claim in (await _code(contexts)).running
+            ):
+                await subscription.receive()
     finally:
         await subscription.aclose()
 
@@ -967,6 +983,147 @@ async def test_code_transport_loss_settles_effects_before_restart(
             assert (
                 await _outcome(contexts, "pending-effect") is OperationOutcome.CANCELLED
             )
+
+
+class _MortalProcesses:
+    """Resident processes whose CodeRuns end with the first process.
+
+    Its CodeRuns stay listed after their settlement committed until the test
+    lets them leave.
+    """
+
+    def __init__(self, dying: int) -> None:
+        self._dying = dying
+        self.ran: list[tuple[int, CodeRunId]] = []
+        self.open_processes: list[int] = []
+        self.opened = 0
+        self.all_dying_run = anyio.Event()
+        self.die = anyio.Event()
+        self.leave = anyio.Event()
+        self.following_arrived = anyio.Event()
+        self.start_replacement = anyio.Event()
+
+    @asynccontextmanager
+    async def open(
+        self, submission: CodeRunSubmission, *, file_policy: CurrentFilePolicy
+    ) -> AsyncIterator[CallbackCodeRuns]:
+        del submission, file_policy
+        process = self.opened
+        self.opened += 1
+        if process:
+            self.following_arrived.set()
+            await self.start_replacement.wait()
+
+        async def execute(
+            submission: CodeRunSubmission, claim: CodeRunClaim
+        ) -> CodeRunSettlement:
+            self.ran.append((process, submission.code_run_id))
+            if process:
+                return CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.SUCCEEDED)
+            if self.die.is_set():
+                self.following_arrived.set()
+            if len(self.ran) == self._dying:
+                self.all_dying_run.set()
+            await self.die.wait()
+            runs.accepts_code = False
+            return CodeRunSettlement(
+                claim=claim, outcome=CodeRunOutcome.INTERRUPTED, detail="It died."
+            )
+
+        runs = _LeavingCodeRuns(execute, self.leave)
+        self.open_processes.append(process)
+        try:
+            yield runs
+        finally:
+            self.open_processes.remove(process)
+
+
+class _LeavingCodeRuns(CallbackCodeRuns):
+    """Holds each interrupted CodeRun after its settlement committed."""
+
+    def __init__(self, execute: SimpleCodeExecutor, leave: anyio.Event) -> None:
+        super().__init__(execute)
+        self._leave = leave
+
+    async def __call__(
+        self,
+        submission: CodeRunSubmission,
+        claim: CodeRunClaim,
+        settle: SettleCodeRunCallback,
+    ) -> CodeRunSettlement:
+        settlement = await super().__call__(submission, claim, settle)
+        if settlement.outcome is CodeRunOutcome.INTERRUPTED:
+            await self._leave.wait()
+        return settlement
+
+
+@pytest.mark.parametrize("dying", [1, 2])
+async def test_code_submitted_before_dead_code_left_gets_a_fresh_process(
+    tmp_path: Path, dying: int
+) -> None:
+    """The settlement is committed, its CodeRun is still listed: no reuse."""
+
+    processes = _MortalProcesses(dying)
+    async with _context(tmp_path) as contexts:
+
+        async def submit(name: str) -> CodeRunId:
+            receipt = await submit_model_code(
+                contexts,
+                context_id=_OWNER,
+                inference_id=OperationId(f"inference-{name}"),
+                goal_revision=0,
+                completion=ModelCompletion(
+                    usage=UsageMetrics(),
+                    finish_reason="tool_calls",
+                    tool_calls=(
+                        ModelToolCall(
+                            call_id=name, name="code", arguments={"code": "42"}
+                        ),
+                    ),
+                ),
+                occurred_at=_now(),
+                admission_deadline=create_local_deadline(2),
+            )
+            return receipt.code_run_id
+
+        async with build_native_scheduler(
+            contexts,
+            tmp_path,
+            owner=_OWNER,
+            code_runtime_factory=processes.open,
+        ) as execution:
+            await execution.start(_OWNER)
+            dead = [await submit(f"dying-{index}") for index in range(dying)]
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await processes.all_dying_run.wait()
+            processes.die.set()
+            await _settled(contexts, dying)
+
+            following = await submit("following")
+            await _claimed(contexts, following)
+            processes.leave.set()
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await processes.following_arrived.wait()
+            # The dead process is closed before another one starts.
+            assert processes.open_processes == []
+
+            # Code submitted while the replacement starts joins it.
+            beside = await submit("beside")
+            processes.start_replacement.set()
+            queue = await _settled(contexts, dying + 2)
+
+        outcomes = {item.claim.code_run_id: item.outcome for item in queue.settled}
+        assert outcomes == {
+            **dict.fromkeys(dead, CodeRunOutcome.INTERRUPTED),
+            following: CodeRunOutcome.SUCCEEDED,
+            beside: CodeRunOutcome.SUCCEEDED,
+        }
+        # Nothing the dead process held ran a second time.
+        assert processes.ran == [
+            *((0, code_run_id) for code_run_id in dead),
+            (1, following),
+            (1, beside),
+        ]
 
 
 async def test_code_runs_of_one_context_run_concurrently_beside_its_run_loop(

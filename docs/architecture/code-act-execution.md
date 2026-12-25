@@ -933,7 +933,8 @@ is produced at every settlement and is part of the namespace snapshot.
 An unexpected process exit settles every running CodeRun as `interrupted`
 with a stable location and summary that carry no return code,
 pending-future list or stderr. The next CodeRun runs in a fresh process
-restored from the latest commit. Repeated failures with one signature from the
+restored from the latest commit; it waits only until the interrupted CodeRuns
+have left the ended process. Repeated failures with one signature from the
 same source are repeated observations and reach the no-progress ceiling. A
 process exit caused by Host shutdown is cleanup, not a request to restart the
 whole backend. Every interrupted settlement records its cause in its detail:

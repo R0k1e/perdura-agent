@@ -320,6 +320,11 @@ class ExecuteCodeRun(Protocol):
         settle: SettleCodeRunCallback,
     ) -> CodeRunSettlement: ...
 
+    @property
+    def accepts_code(self) -> bool:
+        """Whether the process still runs code; one that ended never does again."""
+        ...
+
     async def cancel(self, claim: CodeRunClaim) -> None: ...
 
     def stop_points(self) -> dict[str, CodeRunStopPoint]: ...
@@ -1149,7 +1154,9 @@ class ContextLanes:
         a request with other flags. Beside narrower code it runs under the
         narrower flags. Beside wider code the Host and the process's file
         functions hold it to its own, while the process's OS sandbox stays the
-        wider one. A process of its own follows once nothing runs.
+        wider one. A process of its own follows once nothing runs. A process
+        that ended runs no more code: the next code waits until the code it
+        interrupted has left, then opens a fresh one.
         """
 
         subscription = self._contexts.subscribe(self.context_id)
@@ -1263,6 +1270,13 @@ class ContextLanes:
                                 process_policy = with_run_security(
                                     current, resident_security
                                 )
+                                if execute is not None and not execute.accepts_code:
+                                    # Its code is still listed while it settles.
+                                    await self._running_code_left()
+                                    await residency.aclose()
+                                    execute = None
+                                    # The authority may have changed meanwhile.
+                                    continue
                                 if execute is not None and (
                                     resident_policy is None
                                     or not process_policy.keeps_authority_of(
@@ -1271,7 +1285,8 @@ class ContextLanes:
                                     or (
                                         not self._code_running
                                         and (
-                                            file_policy.lineage.sandbox
+                                            self._code_residency_broken
+                                            or file_policy.lineage.sandbox
                                             is not process_policy.lineage.sandbox
                                             or not await execute.is_current(now)
                                         )
@@ -1282,8 +1297,7 @@ class ContextLanes:
                                             "The Context execution authority changed "
                                             "during this CodeRun"
                                         )
-                                    while self._code_running:
-                                        await subscription.receive()
+                                    await self._running_code_left()
                                     await residency.aclose()
                                     execute = None
                                 if execute is None:
@@ -1390,6 +1404,15 @@ class ContextLanes:
                     detail=reason,
                 )
             )
+        await self._running_code_left()
+
+    async def _running_code_left(self) -> None:
+        """Wait until no CodeRun is listed.
+
+        A CodeRun leaves after its settlement committed, so the log need not
+        advance again when it does.
+        """
+
         while self._code_running:
             self._code_ended = anyio.Event()
             await self._code_ended.wait()
