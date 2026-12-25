@@ -11,16 +11,13 @@ from pathlib import Path
 
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.channel import (
-    AddressableChannelInteractionRequestData,
     AddressableChannelMessageData,
     AddressableChannelMessageMeta,
-    AddressableCommunicationOrigin,
     AgentChannelInteractionRequestData,
     AgentChannelMessageView,
     ChannelAttachmentView,
     ChannelInteractionDecisionData,
     ChannelInteractionRequestData,
-    ChannelInteractionResponseData,
     ChannelLastMessageView,
     ChannelMediaMessageData,
     ChannelMessageData,
@@ -85,6 +82,11 @@ from perdura.primitive.identities import (
     EndpointId,
     InferenceAddress,
     MessageId,
+)
+from pydantic import TypeAdapter
+
+_ADDRESSABLE_DATA: TypeAdapter[AddressableChannelMessageData] = TypeAdapter(
+    AddressableChannelMessageData
 )
 
 # The interaction requests of a Context, each with the number of its row.
@@ -255,7 +257,9 @@ def agent_message_view(
     return AgentChannelMessageView(
         message_id=message.message_id,
         channel=message.channel_id,
-        meta=addressable_channel_message_meta(_meta(rows, message)),
+        meta=AddressableChannelMessageMeta.model_validate(
+            _meta(rows, message), from_attributes=True
+        ),
         data=AgentChannelInteractionRequestData(
             context_id=content.context_id,
             request=project_agent_interaction_request(content),
@@ -265,7 +269,7 @@ def agent_message_view(
         )
         if isinstance(content, InteractionRequestContent)
         and isinstance(data, ChannelInteractionRequestData)
-        else addressable_channel_message_data(data),
+        else _ADDRESSABLE_DATA.validate_python(data, from_attributes=True),
         attachments=list(
             projected_attachments(message.attachments, private_root=private_root)
         ),
@@ -351,40 +355,7 @@ def _data(rows: ContextRows, message: PostedCommunicationMessage) -> ChannelMess
     raise ValueError("Unsupported communication content")
 
 
-def addressable_channel_message_meta(
-    view: ChannelMessageMeta,
-) -> AddressableChannelMessageMeta:
-    return AddressableChannelMessageMeta(
-        name=view.name,
-        sender_endpoint_id=view.sender_endpoint_id,
-        sender_name=view.sender_name,
-        sender_is_user=view.sender_is_user,
-        sender_identity=view.sender_identity,
-        origin=None
-        if view.origin is None
-        else AddressableCommunicationOrigin(context_id=view.origin.context_id),
-        reply_parent=view.reply_parent,
-        reply_summary=view.reply_summary,
-    )
-
-
-def addressable_channel_message_data(
-    view: ChannelMessageData,
-) -> AddressableChannelMessageData:
-    if isinstance(view, ChannelInteractionRequestData):
-        return AddressableChannelInteractionRequestData(
-            context_id=view.context_id,
-            request=view.request,
-            lifecycle=view.lifecycle,
-        )
-    if isinstance(view, ChannelInteractionDecisionData):
-        return ChannelInteractionResponseData(response=view.response)
-    return view
-
-
 __all__ = [
-    "addressable_channel_message_data",
-    "addressable_channel_message_meta",
     "agent_message_view",
     "channel_list",
     "channel_reader",

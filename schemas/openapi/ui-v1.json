@@ -1508,6 +1508,48 @@
         "title": "ChannelAttachmentView",
         "type": "object"
       },
+      "ChannelEvent": {
+        "properties": {
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cursor"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChannelMessageView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ChannelEventKind"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "ChannelEvent",
+        "type": "object"
+      },
+      "ChannelEventKind": {
+        "enum": [
+          "keepalive",
+          "message",
+          "message_updated"
+        ],
+        "title": "ChannelEventKind",
+        "type": "string"
+      },
       "ChannelInferenceInboxDeliveryPhase": {
         "enum": [
           "pending",
@@ -1855,6 +1897,44 @@
         "title": "ChannelMessageOriginView",
         "type": "object"
       },
+      "ChannelMessagePage": {
+        "properties": {
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "messages": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ChannelMessageView"
+            },
+            "title": "Messages",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "stream_cursor": {
+            "title": "Stream Cursor",
+            "type": "string"
+          }
+        },
+        "required": [
+          "has_more",
+          "stream_cursor"
+        ],
+        "title": "ChannelMessagePage",
+        "type": "object"
+      },
       "ChannelMessageReplyParentView": {
         "description": "What a Message answers, stated where the answer is read.\n\nA consumer cannot be asked to find the parent among the pages it happens to\nhold: an older reply's parent is routinely outside all of them.",
         "properties": {
@@ -2005,6 +2085,44 @@
           "channel_id"
         ],
         "title": "ChannelPermissionObject",
+        "type": "object"
+      },
+      "ChannelReplyThreadPage": {
+        "properties": {
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "replies": {
+            "items": {
+              "$ref": "#/components/schemas/ChannelMessageView"
+            },
+            "title": "Replies",
+            "type": "array"
+          },
+          "root": {
+            "$ref": "#/components/schemas/ChannelMessageView"
+          }
+        },
+        "required": [
+          "root",
+          "replies",
+          "has_more",
+          "next_cursor"
+        ],
+        "title": "ChannelReplyThreadPage",
         "type": "object"
       },
       "ChannelSenderIdentity": {
@@ -3733,92 +3851,12 @@
         "title": "DashboardChannel",
         "type": "object"
       },
-      "DashboardChannelEvent": {
-        "properties": {
-          "cursor": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Cursor"
-          },
-          "data": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ChannelMessageView"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "kind": {
-            "$ref": "#/components/schemas/DashboardChannelEventKind"
-          }
-        },
-        "required": [
-          "kind"
-        ],
-        "title": "DashboardChannelEvent",
-        "type": "object"
-      },
-      "DashboardChannelEventKind": {
-        "enum": [
-          "keepalive",
-          "message",
-          "message_updated"
-        ],
-        "title": "DashboardChannelEventKind",
-        "type": "string"
-      },
       "DashboardChannelListResponse": {
         "items": {
           "$ref": "#/components/schemas/DashboardChannel"
         },
         "title": "DashboardChannelListResponse",
         "type": "array"
-      },
-      "DashboardChannelMessagePage": {
-        "properties": {
-          "has_more": {
-            "title": "Has More",
-            "type": "boolean"
-          },
-          "messages": {
-            "default": [],
-            "items": {
-              "$ref": "#/components/schemas/ChannelMessageView"
-            },
-            "title": "Messages",
-            "type": "array"
-          },
-          "next_cursor": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Next Cursor"
-          },
-          "stream_cursor": {
-            "title": "Stream Cursor",
-            "type": "string"
-          }
-        },
-        "required": [
-          "has_more",
-          "stream_cursor"
-        ],
-        "title": "DashboardChannelMessagePage",
-        "type": "object"
       },
       "DashboardChannelParticipant": {
         "properties": {
@@ -3869,44 +3907,6 @@
           "name"
         ],
         "title": "DashboardChannelParticipant",
-        "type": "object"
-      },
-      "DashboardChannelReplyThreadPage": {
-        "properties": {
-          "has_more": {
-            "title": "Has More",
-            "type": "boolean"
-          },
-          "next_cursor": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Next Cursor"
-          },
-          "replies": {
-            "items": {
-              "$ref": "#/components/schemas/ChannelMessageView"
-            },
-            "title": "Replies",
-            "type": "array"
-          },
-          "root": {
-            "$ref": "#/components/schemas/ChannelMessageView"
-          }
-        },
-        "required": [
-          "root",
-          "replies",
-          "has_more",
-          "next_cursor"
-        ],
-        "title": "DashboardChannelReplyThreadPage",
         "type": "object"
       },
       "DashboardChannelSeen": {
@@ -10404,55 +10404,6 @@
           "values"
         ],
         "title": "DashboardMcpPluginConfigView",
-        "type": "object"
-      },
-      "DashboardMessageReceipt": {
-        "properties": {
-          "message_id": {
-            "minLength": 1,
-            "title": "Message Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "message_id"
-        ],
-        "title": "DashboardMessageReceipt",
-        "type": "object"
-      },
-      "DashboardMessageRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "attachments": {
-            "default": [],
-            "items": {
-              "$ref": "#/components/schemas/ResourceAttachment"
-            },
-            "title": "Attachments",
-            "type": "array"
-          },
-          "message": {
-            "minLength": 1,
-            "title": "Message",
-            "type": "string"
-          },
-          "reply_to_message_id": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reply To Message Id"
-          }
-        },
-        "required": [
-          "message"
-        ],
-        "title": "DashboardMessageRequest",
         "type": "object"
       },
       "DashboardMessageSearchHit": {
@@ -19967,6 +19918,55 @@
           "name"
         ],
         "title": "MessagePayloadModel",
+        "type": "object"
+      },
+      "MessageReceipt": {
+        "properties": {
+          "message_id": {
+            "minLength": 1,
+            "title": "Message Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id"
+        ],
+        "title": "MessageReceipt",
+        "type": "object"
+      },
+      "MessageRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "attachments": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ResourceAttachment"
+            },
+            "title": "Attachments",
+            "type": "array"
+          },
+          "message": {
+            "minLength": 1,
+            "title": "Message",
+            "type": "string"
+          },
+          "reply_to_message_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reply To Message Id"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "title": "MessageRequest",
         "type": "object"
       },
       "MessageScope": {
@@ -30228,7 +30228,7 @@
             "content": {
               "text/event-stream": {
                 "schema": {
-                  "$ref": "#/components/schemas/DashboardChannelEvent"
+                  "$ref": "#/components/schemas/ChannelEvent"
                 }
               }
             },
@@ -30397,7 +30397,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DashboardChannelMessagePage"
+                  "$ref": "#/components/schemas/ChannelMessagePage"
                 }
               }
             },
@@ -30546,7 +30546,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/DashboardMessageRequest"
+                "$ref": "#/components/schemas/MessageRequest"
               }
             }
           },
@@ -30557,7 +30557,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DashboardMessageReceipt"
+                  "$ref": "#/components/schemas/MessageReceipt"
                 }
               }
             },
@@ -30897,7 +30897,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DashboardChannelReplyThreadPage"
+                  "$ref": "#/components/schemas/ChannelReplyThreadPage"
                 }
               }
             },

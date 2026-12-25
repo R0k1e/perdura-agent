@@ -2,7 +2,7 @@ import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from "@
 import type { ApiClient } from "@/infra/platform/apiClient";
 import { requireApiClient } from "@/infra/platform/apiClient";
 import { dashboardChannelsList, dashboardChannelsMessages, dashboardChannelsReplyThread } from "@/generated/ui/client";
-import type { DashboardChannelMessagePageOutput } from "@/generated/ui/schemas";
+import type { ChannelMessagePageOutput } from "@/generated/ui/schemas";
 import { queryKeys } from "@/infra/query/keys";
 
 export function useContextChannelsQuery(api: ApiClient | null, connectionId: string, contextId: string, options?: { enabled?: boolean }) {
@@ -28,13 +28,13 @@ export function useChannelMessagesQuery(api: ApiClient | null, connectionId: str
   const headKey = queryKeys.channelMessages(connectionId, contextId, channelId ?? "none");
   const historyKey = queryKeys.channelMessageHistory(connectionId, contextId, channelId ?? "none");
   const archiveKey = queryKeys.channelMessageArchive(connectionId, contextId, channelId ?? "none");
-  const archive = useQuery<DashboardChannelMessagePageOutput[]>({ queryKey: archiveKey, queryFn: () => [], initialData: [], enabled: false });
+  const archive = useQuery<ChannelMessagePageOutput[]>({ queryKey: archiveKey, queryFn: () => [], initialData: [], enabled: false });
   const enabled = api !== null && channelId !== null && (options?.enabled ?? true);
   const head = useQuery({
     queryKey: headKey,
     queryFn: async ({ signal }) => {
       if (channelId === null) throw new Error("A channel is required to read messages");
-      const previous = client.getQueryData<DashboardChannelMessagePageOutput>(headKey);
+      const previous = client.getQueryData<ChannelMessagePageOutput>(headKey);
       const read = (cursor: string | null) => dashboardChannelsMessages(contextId, channelId, { cursor, limit: 50 }, { signal }, requireApiClient(api, "channel messages").fetch);
       const newest = await read(null);
       const pages = [newest];
@@ -47,8 +47,8 @@ export function useChannelMessagesQuery(api: ApiClient | null, connectionId: str
       }
       const messages = pages.flatMap((entry) => entry.messages);
       if (previous !== undefined) {
-        const history = client.getQueryData<InfiniteData<DashboardChannelMessagePageOutput, string | null>>(historyKey);
-        client.setQueryData<DashboardChannelMessagePageOutput[]>(archiveKey, (archivedPages = []) => {
+        const history = client.getQueryData<InfiniteData<ChannelMessagePageOutput, string | null>>(historyKey);
+        client.setQueryData<ChannelMessagePageOutput[]>(archiveKey, (archivedPages = []) => {
           const known = new Set([...messages, ...(history?.pages[0]?.messages ?? [])].map((message) => message.message_id));
           const archived = previous.messages.filter((message) => !known.has(message.message_id));
           return archived.length === 0 ? archivedPages : [{ ...previous, messages: archived }, ...archivedPages];

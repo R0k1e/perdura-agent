@@ -22,8 +22,6 @@ from perdura.abi.plugin.channel import (
     ChannelMessageView,
 )
 from perdura.app.channel_views import (
-    addressable_channel_message_data,
-    addressable_channel_message_meta,
     message_views,
 )
 from perdura.cli.composition.trajectory_inferences import (
@@ -41,6 +39,9 @@ from perdura.cli.composition.trajectory_inferences import (
     work_item_rows,
 )
 from perdura.cli.protocol_stdout import protocol_stdout
+from perdura.contracts.public.channels.views import (
+    ChannelMessageView as PublicMessageView,
+)
 from perdura.infra.config.paths import (
     PerduraPaths,
     ensure_instance_dir,
@@ -286,11 +287,14 @@ def _merged_chat_entries(
             "message_id": str(view.message_id),
             "channel": str(view.channel),
             "created_at": view.created_at,
-            "meta": addressable_channel_message_meta(view.meta).model_dump(mode="json"),
-            "data": addressable_channel_message_data(view.data).model_dump(mode="json"),
+            "meta": view.meta.model_dump(mode="json"),
+            "data": view.data.model_dump(mode="json"),
             "attachments": [_model_dump(item) for item in view.attachments],
         }
-        for view in channel_views
+        for view in (
+            PublicMessageView.model_validate(held, from_attributes=True)
+            for held in channel_views
+        )
     ]
     middle: list[dict[str, object]] = [
         *channel_entries,

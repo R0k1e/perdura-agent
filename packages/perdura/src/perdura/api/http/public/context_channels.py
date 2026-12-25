@@ -4,7 +4,6 @@ from collections.abc import AsyncGenerator
 from contextlib import aclosing
 
 from fastapi import APIRouter, Query, Request
-from perdura.abi.plugin.channel import ChannelMessageView as RecordedChannelMessageView
 from perdura.api.http.boundary import (
     invoke_application,
     request_call_context,
@@ -18,10 +17,6 @@ from perdura.api.http.response_docs import (
 )
 from perdura.api.http.streaming import ServerSentEventResponse, event_stream_response
 from perdura.app.application_boundary import BoundarySourcePlane
-from perdura.app.channel_views import (
-    addressable_channel_message_data,
-    addressable_channel_message_meta,
-)
 from perdura.contracts.messaging.channels import ChannelEvent as RecordedChannelEvent
 from perdura.contracts.public.channels.commands import (
     ChannelSeen,
@@ -34,7 +29,6 @@ from perdura.contracts.public.channels.views import (
     ChannelEvent,
     ChannelListResponse,
     ChannelMessagePage,
-    ChannelMessageView,
     ChannelReplyThreadPage,
 )
 from perdura.primitive.identities import ChannelId, ContextId, EndpointId, MessageId
@@ -47,27 +41,12 @@ router = APIRouter(
 )
 
 
-def _message(view: RecordedChannelMessageView) -> ChannelMessageView:
-    return ChannelMessageView(
-        message_id=view.message_id,
-        channel=view.channel,
-        meta=addressable_channel_message_meta(view.meta),
-        data=addressable_channel_message_data(view.data),
-        attachments=view.attachments,
-        created_at=view.created_at,
-    )
-
-
 async def _events(
     stream: AsyncGenerator[RecordedChannelEvent],
 ) -> AsyncGenerator[ChannelEvent]:
     async with aclosing(stream):
         async for event in stream:
-            yield ChannelEvent(
-                kind=event.kind,
-                data=None if event.data is None else _message(event.data),
-                cursor=event.cursor,
-            )
+            yield ChannelEvent.model_validate(event, from_attributes=True)
 
 
 class RenameChannelRequest(BaseModel):
@@ -120,12 +99,7 @@ async def list_messages(
             ),
         ),
     )
-    return ChannelMessagePage(
-        messages=[_message(message) for message in page.messages],
-        has_more=page.has_more,
-        next_cursor=page.next_cursor,
-        stream_cursor=page.stream_cursor,
-    )
+    return ChannelMessagePage.model_validate(page, from_attributes=True)
 
 
 @router.post(
@@ -176,12 +150,7 @@ async def reply_thread(
             ),
         ),
     )
-    return ChannelReplyThreadPage(
-        root=_message(page.root),
-        replies=[_message(message) for message in page.replies],
-        has_more=page.has_more,
-        next_cursor=page.next_cursor,
-    )
+    return ChannelReplyThreadPage.model_validate(page, from_attributes=True)
 
 
 @router.post(

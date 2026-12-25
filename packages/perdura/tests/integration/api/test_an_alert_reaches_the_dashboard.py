@@ -13,11 +13,11 @@ from helpers.queued_inference import (
     return_expression,
 )
 from perdura.abi.plugin.channel import ChannelTextMessageData
-from perdura.contracts.dashboard.channels import DashboardChannelMessagePage
 from perdura.contracts.dashboard.contexts import (
     DashboardAttentionView,
     DashboardContextAlertView,
 )
+from perdura.contracts.messaging.channels import ChannelMessagePage
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId
@@ -89,7 +89,7 @@ async def test_an_alert_is_listed_until_the_reader_has_seen_it(
     assert page.status_code == 200, page.text
     sent = {
         message.data.text: message
-        for message in DashboardChannelMessagePage.model_validate(page.json()).messages
+        for message in ChannelMessagePage.model_validate(page.json()).messages
         if isinstance(message.data, ChannelTextMessageData)
     }
     alert, ordinary = sent[_ALERT_TEXT], sent[_ORDINARY_TEXT]

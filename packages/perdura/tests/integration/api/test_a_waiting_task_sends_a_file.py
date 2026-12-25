@@ -10,7 +10,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.abi.plugin.channel import ChannelTextMessageData
-from perdura.contracts.dashboard.channels import DashboardChannelMessagePage
+from perdura.contracts.messaging.channels import ChannelMessagePage
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.work.records import WorkPhase
@@ -98,9 +98,7 @@ async def test_a_task_waiting_on_a_message_sends_the_person_a_file(
             assert page.status_code == 200, page.text
             sent = next(
                 message
-                for message in DashboardChannelMessagePage.model_validate(
-                    page.json()
-                ).messages
+                for message in ChannelMessagePage.model_validate(page.json()).messages
                 if isinstance(message.data, ChannelTextMessageData)
                 and message.data.text == _SENT_TEXT
             )

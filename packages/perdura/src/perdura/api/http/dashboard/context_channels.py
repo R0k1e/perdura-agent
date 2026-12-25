@@ -1,6 +1,7 @@
 """Public native Context communication transport."""
 
 from fastapi import APIRouter, Query, Request
+from perdura.abi.plugin.channel import ChannelReplyThreadPage
 from perdura.api.http.boundary import (
     invoke_application,
     request_call_context,
@@ -16,17 +17,14 @@ from perdura.api.http.streaming import ServerSentEventResponse, event_stream_res
 from perdura.app.application_boundary import BoundarySourcePlane
 from perdura.contracts.dashboard.channels import (
     DashboardChannel,
-    DashboardChannelEvent,
     DashboardChannelListResponse,
-    DashboardChannelMessagePage,
-    DashboardChannelReplyThreadPage,
     DashboardChannelSeen,
     DashboardMarkChannelSeenRequest,
-    DashboardMessageReceipt,
-    DashboardMessageRequest,
 )
+from perdura.contracts.messaging.channels import ChannelEvent, ChannelMessagePage
 from perdura.contracts.public.channels.commands import (
     MarkChannelSeenRequest,
+    MessageReceipt,
     MessageRequest,
 )
 from perdura.primitive.identities import ChannelId, ContextId, MessageId
@@ -68,7 +66,7 @@ async def list_channels(
 
 @router.get(
     "/{channel_id}/messages",
-    response_model=DashboardChannelMessagePage,
+    response_model=ChannelMessagePage,
     operation_id="dashboard_channels.messages",
 )
 async def list_messages(
@@ -78,8 +76,8 @@ async def list_messages(
     services: ApplicationServicesDep,
     limit: int = Query(200, ge=1, le=200),
     cursor: str | None = None,
-) -> DashboardChannelMessagePage:
-    view = await invoke_application(
+) -> ChannelMessagePage:
+    return await invoke_application(
         request,
         services.channels.list_messages(
             ContextId(context_id),
@@ -91,37 +89,35 @@ async def list_messages(
             ),
         ),
     )
-    return DashboardChannelMessagePage.model_validate(view.model_dump())
 
 
 @router.post(
     "/{channel_id}/messages",
-    response_model=DashboardMessageReceipt,
+    response_model=MessageReceipt,
     operation_id="dashboard_channels.send",
 )
 async def send_message(
     request: Request,
     context_id: str,
     channel_id: str,
-    body: DashboardMessageRequest,
+    body: MessageRequest,
     services: ApplicationServicesDep,
     call: DashboardMutationContextDep,
-) -> DashboardMessageReceipt:
-    view = await invoke_application(
+) -> MessageReceipt:
+    return await invoke_application(
         request,
         services.channels.send_message(
             ContextId(context_id),
             ChannelId(channel_id),
-            MessageRequest.model_validate(body.model_dump()),
+            body,
             call_context=call,
         ),
     )
-    return DashboardMessageReceipt.model_validate(view.model_dump())
 
 
 @router.get(
     "/{channel_id}/reply-thread",
-    response_model=DashboardChannelReplyThreadPage,
+    response_model=ChannelReplyThreadPage,
     operation_id="dashboard_channels.reply_thread",
 )
 async def reply_thread(
@@ -132,8 +128,8 @@ async def reply_thread(
     services: ApplicationServicesDep,
     limit: int = Query(50, ge=1, le=200),
     cursor: str | None = None,
-) -> DashboardChannelReplyThreadPage:
-    view = await invoke_application(
+) -> ChannelReplyThreadPage:
+    return await invoke_application(
         request,
         services.channels.get_reply_thread(
             ContextId(context_id),
@@ -146,7 +142,6 @@ async def reply_thread(
             ),
         ),
     )
-    return DashboardChannelReplyThreadPage.model_validate(view.model_dump())
 
 
 @router.post(
@@ -198,9 +193,9 @@ async def mark_seen(
 
 @router.get(
     "/{channel_id}/events",
-    response_model=DashboardChannelEvent,
+    response_model=ChannelEvent,
     response_class=ServerSentEventResponse,
-    responses=sse_response_documentation("DashboardChannelEvent"),
+    responses=sse_response_documentation("ChannelEvent"),
     operation_id="dashboard_channels.events",
 )
 async def events(
