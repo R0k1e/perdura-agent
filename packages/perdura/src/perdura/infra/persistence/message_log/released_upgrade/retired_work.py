@@ -17,10 +17,12 @@ left it waiting; that Message states the end and nothing is appended for it.
 What a stopped Host left open is settled here, by the rules the Host applied
 when it opened such a store: an operator's pause or cancel ends its Run
 paused or cancelled; a pausing Run ends paused and a cancelling one cancelled;
-any other open Run fails as stopped before it finished, with its input left
-for the Context to answer; an open Step is interrupted; an Operation that had
-not started is cancelled, and one that had started ends with its outcome
-unknown. The log keeps its rows; the settlement time is the latest time the
+a Run with a restart left stays an open Inference, as one a native Host stop
+leaves open, and goes on after the start: its open Step is interrupted by the
+upgrade, which its next model turn reads; a Run with no restart left fails as
+stopped before it finished, as the released build failed it at its restart,
+with its input left for the Context to answer; an Operation that had not
+started is cancelled, and one that had started ends with its outcome unknown. The log keeps its rows; the settlement time is the latest time the
 store records.
 """
 
@@ -119,6 +121,7 @@ from perdura.kernel.syscall.interrupted_operation_recovery import (
 )
 from perdura.kernel.syscall.messages import reduce_syscall_message
 from perdura.primitive.identities import (
+    CommandName,
     ContextId,
     MessageId,
     OccurredAt,
@@ -143,6 +146,12 @@ _MODEL_INFER = "model.infer"
 _ADMISSIONS = "context.inference_admission"
 _PROVIDER_CODES = frozenset(code.value for code in ProviderErrorCode)
 _STOPPED = "Execution stopped before it finished"
+# Names the end of a Step that the upgrade interrupted in an open Run.
+_UPGRADE_INTERRUPTION = CommandName("released_upgrade.interrupt_step")
+_UPGRADED = (
+    "The upgrade to a new version of Perdura stopped this code before it "
+    "finished. It may go on."
+)
 _SOURCE = RuntimeMessageSource(
     kind=MessageSourceKind.RUNTIME,
     content_authority=MessageAuthority.RUNTIME,
@@ -190,6 +199,8 @@ class _Run(_Frozen):
     configuration_ref: JsonObject
     error: JsonObject | None = None
     pause_requested: bool = False
+    system_recovery_ceiling: int = 0
+    system_recovery_restarts: int = 0
     cancellation_reason: str | None = None
     permission_goal_epoch: int = 0
     responsible_endpoint_id: str
@@ -366,6 +377,8 @@ _SETTLED_PHASES = {
 
 @dataclass(frozen=True)
 class _Ending:
+    """How a Run's Inference ended; still queued when it goes on."""
+
     lifecycle: InferenceLifecycle
     settlement: tuple[Command, tuple[Message, ...]] | None = None
 
@@ -398,6 +411,12 @@ def _ending(run: _Run, *, control: str | None, at: float) -> _Ending | None:
     asked = run.phase
     if asked in {"queued", "running"} and control in {"pause", "cancel"}:
         asked = "pausing" if control == "pause" else "cancelling"
+    if (
+        asked in {"queued", "running"}
+        and run.system_recovery_restarts < run.system_recovery_ceiling
+    ):
+        # A released build restarted it; the native runtime goes on with it.
+        return _Ending(InferenceLifecycle())
     phase, failure = {
         "pausing": (InferencePhase.PAUSED, None),
         "cancelling": (InferencePhase.CANCELLED, None),
@@ -459,6 +478,8 @@ def _admission(
     runs: Mapping[str, _Run],
     ending: _Ending,
     name: JsonObject | None,
+    *,
+    asked_a_model: bool,
 ) -> InferenceAdmission | None:
     invocation = run.invocation
     request = invocation.input_message_id
@@ -492,6 +513,7 @@ def _admission(
             # A Run told its creator what it delivered when it parked or
             # ended; one the Host stopped while it ran had not.
             "owes_results": ending.settlement is not None,
+            "released_started_at": None if asked_a_model else run.started_at,
         }
     )
 
@@ -593,6 +615,21 @@ def _archived(
             projected_tokens=crossing.projected_tokens,
             context_window=crossing.context_window,
         ),
+    )
+
+
+def _ended_by(step: _Step, ending: _Ending | None) -> MessageId | None:
+    """The Message that ended a Step left open: its Run's end, or the upgrade."""
+
+    if ending is None:
+        return None
+    if not _run_goes_on(ending):
+        return ending.lifecycle.terminal_message_id
+    return derive_message_id(
+        derive_downstream_command_id(
+            MessageId(step.started_message_id), _UPGRADE_INTERRUPTION
+        ),
+        0,
     )
 
 
@@ -909,9 +946,7 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
             step,
             runs.get(step.run_id),
             seq=numbers[step.step_id],
-            ended_by=None
-            if step.run_id not in endings
-            else endings[step.run_id].lifecycle.terminal_message_id,
+            ended_by=_ended_by(step, endings.get(step.run_id)),
             at=at,
             answered_at=answered.get(step.step_id),
         ).model_copy(update={"turn_message_id": turn_of.get(step.step_id)})
@@ -940,14 +975,27 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
             for run_id, run in runs.items()
             if run.invocation.operation_id not in admitted
             and run_id in endings
-            and (admission := _admission(run, runs, endings[run_id], names.get(run_id)))
+            and (
+                admission := _admission(
+                    run,
+                    runs,
+                    endings[run_id],
+                    names.get(run_id),
+                    asked_a_model=run_id in per_run,
+                )
+            )
             is not None
         ),
         records=records,
         archive=archive,
         settled=tuple(
-            _settled(record, archived, context_id=ContextId(str(root[1])))
-            for record, archived in zip(records, archive, strict=True)
+            _settled(
+                record,
+                archived,
+                context_id=ContextId(str(root[1])),
+                goes_on=_run_goes_on(endings.get(step.run_id)),
+            )
+            for step, record, archived in zip(steps, records, archive, strict=True)
         ),
         turns=tuple(turns),
         operations=operations,
@@ -957,24 +1005,36 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
     )
 
 
+def _run_goes_on(ending: _Ending | None) -> bool:
+    return ending is not None and ending.lifecycle.phase is InferencePhase.QUEUED
+
+
 def _settled(
-    record: CodeRunRecord, archived: ArchivedCodeRun, *, context_id: ContextId
+    record: CodeRunRecord,
+    archived: ArchivedCodeRun,
+    *,
+    context_id: ContextId,
+    goes_on: bool,
 ) -> CodeRunSettlement:
     """How a converted CodeRun ended, as every reader of a settlement reads it.
 
-    It wakes nothing: the Step's end was read when it happened.
+    It wakes nothing: the Step's end was read when it happened, and the open
+    Inference of a Step the upgrade interrupted reads it at its next turn.
     """
 
     if record.claim_id is None:
         raise ValueError("A converted CodeRun names the Step start that claimed it")
+    outcome = CodeRunOutcome(archived.status.value)
     return CodeRunSettlement(
         claim=CodeRunClaim(
             code_run_id=record.code_run_id,
             context_id=context_id,
             claim_id=record.claim_id,
         ),
-        outcome=CodeRunOutcome(archived.status.value),
-        detail="" if archived.error is None else archived.error.summary,
+        outcome=outcome,
+        detail=archived.error.summary
+        if archived.error is not None
+        else (_UPGRADED if goes_on and outcome is CodeRunOutcome.INTERRUPTED else ""),
         stdout_tail=archived.stdout[-OUTPUT_TAIL_CHARS:],
         wakes=False,
     )

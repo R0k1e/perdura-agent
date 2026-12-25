@@ -31,6 +31,7 @@ from perdura.abi.plugin.provider import ProviderErrorCode, UsageMetrics
 from perdura.app.code_run_facts import code_run_facts
 from perdura.app.context_receipt_period import ReceiptPeriodFacts
 from perdura.app.context_receipt_projection import opening_receipt_item
+from perdura.app.receipt_buckets import ReceiptBuckets
 from perdura.infra.persistence.instance.generation_upgrade_runner import (
     run_message_log_generation_upgrades,
 )
@@ -212,6 +213,12 @@ async def test_retired_work_keeps_every_step_call_and_cost(
         assert [
             admission.origin.run_id for admission in after.code_runs.admissions
         ] == [run.invocation.run_id for run in before.runs]
+        # A Run that asked no model keeps its own start, as its list showed it.
+        asked = {turn.run_id for turn in after.code_runs.turns}
+        for run, admission in zip(before.runs, after.code_runs.admissions, strict=True):
+            assert admission.released_started_at == (
+                None if run.invocation.run_id in asked else run.started_at
+            )
         # A CodeRun counts the time its code ran, not its model call.
         for step, record in zip(steps, after.code_runs.records, strict=True):
             execution = step.execution
@@ -264,6 +271,11 @@ async def test_what_a_stopped_host_left_open_is_settled_as_it_would_be(
             lifecycle = admission.lifecycle
             assert lifecycle is not None
             ended.add(lifecycle.phase)
+            if lifecycle.phase is InferencePhase.QUEUED:
+                # A Run with a restart left goes on, as after a native stop.
+                assert str(admission.origin.run_id) in open_runs
+                assert lifecycle.terminal_message_id is None
+                continue
             terminal = lifecycle.terminal_message_id
             if str(admission.origin.run_id) in open_runs:
                 # Open work ends with the fact recovery at open would write.
@@ -620,9 +632,9 @@ async def test_every_reader_finds_the_name_of_a_released_run(tmp_path: Path) -> 
     assert display.recorded == admission.name
 
     # The naming call counts once, when the work it named ended.
-    assert ReceiptPeriodFacts.from_state(state).named_runs == (
-        (named, ended, admission.name),
-    )
+    assert ReceiptPeriodFacts.from_state(
+        state, ReceiptBuckets.from_state(state)
+    ).named_runs == ((named, ended, admission.name),)
     calls = [
         (request.inference_id, request.completed_at, call.usage)
         for request in recorded_requests(state, named)
