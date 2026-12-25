@@ -91,7 +91,7 @@ def _reject_next_owner_commit(path: Path) -> None:
     with sqlite_transaction(path) as connection:
         connection.execute(
             """CREATE TRIGGER reject_catalog_sibling_commit
-               BEFORE UPDATE ON actor_state_root
+               BEFORE INSERT ON message_log
                BEGIN SELECT RAISE(ABORT, 'injected Context owner commit failure'); END"""
         )
 

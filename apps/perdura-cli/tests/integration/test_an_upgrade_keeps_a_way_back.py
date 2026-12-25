@@ -127,7 +127,7 @@ from pathlib import Path
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.abi.notice.message_definition import MessageScope
 
-original_open = SQLiteMessageLog.open_with_state
+original_open = SQLiteMessageLog.open
 
 async def refuse_to_open(cls, path, **kwargs):
     if kwargs.get("scope") is MessageScope.CONTEXT:
@@ -135,7 +135,7 @@ async def refuse_to_open(cls, path, **kwargs):
         raise RuntimeError("fixture Context definitions are unavailable")
     return await original_open(path, **kwargs)
 
-SQLiteMessageLog.open_with_state = classmethod(refuse_to_open)
+SQLiteMessageLog.open = classmethod(refuse_to_open)
 
 from perdura.__main__ import main
 
@@ -150,10 +150,19 @@ def _damage_bytes(store: Path) -> None:
 def _damage_record(store: Path) -> None:
     with closing(sqlite3.connect(store)) as connection, connection:
         changed = connection.execute(
+            "UPDATE object SET body = '{}' WHERE kind = 'endpoint'"
+        )
+        assert changed.rowcount
+
+
+def _damage_released_record(store: Path) -> None:
+    """The same damage in a store of v0.1.4, which keeps no rows."""
+
+    with closing(sqlite3.connect(store)) as connection, connection:
+        changed = connection.execute(
             "UPDATE actor_state_record SET payload_json = '{}' "
-            # Endpoints are stored under `context.channel` since revision 6
-            # and under their own partition before it.
-            "WHERE partition IN ('context.channel', 'context.communication_endpoint')"
+            "WHERE partition = 'context.communication_endpoint' "
+            "OR partition = 'context.channel'"
         )
         assert changed.rowcount
 
@@ -580,7 +589,7 @@ def test_a_context_that_cannot_be_upgraded_because_of_earlier_damage_passes(
 
     _previous_format(source_fixture.instance)
     store = _context_store(source_fixture.instance)
-    _damage_record(store)
+    _damage_released_record(store)
     before = _stored(store)
     new_revision = _commit(
         source_fixture.publisher,

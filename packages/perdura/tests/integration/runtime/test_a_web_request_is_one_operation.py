@@ -23,7 +23,6 @@ from helpers.queued_inference import execute_python_turn
 from helpers.recorded_run import RecordedRun, run_and_record
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.infra.persistence.context.layout import context_store_path
-from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 
@@ -151,11 +150,9 @@ True  # perdura-test: report returned
     assert max(origin.hits.values()) == 1
 
 
-def _web_request(payloads: list[bytes]) -> NativeOperationRecord | None:
-    for payload in payloads:
-        record = NativeOperationRecord.model_validate_json(
-            unpack_record_payload(payload)
-        )
+def _web_request(bodies: list[str]) -> NativeOperationRecord | None:
+    for body in bodies:
+        record = NativeOperationRecord.model_validate_json(body)
         if record.request.name == "web.request":
             return record
     return None
@@ -172,8 +169,7 @@ def _killed_around_a_commit(root: Path, connection: Connection, cut: str) -> Non
     async def commit_at_cut(database: aiosqlite.Connection) -> None:
         try:
             rows = await database.execute_fetchall(
-                "SELECT payload_json FROM actor_state_record WHERE partition IN "
-                "('context.operation', 'context.operation_history')"
+                "SELECT body FROM object WHERE kind = 'operation'"
             )
         except sqlite3.OperationalError:
             rows = []

@@ -86,18 +86,16 @@ def _host_until_commit(root: Path, connection: Connection, cut: str) -> None:
 
 
 def _committed(root: Path, context_id: ContextId, command: CommandName) -> int:
-    """How often a Command stands in the log, whose head its state has reached."""
+    """How often a Command stands in the log, whose head its rows have reached."""
 
     with sqlite_transaction(context_store_path(root, context_id)) as database:
         ((head,),) = database.execute("SELECT MAX(seq) FROM message_log").fetchall()
-        ((position,),) = database.execute(
-            "SELECT position FROM actor_state_root"
-        ).fetchall()
+        ((changed,),) = database.execute("SELECT MAX(changed) FROM object").fetchall()
         ((count,),) = database.execute(
             "SELECT COUNT(DISTINCT command_id) FROM message_log WHERE command_name = ?",
             (str(command),),
         ).fetchall()
-    assert position == head
+    assert changed == head
     return count
 
 

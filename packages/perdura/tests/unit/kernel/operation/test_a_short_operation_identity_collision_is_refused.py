@@ -44,6 +44,7 @@ async def _requests(
                 message_id=MessageId(f"{tool}:requested"),
                 occurred_at=at,
                 deadline_at=None,
+                host_handle_source_operation_id=None,
             ),
         ),
     )
