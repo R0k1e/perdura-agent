@@ -85,7 +85,7 @@ export function PluginDependencySection({ connectionId, name, routeApi, version 
       </> : null}
       {state === "installing" ? (
         <Cluster>
-          <Button disabled={cancel.isPending} onClick={() => cancel.mutate()} size="sm">
+          <Button disabled={cancel.isPending} onClick={() => cancel.mutate()} size="sm" variant="secondary">
             {t("plugins.dependencies.cancel")}
           </Button>
         </Cluster>
