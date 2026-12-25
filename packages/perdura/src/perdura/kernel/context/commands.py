@@ -9,7 +9,6 @@ from perdura.kernel.communication.models import ContextEndpointDescriptor
 from perdura.kernel.context.conversation import (
     InferenceInvocation,
 )
-from perdura.kernel.context.initial_skill import InitialRunSkill
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.messaging.command_refusal import CommandRefusal
 from perdura.primitive.identities import (
@@ -65,7 +64,6 @@ class AdmitConversationInference(BaseModel):
     # Pending waking inputs the inference reads beside the message, such as
     # the settlements committed before it was admitted.
     claimed_input_ids: tuple[MessageId, ...] = ()
-    initial_skills: tuple[InitialRunSkill, ...] = ()
     responsible: ContextEndpointDescriptor
     message_id: MessageId
     occurred_at: OccurredAt
