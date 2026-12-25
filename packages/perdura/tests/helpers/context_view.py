@@ -554,7 +554,7 @@ class ContextView:
         """The id under which this Context received a Message of another one."""
 
         received = self._where(INPUT, "source", str(source_message_id))
-        return received[0].message_id if received else None
+        return received[-1].message_id if received else None
 
     def inputs_named(self, name: MessageName) -> tuple[InboxEntry, ...]:
         return tuple(item for item in self.inputs if item.name == name)

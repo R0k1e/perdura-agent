@@ -524,9 +524,10 @@ class ContextSupervisor:
         fails this caller alone; what the question itself raises is its answer.
         """
 
+        entry = self._entry(context_id)
         if context_id in self._quiescing:
             raise ContextRuntimeUnavailableError(context_id)
-        return await self._answer(self._entry(context_id), question)
+        return await self._answer(entry, question)
 
     async def _answer[AnswerT](
         self, entry: ContextDirectoryEntry, question: Callable[[ContextRows], AnswerT]
@@ -581,9 +582,10 @@ class ContextSupervisor:
         It reads on the thread that asks. It waits for no writer.
         """
 
+        entry = self._entry(context_id)
         if context_id in self._quiescing:
             raise ContextRuntimeUnavailableError(context_id)
-        return self._answer_here(self._entry(context_id), question)
+        return self._answer_here(entry, question)
 
     async def receipt_message_positions(
         self,
@@ -599,15 +601,20 @@ class ContextSupervisor:
     ) -> ContextBuiltinSnapshot:
         """What Host start reads of a Context before any owner opens.
 
-        A Context whose rows do not read is unavailable from here on.
+        A Context whose rows do not read, or whose packages are gone, is
+        unavailable from here on: one at rest gets no owner that would find out.
         """
+
+        def question(rows: ContextRows) -> ContextBuiltinSnapshot:
+            self._artifacts.require_packages(rows)
+            return builtin_snapshot(rows)
 
         self._group()
         entry = self._entry(context_id)
         async with self._open_lock(context_id):
             self.require_available(context_id)
             try:
-                return await self._answer(entry, builtin_snapshot)
+                return await self._answer(entry, question)
             except Exception as error:
                 self._quarantine(context_id, error, _OwnerFailurePhase.OPENING)
                 raise self._unavailable_error(context_id) from error

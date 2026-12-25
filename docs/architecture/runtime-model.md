@@ -172,6 +172,10 @@ text. The first failure remains the unavailable owner's cause; later cleanup
 failures receive separate diagnostics without replacing it. A failed owner is
 not automatically reopened within that supervisor lifetime. Explicit recovery
 opens a new Host and supervisor lifetime; repeating a read does not retry the writer.
+The rows of a Context answer although its owner failed, so whoever states or
+decides that a Context can act asks the supervisor as well: a person's reads, a
+delegation, an AgentHandle and the list of Workspaces. A Context at rest gets no
+owner; the start of the Host checks its packages once in the owner's place.
 
 An error while opening or cleaning up an owner also belongs to that Context.
 Ambient cancellation propagates to the surrounding lifetime; cancellation

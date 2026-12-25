@@ -124,14 +124,14 @@ class LocalOperatorContextReads:
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> ContextNow:
         self.authorize_operator_call(call)
-        await self._opening_settled(context_id)
+        await self._require_served(context_id)
         return await self._contexts.now(context_id)
 
     async def current(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> ContextNow:
         self.authorize_operator_call(call)
-        await self._opening_settled(context_id)
+        await self._require_served(context_id)
         return await self._contexts.now(context_id)
 
     async def read[AnswerT](
@@ -141,7 +141,7 @@ class LocalOperatorContextReads:
         question: Callable[[ContextRows], AnswerT],
     ) -> AnswerT:
         self.authorize_operator_call(call)
-        await self._opening_settled(context_id)
+        await self._require_served(context_id)
         return await self._contexts.read(context_id, question)
 
     async def messages(
@@ -181,7 +181,7 @@ class LocalOperatorContextReads:
         operation_id: OperationId,
     ) -> NativeOperationRecord | None:
         self.authorize_operator_call(call)
-        await self._opening_settled(context_id)
+        await self._require_served(context_id)
         return await self._contexts.read(
             context_id, lambda rows: rows.get(OPERATION, operation_id)
         )
@@ -225,17 +225,22 @@ class LocalOperatorContextReads:
             after = end.position
         return tuple(ends)
 
-    async def _opening_settled(self, context_id: ContextId) -> None:
-        """A directory intent is opened inside one admission hold.
+    async def _require_served(self, context_id: ContextId) -> None:
+        """Refuse, with the cause, a Context that cannot serve.
 
-        A read that meets one waits for that hold and then asks the owner, which
-        still refuses an intent nobody is opening or an owner that failed.
+        Its rows would answer also when its owner failed, and a page made from
+        them would look like that of an Agent that works. A directory intent is
+        opened inside one admission hold: a read that meets one waits for that
+        hold first.
         """
         entry = self._instance.state.contexts.entry(context_id)
-        if entry is None or entry.phase is not ContextProvisioningPhase.INTENT:
+        if entry is None or entry.phase is ContextProvisioningPhase.DELETING:
+            # The read itself says that it is gone.
             return
-        with anyio.move_on_after(_OPENING_READ_WAIT_SECONDS):
-            await self._configurations.admission_settled()
+        if entry.phase is ContextProvisioningPhase.INTENT:
+            with anyio.move_on_after(_OPENING_READ_WAIT_SECONDS):
+                await self._configurations.admission_settled()
+        self._contexts.require_available(context_id)
 
     async def message(
         self, call: BoundaryCallContext, context_id: ContextId, message_id: MessageId

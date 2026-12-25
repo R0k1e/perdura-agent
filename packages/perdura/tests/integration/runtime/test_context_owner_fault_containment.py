@@ -41,6 +41,7 @@ from perdura.infra.telemetry.runtime_diagnostics import (
 )
 from perdura.kernel.actor.ref import ActorFaultedError
 from perdura.kernel.context.models import ContextDeclarations
+from perdura.kernel.context.rows import context_of
 from perdura.kernel.context.settings_commands import (
     CHANGE_CONTEXT_SETTINGS,
     ChangeContextSettings,
@@ -148,13 +149,13 @@ async def test_sqlite_fault_quarantines_only_its_context_and_restart_recovers(
                 owner, command, deadline=create_local_deadline(5)
             )
         with pytest.raises(ContextRuntimeUnavailableError) as unavailable:
-            await view_context(opened.contexts, owner)
+            opened.contexts.require_available(owner)
         assert isinstance(unavailable.value.__cause__, MessageLogOperationFailed)
         if cancel_owner_cleanup:
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await cleanup_finished.wait()
             with pytest.raises(ContextRuntimeUnavailableError) as after_cleanup:
-                await view_context(opened.contexts, owner)
+                opened.contexts.require_available(owner)
             assert after_cleanup.value.__cause__ is unavailable.value.__cause__
         service = ContextLifecycleUseCases(
             opened.bootstrap.runtime, wait_timeout_seconds=1
@@ -360,11 +361,13 @@ async def test_owner_local_startup_cancellation_does_not_cancel_siblings(
 
     monkeypatch.setattr(RuntimeDiagnosticFileStore, "publish", capture)
     original = context_artifacts.require_context_packages
+    # The packages are checked on the thread of the store, which has no loop.
+    cancelled = anyio.get_cancelled_exc_class()
 
-    def cancel_owner_opening(state, catalog, *, builtin_names):
-        if state.record.context_id == owner:
-            raise anyio.get_cancelled_exc_class()()
-        original(state, catalog, builtin_names=builtin_names)
+    def cancel_owner_opening(rows, catalog, *, builtin_names):
+        if context_of(rows).context_id == owner:
+            raise cancelled()
+        original(rows, catalog, builtin_names=builtin_names)
 
     monkeypatch.setattr(
         context_artifacts, "require_context_packages", cancel_owner_opening

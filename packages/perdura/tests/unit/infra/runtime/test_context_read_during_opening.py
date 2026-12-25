@@ -35,6 +35,9 @@ class _Harness:
     def entry(self, _context_id: ContextId) -> SimpleNamespace:
         return SimpleNamespace(phase=self.phase)
 
+    def require_available(self, _context_id: ContextId) -> None:
+        """No owner failed here."""
+
     async def read(
         self, context_id: ContextId, question: Callable[[object], str]
     ) -> str:

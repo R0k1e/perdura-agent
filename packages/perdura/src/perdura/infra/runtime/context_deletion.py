@@ -78,6 +78,9 @@ class LocalContextDeletion:
         return self._instance.state.contexts
 
     async def snapshot(self, context_id: ContextId) -> ContextNow:
+        """What a Context that works is; one that cannot serve is refused."""
+
+        self._contexts.require_available(context_id)
         return await self._contexts.now(context_id)
 
     async def require_owner(self, context_id: ContextId) -> None:

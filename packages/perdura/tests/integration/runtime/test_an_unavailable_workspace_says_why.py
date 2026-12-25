@@ -34,6 +34,7 @@ from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.infra.runtime import context_artifacts
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.rows import context_of
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId, InferenceAddress
 
@@ -89,10 +90,10 @@ def _fail_opening(monkeypatch: pytest.MonkeyPatch, workspace: str) -> None:
 
     original = context_artifacts.require_context_packages
 
-    def require(state, catalog, *, builtin_names):
-        if str(state.record.context_id) == workspace:
+    def require(rows, catalog, *, builtin_names):
+        if str(context_of(rows).context_id) == workspace:
             _refused_records()
-        original(state, catalog, builtin_names=builtin_names)
+        original(rows, catalog, builtin_names=builtin_names)
 
     monkeypatch.setattr(context_artifacts, "require_context_packages", require)
 

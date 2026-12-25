@@ -1,7 +1,6 @@
 """A Builtin source change never locks a Context, and an owner failure is loud."""
 
 import json
-from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -14,21 +13,17 @@ from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.sqlite_transaction import sqlite_transaction
 from loguru import logger
-from perdura.abi.notice.message_definition import MessageScope
 from perdura.bootstrap import application_host
 from perdura.infra.persistence.context.layout import context_store_path
-from perdura.infra.persistence.message_log.current_state_record import (
-    read_current_state_on,
-)
+from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
+from perdura.infra.persistence.message_log.object_rows import SQLiteRows
 from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
-from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
 from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
 )
-from perdura.kernel.context.current_state import assemble_context_state
-from perdura.primitive.identities import ContextId
-from perdura.primitive.json import canonical_json
+from perdura.kernel.context.rows import PLUGIN_BINDING, ContextTransaction
+from perdura.primitive.identities import ContextId, LogPosition, PluginVersion
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.plugins")]
 
@@ -36,13 +31,8 @@ _EDITED = frozenset({"claude-code-provider", "litellm", "weixin"})
 
 
 def _stored_context(store: Path, context_id: str) -> ContextView:
-    path = context_store_path(store, ContextId(context_id))
-    with sqlite_transaction(path) as connection:
-        return ContextView(
-            assemble_context_state(
-                read_current_state_on(connection, path=path, scope=MessageScope.CONTEXT)
-            )
-        )
+    owner = ContextId(context_id)
+    return read_context_rows(context_store_path(store, owner), owner, ContextView.of)
 
 
 def _children(host: LaneHost, parent_id: str) -> list[str]:
@@ -249,41 +239,12 @@ def _pin_an_absent_version(store: Path, context_id: str) -> None:
 
     path = context_store_path(store, ContextId(context_id))
     with sqlite_transaction(path) as connection:
-        rows = connection.execute(
-            "SELECT partition, record_key, payload_json FROM actor_state_record"
-        ).fetchall()
-        changed: list[str] = []
-
-        def repin(value: object, partition: str) -> None:
-            if isinstance(value, dict):
-                if value.get("name") == "ledger" and value.get("version") == "1.0.0":
-                    value["version"] = "0.9.0"
-                    changed.append(partition)
-                for item in value.values():
-                    repin(item, partition)
-            elif isinstance(value, list):
-                for item in value:
-                    repin(item, partition)
-
-        for partition, key, payload_json in rows:
-            record = json.loads(unpack_record_payload(payload_json))
-            before = len(changed)
-            repin(record, partition)
-            if len(changed) == before:
-                continue
-            rewritten = canonical_json(record)
-            connection.execute(
-                "UPDATE actor_state_record SET record_key = ?, payload_json = ?, "
-                "payload_sha256 = ? WHERE partition = ? AND record_key = ?",
-                (
-                    key.replace("ledger\x001.0.0\x00", "ledger\x000.9.0\x00"),
-                    rewritten,
-                    sha256(rewritten.encode()).hexdigest(),
-                    partition,
-                    key,
-                ),
-            )
-        assert changed, [row[0] for row in rows]
+        rows = ContextTransaction(
+            SQLiteRows(connection, LogPosition(0)), LogPosition(0)
+        )
+        binding = rows.get(PLUGIN_BINDING, "ledger")
+        assert binding is not None
+        rows.put(binding.model_copy(update={"version": PluginVersion("0.9.0")}))
 
 
 async def test_a_context_whose_package_is_gone_fails_loudly_with_its_cause(
