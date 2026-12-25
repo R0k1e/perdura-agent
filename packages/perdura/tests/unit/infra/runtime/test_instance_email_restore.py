@@ -67,7 +67,7 @@ async def test_restart_reconciles_context_lifecycle_before_network(
         )
     )
     contexts = SimpleNamespace(
-        snapshot=AsyncMock(
+        now=AsyncMock(
             return_value=SimpleNamespace(record=SimpleNamespace(lifecycle=lifecycle))
         )
     )
@@ -120,7 +120,7 @@ async def test_unavailable_owner_retains_lease_without_reconnecting() -> None:
         email=email,
         configuration=AsyncMock(),
         contexts=SimpleNamespace(
-            snapshot=AsyncMock(side_effect=RuntimeError("owner unavailable"))
+            now=AsyncMock(side_effect=RuntimeError("owner unavailable"))
         ),
         connections=connections,
         prepare_lease=AsyncMock(return_value=MagicMock()),
@@ -147,7 +147,7 @@ async def test_failed_scope_never_connects_and_failed_adoption_releases_connecti
         )
     )
     contexts = SimpleNamespace(
-        snapshot=AsyncMock(
+        now=AsyncMock(
             return_value=SimpleNamespace(
                 record=SimpleNamespace(lifecycle=ContextLifecycle.OPEN)
             )
@@ -203,9 +203,7 @@ async def test_unrestored_connection_is_retried_until_restored() -> None:
         record=SimpleNamespace(lifecycle=ContextLifecycle.OPEN)
     )
     contexts = SimpleNamespace(
-        snapshot=AsyncMock(
-            side_effect=[RuntimeError("owner unavailable"), open_context]
-        )
+        now=AsyncMock(side_effect=[RuntimeError("owner unavailable"), open_context])
     )
     email = MagicMock(spec=EmailOperationPort)
     email.connect = AsyncMock(

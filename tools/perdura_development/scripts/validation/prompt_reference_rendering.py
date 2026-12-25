@@ -25,6 +25,7 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneSkill,
     TimezonePolicy,
 )
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.info_doc import InfoDoc
 from perdura.app.plugin_host.code_run_tool_surface import (
@@ -43,7 +44,6 @@ from perdura.infra.runtime.sandbox.bootstrap import (
 from perdura.infra.runtime.sandbox.bootstrap_commands import build_tools
 from perdura.infra.runtime.sandbox.code_run_me import CodeRunMe
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
-from perdura.kernel.communication.context_opening import context_endpoint_id
 from perdura.kernel.context.code_run_state import (
     ContextInferenceOrigin,
     InferenceAdmission,
