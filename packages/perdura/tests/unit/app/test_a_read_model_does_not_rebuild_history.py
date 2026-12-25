@@ -201,7 +201,7 @@ async def test_home_reads_thirty_aged_workspaces_from_the_directory(
                 ),
             )
 
-        async def snapshot(
+        async def now(
             self, call: BoundaryCallContext, context_id: ContextId
         ) -> ContextState:
             return snapshots[context_id]
@@ -215,7 +215,7 @@ async def test_home_reads_thirty_aged_workspaces_from_the_directory(
         async def directory(self, call: BoundaryCallContext) -> ContextDirectory:
             return await AgedDirectoryReads(fixture).directory(call)
 
-        async def snapshot(
+        async def now(
             self, call: BoundaryCallContext, context_id: ContextId
         ) -> ContextState:
             return snapshots[context_id]

@@ -77,7 +77,7 @@ class LocalContextDeletion:
     def directory(self) -> ContextDirectory:
         return self._instance.state.contexts
 
-    async def snapshot(self, context_id: ContextId) -> ContextNow:
+    async def now(self, context_id: ContextId) -> ContextNow:
         """What a Context that works is; one that cannot serve is refused."""
 
         self._contexts.require_available(context_id)

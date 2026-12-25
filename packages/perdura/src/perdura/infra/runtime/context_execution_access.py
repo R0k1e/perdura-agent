@@ -205,7 +205,7 @@ class LocalContextExecutionAccess:
             intent.model_dump(mode="json", exclude_unset=True),
         )
 
-    async def snapshot(self, caller: ContextCaller) -> ContextNow:
+    async def now(self, caller: ContextCaller) -> ContextNow:
         """Validate the canonical operation while the application holds admission.
 
         Provider commands use this. An operation that has not crossed the
@@ -362,13 +362,13 @@ class LocalContextExecutionAccess:
     async def read_command_receipt(
         self, caller: ContextCaller, command_id: CommandId
     ) -> CommandCommitReceipt | None:
-        await self.snapshot(caller)
+        await self.now(caller)
         return await self._contexts.read_command_receipt(caller.context_id, command_id)
 
     async def target(
         self, caller: ContextCaller, target_context_id: ContextId, access: FileAccess
     ) -> ContextNow:
-        source = await self.snapshot(caller)
+        source = await self.now(caller)
         return await self._target_from_source(source, caller, target_context_id, access)
 
     async def preparation_target(
@@ -424,7 +424,7 @@ class LocalContextExecutionAccess:
         if preparation:
             await self.preparation_state(caller)
         else:
-            await self.snapshot(caller)
+            await self.now(caller)
         root = await self._contexts.now(root_context_id)
         require_context_control_access(
             await self._configurations.lineage_for_held(root),
@@ -508,7 +508,7 @@ class LocalContextExecutionAccess:
             )
         else:
             try:
-                await self.snapshot(caller)
+                await self.now(caller)
             except ContextAccessDenied:
                 # Before the effect barrier a preparation may only replay a
                 # command whose receipt already exists; that writes nothing.

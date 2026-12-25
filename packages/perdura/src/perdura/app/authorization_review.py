@@ -118,7 +118,7 @@ async def plan_ancestor_reviews(
     request_message_id: MessageId,
     response_message_id: MessageId,
     occurred_at: OccurredAt,
-    snapshot: Callable[[ContextId], Awaitable[ContextNow]],
+    now: Callable[[ContextId], Awaitable[ContextNow]],
     subscription_id: SubscriptionId | None,
     applied_digest: Callable[[ContextId, CommandId], Awaitable[str | None]],
 ) -> tuple[tuple[ContextId, Command], ...]:
@@ -146,7 +146,7 @@ async def plan_ancestor_reviews(
     for writer_id in writers:
         command_id = authorization_edit_command_id(response_message_id, writer_id)
         command = reviewed_permission_command(
-            writer=await snapshot(writer_id),
+            writer=await now(writer_id),
             blocks=request.blocks,
             changes=response.rule_changes,
             command_id=command_id,
@@ -251,7 +251,7 @@ async def complete_recorded_ancestor_reviews(
     contexts: ContextReads,
     context_id: ContextId,
     operation_id: OperationId,
-    snapshot: Callable[[ContextId], Awaitable[ContextNow]],
+    now: Callable[[ContextId], Awaitable[ContextNow]],
     read_receipt: Callable[
         [ContextId, CommandId], Awaitable[CommandCommitReceipt | None]
     ],
@@ -293,7 +293,7 @@ async def complete_recorded_ancestor_reviews(
                 request_message_id=card.request_id,
                 response_message_id=card.answer.message_id,
                 occurred_at=occurred_at,
-                snapshot=snapshot,
+                now=now,
                 subscription_id=card.subscription_id,
                 applied_digest=applied_digest,
             )

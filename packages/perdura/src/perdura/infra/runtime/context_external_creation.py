@@ -316,7 +316,7 @@ class LocalExternalContextCreation:
         request: ContextCreateRequest,
     ) -> Result[ContextCreated, BoundaryError]:
         async with self.coordinator.hold():
-            state = await self.reads.snapshot(call.call, intent.context_id)
+            state = await self.reads.now(call.call, intent.context_id)
             if state.record.creation_message_id is not None:
                 return Success(await self._created(state))
         preparation = intent.creation_preparation
@@ -328,7 +328,7 @@ class LocalExternalContextCreation:
         if isinstance(prepared, Failure):
             return Failure(prepared.failure())
         async with self.coordinator.hold():
-            state = await self.reads.snapshot(call.call, intent.context_id)
+            state = await self.reads.now(call.call, intent.context_id)
             if state.record.creation_message_id is not None:
                 return Success(await self._created(state))
             await self.configurations.require_context_access_held(intent.context_id)

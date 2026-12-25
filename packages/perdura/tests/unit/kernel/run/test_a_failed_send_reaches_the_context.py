@@ -134,7 +134,7 @@ async def _alerts(state):
                 )
             )
 
-        async def snapshot(self, call, owner):
+        async def now(self, call, owner):
             assert owner == state.record.context_id
             return state
 

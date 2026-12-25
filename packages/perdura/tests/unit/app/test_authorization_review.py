@@ -354,7 +354,7 @@ async def test_an_answer_interrupted_before_an_ancestors_edit_is_finished(
             return await store.read(question)
 
     async def complete() -> None:
-        async def snapshot(_context_id: ContextId) -> ContextNow:
+        async def now(_context_id: ContextId) -> ContextNow:
             return _writer(rule)
 
         async def nothing(*_asked: object) -> None:
@@ -367,7 +367,7 @@ async def test_an_answer_interrupted_before_an_ancestors_edit_is_finished(
             contexts=Contexts(),
             context_id=CONTEXT,
             operation_id=OperationId("call-a"),
-            snapshot=snapshot,
+            now=now,
             read_receipt=nothing,
             get_message=nothing,
             submit=submit,

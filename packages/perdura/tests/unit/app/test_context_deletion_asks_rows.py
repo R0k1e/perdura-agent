@@ -74,7 +74,7 @@ class _Deletions(HeldContexts):
             raise ContextRuntimeUnavailableError(context_id)
         return await super().read(context_id, question)
 
-    async def snapshot(self, context_id: ContextId) -> ContextNow:
+    async def now(self, context_id: ContextId) -> ContextNow:
         return await self.now(context_id)
 
     async def require_owner(self, context_id: ContextId) -> None:

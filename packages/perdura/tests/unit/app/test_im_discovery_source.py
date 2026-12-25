@@ -136,10 +136,7 @@ class _Runtime:
     def state(self) -> InstanceRows:
         return self.instance.state
 
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
+    async def now(self, context_id: ContextId) -> ContextState:
         raise AssertionError("Instance-owned custody does not read a Context")
 
     async def submit_instance(self, command: Command) -> AppendReceipt:

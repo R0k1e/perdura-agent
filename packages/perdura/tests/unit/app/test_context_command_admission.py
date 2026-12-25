@@ -72,14 +72,14 @@ async def test_runtime_admission_wait_does_not_spend_the_provider_ceiling(
         if record_wait == "receipt":
             clock.advance(_RECORD_SECONDS)
 
-    async def snapshot(*args: object) -> ContextState:
-        if record_wait == "snapshot":
+    async def now(*args: object) -> ContextState:
+        if record_wait == "now":
             clock.advance(_RECORD_SECONDS)
         return state
 
     actors = Mock(spec=ContextCommandActorPort)
     actors.read_command_receipt = AsyncMock(side_effect=read_receipt)
-    actors.snapshot = AsyncMock(side_effect=snapshot)
+    actors.now = AsyncMock(side_effect=now)
     actors.submit = AsyncMock(return_value=receipt)
     admission = ContextCommandAdmission(
         actors=actors,
@@ -130,4 +130,4 @@ async def test_runtime_admission_wait_does_not_spend_the_provider_ceiling(
     )
     assert scope.cancelled_caught
     assert not provider_finished
-    actors.snapshot.assert_not_awaited()
+    actors.now.assert_not_awaited()

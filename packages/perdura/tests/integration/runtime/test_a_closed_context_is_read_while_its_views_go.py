@@ -153,6 +153,6 @@ async def test_a_closed_context_is_read_while_its_views_are_released(
         async with open_lane_host(root) as host:
             await _answers_every_read(host, monkeypatch, closed, inference)
             runtime = host_server_state(host.app).services.runtime
-            assert (await runtime.current(closed)).record.lifecycle is (
+            assert (await runtime.now(closed)).record.lifecycle is (
                 ContextLifecycle.CLOSED
             )

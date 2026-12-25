@@ -734,7 +734,7 @@ async def test_the_whole_text_an_old_step_printed_is_exported(
     released = shutil.copytree(directory, tmp_path / "released")
     async with scripted_inference(root, monkeypatch, ()):
         async with open_lane_host(root) as host:
-            await host_server_state(host.app).services.runtime.snapshot(
+            await host_server_state(host.app).services.runtime.now(
                 ContextId(personal_id)
             )
     if not opened:

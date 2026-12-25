@@ -200,7 +200,7 @@ class _AgentRestorePorts:
         self._workspace_id = workspace_id
         self._preparation = preparation
 
-    async def snapshot(self, context_id: ContextId) -> ContextNow:
+    async def now(self, context_id: ContextId) -> ContextNow:
         state, _ = await self._access.lifecycle_target(
             self._caller, self._workspace_id, context_id, preparation=self._preparation
         )

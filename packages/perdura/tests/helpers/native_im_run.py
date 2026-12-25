@@ -192,9 +192,6 @@ class NativeIMRuntime:
     async def now(self, context_id: ContextId):
         return await self.opened.contexts.now(context_id)
 
-    async def snapshot(self, context_id: ContextId):
-        return await self.opened.contexts.now(context_id)
-
     def command_time(self):
         return OccurredAt(self._time)
 

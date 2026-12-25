@@ -65,7 +65,7 @@ def _intent(context_id: ContextId, parent_id: ContextId) -> ContextProvisioningI
 
 
 def _settings_command(opened, context_id: ContextId, key: str) -> Command:
-    current = opened.contexts.resident_state(context_id)
+    current = opened.contexts.now_at_once(context_id)
     if current is None:
         raise ContextRuntimeUnavailableError(context_id)
     command_id = CommandId(key)

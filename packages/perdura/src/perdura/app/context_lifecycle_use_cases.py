@@ -60,7 +60,7 @@ from returns.result import Failure, Result
 
 class ContextLifecycleRuntime(Protocol):
     def hold(self) -> AbstractAsyncContextManager[None]: ...
-    async def snapshot(
+    async def now(
         self, call_context: BoundaryCallContext, context_id: ContextId
     ) -> ContextNow: ...
     async def snapshot_directory(
@@ -396,7 +396,7 @@ class ContextLifecycleUseCases:
     async def _snapshot(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> ContextNow:
-        state = await self._runtime.snapshot(call, context_id)
+        state = await self._runtime.now(call, context_id)
         if state.record.context_id != context_id:
             raise ValueError("Context lifecycle read returned another owner")
         return state
@@ -425,8 +425,8 @@ class _OperatorRestorePorts:
         self._runtime = runtime
         self._call = call
 
-    async def snapshot(self, context_id: ContextId) -> ContextNow:
-        state = await self._runtime.snapshot(self._call.call, context_id)
+    async def now(self, context_id: ContextId) -> ContextNow:
+        state = await self._runtime.now(self._call.call, context_id)
         if state.record.context_id != context_id:
             raise ValueError("Context lifecycle read returned another owner")
         return state

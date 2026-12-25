@@ -66,7 +66,7 @@ class IMDiscoverySourceRuntime(Protocol):
     @property
     def state(self) -> InstanceRows: ...
 
-    async def snapshot(self, context_id: ContextId) -> ContextNow: ...
+    async def now(self, context_id: ContextId) -> ContextNow: ...
 
     async def submit_instance(self, command: Command) -> AppendReceipt: ...
 
@@ -202,9 +202,7 @@ class IMDiscoverySource:
         )
         if existing is None:
             if profile.owner.scope is OwnerScopeKind.CONTEXT:
-                owner_state = await self.runtime.snapshot(
-                    ContextId(profile.owner.owner_id)
-                )
+                owner_state = await self.runtime.now(ContextId(profile.owner.owner_id))
                 configuration = next(
                     (
                         item
@@ -397,7 +395,7 @@ class IMDiscoverySource:
             entry = self.runtime.state.contexts.entry(owner_id)
             if entry is None or entry.phase is not ContextProvisioningPhase.READY:
                 return False
-            owner = await self.runtime.snapshot(owner_id)
+            owner = await self.runtime.now(owner_id)
             if owner.record.lifecycle is not ContextLifecycle.OPEN:
                 return False
             configurations = owner.record.declarations.plugin_configurations

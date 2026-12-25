@@ -114,19 +114,10 @@ class LocalOperatorContextReads:
     async def command_receipt(
         self, call: BoundaryCallContext, context_id: ContextId, command_id: CommandId
     ) -> CommandCommitReceipt | None:
-        await self.snapshot(call, context_id)
+        await self.now(call, context_id)
         return await self._contexts.read_command_receipt(context_id, command_id)
 
-    async def snapshot(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> ContextNow:
-        self.authorize_operator_call(call)
-        await self._require_served(context_id)
-        return await self._contexts.now(context_id)
-
-    async def current(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> ContextNow:
+    async def now(self, call: BoundaryCallContext, context_id: ContextId) -> ContextNow:
         self.authorize_operator_call(call)
         await self._require_served(context_id)
         return await self._contexts.now(context_id)
@@ -230,7 +221,7 @@ class LocalOperatorContextReads:
     async def message(
         self, call: BoundaryCallContext, context_id: ContextId, message_id: MessageId
     ) -> Message:
-        await self.snapshot(call, context_id)
+        await self.now(call, context_id)
         return await self._contexts.message(context_id, message_id)
 
     async def resource(

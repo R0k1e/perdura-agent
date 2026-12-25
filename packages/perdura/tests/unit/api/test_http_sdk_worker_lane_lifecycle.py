@@ -47,7 +47,7 @@ class _IdleRuntime:
 
     state = SimpleNamespace(contexts=SimpleNamespace(personal_context_id=None))
 
-    async def snapshot(self, context_id: ContextId) -> SimpleNamespace:
+    async def now(self, context_id: ContextId) -> SimpleNamespace:
         return SimpleNamespace(
             code_runs=SimpleNamespace(active_inference=lambda: None, pending=())
         )

@@ -110,7 +110,7 @@ class _Operation:
 class _Resident:
     state: ContextState
 
-    def resident_state(self, context_id: ContextId) -> ContextState:
+    def now_at_once(self, context_id: ContextId) -> ContextState:
         assert context_id == self.state.record.context_id
         return self.state
 

@@ -159,7 +159,7 @@ class ContextUseCases:
     ) -> Result[ContextSchedulingView, BoundaryError]:
         async def write() -> ContextSchedulingView:
             async with self._runtime.hold():
-                await self._runtime.snapshot(call.call, context_id)
+                await self._runtime.now(call.call, context_id)
                 await self._runtime.require_context_access_held(context_id)
                 command_id = derive_ingress_command_id(
                     call.idempotency_key, CONTROL_CONTEXT
@@ -298,7 +298,7 @@ class ContextUseCases:
         async def write() -> DashboardSeenView:
             authorize_operator_call(call.call)
             async with self._runtime.hold():
-                await self._runtime.snapshot(call.call, context_id)
+                await self._runtime.now(call.call, context_id)
                 seen = self._runtime.state.dashboard_seen
                 if seen.is_unseen(
                     request.kind, context_id, request.subject, request.version

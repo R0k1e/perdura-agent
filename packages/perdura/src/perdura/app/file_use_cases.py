@@ -96,7 +96,7 @@ def _files_asked(
 
 
 class FileRuntime(PluginCatalogRuntime, OperatorRowReads, Protocol):
-    async def snapshot(
+    async def now(
         self, call_context: BoundaryCallContext, context_id: ContextId
     ) -> ContextNow: ...
 
@@ -525,7 +525,7 @@ class FileUseCases:
     ) -> Result[ResourceUploadResponse, BoundaryError]:
         async def upload() -> ResourceUploadResponse:
             async with self._runtime.hold():
-                await self._runtime.snapshot(call_context.call, context_id)
+                await self._runtime.now(call_context.call, context_id)
                 await self._runtime.require_context_access_held(context_id)
                 return await self._upload(
                     self._runtime.context_resource_service(context_id),

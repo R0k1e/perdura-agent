@@ -57,7 +57,7 @@ class ChannelRuntime:
     ) -> AnswerT:
         return await self.context.read(call, context_id, question)
 
-    async def current(
+    async def now(
         self, call_context: BoundaryCallContext, context_id: ContextId
     ) -> ContextNow:
         return await self.context.now(call_context, context_id)

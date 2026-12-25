@@ -97,7 +97,7 @@ class AppShellExecutor:
         try:
             with anyio.CancelScope(shield=True):
                 async with self._coordinator.hold():
-                    state = await self._runtime.snapshot(context_id)
+                    state = await self._runtime.now(context_id)
                     lineage = await self._configurations.lineage_for_held(state)
                     binding = binding_for_app_origin(lineage, origin)
                     if binding is None:

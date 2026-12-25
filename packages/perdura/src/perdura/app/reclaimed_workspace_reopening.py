@@ -163,7 +163,7 @@ async def _restore_held(
         if not sender.may_restore(directory, context_id):
             continue
         ports = sender.restore_ports(context_id)
-        state = await ports.snapshot(context_id)
+        state = await ports.now(context_id)
         if state.record.lifecycle is ContextLifecycle.OPEN:
             continue
         if not await was_reclaimed(state, ports.receipt):
@@ -185,7 +185,7 @@ async def _restore_held(
             reclaimed_reopen_command_id(context_id, state.record.revision),
         )
         # The target as it now reads: the restored Context or one in it.
-        restored = await ports.snapshot(target)
+        restored = await ports.now(target)
     return None, restored
 
 

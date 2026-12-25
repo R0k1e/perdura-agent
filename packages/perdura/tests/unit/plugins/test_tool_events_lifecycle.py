@@ -353,7 +353,7 @@ class _ChannelAccess:
             raise KeyError(context_id)
         return self.context.ask(question, position=LogPosition(len(self.frames)))
 
-    async def current(
+    async def now(
         self, call_context: BoundaryCallContext, context_id: ContextId
     ) -> ContextNow:
         return await self.read(call_context, context_id, context_now)

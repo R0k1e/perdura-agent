@@ -90,7 +90,7 @@ async def test_a_provider_command_waits_for_the_effect_barrier(tmp_path: Path) -
             prepared = await access.preparation_state(_caller(call))
             assert prepared == await context.now()
             with pytest.raises(ContextAccessDenied):
-                await access.snapshot(_caller(call))
+                await access.now(_caller(call))
 
 
 async def test_a_call_that_executes_reaches_its_provider(tmp_path: Path) -> None:
@@ -98,7 +98,7 @@ async def test_a_call_that_executes_reaches_its_provider(tmp_path: Path) -> None
         coordinator = ContextAdmissionCoordinator()
         access = _access(context, tmp_path, coordinator)
         async with coordinator.hold():
-            assert await access.snapshot(_caller(call)) == await context.now()
+            assert await access.now(_caller(call)) == await context.now()
 
 
 async def _settles(
@@ -145,7 +145,7 @@ async def test_code_without_a_live_source_reaches_nothing(
         access = _access(context, tmp_path, coordinator)
         async with coordinator.hold():
             with pytest.raises(ContextAccessDenied):
-                await access.snapshot(_caller(call))
+                await access.now(_caller(call))
             with pytest.raises(ContextAccessDenied):
                 await access.preparation_state(_caller(call))
 
@@ -162,7 +162,7 @@ async def test_a_caller_is_only_the_code_that_made_the_call(tmp_path: Path) -> N
         ):
             async with coordinator.hold():
                 with pytest.raises(ContextAccessDenied):
-                    await access.snapshot(_caller(call).model_copy(update=another))
+                    await access.now(_caller(call).model_copy(update=another))
 
 
 class _CallerAndChild(HeldContexts):

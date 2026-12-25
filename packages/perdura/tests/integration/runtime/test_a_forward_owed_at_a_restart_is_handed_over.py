@@ -129,7 +129,7 @@ async def test_every_owed_message_reaches_its_receiver_after_a_restart(
                 what="the helper to post its whole log",
             )
             logged = _logged(helper)
-            workspace = await runtime.current(ContextId(workspace_id))
+            workspace = await runtime.now(ContextId(workspace_id))
             assert not any(
                 workspace.communication.stores_message(identity) for identity in logged
             )
@@ -140,8 +140,8 @@ async def test_every_owed_message_reaches_its_receiver_after_a_restart(
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
             runtime = server.services.runtime
-            await runtime.current(ContextId(workspace_id))
-            opened = await runtime.current(helper_id)
+            await runtime.now(ContextId(workspace_id))
+            opened = await runtime.now(helper_id)
             # The helper opens holding a bounded few of its log.
             assert not opened.communication.is_complete
             assert (
@@ -157,6 +157,6 @@ async def test_every_owed_message_reaches_its_receiver_after_a_restart(
                 what="the workspace to receive the helper's whole log",
             )
             if forward_fails:
-                helper = await runtime.current(helper_id)
+                helper = await runtime.now(helper_id)
                 assert helper.record.lifecycle is ContextLifecycle.OPEN
     assert all(received.has_message(identity) for identity in logged)

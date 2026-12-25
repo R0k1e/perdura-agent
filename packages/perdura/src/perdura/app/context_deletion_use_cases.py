@@ -88,7 +88,7 @@ class ContextDeletionRuntime(ContextReads, Protocol):
     def authorize_operator_call(self, call: BoundaryCallContext) -> None: ...
     def hold(self) -> AbstractAsyncContextManager[None]: ...
     def directory(self) -> ContextDirectory: ...
-    async def snapshot(self, context_id: ContextId) -> ContextNow: ...
+    async def now(self, context_id: ContextId) -> ContextNow: ...
     async def require_owner(self, context_id: ContextId) -> None:
         """Open the Context's owner, or raise that it cannot serve.
 
@@ -316,7 +316,7 @@ class ContextDeletionUseCases:
                     )
                 )
                 continue
-            state = await self._runtime.snapshot(member)
+            state = await self._runtime.now(member)
             if state.record.lifecycle is not ContextLifecycle.CLOSED:
                 blockers.append(
                     ContextDeletionBlocker(

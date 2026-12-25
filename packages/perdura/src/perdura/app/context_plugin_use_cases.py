@@ -164,7 +164,7 @@ def _permission_basis(configuration: ResolvedContext) -> list[dict[str, object]]
 class ContextPluginAgentAccess(Protocol):
     """The actual executor validates the live Run, Step and Operation here."""
 
-    async def snapshot(self, caller: ContextCaller) -> ContextNow: ...
+    async def now(self, caller: ContextCaller) -> ContextNow: ...
     async def target(
         self, caller: ContextCaller, target_context_id: ContextId, access: FileAccess
     ) -> ContextNow: ...
@@ -312,7 +312,7 @@ class ContextPluginUseCases:
     ) -> Result[DashboardContextPluginListView, BoundaryError]:
         async def operation():
             async with self._runtime.hold():
-                state = await self._runtime.snapshot(call, context_id)
+                state = await self._runtime.now(call, context_id)
                 configuration = await self._queries.configuration_for_held(
                     state, inference_id
                 )
@@ -358,7 +358,7 @@ class ContextPluginUseCases:
     ) -> Result[DashboardContextPluginConfigView, BoundaryError]:
         async def operation():
             async with self._runtime.hold():
-                state = await self._runtime.snapshot(call, context_id)
+                state = await self._runtime.now(call, context_id)
                 configuration = await self._queries.read_configuration_held(
                     state, inference_id
                 )
@@ -525,7 +525,7 @@ class ContextPluginUseCases:
     ) -> Result[DashboardContextPluginConfigView, BoundaryError]:
         async def operation():
             async with self._runtime.hold():
-                state = await self._runtime.snapshot(call.call, context_id)
+                state = await self._runtime.now(call.call, context_id)
                 configuration = await self._queries.configuration_for_held(state)
 
                 async def submit(command: Command) -> AppendReceipt:
@@ -554,7 +554,7 @@ class ContextPluginUseCases:
                     )
                     is not None,
                 )
-                updated = await self._runtime.snapshot(call.call, context_id)
+                updated = await self._runtime.now(call.call, context_id)
                 return await self._read(
                     updated,
                     await self._queries.read_configuration_held(updated),
@@ -575,7 +575,7 @@ class ContextPluginUseCases:
         secret_inputs: Mapping[str, SecretArg] | None = None,
     ) -> DashboardContextPluginConfigView:
         async with self._runtime.hold():
-            await self._agent.snapshot(caller)
+            await self._agent.now(caller)
             state = await self._agent.target(
                 caller, target_context_id, FileAccess.READ_WRITE
             )
@@ -637,7 +637,7 @@ class ContextPluginUseCases:
         plugin = PluginName(MCP_PLUGIN_NAME)
         registration = McpServerRegistration(connect_id=server.name, url=server.url)
         async with self._runtime.hold():
-            await self._agent.snapshot(caller)
+            await self._agent.now(caller)
             state = await self._agent.target(
                 caller, caller.context_id, FileAccess.READ_WRITE
             )
@@ -728,7 +728,7 @@ class ContextPluginUseCases:
             )
         context_id = ContextId(request.owner.owner_id)
         async with self._runtime.hold():
-            state = await self._runtime.snapshot(call.call, context_id)
+            state = await self._runtime.now(call.call, context_id)
             await self._runtime.require_context_access_held(context_id)
             # Nobody signs in for a Context that cannot store the account.
             await self._runtime.require_owner(context_id)
@@ -770,9 +770,7 @@ class ContextPluginUseCases:
     ) -> None:
         authorize_operator_call(admission.call.call)
         async with self._runtime.hold():
-            state = await self._runtime.snapshot(
-                admission.call.call, admission.context_id
-            )
+            state = await self._runtime.now(admission.call.call, admission.context_id)
             configuration = await self._queries.configuration_for_held(state)
             self._require_operator_setup_current(
                 admission, state, configuration, values
@@ -1523,7 +1521,7 @@ class ContextPluginUseCases:
             await self._prepare_candidate(state, edit)
         await submit(Command(command_id=command_id, name=command_name, data=edit))
         if prepared:
-            settled = await self._queries.current(state.record.context_id)
+            settled = await self._queries.now(state.record.context_id)
             await self._settings.finalize_secret_batch(
                 prepared, before=state.record, after=settled.record
             )
@@ -1537,7 +1535,7 @@ class ContextPluginUseCases:
     ) -> Result[DashboardContextPluginListView, BoundaryError]:
         async def operation():
             async with self._runtime.hold():
-                state = await self._runtime.snapshot(call.call, context_id)
+                state = await self._runtime.now(call.call, context_id)
                 configuration = await self._queries.configuration_for_held(state)
                 await self._binding_held(
                     state,
@@ -1561,7 +1559,7 @@ class ContextPluginUseCases:
                     )
                     is not None,
                 )
-                updated = await self._runtime.snapshot(call.call, context_id)
+                updated = await self._runtime.now(call.call, context_id)
                 return await self._list(
                     updated, await self._queries.configuration_for_held(updated), None
                 )
@@ -1578,7 +1576,7 @@ class ContextPluginUseCases:
         idempotency_key: IdempotencyKey,
     ) -> DashboardContextPluginListView:
         async with self._runtime.hold():
-            await self._agent.snapshot(caller)
+            await self._agent.now(caller)
             state = await self._agent.target(
                 caller, target_context_id, FileAccess.READ_WRITE
             )

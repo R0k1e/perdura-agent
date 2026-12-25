@@ -24,7 +24,6 @@ from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.memory_provider import MemoryRuntime
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.tool.availability import AgentRole
-from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_memory_access import NativeMemoryCaller
 from perdura.app.context_runtime_queries import (
@@ -139,9 +138,6 @@ class MemorySnapshots:
     def now_at_once(self, context_id: ContextId) -> ContextNow:
         path = self.contexts[context_id].store.log.path
         return read_context_rows(path, context_id, context_now)
-
-    def resident_state(self, context_id: ContextId) -> ContextNow:
-        raise ContextRuntimeUnavailableError(context_id)
 
     def running_code(self, context_id: ContextId) -> CodeRunClaim:
         return self._code[context_id].claim

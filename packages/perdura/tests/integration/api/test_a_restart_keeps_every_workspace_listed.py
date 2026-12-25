@@ -166,7 +166,7 @@ async def test_a_restart_lists_a_workspace_that_met_a_provider_outage(
         async with open_lane_host(root) as host:
             runtime = host_server_state(host.app).services.runtime
             for workspace in (outage, other):
-                opened = await runtime.current(ContextId(workspace))
+                opened = await runtime.now(ContextId(workspace))
                 assert opened.record.lifecycle is ContextLifecycle.OPEN
             workspaces = await _read(host, "/ui-api/v1/workspaces")
             home = await _read(host, "/ui-api/v1/workspaces?include_home=true")
@@ -242,7 +242,7 @@ async def test_a_restart_lists_a_workspace_a_timer_woke(
 
         async with open_lane_host(root) as host:
             runtime = host_server_state(host.app).services.runtime
-            opened = await runtime.current(ContextId(woken))
+            opened = await runtime.now(ContextId(woken))
             assert opened.record.lifecycle is ContextLifecycle.OPEN
             items = (await _read(host, "/ui-api/v1/workspaces"))["items"]
             assert isinstance(items, list), items

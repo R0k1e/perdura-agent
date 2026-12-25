@@ -24,7 +24,7 @@ from perdura.primitive.identities import CommandId, ContextId, OccurredAt
 class WorkspaceRestorePorts(Protocol):
     """Held reads and writes one restore caller is authorized to make."""
 
-    async def snapshot(self, context_id: ContextId) -> ContextNow: ...
+    async def now(self, context_id: ContextId) -> ContextNow: ...
     async def receipt(
         self, context_id: ContextId, command_id: CommandId
     ) -> CommandCommitReceipt | None: ...
@@ -85,7 +85,7 @@ class WorkspaceRestore:
     ) -> ContextNow:
         """Reopen one closed Context whose ancestors are open."""
 
-        current = await self._ports.snapshot(context_id)
+        current = await self._ports.now(context_id)
         receipt = await self._ports.receipt(context_id, command_id)
         if receipt is None and current.record.revision != expected_revision:
             raise ContextCommandRefused("Context lifecycle revision is stale")
@@ -104,7 +104,7 @@ class WorkspaceRestore:
                 ),
             ),
         )
-        return await self._ports.snapshot(context_id)
+        return await self._ports.now(context_id)
 
     async def restore_held(
         self,
@@ -119,7 +119,7 @@ class WorkspaceRestore:
         independently of that cascade stays closed.
         """
 
-        current = await self._ports.snapshot(workspace_id)
+        current = await self._ports.now(workspace_id)
         if current.record.lifecycle is ContextLifecycle.CLOSED:
             current = await self.reopen_held(
                 workspace_id, expected_revision, command_id
@@ -144,7 +144,7 @@ class WorkspaceRestore:
             )
             if await self._ports.receipt(descendant_id, cascade_id) is None:
                 continue
-            descendant = await self._ports.snapshot(descendant_id)
+            descendant = await self._ports.now(descendant_id)
             if descendant.record.lifecycle is ContextLifecycle.OPEN:
                 continue
             if descendant.record.lifecycle is not ContextLifecycle.CLOSED:
@@ -163,4 +163,4 @@ class WorkspaceRestore:
                     )
                 ),
             )
-        return await self._ports.snapshot(workspace_id)
+        return await self._ports.now(workspace_id)

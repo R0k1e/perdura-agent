@@ -196,7 +196,7 @@ class ReadPort(StateRows):
             ),
         )
 
-    async def snapshot(self, call, context_id):
+    async def now(self, call, context_id):
         if self.unavailable:
             raise ContextRuntimeUnavailableError(context_id)
         owner = ContextId("foreign") if self.foreign else context_id
@@ -236,8 +236,8 @@ class ReadPort(StateRows):
 @pytest.mark.anyio
 async def test_creation_time_comes_from_the_exact_opened_fact():
     class OpenedReads(ReadPort):
-        async def snapshot(self, call, context_id):
-            state = await super().snapshot(call, context_id)
+        async def now(self, call, context_id):
+            state = await super().now(call, context_id)
             return state.model_copy(
                 update={
                     "record": state.record.model_copy(
@@ -284,8 +284,8 @@ async def test_directory_projects_the_latest_activity_from_canonical_facts():
             super().__init__()
             self.include_active = True
 
-        async def snapshot(self, call, context_id):
-            state = await super().snapshot(call, context_id)
+        async def now(self, call, context_id):
+            state = await super().now(call, context_id)
             settled = StepProjection(
                 context_id=context_id,
                 run_id=RunId("settled-run"),
@@ -390,8 +390,8 @@ async def test_directory_keeps_siblings_when_owner_becomes_unavailable_during_pr
             )
             return directory.model_copy(update={"entries": (original, sibling)})
 
-        async def snapshot(self, call, context_id):
-            state = await super().snapshot(call, context_id)
+        async def now(self, call, context_id):
+            state = await super().now(call, context_id)
             if context_id != self.owner:
                 return state
             if failed_read == "created":
@@ -464,8 +464,8 @@ async def test_directory_keeps_siblings_when_owner_becomes_unavailable_during_pr
 )
 async def test_directory_does_not_hide_projection_refusals(refusal: type[Exception]):
     class RefusedReadPort(ReadPort):
-        async def snapshot(self, call, context_id):
-            state = await super().snapshot(call, context_id)
+        async def now(self, call, context_id):
+            state = await super().now(call, context_id)
             payload = WorkCompleted(
                 work_item_id=WorkItemId("result-work"),
                 result=WorkResultVersion(
@@ -554,8 +554,8 @@ async def test_directory_counts_current_work_and_heads_and_previews_latest_resul
                     data=payload,
                 )
 
-        async def snapshot(self, call, context_id):
-            state = await super().snapshot(call, context_id)
+        async def now(self, call, context_id):
+            state = await super().now(call, context_id)
             requests = (
                 tuple(
                     PostedCommunicationMessage(
@@ -609,7 +609,7 @@ async def test_directory_counts_current_work_and_heads_and_previews_latest_resul
             return self.messages[message_id]
 
         async def pending_requests(self, call, context_id):
-            state = await self.snapshot(call, context_id)
+            state = await self.now(call, context_id)
             return state.communication.all_messages()
 
     port = PublicationPort()
@@ -666,8 +666,8 @@ async def test_a_released_run_reads_the_configuration_it_was_admitted_with():
     class RunPort(ReadPort):
         empty = False
 
-        async def snapshot(self, call, context_id):
-            current = bind_responsible(await super().snapshot(call, context_id))
+        async def now(self, call, context_id):
+            current = bind_responsible(await super().now(call, context_id))
             frozen = current.record.model_copy(
                 update={
                     "declarations": ContextDeclarations(
@@ -744,8 +744,8 @@ async def test_progress_reads_recorded_work_dependencies_without_inventing_a_pla
     class WorkPort(ReadPort):
         populated = False
 
-        async def snapshot(self, call, context_id):
-            state = await super().snapshot(call, context_id)
+        async def now(self, call, context_id):
+            state = await super().now(call, context_id)
             if not self.populated:
                 return state
             return state.model_copy(
@@ -842,8 +842,8 @@ async def test_attention_keeps_only_the_latest_outstanding_failure():
     class FailedRunsPort(ReadPort):
         latest_phase = RunPhase.FAILED
 
-        async def snapshot(self, call, context_id):
-            state = bind_responsible(await super().snapshot(call, context_id))
+        async def now(self, call, context_id):
+            state = bind_responsible(await super().now(call, context_id))
             runs = (
                 _recorded_run(state, "earlier", phase=RunPhase.FAILED),
                 _recorded_run(state, "latest", phase=self.latest_phase),
@@ -871,8 +871,8 @@ async def test_attention_keeps_only_the_latest_outstanding_failure():
 @pytest.mark.anyio
 async def test_attention_states_why_released_work_stopped():
     class FailedRunPort(ReadPort):
-        async def snapshot(self, call, context_id):
-            state = bind_responsible(await super().snapshot(call, context_id))
+        async def now(self, call, context_id):
+            state = bind_responsible(await super().now(call, context_id))
             run = _recorded_run(state, "failed", phase=RunPhase.FAILED).model_copy(
                 update={
                     "error": RunFailure(
@@ -939,8 +939,8 @@ async def test_a_failure_cause_follows_its_recorded_limit_and_category(
     cause: DashboardInferenceFailureCause,
 ) -> None:
     class FailedPort(ReadPort):
-        async def snapshot(self, call, context_id):
-            state = bind_responsible(await super().snapshot(call, context_id))
+        async def now(self, call, context_id):
+            state = bind_responsible(await super().now(call, context_id))
             run = _recorded_run(state, "failed", phase=RunPhase.FAILED).model_copy(
                 update={
                     "error": RunFailure(
@@ -971,8 +971,8 @@ async def test_row_reuse_rechecks_pending_dependencies_outside_its_own_cursor():
         answerable = True
         dependency_available = True
 
-        async def snapshot(self, call, context_id):
-            state = await super().snapshot(call, context_id)
+        async def now(self, call, context_id):
+            state = await super().now(call, context_id)
             request = PostedCommunicationMessage(
                 message_id=MessageId("external-request"),
                 channel_id=ChannelId("shared-channel"),
@@ -999,7 +999,7 @@ async def test_row_reuse_rechecks_pending_dependencies_outside_its_own_cursor():
         async def pending_requests(self, call, context_id):
             if not self.dependency_available:
                 raise ContextRuntimeUnavailableError(ContextId("external-owner"))
-            state = await self.snapshot(call, context_id)
+            state = await self.now(call, context_id)
             return state.communication.all_messages() if self.answerable else ()
 
     port = DependentPort()
@@ -1036,7 +1036,7 @@ async def test_a_dropped_history_is_freed_after_one_more_read():
             self.given: list[weakref.ref[HeldRows]] = []
 
         async def read(self, call, context_id, question):
-            held = HeldRows.of(await self.snapshot(call, context_id))
+            held = HeldRows.of(await self.now(call, context_id))
             self.given.append(weakref.ref(held))
             return held.ask(question)
 
@@ -1059,8 +1059,8 @@ async def test_progress_uses_actual_event_status_and_pending_schedule(tmp_path):
     proof = prepared_host_watch_source(tmp_path)
 
     class EventPort(ReadPort):
-        async def snapshot(self, call, context_id):
-            state = await super().snapshot(call, context_id)
+        async def now(self, call, context_id):
+            state = await super().now(call, context_id)
             active = EventSubscriptionRecord(
                 subscription=EventSubscription(
                     filesystem_source=None,
@@ -1204,10 +1204,10 @@ async def test_attention_keeps_canonical_request_attribution_when_a_sibling_is_u
                 }
             )
 
-        async def snapshot(self, call, context_id):
+        async def now(self, call, context_id):
             if context_id == ContextId("quarantined"):
                 raise ContextRuntimeUnavailableError(context_id)
-            state = await super().snapshot(call, context_id)
+            state = await super().now(call, context_id)
             request = PostedCommunicationMessage(
                 message_id=MessageId("canonical-request"),
                 channel_id=ChannelId("selected-channel"),
@@ -1232,7 +1232,7 @@ async def test_attention_keeps_canonical_request_attribution_when_a_sibling_is_u
             )
 
         async def pending_requests(self, call, context_id):
-            state = await self.snapshot(call, context_id)
+            state = await self.now(call, context_id)
             return state.communication.all_messages()
 
     port = AttentionPort()
@@ -1307,7 +1307,7 @@ async def test_unopened_context_directory_entry_never_fabricates_current_metadat
                 }
             )
 
-        async def snapshot(self, call, context_id):
+        async def now(self, call, context_id):
             raise ContextRuntimeUnavailableError(context_id)
 
     port = UnopenedPort()
@@ -1327,8 +1327,8 @@ async def test_unopened_context_directory_entry_never_fabricates_current_metadat
 
 async def test_attention_describes_an_approval_with_the_reasons_it_gives():
     class AttentionPort(ReadPort):
-        async def snapshot(self, call, context_id):
-            state = await super().snapshot(call, context_id)
+        async def now(self, call, context_id):
+            state = await super().now(call, context_id)
             request = PostedCommunicationMessage(
                 message_id=MessageId("approval-request"),
                 channel_id=ChannelId("selected-channel"),
@@ -1387,7 +1387,7 @@ async def test_attention_describes_an_approval_with_the_reasons_it_gives():
             )
 
         async def pending_requests(self, call, context_id):
-            state = await self.snapshot(call, context_id)
+            state = await self.now(call, context_id)
             return state.communication.all_messages()
 
     port = AttentionPort()
@@ -1434,8 +1434,8 @@ async def test_attention_states_when_each_request_was_asked_oldest_first():
             )
             return directory.model_copy(update={"entries": (original, sibling)})
 
-        async def snapshot(self, call, context_id):
-            state = await super().snapshot(call, context_id)
+        async def now(self, call, context_id):
+            state = await super().now(call, context_id)
             requests = tuple(
                 PostedCommunicationMessage(
                     message_id=message_id,
@@ -1463,7 +1463,7 @@ async def test_attention_states_when_each_request_was_asked_oldest_first():
             )
 
         async def pending_requests(self, call, context_id):
-            state = await self.snapshot(call, context_id)
+            state = await self.now(call, context_id)
             return state.communication.all_messages()
 
     port = AttentionPort()
@@ -1510,7 +1510,7 @@ async def test_progress_keeps_the_latest_of_each_ending_and_history_keeps_every_
     state = upgraded_state(original.model_copy(update={"runs": tuple(runs)}))
 
     class LongHistoryPort(ReadPort):
-        async def snapshot(self, call, context_id):
+        async def now(self, call, context_id):
             return state
 
     port = LongHistoryPort()
@@ -1545,7 +1545,7 @@ async def test_run_detail_counts_every_recorded_execution() -> None:
     )
 
     class LongRunPort(ReadPort):
-        async def snapshot(self, call, context_id):
+        async def now(self, call, context_id):
             return state
 
     def clock() -> OccurredAt:

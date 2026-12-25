@@ -445,10 +445,7 @@ class _GatewayRuntime:
     def context_ids(self) -> tuple[ContextId, ...]:
         return tuple(self.contexts)
 
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
+    async def now(self, context_id: ContextId) -> ContextState:
         return self.contexts[context_id]
 
     def context_resource_service(

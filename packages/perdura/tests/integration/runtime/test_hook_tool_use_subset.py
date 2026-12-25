@@ -175,7 +175,7 @@ class _MessageLogAccess:
     async def load_history(self, context_id: ContextId) -> None:
         """This Context always holds its history."""
 
-    def resident_state(self, context_id: ContextId) -> ContextState:
+    def now_at_once(self, context_id: ContextId) -> ContextState:
         if context_id != _CONTEXT_ID:
             raise ValueError(f"Unexpected Context: {context_id!r}")
         call = unrecorded_call()

@@ -293,7 +293,7 @@ async def test_native_search_reads_retained_steps_code_runs_and_messages(
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
             runtime = host_server_state(host.app).services.runtime
-            initial = await runtime.snapshot(ContextId(context))
+            initial = await runtime.now(ContextId(context))
             definitions = runtime.contexts.artifacts_for(
                 ContextId(context)
             ).message_definitions

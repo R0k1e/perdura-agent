@@ -496,7 +496,7 @@ async def test_local_install_uses_the_captured_package_binding_before_mutation(
         state = with_code(with_inference(state, resolved))
 
         class AdmittedContext:
-            def resident_state(self, context_id):
+            def now_at_once(self, context_id):
                 if context_id != state.record.context_id:
                     raise ValueError("The fixture owns another Context")
                 return state.model_copy(update={"record": policy.record})

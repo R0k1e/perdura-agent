@@ -423,7 +423,7 @@ class InteractionUseCases:
                     request_message_id=reply.reply_to_message_id,
                     response_message_id=response_message_id,
                     occurred_at=command.occurred_at,
-                    snapshot=lambda writer_id: self._runtime.read(
+                    now=lambda writer_id: self._runtime.read(
                         call_context.call, writer_id, context_now
                     ),
                     subscription_id=content.subscription_id,

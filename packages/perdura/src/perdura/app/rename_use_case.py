@@ -59,7 +59,7 @@ _OPERATOR_SOURCE = RuntimeMessageSource(
 class RenameRuntime(Protocol):
     def hold(self) -> AbstractAsyncContextManager[None]: ...
     def command_time(self) -> OccurredAt: ...
-    async def snapshot(
+    async def now(
         self, call_context: BoundaryCallContext, context_id: ContextId
     ) -> ContextNow: ...
     async def submit(
@@ -131,7 +131,7 @@ class RenameUseCases:
                     if closed - 2 <= expected_revision <= closed:
                         revision = restored.record.revision
                 state = (
-                    await self._runtime.snapshot(call.call, context_id)
+                    await self._runtime.now(call.call, context_id)
                     if restored is None
                     else restored
                 )

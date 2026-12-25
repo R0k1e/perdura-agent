@@ -219,20 +219,20 @@ class _Runtime:
     def command_time(self):
         return OccurredAt(1)
 
-    def resident_state(self, context_id):
+    def now_at_once(self, context_id):
         return self.states[context_id]
 
-    async def snapshot(self, call, context_id):
+    async def now(self, call, context_id):
         if call.principal_id != PrincipalId("operator"):
             raise ContextAccessDenied("A real operator is required")
         return self.states[context_id]
 
     async def read_command_receipt(self, call, context_id, command_id):
-        await self.snapshot(call, context_id)
+        await self.now(call, context_id)
         return self.receipts.get(command_id)
 
     async def read(self, call, context_id, question):
-        await self.snapshot(call, context_id)
+        await self.now(call, context_id)
         return await self.contexts.read(context_id, question)
 
     async def require_owner(self, context_id):
@@ -247,7 +247,7 @@ class _Runtime:
 
     async def submit(self, call, context_id, command):
         self.coordinator.require_held()
-        await self.snapshot(call.call, context_id)
+        await self.now(call.call, context_id)
         return await self.commit(context_id, command)
 
     async def commit(self, context_id, command):
@@ -381,7 +381,7 @@ class _Agent:
     def __init__(self, runtime: _Runtime) -> None:
         self.runtime = runtime
 
-    async def snapshot(self, caller):
+    async def now(self, caller):
         self.runtime.coordinator.require_held()
         if caller != ContextCaller(
             context_id=ContextId("leaf"),
@@ -392,7 +392,7 @@ class _Agent:
         return self.runtime.states[caller.context_id]
 
     async def target(self, caller, context_id, access):
-        source = await self.snapshot(caller)
+        source = await self.now(caller)
         if context_id != source.record.context_id:
             raise PermissionError("This fixture grants only its own Context")
         return source

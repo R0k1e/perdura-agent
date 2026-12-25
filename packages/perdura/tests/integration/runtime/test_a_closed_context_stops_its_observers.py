@@ -136,7 +136,7 @@ async def test_close_joins_delayed_fanout_before_releasing_its_plugin_view(
     entered, release, settled = anyio.Event(), anyio.Event(), anyio.Event()
     target: ContextId | None = None
     original_defaults = EventSourceBindingRuntime.reconcile
-    original_current = ContextHostRuntime.current
+    original_now = ContextHostRuntime.now
     original_stop = ContextObserverSupervisor.stop
     original_release_views = ContextPluginRuntime.release_views
     order: list[str] = []
@@ -153,8 +153,8 @@ async def test_close_joins_delayed_fanout_before_releasing_its_plugin_view(
         finally:
             in_declarations.reset(token)
 
-    async def current(self, context_id):
-        state = await original_current(self, context_id)
+    async def now(self, context_id):
+        state = await original_now(self, context_id)
         if context_id == target and in_declarations.get() and not entered.is_set():
             entered.set()
             # Model an accepted read that cannot abandon its dependency until
@@ -173,7 +173,7 @@ async def test_close_joins_delayed_fanout_before_releasing_its_plugin_view(
 
     monkeypatch.setattr(ContextPluginRuntime, "release_views", release_views)
     monkeypatch.setattr(EventSourceBindingRuntime, "reconcile", defaults)
-    monkeypatch.setattr(ContextHostRuntime, "current", current)
+    monkeypatch.setattr(ContextHostRuntime, "now", now)
     monkeypatch.setattr(ContextObserverSupervisor, "stop", stop)
     parked = execute_python_turn("Park until close.", PARK_PROGRAM)
     async with scripted_inference(tmp_path, monkeypatch, (parked,)):

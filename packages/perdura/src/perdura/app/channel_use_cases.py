@@ -182,7 +182,7 @@ def _merged_context_change(
 
 class ContextCommunicationRuntime(OperatorRowReads, Protocol):
     def hold(self) -> AbstractAsyncContextManager[None]: ...
-    async def current(
+    async def now(
         self, call_context: BoundaryCallContext, context_id: ContextId
     ) -> ContextNow: ...
     async def require_context_access_held(self, context_id: ContextId) -> None: ...
@@ -236,7 +236,7 @@ class ChannelUseCases:
     ) -> list[Channel]:
         # A card shown here can ask for another Context, whose rows judge it.
         cards = await self._runtime.pending_requests(
-            call, await self._runtime.current(call, context_id)
+            call, await self._runtime.now(call, context_id)
         )
         pending = frozenset(card.message_id for card in cards)
         return await self._runtime.read(
@@ -562,7 +562,7 @@ class ChannelUseCases:
                         "Global invalidations reconnect with full_refresh, not a cross-owner cursor"
                     )
                 return self._global_projection_stream(call_context)
-            state = await self._runtime.current(call_context, context_id)
+            state = await self._runtime.now(call_context, context_id)
             position = (
                 state.position
                 if after_cursor is None
@@ -649,7 +649,7 @@ class ChannelUseCases:
                     cursor=encode_message_log_cursor(cursor, context_id=context_id),
                 )
             while True:
-                await self._runtime.current(call, context_id)
+                await self._runtime.now(call, context_id)
                 page = await self._runtime.read_after(context_id, cursor, limit=256)
                 if not page:
                     with anyio.move_on_after(

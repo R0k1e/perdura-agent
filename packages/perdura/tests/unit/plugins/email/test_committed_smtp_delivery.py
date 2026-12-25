@@ -626,10 +626,7 @@ async def test_retained_email_authority_follows_the_microsoft_sign_in(tmp_path, 
             )
 
         class ContextWrites:
-            async def current(self, context_id):
-                return (await self.snapshot(context_id)).current_view()
-
-            async def snapshot(self, context_id):
+            async def now(self, context_id):
                 return host.states[context_id]
 
             async def submit_held(self, context_id, command, *, deadline):

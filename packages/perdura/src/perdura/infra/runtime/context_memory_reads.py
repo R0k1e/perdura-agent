@@ -30,7 +30,7 @@ class LocalContextMemoryReads:
             raise PermissionError(
                 "Memory observation requires an authenticated operator"
             )
-        state = await self._reads.snapshot(call, context_id)
+        state = await self._reads.now(call, context_id)
         configuration = await self._configurations.configuration_for(state)
         if not self._memory.is_bound(configuration):
             return ContextMemoryRead(runtime=None, memory_root=None)

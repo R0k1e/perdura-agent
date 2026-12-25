@@ -255,7 +255,7 @@ class ExternalContextBootstrap:
         self, call: MutationCallContext, context_id: ContextId
     ) -> BuiltContext:
         async with self.runtime.hold():
-            state = await self.runtime.snapshot(call.call, context_id)
+            state = await self.runtime.now(call.call, context_id)
             await self.runtime.require_context_access_held(context_id)
             return await self.queries.configuration_for_held(state)
 
@@ -268,7 +268,7 @@ class ExternalContextBootstrap:
         model: type[FactT],
     ) -> FactT | None:
         async with self.runtime.hold():
-            await self.runtime.snapshot(call.call, context_id)
+            await self.runtime.now(call.call, context_id)
             command_id = derive_ingress_command_id(call.idempotency_key, command_name)
             receipt = await self.runtime.read_command_receipt(
                 call.call, context_id, command_id

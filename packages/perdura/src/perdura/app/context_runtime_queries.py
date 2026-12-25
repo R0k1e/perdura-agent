@@ -501,7 +501,7 @@ class ContextRuntimeQueries:
         self._coordinator.require_held()
         return await self._lineage(await self._current(context_id))
 
-    async def current(self, context_id: ContextId) -> ContextNow:
+    async def now(self, context_id: ContextId) -> ContextNow:
         """Who the Context is now, without configuration work."""
         return await self._current(context_id)
 

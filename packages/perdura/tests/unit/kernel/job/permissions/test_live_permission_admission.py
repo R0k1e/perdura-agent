@@ -40,7 +40,7 @@ class _Lineage:
 class _Contexts:
     state: ContextState
 
-    async def snapshot(self, context_id: ContextId) -> ContextState:
+    async def now(self, context_id: ContextId) -> ContextState:
         assert context_id == self.state.record.context_id
         return self.state
 

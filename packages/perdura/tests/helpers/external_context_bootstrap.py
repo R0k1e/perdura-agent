@@ -92,10 +92,7 @@ def _refuse_egress(endpoint):
 
 
 class _RejectAgent:
-    async def current(self, caller):
-        return (await self.snapshot(caller)).current_view()
-
-    async def snapshot(self, caller):
+    async def now(self, caller):
         raise AssertionError("Trusted operator bootstrap cannot use Agent authority")
 
     async def target(self, caller, target_context_id, access):

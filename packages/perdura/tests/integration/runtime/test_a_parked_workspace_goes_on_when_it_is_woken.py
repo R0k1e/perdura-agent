@@ -361,7 +361,7 @@ async def test_channel_replays_old_inference_updates_after_a_restart(
         async with open_lane_host(root) as host:
             runtime = host_server_state(host.app).services.runtime
             assert isinstance(runtime, ContextHostRuntime)
-            opened = await runtime.current(workspace)
+            opened = await runtime.now(workspace)
             assert opened.record.lifecycle is ContextLifecycle.OPEN
             path = f"/api/v1/contexts/{workspace}/channels/{channel}/events"
             observed = []

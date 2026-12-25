@@ -151,7 +151,7 @@ class Runtime:
             current = parent.record.parent_context_id
         return ContextLineage(nodes=tuple(nodes))
 
-    async def snapshot(
+    async def now(
         self, call_context: BoundaryCallContext, context_id: ContextId
     ) -> ContextNow:
         self.planes.append(call_context.source_plane)
@@ -164,7 +164,7 @@ class Runtime:
     async def snapshot_directory(
         self, call_context: BoundaryCallContext
     ) -> ContextDirectory:
-        await self.snapshot(call_context, OWNER)
+        await self.now(call_context, OWNER)
         personal = ContextRecord(
             context_id=PERSONAL,
             parent_context_id=None,
@@ -227,7 +227,7 @@ class Runtime:
         context_id: ContextId,
         command_id: CommandId,
     ) -> CommandCommitReceipt | None:
-        await self.snapshot(call_context, context_id)
+        await self.now(call_context, context_id)
         return self.receipts.get(command_id)
 
     def apply(self, command: Command) -> AppendReceipt:
@@ -275,7 +275,7 @@ class Runtime:
     async def submit(
         self, call_context: MutationCallContext, context_id: ContextId, command: Command
     ) -> AppendReceipt:
-        await self.snapshot(call_context.call, context_id)
+        await self.now(call_context.call, context_id)
         self.coordinator.require_held()
         return self.apply(command)
 

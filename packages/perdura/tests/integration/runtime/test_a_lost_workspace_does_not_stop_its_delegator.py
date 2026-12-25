@@ -217,7 +217,7 @@ async def _opened(host: LaneHost, context_id: str) -> None:
     """Wait until a Host that just started serves this Context."""
 
     runtime = host_server_state(host.app).services.runtime
-    await runtime.current(ContextId(context_id))
+    await runtime.now(ContextId(context_id))
 
 
 async def _told_once(

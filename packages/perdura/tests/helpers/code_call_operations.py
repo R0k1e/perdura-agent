@@ -156,8 +156,13 @@ class CodeCallContext:
     ) -> AnswerT:
         return await self.held.read(context_id, question)
 
-    async def now(self, context_id: ContextId) -> ContextNow:
-        return await self.held.now(context_id)
+    async def now(self, asked: ContextId | ContextCaller) -> ContextNow:
+        """The Context by its id, or the one of a caller that holds admission."""
+
+        if isinstance(asked, ContextCaller):
+            self.coordinator.require_held()
+            return await self.held.now(asked.context_id)
+        return await self.held.now(asked)
 
     def now_at_once(self, context_id: ContextId) -> ContextNow:
         assert context_id == self.context_id
@@ -177,10 +182,6 @@ class CodeCallContext:
         return await self.held.get_message(*asked)
 
     async def preparation_state(self, caller) -> ContextNow:
-        return await self.held.now(caller.context_id)
-
-    async def snapshot(self, caller) -> ContextNow:
-        self.coordinator.require_held()
         return await self.held.now(caller.context_id)
 
     async def submit(self, caller, command: Command) -> AppendReceipt:

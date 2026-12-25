@@ -106,7 +106,7 @@ class StoredIngress:
     ) -> AnswerT:
         return await self.contexts[context_id].read(question)
 
-    async def snapshot(self, context_id: ContextId) -> ContextNow:
+    async def now(self, context_id: ContextId) -> ContextNow:
         return await self.contexts[context_id].now()
 
     async def submit(

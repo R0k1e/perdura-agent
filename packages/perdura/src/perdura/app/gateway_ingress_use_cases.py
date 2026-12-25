@@ -165,7 +165,7 @@ class _Submit(Protocol):
 class CommunicationIngressRuntime(BackendGatewayCommandAccess, ContextReads, Protocol):
     def context_ids(self) -> tuple[ContextId, ...]: ...
 
-    async def snapshot(self, context_id: ContextId) -> ContextNow: ...
+    async def now(self, context_id: ContextId) -> ContextNow: ...
 
     def new_deadline(self) -> LocalDeadline: ...
 
@@ -1049,7 +1049,7 @@ class CommunicationIngressService:
                     response = answered.content.response
                 else:
                     response = await _shown_rule_review(
-                        request, response, self._runtime.snapshot
+                        request, response, self._runtime.now
                     )
                 content = content.model_copy(update={"response": response})
             try:
@@ -1160,7 +1160,7 @@ class CommunicationIngressService:
                         request_message_id=answer.request_message_id,
                         response_message_id=answer.response_message_id,
                         occurred_at=envelope.occurred_at,
-                        snapshot=self._runtime.snapshot,
+                        now=self._runtime.now,
                         subscription_id=card.content.subscription_id,
                         applied_digest=applied_digest,
                     )
@@ -1429,7 +1429,7 @@ def _endpoint_of(endpoint_id: EndpointId, profile: GatewayProfile) -> bool:
 async def _shown_rule_review(
     request: ApprovalRequest,
     response: ApprovalResponse,
-    snapshot: Callable[[ContextId], Awaitable[ContextNow]],
+    now: Callable[[ContextId], Awaitable[ContextNow]],
 ) -> ApprovalResponse:
     """Translate the native card's explicit rule action into canonical edits."""
     if not request.blocks or not request.waits_for_decision or not request.allow_always:
@@ -1442,7 +1442,7 @@ async def _shown_rule_review(
     for block in request.blocks:
         writer = writers.get(block.writer_context_id)
         if writer is None:
-            writer = await snapshot(block.writer_context_id)
+            writer = await now(block.writer_context_id)
             writers[block.writer_context_id] = writer
         rule = next(
             (

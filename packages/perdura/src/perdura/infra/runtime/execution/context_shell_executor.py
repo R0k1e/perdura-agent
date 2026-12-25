@@ -124,7 +124,7 @@ class ContextShellExecutor:
         stdout_limit: int | None = None,
     ) -> OperationEnd:
         async with self._coordinator.hold():
-            state = await self._runtime.snapshot(context_id)
+            state = await self._runtime.now(context_id)
             require_unstarted()
             configuration = await self._configurations.configuration_for_held(state)
             projection = self._filesystems.context_projection_held(configuration)
@@ -143,7 +143,7 @@ class ContextShellExecutor:
                         "The shell's Context authority changed before launch."
                     )
                 leaf = lineage.nodes[-1]
-                held = self._runtime.resident_state(context_id)
+                held = self._runtime.now_at_once(context_id)
                 with bind_approval_grants(
                     self._approval_grants,
                     str(context_id),

@@ -376,7 +376,7 @@ class RunOperationContexts(ContextExecutionReceipts, ContextQuestions, Protocol)
 
 
 class RunOperationAdmission(Protocol):
-    async def snapshot(self, caller: ContextCaller) -> ContextNow: ...
+    async def now(self, caller: ContextCaller) -> ContextNow: ...
     async def preparation_state(self, caller: ContextCaller) -> ContextNow: ...
     async def submit(
         self, caller: ContextCaller, command: Command
@@ -626,7 +626,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         """Read this operation before or after the effect barrier.
 
         Matching the recorded request is preparation, not a provider command.
-        Provider commands keep ``access.snapshot`` and still require
+        Provider commands keep ``access.now`` and still require
         ``EXECUTING``. Preparation uses its own typed admission port.
         """
 
@@ -1688,7 +1688,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 contexts=self.contexts,
                 context_id=self.context_id,
                 operation_id=self.operation_id,
-                snapshot=self.contexts.now,
+                now=self.contexts.now,
                 read_receipt=self.contexts.read_command_receipt,
                 get_message=self.contexts.get_message,
                 submit=lambda writer_id, command: self.commands.submit_held(
@@ -3216,7 +3216,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         admission: NativeOperationAdmission | None = None,
     ) -> None:
         self.coordinator.require_held()
-        await self.access.snapshot(self.caller)
+        await self.access.now(self.caller)
         invoking, existing = await self.read(
             lambda rows: (
                 self._source(rows),
@@ -3348,7 +3348,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     ) -> None:
         """Admit a host-owned IM setup lifetime before any provider work starts."""
         async with self.coordinator.hold():
-            state = await self.access.snapshot(self.caller)
+            state = await self.access.now(self.caller)
             source, existing = await self.read(
                 lambda rows: (
                     self._source(rows),

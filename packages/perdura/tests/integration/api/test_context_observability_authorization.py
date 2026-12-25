@@ -44,10 +44,7 @@ class _Reads:
         self.requested_owners.append((context_id, inference_id))
         return UsageView(summary=UsageSummaryView())
 
-    async def current(self, context_id):
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id):
+    async def now(self, context_id):
         raise AssertionError("This query does not read an execution series")
 
     async def recorded_prompt(self, *, context_id, operation, state):

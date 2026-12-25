@@ -86,7 +86,7 @@ class InboundWorkspaces:
     def command_time(self) -> OccurredAt:
         return self.clock()
 
-    async def snapshot(self, context_id: ContextId) -> ContextNow:
+    async def now(self, context_id: ContextId) -> ContextNow:
         return await self.contexts.now(context_id)
 
     async def receipt(

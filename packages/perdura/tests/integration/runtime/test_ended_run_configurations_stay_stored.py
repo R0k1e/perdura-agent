@@ -291,7 +291,7 @@ async def test_a_host_that_starts_again_leaves_the_configurations_of_ended_infer
             await admit_later_runs_under_another_configuration(host)
         async with open_lane_host(root) as host:
             await converse(host, context_id, "Second")
-            state = host_server_state(host.app).services.runtime.resident_state(
+            state = host_server_state(host.app).services.runtime.now_at_once(
                 ContextId(context_id)
             )
             with pytest.raises(StoredRunConfigurationInvalid):

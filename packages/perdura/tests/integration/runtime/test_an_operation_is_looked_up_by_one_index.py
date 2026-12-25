@@ -75,7 +75,7 @@ class ContextWritePath:
 
     @property
     def state(self) -> ContextState:
-        return self.opened.contexts.resident_state(self.context_id)
+        return self.opened.contexts.now_at_once(self.context_id)
 
     async def commit(self, command: Command) -> None:
         await self.opened.commands.submit(
@@ -212,9 +212,9 @@ async def _refuses_and_appends_nothing(
     assert job.state.log_position == before_position
     assert len(await job.read_by_name(SYSCALL_REQUESTED)) == before_requests
     assert len(await job.read_by_name(SYSCALL_SUCCEEDED)) == before_successes
-    available = await job.opened.contexts.snapshot(job.context_id)
+    available = await job.opened.contexts.now(job.context_id)
     assert available.log_position == before_position
-    bystander = await job.opened.contexts.snapshot(job.bystander_context_id)
+    bystander = await job.opened.contexts.now(job.bystander_context_id)
     assert bystander.record.context_id == job.bystander_context_id
 
 

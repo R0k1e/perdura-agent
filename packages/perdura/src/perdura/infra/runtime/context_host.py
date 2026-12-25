@@ -108,10 +108,7 @@ class ContextHostRuntime:
     def require_available(self, context_id: ContextId) -> None:
         self.contexts.require_available(context_id)
 
-    async def snapshot(self, context_id: ContextId) -> ContextNow:
-        return await self.contexts.now(context_id)
-
-    async def current(self, context_id: ContextId) -> ContextNow:
+    async def now(self, context_id: ContextId) -> ContextNow:
         return await self.contexts.now(context_id)
 
     async def read[AnswerT](
@@ -119,7 +116,7 @@ class ContextHostRuntime:
     ) -> AnswerT:
         return await self.contexts.read(context_id, question)
 
-    def resident_state(self, context_id: ContextId) -> ContextNow:
+    def now_at_once(self, context_id: ContextId) -> ContextNow:
         return self.contexts.now_at_once(context_id)
 
     async def submit(

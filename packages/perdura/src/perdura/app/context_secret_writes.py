@@ -34,7 +34,7 @@ from perdura.primitive.identities import (
 
 
 class ContextSnapshots(Protocol):
-    async def snapshot(self, context_id: ContextId) -> ContextNow: ...
+    async def now(self, context_id: ContextId) -> ContextNow: ...
 
     def new_deadline(self) -> LocalDeadline: ...
 
@@ -110,7 +110,7 @@ class ContextSecretWriter:
             deadline=self.contexts.new_deadline(),
         )
         if prepared:
-            settled = await self.contexts.snapshot(context_id)
+            settled = await self.contexts.now(context_id)
             await self.settings.finalize_secret_batch(
                 prepared, before=state.record, after=settled.record
             )
@@ -170,7 +170,7 @@ class PersonalContextSecrets:
         context_id = self.writer.instance.state.contexts.personal_context_id
         if context_id is None:
             raise LookupError("This Instance has no Personal Context yet")
-        return await self.writer.contexts.snapshot(context_id)
+        return await self.writer.contexts.now(context_id)
 
 
 __all__ = [

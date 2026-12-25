@@ -73,9 +73,7 @@ class EmailRefreshGrants:
             state = (
                 None
                 if sign_in_binding.owner.scope is OwnerScopeKind.INSTANCE
-                else await self.contexts.snapshot(
-                    ContextId(sign_in_binding.owner.owner_id)
-                )
+                else await self.contexts.now(ContextId(sign_in_binding.owner.owner_id))
             )
             revision = self._sign_in_revision(account, state, credentials)
             if await run_sync(self._value, sign_in_binding, state, revision) != sign_in:

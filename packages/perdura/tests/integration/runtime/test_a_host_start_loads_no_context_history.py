@@ -92,11 +92,11 @@ async def test_a_restarted_host_loads_no_context_history(
             # Host reports ready; give it time to touch every Context.
             await anyio.sleep(_RECONCILIATION_DWELL_SECONDS)
             for context_id in (personal_id, workspace_id):
-                state = await runtime.current(ContextId(context_id))
+                state = await runtime.now(ContextId(context_id))
                 assert isinstance(state, CurrentContextState), context_id
                 assert runtime.contexts.history_loads(ContextId(context_id)) == 0
             assert (
-                await runtime.current(ContextId(workspace_id))
+                await runtime.now(ContextId(workspace_id))
             ).record.lifecycle is ContextLifecycle.OPEN
 
 
@@ -132,7 +132,5 @@ async def test_a_loaded_history_is_dropped_once_the_context_is_idle(
             )
             assert runtime.contexts.history_loads(context) == 1
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                while not isinstance(
-                    await runtime.current(context), CurrentContextState
-                ):
+                while not isinstance(await runtime.now(context), CurrentContextState):
                     await anyio.sleep(0.25)

@@ -140,7 +140,7 @@ async def test_each_source_reaches_a_workspace_a_host_start_left_closed(
             assert closed() == {"read", "configured", "tasked"}
 
             revision = (
-                await server.services.runtime.current(ids["configured"])
+                await server.services.runtime.now(ids["configured"])
             ).record.revision
             changed = await host.http.patch(
                 f"/ui-api/v1/contexts/{ids['configured']}",
@@ -148,7 +148,7 @@ async def test_each_source_reaches_a_workspace_a_host_start_left_closed(
                 headers=headers("rename", "rename"),
             )
             assert changed.status_code == 200, changed.text
-            renamed = await server.services.runtime.current(ids["configured"])
+            renamed = await server.services.runtime.now(ids["configured"])
             assert renamed.record.title == "Renamed"
 
             inference.answer_when(

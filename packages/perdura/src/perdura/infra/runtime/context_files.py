@@ -94,15 +94,10 @@ class LocalContextFileRuntime:
     ) -> AnswerT:
         return await self._reads.read(call, context_id, question)
 
-    async def snapshot(
+    async def now(
         self, call_context: BoundaryCallContext, context_id: ContextId
     ) -> ContextNow:
-        return await self._reads.snapshot(call_context, context_id)
-
-    async def current(
-        self, call_context: BoundaryCallContext, context_id: ContextId
-    ) -> ContextNow:
-        return await self._reads.current(call_context, context_id)
+        return await self._reads.now(call_context, context_id)
 
     async def require_context_access_held(self, context_id: ContextId) -> None:
         await self._configurations.require_context_access_held(context_id)
@@ -118,7 +113,7 @@ class LocalContextFileRuntime:
         context_id: ContextId,
         command: Command,
     ) -> AppendReceipt:
-        await self._reads.snapshot(call_context.call, context_id)
+        await self._reads.now(call_context.call, context_id)
         receipt = await self._contexts.read_command_receipt(
             context_id, command.command_id
         )
@@ -143,7 +138,7 @@ class LocalContextFileRuntime:
         context_id: ContextId,
         command_id: CommandId,
     ) -> CommandCommitReceipt | None:
-        await self._reads.snapshot(call_context, context_id)
+        await self._reads.now(call_context, context_id)
         return await self._contexts.read_command_receipt(context_id, command_id)
 
     async def configuration_for(
@@ -205,7 +200,7 @@ class LocalContextFileRuntime:
         after: LogPosition,
         limit: int,
     ) -> MessageLogPage:
-        await self._reads.snapshot(call, context_id)
+        await self._reads.now(call, context_id)
         return await self._contexts.read_by_name(
             context_id, name, after=after, limit=limit
         )

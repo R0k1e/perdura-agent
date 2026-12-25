@@ -176,7 +176,7 @@ class ContextSettingsRuntime(InstanceSettingsRuntime, OperatorRowReads, Protocol
         context_id: ContextId,
         command_id: CommandId,
     ) -> CommandCommitReceipt | None: ...
-    async def snapshot(
+    async def now(
         self, call_context: BoundaryCallContext, context_id: ContextId
     ) -> ContextNow: ...
     async def get_message(
@@ -259,7 +259,7 @@ class ContextSettingsUseCases:
     ) -> Result[DashboardScopedSettingsDocumentView, BoundaryError]:
         async def operation() -> DashboardScopedSettingsDocumentView:
             async with self._runtime.hold():
-                state = await self._runtime.snapshot(call, context_id)
+                state = await self._runtime.now(call, context_id)
                 configuration = await self._runtime.read_configuration_held(
                     state, inference_id
                 )
@@ -331,7 +331,7 @@ class ContextSettingsUseCases:
                 call.idempotency_key, CHANGE_CONTEXT_SETTINGS
             )
             async with self._runtime.hold():
-                await self._runtime.snapshot(call.call, context_id)
+                await self._runtime.now(call.call, context_id)
                 receipt = await self._runtime.read_command_receipt(
                     call.call, context_id, command_id
                 )
@@ -374,7 +374,7 @@ class ContextSettingsUseCases:
             command_name = CommandName("context.change_secret")
             command_id = derive_ingress_command_id(call.idempotency_key, command_name)
             async with self._runtime.hold():
-                state = await self._runtime.snapshot(call.call, context_id)
+                state = await self._runtime.now(call.call, context_id)
                 receipt = await self._runtime.read_command_receipt(
                     call.call, context_id, command_id
                 )
@@ -433,7 +433,7 @@ class ContextSettingsUseCases:
                     ),
                 )
                 if prepared:
-                    settled = await self._runtime.snapshot(call.call, context_id)
+                    settled = await self._runtime.now(call.call, context_id)
                     await self._settings.finalize_secret_batch(
                         prepared, before=state.record, after=settled.record
                     )
@@ -448,7 +448,7 @@ class ContextSettingsUseCases:
     ) -> Result[DashboardContextResourceGrantsView, BoundaryError]:
         async def operation() -> DashboardContextResourceGrantsView:
             async with self._runtime.hold():
-                state = await self._runtime.snapshot(call, context_id)
+                state = await self._runtime.now(call, context_id)
                 lineage = await self._runtime.lineage_for_held(state)
                 return DashboardContextResourceGrantsView(
                     context_id=state.record.context_id,
@@ -474,7 +474,7 @@ class ContextSettingsUseCases:
             command_name = CommandName("context.change_resource_grants")
             command_id = derive_ingress_command_id(call.idempotency_key, command_name)
             async with self._runtime.hold():
-                await self._runtime.snapshot(call.call, context_id)
+                await self._runtime.now(call.call, context_id)
                 await self._runtime.submit(
                     call,
                     context_id,
@@ -637,7 +637,7 @@ class ContextSettingsUseCases:
                 "context-permission-edit", request.model_dump_json()
             )
             async with self._runtime.hold():
-                state = await self._runtime.snapshot(call.call, context_id)
+                state = await self._runtime.now(call.call, context_id)
                 prior = await self._runtime.read_command_receipt(
                     call.call, context_id, command_id
                 )

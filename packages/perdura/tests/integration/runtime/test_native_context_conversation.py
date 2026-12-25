@@ -124,12 +124,9 @@ class _ConversationRuntime:
     def hold(self):
         return self.coordinator.hold()
 
-    async def snapshot(self, call_context: BoundaryCallContext, context_id: ContextId):
+    async def now(self, call_context: BoundaryCallContext, context_id: ContextId):
         LocalOperatorContextReads.authorize_operator_call(call_context)
         return await self.contexts.now(context_id)
-
-    async def current(self, call_context: BoundaryCallContext, context_id: ContextId):
-        return await self.snapshot(call_context, context_id)
 
     async def read(self, call_context, context_id, question):
         LocalOperatorContextReads.authorize_operator_call(call_context)
@@ -143,7 +140,7 @@ class _ConversationRuntime:
     async def submit(
         self, call_context: MutationCallContext, context_id: ContextId, command
     ):
-        await self.snapshot(call_context.call, context_id)
+        await self.now(call_context.call, context_id)
         await self.require_context_access_held(context_id)
         return await self.contexts.submit(
             context_id, command, deadline=create_local_deadline(5)
@@ -587,14 +584,14 @@ def _answers_the_opening(rows: ContextRows) -> AdmitInference:
 
 class _LifecycleRuntime(_ConversationRuntime):
     async def read_command_receipt(self, call_context, context_id, command_id):
-        await self.snapshot(call_context, context_id)
+        await self.now(call_context, context_id)
         return await self.contexts.read_command_receipt(context_id, command_id)
 
     async def request_close_reconciliation(self, context_id):
         await self.contexts.request_close_reconciliation(context_id)
 
     async def submit(self, call_context, context_id, command):
-        await self.snapshot(call_context.call, context_id)
+        await self.now(call_context.call, context_id)
         return await self.contexts.submit(
             context_id, command, deadline=create_local_deadline(5)
         )

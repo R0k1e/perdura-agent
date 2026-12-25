@@ -48,7 +48,7 @@ class _ReadPort(StateRows):
     def __init__(self, state: ContextState) -> None:
         self.state = state
 
-    async def snapshot(self, call: BoundaryCallContext, context_id: ContextId):
+    async def now(self, call: BoundaryCallContext, context_id: ContextId):
         assert context_id == self.state.record.context_id
         return self.state
 

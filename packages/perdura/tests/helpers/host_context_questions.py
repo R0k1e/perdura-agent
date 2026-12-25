@@ -27,7 +27,7 @@ async def wait_for_answer[AnswerT](
     runtime = state.services.runtime
     context = ContextId(context_id)
     # A Host that has just started may not have opened the Context yet.
-    await runtime.current(context)
+    await runtime.now(context)
     subscription = runtime.subscribe(context)
     try:
         deadline = anyio.current_time() + RUNTIME_OBSERVATION_BUDGET_SECONDS

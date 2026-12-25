@@ -171,7 +171,7 @@ async def test_a_press_left_by_a_killed_host_is_unknown_and_not_repeated(
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     while (data / "starts").read_text().count("started") < 3:
                         await anyio.sleep(0.02)
-                held = await host_server_state(app).services.runtime.current(
+                held = await host_server_state(app).services.runtime.now(
                     ContextId(context)
                 )
                 archived = await client.post(
