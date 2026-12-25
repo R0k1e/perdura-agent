@@ -17,6 +17,8 @@ from helpers.host_context_observation import (
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
+    WAIT_FOR_RESULT_SECONDS,
+    code_tool_turn,
     execute_python_turn,
     return_expression,
     scripted_inference,
@@ -27,21 +29,25 @@ from returns.result import Success
 
 pytestmark = pytest.mark.anyio
 
-_ASK_TURN = execute_python_turn(
+# One inference runs each program to its end: whatever code ended after its window
+# would ask the Agent again, and that answer belongs to no item.
+_ASK_TURN = code_tool_turn(
     "Ask the person to confirm.",
     'item = await work.create("Confirm the answer", done_when="The answer is confirmed.")\n'
     'pending_request = me.dashboard.request_confirmation("Confirm", body="Go ahead?")\n'
     "await item.update(waiting_for=pending_request)\n"
     f"{PARK_PROGRAM}",
+    wait=WAIT_FOR_RESULT_SECONDS,
 )
-_READ_TURN = execute_python_turn(
+_READ_TURN = code_tool_turn(
     "Read the answer.",
     "from pathlib import Path\n"
     "answer = await pending_request\nconfirmed = answer['confirmed']\n"
     "path = Path(me.workspace) / 'confirmation.txt'\n"
     "path.write_text('Confirmed')",
+    wait=WAIT_FOR_RESULT_SECONDS,
 )
-_FINISH_TURN = execute_python_turn(
+_FINISH_TURN = code_tool_turn(
     "Return the answer.",
     "await item.complete(files=[str(path)])\n"
     "draft = path.with_name('draft.txt')\n"
@@ -49,6 +55,7 @@ _FINISH_TURN = execute_python_turn(
     "await me.dashboard.send('Here is a draft.', files=[str(draft)])\n"
     "await me.dashboard.send('The confirmation has been recorded.')\n"
     f"{return_expression('confirmed')}",
+    wait=WAIT_FOR_RESULT_SECONDS,
 )
 
 

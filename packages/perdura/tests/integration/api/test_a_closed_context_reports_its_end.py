@@ -104,7 +104,8 @@ async def test_a_parent_that_closes_an_unfinished_child_reads_it_closed(
     # The Workspace creates a child Agent and closes it while its work is active.
     root = tmp_path / "closed-child"
     with DelegatedWorkInference(
-        *("Waiting for another request.",) * 6,
+        # The last one answers that the closed helper leaves its task unended.
+        *("Waiting for another request.",) * 7,
         tasks={"unfinished-work": "item"},
     ) as inference:
         await configure_local_provider(root, inference.port, monkeypatch)

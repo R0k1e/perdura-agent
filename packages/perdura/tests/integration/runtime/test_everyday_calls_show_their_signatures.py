@@ -7,7 +7,11 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from helpers.queued_inference import execute_python_turn, return_expression
+from helpers.queued_inference import (
+    execute_python_turn,
+    instructed_with,
+    return_expression,
+)
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     scripted_agent_host,
@@ -51,6 +55,8 @@ async def test_the_first_requests_show_everyday_signatures(
             'child = await agents.create("Tell the parent 7.")\n'
             + return_expression("7"),
         ),
+        # The child answers its opening, however late it is asked.
+        "Ready.",
     )
     async with scripted_agent_host(
         store_root=module_temp_root / "instance",
@@ -59,9 +65,12 @@ async def test_the_first_requests_show_everyday_signatures(
     ) as (client, inference):
         report = await execute_agent_program(client, "Delegate and return 7.")
         assert report.output == 7
-        # The first request and the one after the code; a child given no
-        # work asks the model nothing.
-        first_steps = inference.received_payloads
+        # The first request and the one after the code.
+        first_steps = [
+            payload
+            for payload in inference.received_payloads
+            if instructed_with(payload, "Delegate and return 7.")
+        ]
         assert len(first_steps) == 2
         for payload in first_steps:
             (system,) = (
