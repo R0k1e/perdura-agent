@@ -157,7 +157,15 @@ async def _exercise_watchdog(tmp_path: Path) -> None:
                 watchdog_lines = tuple(
                     line for line in observed_lines if "[loop_watchdog]" in line
                 )
-                if len(watchdog_lines) != 1:
+                # A report made while the heartbeat was still overdue is
+                # followed by the one line that closes it, which is not a second
+                # incident and may already have arrived.
+                closing = tuple(
+                    line
+                    for line in watchdog_lines
+                    if "[loop_watchdog] heartbeat recovered;" in line
+                )
+                if len(closing) > 1 or len(watchdog_lines) - len(closing) != 1:
                     raise AssertionError(
                         "watchdog emitted more than one incident for the stopped generation; "
                         f"watchdog_lines={watchdog_lines!r}"

@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "linux-run-tests-match-the-product"
+
+[change.source]
+kind = "agent_direction"
+summary = "A hosted Linux run failed tests whose causes are in the tests: a break that no longer reaches the sandbox, later programs that start before earlier ones end, a cut before the command it is about, fixed names shared by parallel tests, and checks that depend on how fast the machine is."
+
+[change.approval]
+actor = "coordinating agent"
+recorded_at = 2026-12-25
+statement = "Directed the diagnosis of these failures and the correction of the tests at fault, without a change to the product and without a weaker assertion. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "75ef7738e0eafd048fa008033a29c343b926b4ae" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Each test whose failure is its own fault states the same contract and no longer depends on machine speed, on another test or on a replaced transport."
+acceptance = ["The corrected tests pass here; the hosted Linux run of them passes."]
+
+[change.contract.autonomy]
+allowed = ["Change tests and test helpers"]
+requires_confirmation = ["Any change to the product"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Correct each test at the order of events that made it fail."

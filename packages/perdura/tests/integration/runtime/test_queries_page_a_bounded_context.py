@@ -13,6 +13,7 @@ materializes the file only its history names.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -137,6 +138,20 @@ def _idle(state: ContextState) -> bool:
         and not state.code_runs.pending
         and not state.code_runs.running
         and not state.delivery.unsettled()
+    )
+
+
+def _given(inference: DelegatedWorkInference, message_id: MessageId) -> bool:
+    """Whether a request to the model has carried this Message.
+
+    A Message that arrives while an inference runs is shown to that inference
+    and is no inference's own input, so the request itself says it was read.
+    With ``_idle`` the inference that read it has ended.
+    """
+
+    return any(
+        str(message_id) in json.dumps(payload)
+        for payload in tuple(inference.received_payloads)
     )
 
 
@@ -353,7 +368,7 @@ async def test_queries_over_a_bounded_context_page_the_store(
             posted = await wait_for_context_state(
                 observed,
                 context_id=personal_id,
-                predicate=lambda state: _took(state, last_side) and _idle(state),
+                predicate=lambda state: _given(inference, last_side) and _idle(state),
                 what="Personal to take its child's log and go idle",
             )
             side, child = _side_channel(posted)
@@ -391,7 +406,7 @@ async def test_queries_over_a_bounded_context_page_the_store(
             await wait_for_context_state(
                 observed,
                 context_id=personal_id,
-                predicate=lambda state: _took(state, reply) and _idle(state),
+                predicate=lambda state: _given(inference, reply) and _idle(state),
                 what="Personal to read the reply and go idle",
             )
     (report,) = _report_copies(root)
