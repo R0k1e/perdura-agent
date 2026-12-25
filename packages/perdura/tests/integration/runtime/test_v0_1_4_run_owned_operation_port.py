@@ -15,6 +15,8 @@ from helpers.http_sdk_lane_app import open_lane_host
 from helpers.im_activation import install_feishu_doubles
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
+    WAIT_FOR_RESULT_SECONDS,
+    code_tool_turn,
     execute_python_turn,
     scripted_inference,
 )
@@ -81,6 +83,9 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 
 pytestmark = pytest.mark.anyio
 
+# The local double answers as this account. Under any other name the Host would
+# reconnect in vain during the whole test, and tell the Agent so.
+_FEISHU_APP_ID = "cli_local_fake"
 _V014_FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "v0_1_4_plugins"
 
 
@@ -232,8 +237,11 @@ for label, probe_name, payload in steps:
 
 Path("probe_report.json").write_text(json.dumps(report, sort_keys=True), encoding="utf-8")
 """
-    return execute_python_turn(
-        "Probe 28 RunOwnedOperationPort methods via v0.1.4 package.", code
+    # The test reads the report once this program's turn has ended.
+    return code_tool_turn(
+        "Probe 28 RunOwnedOperationPort methods via v0.1.4 package.",
+        code,
+        wait=WAIT_FOR_RESULT_SECONDS,
     )
 
 
@@ -275,7 +283,7 @@ async def test_v0_1_4_run_owned_operation_port_28_methods_through_package(
                 _run_28_port_probes_turn(),
                 "Done.",
             ),
-        ),
+        ) as inference,
         open_lane_host(store_root) as host,
     ):
         # Configure local fake Tavily keyed search (no outside connection).
@@ -336,10 +344,10 @@ async def test_v0_1_4_run_owned_operation_port_28_methods_through_package(
                             "name": "main",
                             "enabled": True,
                             "account_identity": {
-                                "principal": "bot:local-feishu",
+                                "principal": _FEISHU_APP_ID,
                                 "service": "https://open.feishu.cn",
                             },
-                            "fields": {"app_id": "cli_local_fake"},
+                            "fields": {"app_id": _FEISHU_APP_ID},
                             "secret_refs": {
                                 "app_secret": {
                                     "kind": "opaque_secret_ref",
@@ -397,7 +405,7 @@ async def test_v0_1_4_run_owned_operation_port_28_methods_through_package(
             platform="feishu",
             profile_name="main",
             owner=im_owner,
-            account_identity="bot:local-feishu",
+            account_identity=_FEISHU_APP_ID,
             service_identity="https://open.feishu.cn",
         )
         im_ep_id = im_session_endpoint_id("feishu", "main", "chat-1")
@@ -500,6 +508,9 @@ async def test_v0_1_4_run_owned_operation_port_28_methods_through_package(
             encoding="utf-8",
         )
 
+        # Two probes send something, and the Agent is told how each send ended.
+        for _send in ("IM", "email"):
+            inference.answer_when("communication.delivery_", "Noted.")
         await converse(host, str(ctx_id), "Run all 28 port probes.")
 
     report_path = workspace / "probe_report.json"
