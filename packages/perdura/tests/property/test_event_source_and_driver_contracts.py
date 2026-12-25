@@ -38,13 +38,6 @@ from pydantic import ValidationError
 # Every symbol this convergence deletes. A name that still resolves is a
 # second authority for knowledge that now has exactly one.
 _DELETED_EVENT_ABI_NAMES = (
-    # An action is one async function, or none; the per-kind action specs
-    # and their kind vocabulary are gone.
-    "CodeActionSpec",
-    "EventActionKind",
-    "EventActionSpec",
-    "MsgActionSpec",
-    "SpawnActionSpec",
     "AlwaysEventFilter",
     "CelEventFilter",
     "EventFilterKind",
