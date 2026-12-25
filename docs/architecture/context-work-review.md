@@ -428,26 +428,39 @@ Channel identity, author origin, and the Inbox claim are separate facts.
 Execution events do not become synthetic Channel messages. Instead, a
 conversation opens in view-only **Conversation only** density and lets the
 reader switch to **Full detail** (`FlowDensitySwitch`, never persisted in the
-URL or across sessions). Full detail requests
-`GET /ui-api/v1/contexts/{context_id}/channels/{channel_id}/messages` with
-`include_activity=true`, which merges `MESSAGE` and non-maintenance
-`CODE_RUN_RECORD` rows in `(recorded_at DESC, object.number DESC)` order using
-a bounded two-stream cursor so each page reads `O(limit)` rows regardless of
-history depth. Each CodeRun record projects its AST-extracted `head_call`,
-`wake_kind` (`message`, `subscription`, or `code`), `namespace_change_counts`,
-and server-computed `group_duration_ms` for complete contiguous execution runs;
-the browser performs no arithmetic on server facts and omits the group duration
-when the server leaves it absent. In `ChannelFlow`, neighbouring CodeRun rows
-between messages collapse under one `ExecutionGroupHead` (collapsed by default,
-opened by click or keyboard, and virtualized row-by-row through the same flow
-window when open). Each unfolded `FlowCodeRunRow` shows its wake icon, recorded
-title or explicit absent headline (**Not recorded** / **未记录** without
-promoting the head call), leading call on the same line, duration in the shared
-span format, failure mark (`✕`), distinct outside-effect (`operations`) chip,
-and detail affordance opening `CodeRunDetailDialog`. Consecutive silent
-CodeRuns fold into one non-interactive count row; CodeRuns whose namespace
-counts were not recorded remain unfolded with an explicit unrecorded chip, and
-maintenance runs stay hidden. Work attribution
+URL or across sessions). Conversation only reads
+`GET /ui-api/v1/contexts/{context_id}/channels/{channel_id}/messages`; full
+detail reads the dedicated
+`GET /ui-api/v1/contexts/{context_id}/channels/{channel_id}/activity`
+(`DashboardChannelActivityPage`), which merges `MESSAGE` and channel-scoped
+non-maintenance `CODE_RUN_RECORD` rows in `(recorded_at DESC, object.number DESC)`
+order using a bounded two-stream cursor so each page reads `O(limit)` rows
+regardless of history depth. CodeRuns belonging to another channel or an
+unrelated subscription stay out of the channel's activity stream. Each CodeRun
+record projects its total AST-extracted `head_call`, required `wake_kind`
+(`message`, `subscription`, `code`, or `maintenance`), `namespace_change_counts`,
+each operation's `external_effect` flag, and server-computed `group_duration_ms`
+only for closed contiguous execution runs where every member is settled and
+measured; the browser performs no arithmetic on server facts and omits the group
+duration when the server leaves it absent. The `channel-activity` query belongs
+to both `code_runs` and `conversation` projection families so starting or
+settling CodeRuns that post no message appear and update live without reload,
+while head catch-up and displacement archiving preserve loaded older pages
+without gaps or duplicates. In `ChannelFlow`, neighbouring CodeRun rows between
+messages collapse under one `ExecutionGroupHead` (collapsed by default, opened
+by click or keyboard, and virtualized row-by-row through the same flow window
+when open), with distinct aggregate status marks for done (`✓`), running (`◐`),
+interrupted (`!`), and failed (`✕`). Each unfolded `FlowCodeRunRow` shows its
+status mark (green `--status-ok` when succeeded, never overridden by external
+effects), wake icon, recorded title or explicit absent headline (**Not recorded**
+/ **未记录** without promoting the head call), leading call on the same line,
+first line of the recorded error on failed or interrupted runs, neutral internal
+call counts (`calls`) versus warning-marked external-effect counts
+(`operations`), duration in the shared span format, and detail affordance
+opening `CodeRunDetailDialog`. Consecutive silent CodeRuns fold into one
+non-interactive count row; CodeRuns whose namespace counts were not recorded
+remain unfolded with an explicit unrecorded chip, and maintenance runs stay
+hidden. Work attribution
 continues through the existing Agent WorkItem scope; selecting work in the UI
 does not add message metadata or automatically inject Context text. Event detail uses a name and status header, then one column for the schedule,
 the action once, execution evidence, and navigation. A long action expands and
