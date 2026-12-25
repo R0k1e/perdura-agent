@@ -1273,7 +1273,7 @@ class CommunicationIngressService:
 
         account = _source_account(profile, event)
         reply_to = event.reply_to_message_id
-        if account is None or reply_to is None or not event.provider_key:
+        if account is None or not reply_to or not event.provider_key:
             return
         endpoint_id = im_session_endpoint_id(
             profile.platform, profile.connection_name, event.chat_id

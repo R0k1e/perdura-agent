@@ -2001,6 +2001,7 @@ def _parse_im_message_receive(
     sender_open_id, sender_user_id = _feishu_sender_open_and_user_id(sender)
     sender_id = sender_user_id or sender_open_id or ""
     create_time_ms = _feishu_create_time_ms(msg)
+    parent_id = str(getattr(msg, "parent_id", "") or "")
 
     return IMEvent(
         chat_id=chat_id,
@@ -2011,6 +2012,7 @@ def _parse_im_message_receive(
         role=IMRole.USER,
         message_id=message_id,
         timestamp_ms=create_time_ms,
+        reply_to_message_id=parent_id,
         chat_type=_FEISHU_CHAT_TYPES.get(
             str(getattr(msg, "chat_type", "") or ""), IMChatType.UNKNOWN
         ),
@@ -2020,7 +2022,7 @@ def _parse_im_message_receive(
             "message_type": message_type,
             "chat_id": chat_id,
             "create_time": str(getattr(msg, "create_time", "") or ""),
-            "parent_id": str(getattr(msg, "parent_id", "") or ""),
+            "parent_id": parent_id,
             "root_id": str(getattr(msg, "root_id", "") or ""),
             "sender_open_id": sender_open_id,
             "sender_user_id": sender_user_id,

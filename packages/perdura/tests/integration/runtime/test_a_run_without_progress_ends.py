@@ -153,6 +153,45 @@ async def test_native_code_progress_controls_whether_the_next_turn_can_call_code
     assert [note.text for note in recorded.state.notes] == ["Finished observing."]
 
 
+@pytest.mark.anyio
+async def test_no_progress_warning_moves_with_the_configured_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The one-before-limit warning is computed from the configured limit itself."""
+
+    limit = 4
+    store_root = tmp_path / "instance"
+    write_runtime_overlay(
+        store_root, {"step_execution": {"max_steps_without_progress": limit}}
+    )
+    programs = ("3",) * (limit + 1)
+    recorded = await run_and_record(
+        store_root,
+        monkeypatch,
+        (
+            *(_native_fixture_turn(code, title="Calculate") for code in programs),
+            "Finished observing.",
+        ),
+        task="calculate three repeatedly under a higher limit",
+    )
+
+    assert recorded.result.error is None
+    streaks = tuple(
+        settlement.progress.streak
+        for settlement in recorded.state.code_run_ends
+        if settlement.progress is not None
+    )
+    assert streaks == (0, 1, 2, 3, 4)
+    results = [
+        json.loads(sent["messages"][-1]["content"])
+        for sent in recorded.inference.received_payloads[1:]
+    ]
+    assert ["note" in result for result in results] == [
+        streak >= limit - 1 for streak in streaks
+    ]
+    assert results[-2]["note"] != results[-1]["note"]
+
+
 _OPEN_WORK = (
     "item = await work.create('inspect', done_when='the inspection is complete')"
 )

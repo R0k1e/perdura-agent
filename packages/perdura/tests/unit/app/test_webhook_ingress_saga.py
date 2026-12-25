@@ -513,3 +513,29 @@ async def test_a_refused_reply_is_told_to_the_context_it_answered(open_runtime) 
     assert refused.handling is SourceHandling.ITEM_REFUSED
     assert "our-question" in refused.item
     assert repeated.command_id == told.command_id
+
+
+async def test_an_unrelated_webhook_control_command_mints_no_waiter_fact(
+    open_runtime,
+) -> None:
+    runtime = await open_runtime(bound=True)
+    await agent_posts(runtime, _CONTEXT_ID, ChannelId("channel-1"), "our-question")
+    await agent_sent(
+        runtime,
+        _CONTEXT_ID,
+        _person().endpoint_id,
+        "provider-parent-different",
+        MessageId("our-question"),
+    )
+    saga = CommittedWebhookIngressSaga(
+        _ControlCommandReplyPlanner(),
+        enrich=_unchanged_event,
+        approval_grants=HostApprovalGrants(),
+    )
+
+    result = await saga.execute(runtime, runtime.committed)
+
+    assert [item.kind for item in result.failures] == [
+        WebhookIngressFailureKind.INGRESS_POLICY_REJECTED
+    ]
+    assert runtime.submitted == []

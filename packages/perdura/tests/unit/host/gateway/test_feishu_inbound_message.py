@@ -69,22 +69,26 @@ def _event(
     chat_type: str = "group",
     text: str = "@_user_1 can you deploy",
     mentions: list[dict[str, object]] | None = None,
+    parent_id: str = "",
 ) -> P2ImMessageReceiveV1:
+    message: dict[str, object] = {
+        "message_id": message_id,
+        "chat_id": "oc_chat",
+        "chat_type": chat_type,
+        "message_type": "text",
+        "create_time": "1700000000000",
+        "content": json.dumps({"text": text}),
+        "mentions": mentions or [],
+    }
+    if parent_id:
+        message["parent_id"] = parent_id
     return P2ImMessageReceiveV1(
         {
             "schema": "2.0",
             "header": {"event_type": "im.message.receive_v1"},
             "event": {
                 "sender": {"sender_id": {"open_id": "ou_sender", "user_id": "u_1"}},
-                "message": {
-                    "message_id": message_id,
-                    "chat_id": "oc_chat",
-                    "chat_type": chat_type,
-                    "message_type": "text",
-                    "create_time": "1700000000000",
-                    "content": json.dumps({"text": text}),
-                    "mentions": mentions or [],
-                },
+                "message": message,
             },
         }
     )
@@ -417,3 +421,18 @@ async def test_a_transient_media_failure_is_not_refused(
             failure=_status_error(503),
         )
     assert captured.value.status_code == 500
+
+
+@pytest.mark.anyio
+async def test_reply_parent_id_is_recorded_as_reply_to_message_id() -> None:
+    """A Feishu reply preserves parent_id as reply_to_message_id on IMEvent."""
+
+    event = await receive_feishu_event(
+        _event(
+            message_id="om_reply_1",
+            chat_type="p2p",
+            text="/yes",
+            parent_id="om_parent_42",
+        )
+    )
+    assert event.reply_to_message_id == "om_parent_42"
