@@ -15,7 +15,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 
-from perdura.abi.execution.workdir_snapshot import (
+from perdura.kernel.execution.workspace_changes import (
     WORKDIR_TRAVERSAL_ENTRY_CEILING,
     WORKDIR_TRAVERSAL_SKIPPED_DIRECTORY_NAMES,
     WorkdirChange,

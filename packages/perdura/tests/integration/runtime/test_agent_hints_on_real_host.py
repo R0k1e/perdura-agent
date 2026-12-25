@@ -111,20 +111,21 @@ await shell.spawn(["sh", "-c", "printf 'from shell\\n' > shell_out.txt"])
     assert len(results) >= 2
     first = results[0]
     assert first["outcome"] == "succeeded"
-    receipt = first["changed_while_this_code_ran"]
-    assert isinstance(receipt, dict)
-    changed = {entry["path"]: entry for entry in receipt["changed"]}
-    assert set(changed) == {"py_out.txt", "to_delete.txt", "shell_out.txt"}
-    assert changed["py_out.txt"]["kind"] == "text"
-    assert changed["shell_out.txt"]["kind"] == "uncaptured"
-    assert receipt["counts"]["changed_total"] == 3
+    summary = first["changed_while_this_code_ran"]
+    assert isinstance(summary, str)
+    assert "3 added" in summary
+    assert "py_out.txt added" in summary
+    assert "shell_out.txt added" in summary
+    assert "to_delete.txt added" in summary
+    assert "from python" not in summary
+    assert len(summary) <= 1_000
 
     second = results[1]
     assert second["outcome"] == "succeeded"
-    delete_receipt = second["changed_while_this_code_ran"]
-    assert isinstance(delete_receipt, dict)
-    deleted = {entry["path"]: entry for entry in delete_receipt["changed"]}
-    assert deleted["to_delete.txt"]["kind"] == "removed"
+    delete_summary = second["changed_while_this_code_ran"]
+    assert isinstance(delete_summary, str)
+    assert "1 removed" in delete_summary
+    assert "to_delete.txt removed" in delete_summary
 
 
 @local_launch_effect(

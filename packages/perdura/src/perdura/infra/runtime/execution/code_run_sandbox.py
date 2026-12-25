@@ -208,7 +208,7 @@ class ResidentCodeRunExecutor:
                 source_reads=result.source_reads,
                 captured_files=captured_files,
                 context_notes=notes,
-                write_receipt=result.write_receipt,
+                workspace_changes=result.workspace_changes,
             )
         if result.exit is CodeRunExit.CANCELLED:
             return CodeRunSettlement(
@@ -221,7 +221,7 @@ class ResidentCodeRunExecutor:
                 source_reads=result.source_reads,
                 captured_files=captured_files,
                 context_notes=notes,
-                write_receipt=result.write_receipt,
+                workspace_changes=result.workspace_changes,
             )
         if result.exit is not CodeRunExit.SUCCEEDED:
             line = result.failed_line
@@ -244,7 +244,7 @@ class ResidentCodeRunExecutor:
                 source_reads=result.source_reads,
                 captured_files=captured_files,
                 context_notes=notes,
-                write_receipt=result.write_receipt,
+                workspace_changes=result.workspace_changes,
             )
         value = result.value
         if isinstance(value, PythonValueGraph):
@@ -271,7 +271,7 @@ class ResidentCodeRunExecutor:
             source_reads=result.source_reads,
             captured_files=captured_files,
             context_notes=notes,
-            write_receipt=result.write_receipt,
+            workspace_changes=result.workspace_changes,
         )
 
 

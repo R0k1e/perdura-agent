@@ -32,7 +32,7 @@ from perdura.kernel.execution.public_value_projection import (
     PythonValuePublicProjection,
 )
 from perdura.kernel.execution.python_value import PythonValueGraph
-from perdura.kernel.execution.step_write_receipt import WriteReceiptProjection
+from perdura.kernel.execution.workspace_changes import WorkspaceChanges
 from pydantic import BaseModel, ConfigDict
 
 CODE_RUN_START = "code_run_start"
@@ -89,8 +89,8 @@ class SandboxCodeRunResult:
     # did not read me.context or changed nothing.
     context_edit: JsonObject | None = None
     namespace_reads: tuple[str, ...] = ()
-    # Bounded receipt of workspace files created, changed or deleted by this CodeRun.
-    write_receipt: WriteReceiptProjection | None = None
+    # Bounded summary of workspace paths that changed while this CodeRun ran.
+    workspace_changes: WorkspaceChanges | None = None
 
 
 def parse_code_run_result(
@@ -160,10 +160,10 @@ def parse_code_run_result(
             msg["context_edit"] if isinstance(msg.get("context_edit"), dict) else None
         ),
         namespace_reads=tuple(raw_namespace_reads),
-        write_receipt=(
+        workspace_changes=(
             None
-            if msg.get("write_receipt") is None
-            else WriteReceiptProjection.model_validate(msg["write_receipt"])
+            if msg.get("workspace_changes") is None
+            else WorkspaceChanges.model_validate(msg["workspace_changes"])
         ),
     )
 

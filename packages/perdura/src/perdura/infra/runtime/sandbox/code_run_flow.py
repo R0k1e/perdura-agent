@@ -38,10 +38,6 @@ from typing import IO, Any, Protocol, Unpack, runtime_checkable
 
 import greenback
 from loguru import logger
-from perdura.abi.execution.workdir_snapshot import (
-    WorkdirSnapshotDelta,
-    workdir_relative_path,
-)
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.submitted_handle import CURRENT_SUBMISSIONS, SubmittedHandle
 from perdura.infra.runtime.sandbox.code_run_context import CodeRunContext, ContextHolder
@@ -98,7 +94,11 @@ from perdura.kernel.execution.observation_render import (
 )
 from perdura.kernel.execution.public_value_projection import project_python_value
 from perdura.kernel.execution.python_value import PythonValueGraph
-from perdura.kernel.execution.write_receipt import build_code_run_write_receipt
+from perdura.kernel.execution.workspace_changes import (
+    WorkdirSnapshotDelta,
+    build_workspace_changes,
+    workdir_relative_path,
+)
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import StepId
 from perdura.primitive.text import omission_line, whole_at
@@ -933,9 +933,9 @@ async def _run(
             if excluded_relative
             else raw_delta
         )
-        receipt = build_code_run_write_receipt(own_writes, workdir_delta)
-        report["write_receipt"] = (
-            None if receipt is None else receipt.model_dump(mode="json")
+        changes = build_workspace_changes(own_writes, workdir_delta)
+        report["workspace_changes"] = (
+            None if changes is None else changes.model_dump(mode="json")
         )
         reads = ctx.take_source_reads()
         report["source_reads"] = (

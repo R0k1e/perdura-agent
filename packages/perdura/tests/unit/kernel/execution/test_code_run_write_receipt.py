@@ -18,12 +18,6 @@ from perdura.abi.execution.file_write_capture import (
     CapturedFileWrite,
     WriteContentCaptureStatus,
 )
-from perdura.abi.execution.workdir_snapshot import (
-    WORKDIR_TRAVERSAL_ENTRY_CEILING,
-    WorkdirChange,
-    WorkdirChangeKind,
-    WorkdirSnapshotDelta,
-)
 from perdura.app.code_run_submission import CodeSubmissionReceipt
 from perdura.app.code_tool_loop import render_code_tool_result
 from perdura.infra.runtime.sandbox import code_run_flow, workdir_traversal
@@ -54,19 +48,21 @@ from perdura.kernel.execution.namespace_state import (
     CodeRuntimePreparation,
 )
 from perdura.kernel.execution.python_value import PythonValueGraph
-from perdura.kernel.execution.step_write_receipt import (
-    WriteReceiptEntryKind,
-    WriteReceiptObservationSource,
-)
 from perdura.kernel.execution.workdir_listing import (
     WORKDIR_LISTING_ENTRY_LIMIT,
     WORKDIR_LISTING_TOP_LEVEL_LIMIT,
     bound_workdir_listing,
 )
-from perdura.kernel.execution.write_receipt import (
-    RECEIPT_RENDERED_CHARACTER_CAP,
-    agent_visible_receipt,
-    build_code_run_write_receipt,
+from perdura.kernel.execution.workspace_changes import (
+    WORKDIR_TRAVERSAL_ENTRY_CEILING,
+    WORKSPACE_CHANGES_CHAR_CAP,
+    WorkdirChange,
+    WorkdirChangeKind,
+    WorkdirSnapshotDelta,
+    WorkspaceChangeKind,
+    WorkspaceChanges,
+    build_workspace_changes,
+    render_workspace_changes,
 )
 from perdura.primitive.identities import (
     ChannelId,
@@ -154,27 +150,26 @@ def test_python_and_shell_writes_join_into_one_receipt_and_ignore_noops(
         ),
     )
 
-    receipt = build_code_run_write_receipt(captures, delta)
-    assert receipt is not None
-    by_path = {entry.path: entry for entry in receipt.changed}
+    changes = build_workspace_changes(captures, delta)
+    assert changes is not None
+    by_path = {entry.path: entry for entry in changes.entries}
     assert set(by_path) == {
         "created.md",
         "shell_out.csv",
         "gone.txt",
         "link_to_outside",
     }
-    assert by_path["created.md"].kind is WriteReceiptEntryKind.TEXT
-    assert by_path["created.md"].observed_by is WriteReceiptObservationSource.CAPTURE
-    assert by_path["shell_out.csv"].kind is WriteReceiptEntryKind.UNCAPTURED
-    assert (
-        by_path["shell_out.csv"].observed_by is WriteReceiptObservationSource.TRAVERSAL
-    )
-    assert by_path["gone.txt"].kind is WriteReceiptEntryKind.REMOVED
+    assert by_path["created.md"].kind is WorkspaceChangeKind.ADDED
+    assert by_path["shell_out.csv"].kind is WorkspaceChangeKind.ADDED
+    assert by_path["gone.txt"].kind is WorkspaceChangeKind.REMOVED
+    assert changes.added == 3
+    assert changes.removed == 1
     assert "keep.txt" not in by_path
     assert not any(".git" in p or ".perdura" in p for p in by_path)
-    visible = agent_visible_receipt(receipt)
-    assert "do not disclose" not in json.dumps(visible)
-    assert "outside-secret.txt" not in json.dumps(visible)
+    rendered = render_workspace_changes(changes)
+    assert "do not disclose" not in rendered
+    assert "outside-secret.txt" not in rendered
+    assert "# Report" not in rendered
 
 
 def test_ten_thousand_changed_files_stay_bounded_with_exact_count() -> None:
@@ -193,15 +188,15 @@ def test_ten_thousand_changed_files_stay_bounded_with_exact_count() -> None:
         changes=changes,
     )
 
-    receipt = build_code_run_write_receipt((), delta)
-    assert receipt is not None
-    assert receipt.counts.changed_total == 10_000
-    assert receipt.counts.by_kind.uncaptured == 10_000
-    assert receipt.truncated is True
-    assert 0 < len(receipt.changed) < 10_000
-    assert len(receipt.changed) + receipt.paths_not_listed == 10_000
-    rendered = json.dumps(agent_visible_receipt(receipt), ensure_ascii=False)
-    assert len(rendered) <= RECEIPT_RENDERED_CHARACTER_CAP
+    changes = build_workspace_changes((), delta)
+    assert changes is not None
+    assert changes.added == 10_000
+    assert 0 < len(changes.entries) < 10_000
+    assert len(changes.entries) + changes.omitted == 10_000
+    rendered = render_workspace_changes(changes)
+    assert "10000 added" in rendered
+    assert f"+{changes.omitted} more" in rendered
+    assert len(rendered) <= WORKSPACE_CHANGES_CHAR_CAP
 
 
 def test_walk_workdir_stops_at_ceiling_and_bounds_first_inference_listing(
@@ -276,18 +271,18 @@ async def test_write_receipt_reaches_settlement_row_tail_and_tool_result(
                 ),
             ),
         )
-        receipt = build_code_run_write_receipt((), delta)
-        assert receipt is not None
-        await context.ends(claim, write_receipt=receipt)
+        changes = build_workspace_changes((), delta)
+        assert changes is not None
+        await context.ends(claim, workspace_changes=changes)
 
         stored = await context.store.read(
             lambda rows: rows.get(CODE_RUN_SETTLEMENT, "r_write")
         )
         assert isinstance(stored, CodeRunSettlement)
-        assert stored.write_receipt == receipt
+        assert stored.workspace_changes == changes
+        assert isinstance(stored.workspace_changes, WorkspaceChanges)
         tail = settlement_text(stored)
-        assert "changed while this code ran:" in tail
-        assert "report.md" in tail
+        assert "changed while this code ran: 1 added (report.md added 42B)" in tail
 
         tool_result = render_code_tool_result(
             CodeSubmissionReceipt(
@@ -301,10 +296,10 @@ async def test_write_receipt_reaches_settlement_row_tail_and_tool_result(
         assert isinstance(tool_result, str)
         payload = json.loads(tool_result)
         assert "files_changed" not in payload
-        assert payload["changed_while_this_code_ran"]["counts"]["changed_total"] == 1
-        assert (
-            payload["changed_while_this_code_ran"]["changed"][0]["path"] == "report.md"
-        )
+        summary = payload["changed_while_this_code_ran"]
+        assert isinstance(summary, str)
+        assert summary == "1 added (report.md added 42B)"
+        assert len(summary) <= WORKSPACE_CHANGES_CHAR_CAP
     finally:
         await context.close()
 
@@ -463,7 +458,7 @@ async def test_file_written_between_code_runs_is_not_reported_by_next_run(
         _start_flow_run(ctx, ns, workspace, token="r_second", code="2\n")
         second = await writer.wait_for("r_second")
         assert second["exit"] == "succeeded"
-        assert second.get("write_receipt") is None
+        assert second.get("workspace_changes") is None
 
 
 @pytest.mark.anyio
@@ -522,12 +517,12 @@ async def test_overlapping_code_runs_attribute_captured_writes_only_to_their_own
         release_a.set()
         report_a = await writer.wait_for("r_overlap_a")
 
-        receipt_a = report_a["write_receipt"]
-        receipt_b = report_b["write_receipt"]
-        assert isinstance(receipt_a, dict)
-        assert isinstance(receipt_b, dict)
-        paths_a = {entry["path"] for entry in receipt_a["changed"]}
-        paths_b = {entry["path"] for entry in receipt_b["changed"]}
+        changes_a = report_a["workspace_changes"]
+        changes_b = report_b["workspace_changes"]
+        assert isinstance(changes_a, dict)
+        assert isinstance(changes_b, dict)
+        paths_a = {entry["path"] for entry in changes_a["entries"]}
+        paths_b = {entry["path"] for entry in changes_b["entries"]}
         assert paths_a == {"from_a.txt", "walk_only.txt"}
         assert paths_b == {"from_b.txt", "walk_only.txt"}
 
@@ -551,9 +546,9 @@ async def test_shell_write_is_reported_under_changed_while_this_code_ran(
         )
         report = await writer.wait_for("r_shell")
         assert report["exit"] == "succeeded"
-        receipt = report["write_receipt"]
-        assert isinstance(receipt, dict)
-        paths = {entry["path"] for entry in receipt["changed"]}
+        changes = report["workspace_changes"]
+        assert isinstance(changes, dict)
+        paths = {entry["path"] for entry in changes["entries"]}
         assert paths == {"shell_only.txt"}
 
 
@@ -582,12 +577,11 @@ def test_truncated_walk_invents_no_additions_or_removals_and_reports_too_large(
     )
     assert delta_only_early.truncated is True
     assert delta_only_early.changes == ()
-    receipt_only_early = build_code_run_write_receipt((), delta_only_early)
-    assert receipt_only_early is not None
-    assert receipt_only_early.changed == ()
-    assert "too large to compare fully" in json.dumps(
-        agent_visible_receipt(receipt_only_early), ensure_ascii=False
-    )
+    changes_only_early = build_workspace_changes((), delta_only_early)
+    assert changes_only_early is not None
+    assert changes_only_early.entries == ()
+    assert changes_only_early.incomplete is True
+    assert "too large to compare fully" in render_workspace_changes(changes_only_early)
 
     # Modifying a file seen by both walks plus a captured Python write still
     # reports both without inventing removed files from the shifted tail.
@@ -602,10 +596,10 @@ def test_truncated_walk_invents_no_additions_or_removals_and_reports_too_large(
         "item_001.txt"
     ]
     assert delta_modified.changes[0].kind is WorkdirChangeKind.FILE_MODIFIED
-    receipt = build_code_run_write_receipt(
+    changes = build_workspace_changes(
         (
             _capture(
-                str(captured_path),
+                os.path.realpath(str(captured_path)),
                 op_id="op-cap",
                 after_text="from python\n",
                 after_sha256="sha-cap",
@@ -613,14 +607,13 @@ def test_truncated_walk_invents_no_additions_or_removals_and_reports_too_large(
         ),
         delta_modified,
     )
-    assert receipt is not None
-    assert {entry.path for entry in receipt.changed} == {
+    assert changes is not None
+    assert {entry.path for entry in changes.entries} == {
         "item_001.txt",
         "captured_new.txt",
     }
-    assert "too large to compare fully" in json.dumps(
-        agent_visible_receipt(receipt), ensure_ascii=False
-    )
+    assert changes.incomplete is True
+    assert "too large to compare fully" in render_workspace_changes(changes)
 
 
 @pytest.mark.anyio
@@ -652,6 +645,7 @@ async def test_workspace_reached_through_symlink_resolves_root_and_joins_capture
 ) -> None:
     real_workspace = tmp_path / "real_workspace"
     real_workspace.mkdir()
+    (real_workspace / "unchanged.txt").write_text("same\n", encoding="utf-8")
     symlink_workspace = tmp_path / "link_workspace"
     os.symlink(str(real_workspace), str(symlink_workspace))
 
@@ -662,34 +656,72 @@ async def test_workspace_reached_through_symlink_resolves_root_and_joins_capture
         workspace,
     ):
 
-        def captured_write(name: str, text: str) -> None:
+        def captured_rewrite(name: str, before_text: str | None, text: str) -> None:
             target = workspace / name
             target.write_text(text, encoding="utf-8")
             # Python write capture records the realpath of the written file.
             ctx.record_completed_write(
                 op_name="open_write",
                 path=os.path.realpath(str(target)),
-                before_status=WriteContentCaptureStatus.ABSENT,
-                before_text=None,
-                before_sha256=None,
+                before_status=(
+                    WriteContentCaptureStatus.ABSENT
+                    if before_text is None
+                    else WriteContentCaptureStatus.CAPTURED
+                ),
+                before_text=before_text,
+                before_sha256=None if before_text is None else "sha-same",
                 after_status=WriteContentCaptureStatus.CAPTURED,
                 after_text=text,
-                after_sha256=f"sha-{name}",
+                after_sha256="sha-same" if before_text == text else f"sha-{name}",
             )
 
-        ns["captured_write"] = captured_write
+        ns["captured_rewrite"] = captured_rewrite
         _start_flow_run(
             ctx,
             ns,
             workspace,
             token="r_symlink",
-            code='captured_write("note.txt", "hello through symlink\\n")\n',
+            code=(
+                'captured_rewrite("unchanged.txt", "same\\n", "same\\n")\n'
+                'captured_rewrite("note.txt", None, "hello through symlink\\n")\n'
+            ),
         )
         report = await writer.wait_for("r_symlink")
         assert report["exit"] == "succeeded"
-        receipt = report["write_receipt"]
-        assert isinstance(receipt, dict)
-        by_path = {entry["path"]: entry for entry in receipt["changed"]}
+        changes = report["workspace_changes"]
+        assert isinstance(changes, dict)
+        by_path = {entry["path"]: entry for entry in changes["entries"]}
+        # Unchanged rewrite was recognized via resolved root and suppressed;
+        # created file joined cleanly as added.
         assert set(by_path) == {"note.txt"}
-        assert by_path["note.txt"]["observed_by"] == "capture"
-        assert by_path["note.txt"]["kind"] == "text"
+        assert by_path["note.txt"]["kind"] == "added"
+        assert by_path["note.txt"]["size_bytes"] == len("hello through symlink\n")
+
+
+def test_rendered_workspace_changes_drops_samples_and_stays_within_1000_chars(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    before = walk_workdir(str(workspace))
+    sample_body = "UNIQUE_SAMPLE_BODY_MUST_NOT_APPEAR\n" * 10
+    (workspace / "created.md").write_text(sample_body, encoding="utf-8")
+    (workspace / "sub").mkdir()
+    after = walk_workdir(str(workspace))
+    delta = workdir_snapshot_delta(root=str(workspace), previous=before, current=after)
+    captures = (
+        _capture(
+            os.path.realpath(str(workspace / "created.md")),
+            op_id="op-sample",
+            after_text=sample_body,
+            after_sha256="sha-sample",
+        ),
+    )
+    changes = build_workspace_changes(captures, delta)
+    assert changes is not None
+    rendered = render_workspace_changes(changes)
+    assert "UNIQUE_SAMPLE_BODY_MUST_NOT_APPEAR" not in rendered
+    assert "1 added, 1 directory" in rendered
+    assert f"created.md added {len(sample_body)}B" in rendered
+    assert "sub/ directory" in rendered
+    assert len(rendered) <= WORKSPACE_CHANGES_CHAR_CAP

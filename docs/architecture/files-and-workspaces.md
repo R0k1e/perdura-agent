@@ -351,17 +351,23 @@ Agent `open`, `pathlib`, and
 and delete additionally captures whole-file before/after content into the
 Operation authority — ordinary Python I/O is the sole recorded write path, and
 a write the interception layer never sees, from a subprocess or a C
-extension, is not recorded. Such a write is still revealed to the Agent, as a
-path and a size and nothing more: one `scandir` traversal of the Agent workdir
-runs at each CodeRun's settlement, is compared against the previous
-settlement's by `(size, mtime_ns)`, and is joined with the capture ledger into
-the single bounded write receipt of that settlement. A captured
-write whose bytes equal what the path already held is no change, although its
-modification time moved, so a CodeRun that only rewrites unchanged content mints
-no receipt. The traversal is one pass and not a watch, it holds no state between settlements but
-that snapshot, and it never descends into `.git`, `.venv`, `node_modules`,
-`__pycache__`, or the runtime-owned `.perdura` root, so runtime churn is
-never reported as the Agent's own effect. A workspace write
+extension, is not recorded. Such a write is still revealed to the Agent, as a path, a change kind and a
+size and nothing more: one `scandir` traversal of the resolved Agent workdir
+runs in a worker thread when each CodeRun starts and again when it settles,
+compares the two passes by `(size, mtime_ns)`, and joins with that CodeRun's
+own capture ledger into a single bounded `WorkspaceChanges` summary rendered as
+`changed while this code ran` (exact counts, then names with kind and size,
+within 1,000 characters, with no file bodies or diffs). Captured Python writes
+are attributed to their own CodeRun only; when either pass stops at the entry
+ceiling, no additions or removals are inferred from set differences and the
+summary states only files seen by both passes with different metadata, plus
+captured writes, noting that the workspace is too large to compare fully. A
+captured write whose bytes equal what the path already held is no change,
+although its modification time moved, so a CodeRun that only rewrites unchanged
+content mints no summary. The traversal holds no state between CodeRuns and
+never descends into `.git`, `.venv`, `node_modules`, `__pycache__`, or the
+runtime-owned `.perdura` root, so runtime churn is never reported as the
+Agent's own effect. A workspace write
 requires no WorkItem: the only check this layer applies before a mutation is
 content grounding ([Code-act execution](code-act-execution.md)).
 The projection supplies directory capabilities; File rules authorize extra

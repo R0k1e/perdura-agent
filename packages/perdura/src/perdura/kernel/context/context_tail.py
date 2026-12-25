@@ -23,7 +23,7 @@ from perdura.kernel.context.context_sections import (
     ContextSections,
     context_entry_id,
 )
-from perdura.kernel.execution.write_receipt import agent_visible_receipt
+from perdura.kernel.execution.workspace_changes import render_workspace_changes
 
 MESSAGE_KIND = "message"
 THOUGHT_KIND = "thought"
@@ -88,13 +88,10 @@ def settlement_text(settlement: CodeRunSettlement) -> str:
             else operation.outcome.value
         )
         lines.append(f"operation {operation.name}: {outcome}")
-    if settlement.write_receipt is not None:
+    if settlement.workspace_changes is not None:
         lines.append(
             "changed while this code ran: "
-            + json.dumps(
-                agent_visible_receipt(settlement.write_receipt),
-                ensure_ascii=False,
-            )
+            + render_workspace_changes(settlement.workspace_changes)
         )
     if settlement.context_notes:
         lines.append("context: " + " ".join(settlement.context_notes))

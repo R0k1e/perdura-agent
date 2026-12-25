@@ -47,7 +47,7 @@ from perdura.kernel.execution.agent_provider_message import (
 )
 from perdura.kernel.execution.inference_prompt import MEDIA_CHARS
 from perdura.kernel.execution.models import StepProgress
-from perdura.kernel.execution.write_receipt import agent_visible_receipt
+from perdura.kernel.execution.workspace_changes import render_workspace_changes
 from perdura.kernel.inbox.waiting_rows import messages_ending_code_window
 from perdura.primitive.identities import ContextId, MessageId, OperationId
 
@@ -377,9 +377,9 @@ def render_code_tool_result(
         body["detail"] = extra
     if settlement.decision is not None:
         body["needs_decision"] = settlement.decision.reason
-    if settlement.write_receipt is not None:
-        body["changed_while_this_code_ran"] = agent_visible_receipt(
-            settlement.write_receipt
+    if settlement.workspace_changes is not None:
+        body["changed_while_this_code_ran"] = render_workspace_changes(
+            settlement.workspace_changes
         )
     if settlement.context_notes:
         body["context"] = list(settlement.context_notes)
