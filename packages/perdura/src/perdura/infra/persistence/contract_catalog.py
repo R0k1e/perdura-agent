@@ -823,6 +823,8 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 "packages/perdura/src/perdura/infra/runtime/sandbox/"
                 "process_boundary_resolver.py",
                 "packages/perdura/src/perdura/infra/runtime/sandbox/process_env.py",
+                # Opens the file that code in the sandbox asked for, after its check.
+                "packages/perdura/src/perdura/infra/runtime/sandbox/python_file_io.py",
                 # Opens the fork gate of a macOS shell session: a named pipe whose
                 # name is removed before the session starts.
                 "packages/perdura/src/perdura/infra/runtime/sandbox/shell.py",

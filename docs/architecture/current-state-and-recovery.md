@@ -465,19 +465,19 @@ classes, functions and modules a load finds again by name) are encoded again
 together as one part, so no object is in two parts. A part of at least one
 memory page, and every buffer of at least one page a part reaches, is an
 out-of-band buffer of the skeleton. The sandbox hands the skeleton and every
-such buffer over as shared-memory segments of their own, so no object it
-creates is larger than its `RLIMIT_FSIZE`. A value the pickler cannot encode
-(an open file, a socket, a generator, a lock, some C extension objects), a
-buffer larger than that limit and a part whose own encoding is larger omit
+such buffer over on its channel, each no larger than its `RLIMIT_FSIZE`. A
+value the pickler cannot encode (an open file, a socket, a generator, a lock,
+some C extension objects), a buffer larger than that limit and a part whose own encoding is larger omit
 from the generation exactly the top-level names that reach them, and the
 generation of every other name is saved. Their variable observation rows
 state why (the buffer's size and the limit, or the pickler's error) and that
 the value is lost if the residency is replaced; after a restore from that
 generation, the namespace recovery lists them under `lost_names`. A skeleton
 whose in-band parts together exceed the limit, a skeleton that cannot be
-pickled, or a segment that cannot be created makes the value graph unavailable
-with a typed reason, which for a skeleton over the limit names its largest
-in-band contributors; the CodeRun keeps its own settlement.
+pickled, or more new bytes than the Host accepts in one dump (half of the
+machine's memory) makes the value graph unavailable with a typed reason, which
+for a size over a limit names the largest contributors; the CodeRun keeps its
+own settlement.
 
 A generation saves only what changed. The Host offers the sandbox the digests
 of the buffers of the generation it continues, the last one this process
@@ -494,7 +494,7 @@ over values whose encoding met a Handle or a mapping outside `dict`, or could
 not be encoded, and a variable observation row keeps its excerpt and fingerprint while
 its value's content digest is unchanged; a restored value keeps the
 fingerprint its generation recorded. Only a reply the Host cannot parse
-or a named segment it cannot open is a control-protocol failure. Restore
+is a control-protocol failure. Restore
 copies each buffer into memory the restored value owns.
 
 Context current state owns the namespace head: the reference of the newest

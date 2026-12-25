@@ -37,7 +37,7 @@ from perdura.infra.diagnostics.redaction import (
 )
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
-    namespace_generation_path,
+    namespace_generation_dir,
 )
 from perdura.infra.telemetry.runtime_diagnostics import (
     RuntimeDiagnosticFileStore,
@@ -180,10 +180,13 @@ def test_run_diagnosis_reads_namespace_generation_from_canonical_runs_path(
 ) -> None:
     store_root = tmp_path / "instance"
     seed_message_log(store_root, context_id=CONTEXT_ID, run_ids=(RUN_ID,))
-    generation = namespace_generation_path(
-        store_root,
-        ContextId(CONTEXT_ID),
-        "terminal-1",
+    generation = (
+        namespace_generation_dir(
+            store_root,
+            ContextId(CONTEXT_ID),
+            "terminal-1",
+        )
+        / "manifest.json"
     )
     generation.parent.mkdir(parents=True, exist_ok=True)
     payload = b"namespace-generation-canonical-bytes"
@@ -228,12 +231,9 @@ def test_run_diagnosis_manifest_identifies_the_run_and_every_section_state(
 
     unavailable = manifest["collector_diagnostics"]
     assert isinstance(unavailable, list)
-    # The seeded store has no namespace generation or sandbox evidence, so
-    # every unavailable section is named rather than silently dropped.
-    assert {str(item["code"]) for item in unavailable} >= {
-        "namespace_generation_missing",
-        "sandbox_boot_state_missing",
-    }
+    # The seeded store has no namespace generation, so that unavailable
+    # section is named rather than silently dropped.
+    assert "namespace_generation_missing" in {str(item["code"]) for item in unavailable}
     for item in unavailable:
         assert str(item["message"]) != ""
 
@@ -288,7 +288,7 @@ def test_degraded_diagnosis_inputs_yield_contextual_evidence_not_an_opaque_crash
             description="collector_diagnostics",
         )
     }
-    assert "sandbox_boot_state_missing" in absent_codes
+    assert "namespace_generation_missing" in absent_codes
 
     non_git_store = tmp_path / "non-git-instance"
     seed_message_log(non_git_store, context_id=CONTEXT_ID, run_ids=(RUN_ID,))

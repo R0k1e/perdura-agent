@@ -322,7 +322,9 @@ class AgentHandle(BaseHandle):
                     "result; a failed or abandoned item raises with the owner's note. "
                     "returns= is a type or JSON Schema the result must match; inputs= "
                     "is a JSON object sent with the task; parent= is your WorkItem "
-                    "this serves, and cancelling it asks this Agent to stop."
+                    "this serves, and cancelling it asks this Agent to stop. "
+                    "Then its result['files'] names the delivered files and "
+                    "result['attachments'] gives the path of your copy of each."
                 ),
                 signature=(
                     "async def delegate(task: str, *, done_when: str | None = None, "

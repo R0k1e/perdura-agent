@@ -20,8 +20,7 @@ from perdura.infra.runtime.execution.operation_executor import (
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.plugins.builtin.primitives.primitives import InfoTool
-from perdura.primitive.identities import ContextId, RunId, StepId, StepSeq
-from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL
+from perdura.primitive.identities import ContextId, RunId, StepId
 from pydantic import TypeAdapter
 
 _CONTEXT_ID = ContextId("long-context")
@@ -65,11 +64,7 @@ def _namespace_with_function(
         run_id=_RUN_ID,
         runtime_identity="provenance-test",
     )
-    context.begin_step_identity(
-        step_id=_CREATED_STEP_ID,
-        step_index=StepSeq(0),
-        first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-    )
+    context.current_step_id = _CREATED_STEP_ID
     namespace = TaskExecutionNamespace(
         context,
         kernel_ns={"__builtins__": builtins},
@@ -88,11 +83,7 @@ def _namespace_with_function(
         top_n=5,
     )
     if signature_changed:
-        context.begin_step_identity(
-            step_id=_MODIFIED_STEP_ID,
-            step_index=StepSeq(1),
-            first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-        )
+        context.current_step_id = _MODIFIED_STEP_ID
 
         def greet_v2(name: str, greeting: str = "hi") -> str:
             """Greet someone by name, with a configurable greeting."""
@@ -182,11 +173,7 @@ async def test_info_drives_same_name_function_correction_and_provenance_advance(
     assert "return len(items)" in before
     assert f"Defined at Step {_CREATED_STEP_ID}." in before
 
-    context.begin_step_identity(
-        step_id=_MODIFIED_STEP_ID,
-        step_index=StepSeq(1),
-        first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-    )
+    context.current_step_id = _MODIFIED_STEP_ID
 
     def calculate_total(items: list[int]) -> int:
         """Calculate the total of integer items."""

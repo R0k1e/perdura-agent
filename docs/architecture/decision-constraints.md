@@ -193,9 +193,9 @@ requests and validation. Maintainers own integration and release decisions.
 | --- | --- |
 | Add a parent Task to its child's operator Channel, or a user to the Channel a parent and its child share | The operator Channel is the one a user reads and answers in, and a user in the shared Channel makes it a second operator Channel |
 | Resolve a Task's message to `user` authority, or add a fifth authority value for it | An instruction-shaped message between Agents is the path for rerouting a refusal; `agent` already states what a Task's message may do |
-| Fire the reconciliation guide or the per-job-UI authoring guide for a parent Task's message | Each tells the child to act on the message as a request; the task description is the child's only instruction from its parent |
+| Ask an Agent to reconcile its open work, or to author a per-job UI, because of a parent Task's message | Each tells the child to act on the message as a request; the task description is the child's only instruction from its parent |
 | Accept a send to a Channel whose every other member is an ended Task, or close the Channel when the child ends | The sender would hold a receipt for a message nobody reads; the history is what a parent reads after a child failed |
-| State the sender of an `agent` item only in its guide, or carry it as a new field of the item's meta | A guide is advice on one item and leaves a receipt told apart only by having none; `meta.source` already carries the sender |
+| State the sender of an `agent` item only in advice beside it, or carry it as a new field of the item's meta | Advice on one item leaves a receipt told apart only by having none; `meta.source` already carries the sender |
 | Bind `me.parent` as a Handle that carries interaction methods, or leave it unset for a Task with no parent | No interaction can be answered on a Channel with no user; `None` is how `me` states a member that is not there |
 
 ## Context addressing
@@ -237,7 +237,7 @@ requests and validation. Maintainers own integration and release decisions.
 
 | do_not | because |
 | --- | --- |
-| Put rare exception recovery into every inference prompt solely because its explanation repeats | Frequency on the standard path decides placement: exceptional recovery belongs to its triggered guide, while correct first-call use is visible in instruction, the available module summary or an expanded method description |
+| Put rare exception recovery into every inference prompt solely because its explanation repeats | Frequency on the standard path decides placement: exceptional recovery belongs to the text that reports the exception, while correct first-call use is visible in instruction, the available module summary or an expanded method description |
 
 ## Handles
 

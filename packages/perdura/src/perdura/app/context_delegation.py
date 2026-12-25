@@ -689,12 +689,21 @@ class ContextDelegations:
                     "Current delegated WorkItem has no committed owner terminal"
                 )
             return False
+        if (
+            terminal.publication is not None
+            and delegator.record.lifecycle is not ContextLifecycle.OPEN
+        ):
+            # A closed Agent takes no files; it hears this end when it reopens.
+            return True
         # Each source settlement advances its ledger and schedules the next
         # reconciliation. Reopened items cannot skip an earlier terminal.
         outcome = DelegationOutcome(
             terminal_message_id=terminal.terminal_message_id,
             phase=terminal.phase,
             cancellation=terminal.cancellation,
+            attachments=await self._take_files(
+                delegator.record.context_id, record, receiver, terminal
+            ),
         )
         at = terminal.occurred_at
         delegator_id = delegator.record.context_id
@@ -705,7 +714,7 @@ class ContextDelegations:
                 str(outcome.terminal_message_id),
             )
         )
-        await self._post_receipt(delegator, record, receiver, item, terminal)
+        await self._post_receipt(delegator, record, item, terminal, outcome.attachments)
         await self._commands.submit_held(
             delegator_id,
             Command(
@@ -827,13 +836,47 @@ class ContextDelegations:
                 return True
         return False
 
+    async def _take_files(
+        self,
+        delegator_id: ContextId,
+        record: DelegationRecord,
+        receiver: ContextState,
+        terminal: WorkTerminal,
+    ) -> tuple[ResourceAttachment, ...]:
+        """Register the files this end delivered among the delegator's own."""
+
+        if terminal.publication is None:
+            return ()
+        source = self._resources(receiver.record.context_id)
+        target = self._resources(delegator_id)
+        attachments = []
+        for ref in terminal.publication.refs:
+            resource = work_results(receiver).resolve(ref).file.resource
+            resource_id = await target.register(
+                idempotency_key=IdempotencyKey(
+                    derive_intent_digest(
+                        "work.settle_delegation.file",
+                        str(record.delegation_id),
+                        str(terminal.terminal_message_id),
+                        str(ref.version_id),
+                    )
+                ),
+                data=source.read(resource.resource_id),
+                media_type=source.resolve_record(resource.resource_id).media_type,
+                occurred_at=terminal.occurred_at,
+            )
+            attachments.append(
+                ResourceAttachment(resource_id=resource_id, name=resource.name)
+            )
+        return tuple(attachments)
+
     async def _post_receipt(
         self,
         personal: ContextState,
         record: DelegationRecord,
-        receiver: ContextState,
         item: WorkItemRecord,
         terminal: WorkTerminal,
+        attachments: tuple[ResourceAttachment, ...],
     ) -> None:
         """Post what a delegation brought back under the person's request.
 
@@ -863,33 +906,11 @@ class ContextDelegations:
         message_id = derive_message_id(command_id, 0)
         if personal.communication.stores_message(message_id):
             return
-        receiver_id = receiver.record.context_id
         at = terminal.occurred_at
         text = item.goal
-        attachments: list[ResourceAttachment] = []
         publication = terminal.publication
         if terminal.phase is WorkPhase.COMPLETED and publication is not None:
             text = publication.title or text
-            source = self._resources(receiver_id)
-            target = self._resources(personal_id)
-            for ref in publication.refs:
-                resource = work_results(receiver).resolve(ref).file.resource
-                stored = source.resolve_record(resource.resource_id)
-                resource_id = await target.register(
-                    idempotency_key=IdempotencyKey(
-                        derive_intent_digest(
-                            "work.delegation_receipt.file",
-                            str(command_id),
-                            str(ref.version_id),
-                        )
-                    ),
-                    data=source.read(resource.resource_id),
-                    media_type=stored.media_type,
-                    occurred_at=at,
-                )
-                attachments.append(
-                    ResourceAttachment(resource_id=resource_id, name=resource.name)
-                )
         elif terminal.phase is WorkPhase.CANCELLED:
             ended = (
                 "abandoned"
@@ -914,7 +935,7 @@ class ContextDelegations:
                     channel_id=operator_channel_id(personal_id),
                     sender_endpoint_id=context_endpoint_id(personal_id),
                     content=TextMessageContent(kind=MessageContentKind.TEXT, text=text),
-                    attachments=tuple(attachments),
+                    attachments=attachments,
                     message_id=message_id,
                     occurred_at=at,
                     reply_to=anchor.message_id,

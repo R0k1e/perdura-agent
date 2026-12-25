@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-package-command-reaches-its-index"
+
+[change.source]
+kind = "agent_direction"
+summary = "On Linux every package installation that needs the index fails with a reset connection. The installer runs after the call that started it has returned, and its traffic still asks through that call. Version 0.1.4 installed on Linux."
+
+[change.approval]
+actor = "coordinating agent"
+recorded_at = 2026-12-25
+statement = "Directed the repair of package installation, which fails on Linux and worked in the last release. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "d794c407feac222c1b51b4a812780c500c3931f2" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The traffic of a package command is admitted for as long as the command runs."
+acceptance = ["While the code that started it runs, the traffic of a package command asks through the Operation of the command.", "When that code has ended and the command still runs, its traffic has the current permissions of its Context and asks nobody.", "When the command has ended, nothing is admitted for it."]
+
+[change.contract.autonomy]
+allowed = ["Reuse the rule that a Shell session follows for the traffic of its commands"]
+requires_confirmation = ["Any wider network permission"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Give the package command the route of its own Operation and prove the three cases with the real network authority."

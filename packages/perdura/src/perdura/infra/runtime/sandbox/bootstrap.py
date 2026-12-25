@@ -5,14 +5,12 @@ Protocol, one JSON object per frame of `sandbox_channel`:
   Commands from the Host:
     {"type": "code_run_start", "token": "...", "code": "..."}
     {"type": "syscall_result", "operation_id": "operation-2", "kind": "succeeded", ...}
-    {"type": "load_tools", "tools": [...], "_seq": "..."}
-    {"type": "unload_tools", "names": [...], "_seq": "..."}
+    {"type": "dump_current_task_namespace", "held_buffers": [...], "_seq": "..."}
 
   Events to the Host:
     {"type": "code_run_result", "token": "...", ...}
     {"type": "syscall_request", "operation_id": "operation-2", ...}
-    {"type": "load_ok", "_seq": "..."}
-    {"type": "unload_ok", "_seq": "..."}
+    {"type": "dump_current_task_namespace_ok", "_seq": "...", ...}
 
 Startup:
   The isolated bootstrap exports its view over the private socketpair it
@@ -51,7 +49,6 @@ from typing import (
 from loguru import logger
 from perdura.abi.execution.namespace import VariableMemoryItem
 from perdura.abi.execution.process_boundary import (
-    LandlockApplicationOutcome,
     ProcessBoundaryGuarantee,
 )
 from perdura.abi.execution.run_failure import RunFailed
@@ -93,7 +90,6 @@ from perdura.abi.tool.specification import ToolSpec
 from perdura.abi.tool.submitted_handle import submitting_or_awaitable
 from perdura.infra.config.host_environment import (
     COVERAGE_PROCESS_START_ENV,
-    PERDURA_BLOB_NAMESPACE_ENV,
     PERDURA_BOOT_REQUESTED_AT_NS_ENV,
     PERDURA_PATCH_CONFIG_PATH_ENV,
     PERDURA_RUNTIME_IDENTITY_ENV,
@@ -113,7 +109,6 @@ from perdura.infra.runtime.sandbox.bootstrap_builtins import (
 from perdura.infra.runtime.sandbox.bootstrap_commands import (
     DeferredTool,
     build_module_obj,
-    build_tool_maps,
     build_tools,
     dispatch_command,
     plan_builtin_modules,
@@ -123,7 +118,6 @@ from perdura.infra.runtime.sandbox.core_dump import install_core_dump_signal_han
 from perdura.infra.runtime.sandbox.function_provenance import (
     ObservedFunction,
     StampedFunction,
-    ToolMaps,
     function_body_fingerprint,
     stamp_function_provenance,
 )
@@ -141,14 +135,11 @@ from perdura.infra.runtime.sandbox.process_state import (
     CURRENT_SUBMISSION_SCOPE,
     SandboxProcessContext,
 )
-from perdura.infra.runtime.sandbox.python_value import (
-    materialize_python_arguments,
-)
 from perdura.infra.runtime.sandbox.sandbox_channel import (
     SANDBOX_CONNECTED,
     SANDBOX_READY,
     SandboxChannelWriter,
-    read_frame,
+    read_message,
 )
 from perdura.infra.runtime.sandbox.syscall_bus import (
     SandboxCtxBus,
@@ -167,7 +158,6 @@ from perdura.kernel.execution.namespace_generation import (
     render_namespace_path,
 )
 from perdura.kernel.execution.namespace_state import (
-    CodeRuntimePreparation,
     RuntimeMailboxReplyHandle,
     RuntimeUserMailboxReplyHandle,
 )
@@ -666,12 +656,6 @@ class TaskExecutionNamespace(dict):
       dict (agent layer) — only items created by agent code. ns.keys() and
         ns.items() expose this layer exclusively, eliminating the need for a
         reserved_keys filter everywhere.
-
-    Previous design used a single dict with a `reserved_keys: frozenset` passed
-    through every exec path to filter framework objects. That approach required
-    20+ filter expressions scattered across the exec paths and caused bugs when
-    dict.get() (CPython-internal) bypassed Python-level __getitem__ overrides,
-    making instance-attribute state (like _module_changes) invisible to callers.
     """
 
     def __init__(
@@ -683,9 +667,6 @@ class TaskExecutionNamespace(dict):
         # __setitem__ can safely reference them if called during init.
         self._ctx = ctx
         self._kernel_ns: dict[str, Any] = kernel_ns if kernel_ns is not None else {}
-        self._module_changes: list[
-            dict[str, Any]
-        ] = []  # Type-boundary rationale: module/function change dicts cross the sandbox boundary; schema defined by sandbox protocol
         self._current_step: int = 0
         self._var_step: dict[str, int] = {}
         # The Step that last recorded an assignment to this name or an access
@@ -790,18 +771,6 @@ class TaskExecutionNamespace(dict):
             return self[key]
         except KeyError:
             return default
-
-    def binds_kernel_name(self, name: str) -> bool:
-        """Whether the runtime, not the Agent, binds ``name`` in this namespace."""
-        return name in self._kernel_ns
-
-    def shadowed_runtime_names(self) -> dict[str, object]:
-        """The Agent variables that hide a runtime name, by name."""
-        return {
-            name: dict.__getitem__(self, name)
-            for name in self._kernel_ns
-            if not name.startswith("_") and dict.__contains__(self, name)
-        }
 
     def update_kernel(self, key: str, value: object) -> None:
         """Update a mutable kernel-layer entry."""
@@ -1042,12 +1011,6 @@ class TaskExecutionNamespace(dict):
             if path in placed_paths:
                 continue
             self._detached_handles[_detached_handle_key(path)] = handle
-
-    def prepare_code_runtime(self, preparation: CodeRuntimePreparation) -> None:
-        """Install only initial args for one isolated Code Resource."""
-
-        self._clear_context_handles()
-        self.update_kernel("args", materialize_python_arguments(preparation.args))
 
     def _bound_handles(self) -> list[_BoundHandle]:
         """Every Handle a public path reaches, released or not, in listing order.
@@ -1446,12 +1409,6 @@ class TaskExecutionNamespace(dict):
             )
         self._memory_dirty.discard(key)
 
-    def drain_module_changes(self) -> list[dict[str, Any]]:
-        """Return and clear the accumulated module/function change list."""
-        changes = list(self._module_changes)
-        self._module_changes.clear()
-        return changes
-
     def flush_memory_accounting(
         self,
         *,
@@ -1525,7 +1482,6 @@ class TaskExecutionNamespace(dict):
         super().clear()
         self._install_kernel_builtins_binding()
         self._rebuild_name_registry()
-        self._module_changes.clear()
         self._current_step = 0
         self._var_step.clear()
         self._var_changed_step.clear()
@@ -1885,31 +1841,17 @@ async def _read_commands(
     reader: asyncio.StreamReader,
     ctx: SandboxProcessContext,
     ns: TaskExecutionNamespace,
-    tool_maps: ToolMaps,
 ) -> None:
     """Dispatch the Host's messages until it closes the channel.
 
-    exec commands are spawned as tasks so that the reader loop can continue
-    receiving messages (e.g. syscall_result) while user code is executing.
-    All other messages are handled inline (they are short synchronous operations
-    or future resolutions).
+    A CodeRun starts as a task of its own, so its calls are answered while it
+    runs; every other message is handled inline. A message that cannot be read
+    ends the process, which the Host sees at once as a stopped sandbox.
     """
     loop = asyncio.get_running_loop()
-    while (payload := await read_frame(reader)) is not None:
-        try:
-            msg = json.loads(payload)
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            # The command may be the Step the Host is waiting on, and its
-            # sequence cannot be read. Ending the process is the one report
-            # the Host can read at once, as a stopped sandbox, instead of at the
-            # Step deadline as a timeout.
-            logger.error(
-                f"[bootstrap] unreadable command frame, stopping: {exc} "
-                f"raw={payload[:200]!r}"
-            )
-            raise
+    while (msg := await read_message(reader)) is not None:
         logger.debug(f"[bootstrap] recv type={msg.get('type')!r}")
-        dispatch_command(msg, ctx, ns, tool_maps, loop)
+        dispatch_command(msg, ctx, ns, loop)
 
 
 def _drop_dangerous_capabilities() -> None:
@@ -2091,7 +2033,6 @@ async def _async_main(endpoint: socket.socket) -> None:
         workdir=".",
         private_root=".",
         runtime_identity=runtime_identity,
-        blob_namespace=os.environ[PERDURA_BLOB_NAMESPACE_ENV],
         context_id=ContextId(cfg_msg["context_id"]),
         run_id=None if cfg_msg["run_id"] is None else RunId(cfg_msg["run_id"]),
     )
@@ -2187,17 +2128,11 @@ async def _async_main(endpoint: socket.socket) -> None:
     # Expose the live task execution namespace so runtime-owned bindings and
     # task-visible state can update it in place.
     ctx.namespace_ref = ns
-    tool_maps = build_tool_maps(tools)
 
-    ctx.write_msg(
-        {
-            "type": SANDBOX_READY,
-            "landlock_outcome": LandlockApplicationOutcome.NOT_APPLICABLE.value,
-        }
-    )
+    ctx.write_msg({"type": SANDBOX_READY})
     _boot("sandbox_ready sent")
 
-    await _read_commands(reader, ctx, ns, tool_maps)
+    await _read_commands(reader, ctx, ns)
 
     channel_writer.close(timeout=2.0)
     transport.close()
