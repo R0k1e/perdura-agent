@@ -748,6 +748,7 @@ def _protocol_kernel_method(
     gist: ToolGist | None,
     result_authority: MessageAuthority,
     return_kind: ToolReturnKind = ToolReturnKind.VALUE,
+    return_handle_type: str = "",
     effect: ToolEffect = ToolEffect.MUTATE,
 ) -> HandleMethodSpec:
     return HandleMethodSpec(
@@ -757,6 +758,7 @@ def _protocol_kernel_method(
         executor_kind=HandleMethodExecutorKind.KERNEL_CALL,
         return_kind=return_kind,
         gist=gist,
+        return_handle_type=return_handle_type,
         kernel_ops=frozenset((kernel_op,)),
         result_authority=result_authority,
         effect=effect,
@@ -795,6 +797,8 @@ class AsyncResultProtocol(BaseModel):
     """The row form of the awaited result."""
     result_authority: MessageAuthority
     """The standing of the awaited result, as ``ToolSpec.result_authority``."""
+    return_handle_type: str = ""
+    """Handle type returned by ``await`` when the awaited result is a Handle."""
 
     @model_validator(mode="after")
     def _validate_result_authority(self) -> AsyncResultProtocol:
@@ -821,10 +825,16 @@ class AsyncResultProtocol(BaseModel):
         return _protocol_kernel_method(
             "__await__",
             description="Wait for the terminal result of this asynchronous operation.",
-            signature="def __await__() -> object",
+            signature=f"def __await__() -> {self.return_handle_type or 'object'}",
             kernel_op="operation.result.read",
             gist=self.gist,
             result_authority=self.result_authority,
+            return_kind=(
+                ToolReturnKind.HANDLE
+                if self.return_handle_type
+                else ToolReturnKind.VALUE
+            ),
+            return_handle_type=self.return_handle_type,
             effect=ToolEffect.OBSERVE,
         )
 

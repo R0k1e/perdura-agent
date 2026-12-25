@@ -74,6 +74,7 @@ class EmailConnectHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
             AsyncResultProtocol(
                 gist=ToolGist.VALUE,
                 result_authority=MessageAuthority.RUNTIME,
+                return_handle_type="EmailHandle",
             ),
             CancellableProtocol(
                 operation=_CONNECT_CANCEL_OPERATION,

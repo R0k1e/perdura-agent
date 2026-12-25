@@ -94,6 +94,9 @@ def reachable_handle_specs(
             for method in spec.methods
             if method.return_handle_type
         )
+        reader = spec.result_reader()
+        if reader is not None and reader.return_handle_type:
+            frontier.append(reader.return_handle_type)
     return ordered
 
 
