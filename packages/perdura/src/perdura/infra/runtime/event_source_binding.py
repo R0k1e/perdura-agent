@@ -9,8 +9,8 @@ import select
 import sys
 import time
 from collections import deque
-from collections.abc import Callable, Iterable, Mapping
-from contextlib import ExitStack
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from functools import partial
@@ -45,6 +45,7 @@ from perdura.abi.plugin.permission import (
 from perdura.app.source_supervision import (
     state_source_failure,
 )
+from perdura.infra.persistence.context.layout import context_store_root
 from perdura.infra.runtime.file_watch_authority import (
     AuthorizedFileWatchSource,
     FileWatchAuthority,
@@ -59,8 +60,11 @@ from perdura.infra.runtime.native_notification import (
     NativeNotifications,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.events.messages import EVENT_SUBSCRIPTION_REGISTERED
-from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.events.messages import (
+    EVENT_FIRED,
+    EVENT_SUBSCRIPTION_REGISTERED,
+)
+from perdura.kernel.context.events.models import EventFired, EventSubscriptionRecord
 from perdura.kernel.context.events.source_failure import (
     SourceHandling,
     SourceIdentity,
@@ -195,22 +199,20 @@ COMPARED_DIRECTORY_ENTRY_LIMIT: Final = 1000
 # written in the 20 ms before the registration, never a missing one.
 _REGISTRATION_SLACK_NS: Final = 20_000_000
 
-# How many entries the notification census authorizes under one acquisition
-# before it yields the event loop. Each entry is decided by the full file
-# policy, which measured about 1 ms on the machine this was decided on, so a
-# page keeps the loop's longest turn in the tens of milliseconds however large
-# a directory is; a directory is never read under one acquisition with another.
-_CENSUS_PAGE: Final = 32
+# How long before the last comparison a file a wildcard reaches below its folder
+# still counts as not told after a restart. The comparison does not read it: a
+# notification reports it, which took up to 90 s on a loaded machine.
+_NOTIFICATION_LAG_NS: Final = 300_000_000_000
 
 # How often the census starts a directory's listing again because the directory
 # was replaced between two of its pages, before it reads that directory as
 # unreadable this time. A replacement is a change, so a notification follows.
 _CENSUS_RESTARTS: Final = 3
 
-# How many directories or entries the kernel notifications acquire under one
-# acquisition before they yield the event loop. Each is acquired by the full
-# file policy, which measured a few milliseconds on the machine this was decided
-# on, so the up to 512 a Host holds are acquired a page at a time.
+# How many directories the kernel notifications acquire under one admission
+# before they yield the event loop. Each is acquired by the full file policy,
+# which measured a few milliseconds on the machine this was decided on, so the
+# up to 512 a Host holds are acquired a page at a time.
 _KERNEL_PAGE: Final = 8
 
 _WILDCARDS: Final = frozenset("*?[")
@@ -349,7 +351,7 @@ class _OverLimit:
 type _DirectoryObservation = Mapping[str, _Present] | _OverLimit
 
 
-def _observe_directory(
+async def _observe_directory(
     source: AuthorizedFileWatchSource, compared: _ComparedDirectory
 ) -> _DirectoryObservation:
     """Read the entries one compared directory's patterns name, without descending."""
@@ -368,7 +370,7 @@ def _observe_directory(
         }
     entries: dict[str, _Present] = {}
     try:
-        listing = source.list_directory(
+        listing = await source.list_directory(
             compared.directory, limit=COMPARED_DIRECTORY_ENTRY_LIMIT + 1
         )
     except (FileNotFoundError, NotADirectoryError):
@@ -919,13 +921,33 @@ class _Binding:
         file_sources: FileWatchAuthority,
         settle_seconds: float,
         clock: Callable[[], float],
-        unwatched_from_ns: int,
+        opened_ns: int,
     ) -> None:
         self.context_id = context_id
-        # From when on nothing has watched this Context's files: the Host's
-        # opening, or the end of the binding before this one. Its own end, once
-        # this binding has looked and stopped.
-        self.unwatched_from_ns = unwatched_from_ns
+        # Every file changed before these times was read and told, one a
+        # comparison reads and one only a census does: by the binding before
+        # this one, whose Host may have been killed. Without its record both
+        # are the Host's opening. `_store_read` moves the stored times on.
+        self._read_path = (
+            context_store_root(file_sources.directories.instance_root, context_id)
+            / "runtime-state"
+            / "files-read"
+        )
+        try:
+            compared, census = self._read_path.read_text(encoding="ascii").split()
+            self._read_ns = (int(compared), int(census))
+        except (OSError, ValueError):
+            self._read_ns = (opened_ns, opened_ns)
+        # The times to store next, how many readings have changes not told
+        # yet, and whether telling one failed, after which nothing is stored.
+        self._read_next_ns = self._read_ns
+        self._read_stored = False
+        self._telling_depth = 0
+        self._telling_failed = False
+        # When each path was last told, by subscription, from the fires the log
+        # holds. Read once, when the binding found subscriptions.
+        self._told_ns: dict[tuple[SubscriptionId, str], int] = {}
+        self._reopened_ns = 0
         self.runtime = runtime
         self._entry_budget = entry_budget
         self._file_sources = file_sources
@@ -990,11 +1012,12 @@ class _Binding:
         # the first: one that is there when the binding first looks may have been
         # owed a fire while no binding was looking, if it has not fired yet.
         self._known_subscriptions: frozenset[SubscriptionId] | None = None
-        # The active ones among them, which a change since `unwatched_from_ns`
-        # is owed to, and whether the last reopening, before which an archived
-        # Context watched nothing, has been read into that time.
+        # The active ones among them, which a change not told yet is owed to,
+        # those of them that had fired, and whether the fires and the last
+        # reopening, before which an archived Context watched nothing, were read.
         self._found_active: frozenset[SubscriptionId] = frozenset()
-        self._reopening_read = False
+        self._found_fired: frozenset[SubscriptionId] = frozenset()
+        self._history_read = False
         # Subscriptions whose first reading is judged against their registration,
         # by the Message that registered them, until that Message's time is read.
         self._awaiting_registration: dict[SubscriptionId, MessageId] = {}
@@ -1154,17 +1177,20 @@ class _Binding:
                 directories=_compared_directories(source),
                 changes=frozenset(source.changes),
             )
-            owed_since_registration = (
-                record.fire_count == 0
-                if self._known_subscriptions is None
-                else subscription_id not in self._known_subscriptions
-            )
-            if owed_since_registration and subscription_id not in self._registered_ns:
+            if (
+                self._known_subscriptions is None
+                or subscription_id not in self._known_subscriptions
+            ) and subscription_id not in self._registered_ns:
                 self._awaiting_registration[subscription_id] = (
                     record.registered_message_id
                 )
         if self._known_subscriptions is None:
             self._found_active = frozenset(targets)
+            self._found_fired = frozenset(
+                subscription_id
+                for subscription_id, target in targets.items()
+                if target.record.fire_count
+            )
         # One that ends here and comes back has been looked at.
         self._found_active &= targets.keys()
         self._known_subscriptions = frozenset(
@@ -1216,36 +1242,127 @@ class _Binding:
                     float(message.meta.at) * 1_000_000_000
                 )
 
-    async def _read_last_reopening(self) -> None:
-        """Count what was written while the Context was archived as unwatched."""
+    async def _read_history(self) -> None:
+        """Read what each found subscription was told, and the last reopening.
 
+        What was written while the Context was archived is not owed.
+        """
+
+        after = LogPosition(0)
+        while page := await self.runtime.read_by_name(
+            self.context_id, EVENT_FIRED, after=after, limit=256
+        ):
+            for position, _, message in page:
+                after = position
+                fired = message.data
+                if isinstance(fired, EventFired) and isinstance(
+                    fired.source, FileEventValue
+                ):
+                    self._told_ns[(fired.subscription_id, fired.source.path)] = int(
+                        float(fired.source.occurred_at) * 1_000_000_000
+                    )
         after = LogPosition(0)
         while page := await self.runtime.read_by_name(
             self.context_id, CONTEXT_REOPENED, after=after, limit=256
         ):
             after, _, message = page[-1]
-            self.unwatched_from_ns = max(
-                self.unwatched_from_ns, int(float(message.meta.at) * 1_000_000_000)
-            )
-        self._reopening_read = True
+            self._reopened_ns = int(float(message.meta.at) * 1_000_000_000)
+        self._history_read = True
 
     def _owed_at_first_reading(
-        self, subscription_id: SubscriptionId
-    ) -> Callable[[_Present], bool] | None:
-        """Which entries of a first reading are changes, `None` for a baseline."""
+        self, subscription_id: SubscriptionId, read_ns: int
+    ) -> Callable[[str, _Present], Change | None] | None:
+        """How each entry of a first reading changed, `None` for a baseline.
+
+        A path told before is told again only for content written since. One
+        reading cannot tell another path's creation from its modification.
+        """
 
         registered_ns = self._registered_ns.get(subscription_id)
         found = subscription_id in self._found_active
         if registered_ns is None and not found:
             return None
+        fired = subscription_id in self._found_fired
+        since_ns = max(read_ns, self._reopened_ns)
+        if registered_ns is not None:
+            registered_ns -= _REGISTRATION_SLACK_NS
+            since_ns = max(since_ns, registered_ns)
 
-        def owed(entry: _Present) -> bool:
-            return (
+        def owed(path: str, entry: _Present) -> Change | None:
+            told_ns = self._told_ns.get((subscription_id, path))
+            if told_ns is not None:
+                return Change.modified if entry.mtime_ns > told_ns else None
+            if (
                 registered_ns is not None
-                and entry.mtime_ns >= registered_ns - _REGISTRATION_SLACK_NS
-            ) or (found and entry.ctime_ns >= self.unwatched_from_ns)
+                and not fired
+                and entry.mtime_ns >= registered_ns
+            ) or (found and entry.ctime_ns >= since_ns):
+                return Change.added
+            return None
 
         return owed
+
+    @contextmanager
+    def _telling(self) -> Iterator[None]:
+        """Hold back the stored time while changes read here are not yet told."""
+
+        self._telling_depth += 1
+        try:
+            yield
+        except BaseException:
+            self._telling_failed = True
+            raise
+        finally:
+            self._telling_depth -= 1
+        self._store_read()
+
+    def _store_read(self) -> None:
+        """Store up to when this Context's files were read and told.
+
+        A Host that dies leaves this time, and the next one owes every file
+        that changed after it and that the log does not show as told. A time
+        that is too old costs nothing but that comparison, so whatever is still
+        on its way keeps the old one: a file that settles, a census entry not
+        matched yet, a wildcard whose folders no census has read.
+        """
+
+        if (
+            self._closing
+            or self._telling_depth
+            or self._telling_failed
+            or self._settling
+            or self._installing
+            or self._census_owed_entries
+            or self._awaiting_registration
+            or any(
+                subscription_id not in self._census_judged
+                and isinstance(
+                    source := target.record.subscription.source, FileEventSource
+                )
+                and _literal_prefixes(source)
+                for subscription_id, target in self._agent_targets.items()
+            )
+        ):
+            return
+        self._write_read(self._read_next_ns)
+
+    def _write_read(self, read_ns: tuple[int, int]) -> None:
+        if not self._agent_targets:
+            return
+        written = self._read_path.with_suffix(".new")
+        try:
+            self._read_path.parent.mkdir(parents=True, exist_ok=True)
+            written.write_text("{} {}".format(*read_ns), encoding="ascii")
+            written.replace(self._read_path)
+        except OSError as error:
+            logger.warning(
+                "[event_source_binding] could not store when files were read | "
+                "context_id={} reason={!r}",
+                self.context_id,
+                str(error),
+            )
+            return
+        self._read_stored = True
 
     async def _agent_changes(
         self, state: ContextState
@@ -1275,7 +1392,7 @@ class _Binding:
                 async with self._file_sources.hold(state, target.record) as source:
                     if source is None:
                         continue
-                    current = _observe_directory(source, compared)
+                    current = await _observe_directory(source, compared)
                 self._directories_observed[slot] = current
                 if isinstance(current, _OverLimit):
                     if not isinstance(previous, _OverLimit):
@@ -1293,18 +1410,21 @@ class _Binding:
                     continue
                 prefix = f"{compared.directory}/" if compared.directory else ""
                 if previous is None:
-                    owed = self._owed_at_first_reading(subscription_id)
+                    owed = self._owed_at_first_reading(
+                        subscription_id, self._read_ns[0]
+                    )
                     if owed is None:
                         continue
-                    owed_change = (
-                        FileChangeKind.CREATED
-                        if FileChangeKind.CREATED in target.changes
-                        else FileChangeKind.MODIFIED
-                    )
                     changed = [
-                        (name, owed_change)
+                        (
+                            name,
+                            FileChangeKind.CREATED
+                            if change is Change.added
+                            and FileChangeKind.CREATED in target.changes
+                            else FileChangeKind.MODIFIED,
+                        )
                         for name, entry in sorted(current.items())
-                        if owed(entry)
+                        if (change := owed(f"{prefix}{name}", entry)) is not None
                     ]
                 else:
                     changed = [
@@ -1367,7 +1487,7 @@ class _Binding:
 
         if self._closing:
             return
-        with self._file_sources.compilation_pass():
+        with self._file_sources.compilation_pass(), self._telling():
             await self._announce_compared_changes()
 
     async def _announce_compared_changes(self) -> None:
@@ -1376,18 +1496,30 @@ class _Binding:
                 return
             state = await self.runtime.current(self.context_id)
             self._agent_subscriptions(state)
-            reopening_owed = bool(self._found_active) and not self._reopening_read
-            if self._awaiting_registration or reopening_owed:
+            if self._agent_targets and not self._read_stored:
+                self._write_read(self._read_ns)
+            history_owed = bool(self._found_active) and not self._history_read
+            if self._awaiting_registration or history_owed:
                 await self._read_registration_times()
-                if reopening_owed:
-                    await self._read_last_reopening()
+                for subscription_id in self._found_fired:
+                    # Its fires say what it is owed without this time.
+                    self._awaiting_registration.pop(subscription_id, None)
+                if history_owed:
+                    await self._read_history()
                 if self._closing:
                     return
                 state = await self.runtime.current(self.context_id)
+            read_ns = time.time_ns()
             fires = await self._agent_changes(state)
             rearmed = await self._rewatch_kernel()
         for record, relative_path, change in fires:
             await self._offer(record, relative_path, change)
+        # A notification may still be on its way for what only a census reads.
+        compared, census = self._read_next_ns
+        self._read_next_ns = (
+            max(compared, read_ns),
+            max(census, read_ns - _NOTIFICATION_LAG_NS),
+        )
         if rearmed:
             await self.announce_compared_changes()
         frame = self._census_frame
@@ -1535,55 +1667,37 @@ class _Binding:
                             except (FileNotFoundError, NotADirectoryError):
                                 census_paths.discard(path)
             for subscription_id, target in self._agent_targets.items():
-                wanted: list[tuple[str, Path]] = []
                 async with self._file_sources.hold(state, target.record) as source:
                     if source is None:
                         continue
-                    token = source.notification_root.token
+                    root = Path(source.notification_root.token)
                     for compared in target.directories:
-                        directory = Path(token) / compared.directory
-                        if directory not in directories:
-                            continue
+                        directory = root / compared.directory
                         reading = self._directories_observed.get(
                             (subscription_id, compared.directory)
                         )
                         if (
-                            FileChangeKind.MODIFIED not in target.changes
-                            or reading is None
+                            directory not in directories
+                            or FileChangeKind.MODIFIED not in target.changes
                             or isinstance(reading, _OverLimit)
+                            or not reading
                         ):
                             continue
-                        wanted.extend(
-                            (
-                                f"{compared.directory}/{name}"
-                                if compared.directory
-                                else name,
-                                directory / name,
+                        try:
+                            opened_entries = await source.duplicate_entries(
+                                compared.directory,
+                                reading,
+                                limit=max(
+                                    0, capacity - len(subdirectories) - len(entries)
+                                ),
+                                release=release,
                             )
-                            for name in reading
+                        except (FileNotFoundError, NotADirectoryError):
+                            continue
+                        entries.update(
+                            (directory / name, descriptor)
+                            for name, descriptor in opened_entries.items()
                         )
-                for start in range(0, len(wanted), _KERNEL_PAGE):
-                    if len(entries) >= capacity - len(subdirectories):
-                        break
-                    # Never retain current authority across this cooperative
-                    # yield: each page of entries is acquired afresh.
-                    await checkpoint()
-                    async with self._file_sources.hold(state, target.record) as source:
-                        if source is None or source.notification_root.token != token:
-                            break
-                        for relative, path in wanted[start : start + _KERNEL_PAGE]:
-                            if len(entries) >= capacity - len(subdirectories):
-                                break
-                            try:
-                                metadata = source.observe(relative)
-                                if metadata is None or metadata.is_symlink:
-                                    continue
-                                with source.borrow_entry(relative) as held:
-                                    descriptor = os.dup(held)
-                                    release.callback(os.close, descriptor)
-                                    entries[path] = descriptor
-                            except (FileNotFoundError, NotADirectoryError):
-                                continue
             self._census_paths = frozenset(census_paths)
             opened, opened_subdirectories = kernel.watch(
                 directories, subdirectories, entries, self.context_id
@@ -1821,7 +1935,7 @@ class _Binding:
         derives afresh.
         """
 
-        with self._file_sources.compilation_pass():
+        with self._file_sources.compilation_pass(), self._telling():
             current = await self._notification_census(roots, notifier, scope)
             batch = self._notification_changes(previous, current)
             # An owed entry that also changed since the last census is in the
@@ -2038,15 +2152,14 @@ class _Binding:
                                 tree.readings.pop(key, None)
                             else:
                                 tree.readings[key] = _reading(itself)
-                        page = source.notification_page(
+                        page = await source.notification_page(
                             directory,
                             watch_directory=partial(
                                 notifier.watch_directory, tree.token, directory
                             ),
-                            limit=_CENSUS_PAGE,
                         )
                     else:
-                        page = source.notification_page_after(rest, limit=_CENSUS_PAGE)
+                        page = await source.notification_page_after(rest)
                 except PermissionError:
                     return None
                 except OSError as error:
@@ -2102,13 +2215,13 @@ class _Binding:
                     if baseline.get(path) != present
                 }
             else:
-                is_owed = self._owed_at_first_reading(subscription_id)
+                is_owed = self._owed_at_first_reading(subscription_id, self._read_ns[1])
                 if is_owed is None:
                     continue
                 owed = {
-                    path: Change.added
+                    path: change
                     for path, present in reading.items()
-                    if is_owed(present)
+                    if (change := is_owed(path[1], present)) is not None
                 }
             if self._installing:
                 # The installation's last census is its baseline.
@@ -2146,7 +2259,9 @@ class _Binding:
 
     def _stop_watching(self) -> None:
         if not self._closing and self._known_subscriptions is not None:
-            self.unwatched_from_ns = time.time_ns()
+            # A binding that ends in order waits for no notification.
+            self._read_next_ns = (self._read_next_ns[0], time.time_ns())
+            self._store_read()
         self._closing = True
 
     async def aclose(self) -> None:
@@ -2300,7 +2415,7 @@ class _Binding:
         # matched every directory it could name has been read: a path the
         # comparison holds is left to it, and a path it does not hold -- its
         # directory is over the limit -- still fires from the notification.
-        with self._file_sources.compilation_pass():
+        with self._file_sources.compilation_pass(), self._telling():
             await self.announce_compared_changes()
             if notifications:
                 state = await self.runtime.current(self.context_id)
@@ -2489,7 +2604,7 @@ class _Binding:
                 continue
             earliest = min(waiting.since for waiting in self._settling.values())
             await anyio.sleep(max(0.0, earliest + self._settle_seconds - self._clock()))
-            with self._file_sources.compilation_pass():
+            with self._file_sources.compilation_pass(), self._telling():
                 await self._settle()
 
     async def _submit(
@@ -2580,7 +2695,6 @@ class EventSourceBindingRuntime:
         # after another while the API already answers. What changes from here on
         # is reported at a binding's first look, so no start waits for it.
         self._opened_ns = time.time_ns()
-        self._unwatched_from_ns: dict[ContextId, int] = {}
         # Every Context's binding draws its entry notifications from this one
         # budget, so watches cannot spend the Host's open-file limit.
         self._entry_budget = _EntryBudget(entry_notification_budget())
@@ -2598,7 +2712,7 @@ class EventSourceBindingRuntime:
             file_sources=self._file_sources,
             settle_seconds=self._settle_seconds,
             clock=self._clock,
-            unwatched_from_ns=self._unwatched_from_ns.get(context_id, self._opened_ns),
+            opened_ns=self._opened_ns,
         )
         self._bindings[context_id] = binding
         await task_group.start(self._run, binding)
@@ -2715,7 +2829,6 @@ class EventSourceBindingRuntime:
         try:
             await binding.run(task_status=task_status)
         finally:
-            self._unwatched_from_ns[binding.context_id] = binding.unwatched_from_ns
             if self._bindings.get(binding.context_id) is binding:
                 del self._bindings[binding.context_id]
                 self._file_sources.close_context(binding.context_id)
