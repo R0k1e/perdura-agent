@@ -31,7 +31,10 @@ from perdura.app.context_provisioning import ContextProvisioningService
 from perdura.app.context_settings_use_cases import ContextSettingsUseCases
 from perdura.app.context_use_cases import ContextUseCases
 from perdura.app.settings_use_cases import SettingsUseCases
-from perdura.kernel.context.permissions import resolve_context_permissions
+from perdura.kernel.context.permissions import (
+    HostApprovalGrants,
+    resolve_context_permissions,
+)
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
@@ -51,7 +54,12 @@ def _boundary(tmp_path, *, principal="operator"):
             provisioning=MagicMock(spec=ContextProvisioningService),
             folders=workspace_folder_policy(Path("/nonexistent-perdura-instance")),
         )
-        context_settings = ContextSettingsUseCases(runtime, config, settings=settings)
+        context_settings = ContextSettingsUseCases(
+            runtime,
+            config,
+            settings=settings,
+            approval_grants=HostApprovalGrants(),
+        )
 
     app = FastAPI()
     app.include_router(router)

@@ -265,7 +265,7 @@ class ContextSettingsUseCases:
         config: SettingsConfig,
         *,
         settings: SettingsUseCases,
-        approval_grants: HostApprovalGrants | None = None,
+        approval_grants: HostApprovalGrants,
     ) -> None:
         self._runtime = runtime
         self._config = config

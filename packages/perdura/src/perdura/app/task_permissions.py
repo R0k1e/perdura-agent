@@ -252,7 +252,7 @@ async def revoke_context_task_permission(
     context_id: ContextId,
     entry: AlwaysAllowEntry,
     *,
-    approval_grants: HostApprovalGrants | None,
+    approval_grants: HostApprovalGrants,
 ) -> TaskPermissionRevocation:
     """Commit revocation of one exact workspace grant and clear Host-cached grants."""
 
@@ -275,8 +275,7 @@ async def revoke_context_task_permission(
                 ),
             ),
         )
-        if approval_grants is not None:
-            approval_grants.revoke(str(context_id), entry)
+        approval_grants.revoke(str(context_id), entry)
         stored_id = stored_message_id(command_id, receipt.message_ids) or message_id
         positioned = await runtime.get_message(context_id, stored_id)
         revoked = (
