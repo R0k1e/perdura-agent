@@ -16,7 +16,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@tanstack/react-query", () => ({
   useMutation: () => ({ error: null, isPending: false, mutate: vi.fn() }),
   useQueryClient: () => ({ invalidateQueries: vi.fn(), setQueryData: vi.fn() }),
-  useQuery: () => ({ data: { context_id: "child-context", inference_id: null, revision: 7, lineage: [], config: mocks.configurationData() }, isPending: false, error: null, refetch: vi.fn() }),
+  useQuery: ({ queryKey }: { queryKey: readonly unknown[] }) => queryKey[1] === "im-presence" ? { data: [], error: null, isError: false } : ({ data: { context_id: "child-context", inference_id: null, revision: 7, lineage: [], config: mocks.configurationData() }, isPending: false, error: null, refetch: vi.fn() }),
 }));
 
 // The capabilities region reaches the one frame component for its UI preview,

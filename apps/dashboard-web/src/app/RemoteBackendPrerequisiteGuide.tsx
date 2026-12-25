@@ -5,112 +5,39 @@ import {
   LinuxLogo,
   WindowsLogo,
 } from "@phosphor-icons/react";
-import QRCode from "qrcode";
-import {
-  useEffect,
-  useState,
-  type PropsWithChildren,
-  type ReactNode,
-} from "react";
+import { useState, type PropsWithChildren, type ReactNode } from "react";
 import { t } from "@/infra/i18n/t";
 import type { TranslationKey } from "@/infra/i18n/t";
 import { FailureNote } from "@/infra/platform/failurePresentation";
 import { Button } from "@/primitives/Button";
 import { useCopyToClipboard } from "@/primitives/useCopyToClipboard";
+import { useQrImage } from "@/primitives/useQrImage";
 import { hint } from "@/primitives/tooltip";
 
-export enum RemoteDeviceKind {
-  Ios = "ios",
-  Android = "android",
-  Windows = "windows",
-  Macos = "macos",
-  Linux = "linux",
-}
-
-// How a device kind actually completes Tailscale sign-in: a GUI platform's
-// installed app prompts for it automatically, while Linux has no such
-// prompt and requires running `tailscale up` in a terminal.
-enum SignInMethod {
-  App = "app",
-  Cli = "cli",
-}
-
-enum PrerequisiteStage {
-  SelectDevice = "select-device",
-  Install = "install",
-  SignIn = "sign-in",
-  VerifyDevice = "verify-device",
-  Ready = "ready",
-}
-
-// The fixed order the progress rail walks. Hoisted so both the render loop and
-// the "how far along is the operator" lookup below read the same sequence.
-const PROGRESS_STAGES: readonly PrerequisiteStage[] = [
-  PrerequisiteStage.SelectDevice,
-  PrerequisiteStage.Install,
-  PrerequisiteStage.SignIn,
-  PrerequisiteStage.VerifyDevice,
-  PrerequisiteStage.Ready,
-];
-
-// The accessible name for a completed step's return button. Ready never
-// appears here — it is the last stage, so it is never "completed" — but the
-// map stays total (one entry per stage) rather than partial, so no reader
-// needs a fallback branch to reach for its Ready arm.
-const RETURN_TO_STAGE_LABEL_KEY: Readonly<Record<PrerequisiteStage, TranslationKey>> =
-  Object.freeze({
-    [PrerequisiteStage.SelectDevice]: "app.remoteBackendGuide.chooseDeviceTitle",
-    [PrerequisiteStage.Install]: "app.remoteBackendGuide.installTitle",
-    [PrerequisiteStage.SignIn]: "app.remoteBackendGuide.signInTitle",
-    [PrerequisiteStage.VerifyDevice]: "app.remoteBackendGuide.verifyDeviceTitle",
-    [PrerequisiteStage.Ready]: "app.remoteBackendGuide.progressLabel",
-  });
-
-type RemoteDeviceOption = {
-  kind: RemoteDeviceKind;
+type RemoteDevice = Readonly<{
   label: string;
   downloadUrl: string;
   icon: ReactNode;
-  signInMethod: SignInMethod;
-};
+  /** Linux has no app that asks for the sign-in, so it takes a command. */
+  signsInByCommand?: true;
+}>;
 
-const DEVICE_OPTIONS: Readonly<Record<RemoteDeviceKind, RemoteDeviceOption>> = {
-  [RemoteDeviceKind.Ios]: {
-    kind: RemoteDeviceKind.Ios,
-    label: "iPhone / iPad",
-    downloadUrl: "https://tailscale.com/download/ios",
-    icon: <AppleLogo size={17} weight="bold" />,
-    signInMethod: SignInMethod.App,
-  },
-  [RemoteDeviceKind.Android]: {
-    kind: RemoteDeviceKind.Android,
-    label: "Android",
-    downloadUrl: "https://tailscale.com/download/android",
-    icon: <AndroidLogo size={17} weight="bold" />,
-    signInMethod: SignInMethod.App,
-  },
-  [RemoteDeviceKind.Windows]: {
-    kind: RemoteDeviceKind.Windows,
-    label: "Windows",
-    downloadUrl: "https://tailscale.com/download/windows",
-    icon: <WindowsLogo size={17} weight="bold" />,
-    signInMethod: SignInMethod.App,
-  },
-  [RemoteDeviceKind.Macos]: {
-    kind: RemoteDeviceKind.Macos,
-    label: "macOS",
-    downloadUrl: "https://tailscale.com/download/mac",
-    icon: <AppleLogo size={17} weight="bold" />,
-    signInMethod: SignInMethod.App,
-  },
-  [RemoteDeviceKind.Linux]: {
-    kind: RemoteDeviceKind.Linux,
-    label: "Linux",
-    downloadUrl: "https://tailscale.com/download/linux",
-    icon: <LinuxLogo size={17} weight="bold" />,
-    signInMethod: SignInMethod.Cli,
-  },
-};
+const DEVICES: readonly RemoteDevice[] = [
+  { label: "iPhone / iPad", downloadUrl: "https://tailscale.com/download/ios", icon: <AppleLogo size={17} weight="bold" /> },
+  { label: "Android", downloadUrl: "https://tailscale.com/download/android", icon: <AndroidLogo size={17} weight="bold" /> },
+  { label: "Windows", downloadUrl: "https://tailscale.com/download/windows", icon: <WindowsLogo size={17} weight="bold" /> },
+  { label: "macOS", downloadUrl: "https://tailscale.com/download/mac", icon: <AppleLogo size={17} weight="bold" /> },
+  { label: "Linux", downloadUrl: "https://tailscale.com/download/linux", icon: <LinuxLogo size={17} weight="bold" />, signsInByCommand: true },
+];
+
+/** The steps in order; the last has no confirmation, because it ends in the caller's own form. */
+const STEPS: readonly { title: TranslationKey; detail?: TranslationKey; confirm?: TranslationKey }[] = [
+  { title: "app.remoteBackendGuide.chooseDeviceTitle", detail: "app.remoteBackendGuide.chooseDeviceDetail" },
+  { title: "app.remoteBackendGuide.installTitle", detail: "app.remoteBackendGuide.installDetail", confirm: "app.remoteBackendGuide.installedConfirmation" },
+  { title: "app.remoteBackendGuide.signInTitle", detail: "app.remoteBackendGuide.signInDetail", confirm: "app.remoteBackendGuide.signInConfirmation" },
+  { title: "app.remoteBackendGuide.verifyDeviceTitle", detail: "app.remoteBackendGuide.verifyDeviceDetail", confirm: "app.remoteBackendGuide.deviceVisibleConfirmation" },
+  { title: "app.remoteBackendGuide.progressLabel" },
+];
 
 /**
  * One presentation for every value the operator has to match character by
@@ -123,6 +50,8 @@ export function IdentityValue({ children }: { children: string }) {
   return <span className="chip chip--mono identity-value">{children}</span>;
 }
 
+const PURPOSE_QR = { scale: 7 };
+
 export function PurposeQrCode({
   label,
   url,
@@ -130,31 +59,8 @@ export function PurposeQrCode({
   label: string;
   url: string;
 }) {
-  const [image, setImage] = useState("");
-  const [generationFailed, setGenerationFailed] = useState(false);
+  const { image, failure } = useQrImage(url, PURPOSE_QR);
   const { copied, copy } = useCopyToClipboard();
-
-  useEffect(() => {
-    let active = true;
-    setImage("");
-    setGenerationFailed(false);
-    void QRCode.toDataURL(url, {
-      errorCorrectionLevel: "M",
-      margin: 1,
-      scale: 7,
-    }).then((nextImage) => {
-      if (active) {
-        setImage(nextImage);
-      }
-    }).catch(() => {
-      if (active) {
-        setGenerationFailed(true);
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, [url]);
 
   return (
     <Grid columns="implicit" gap="normal" className="purpose-qr">
@@ -182,7 +88,7 @@ export function PurposeQrCode({
             : t("app.remoteBackendGuide.scanOrCopy")}
         </small>
       </Button>
-      {generationFailed ? (
+      {failure !== null ? (
         <FailureNote failure={t("app.remoteBackendGuide.qrGenerationFailed")} />
       ) : null}
     </Grid>
@@ -195,19 +101,13 @@ export function RemoteBackendPrerequisiteGuide({
 }: PropsWithChildren<{
   className: string;
 }>) {
-  const [stage, setStage] = useState(PrerequisiteStage.SelectDevice);
-  const [deviceKind, setDeviceKind] = useState<RemoteDeviceKind | null>(null);
-  const device =
-    deviceKind === null ? null : DEVICE_OPTIONS[deviceKind];
-
-  function selectDevice(kind: RemoteDeviceKind) {
-    setDeviceKind(kind);
-    setStage(PrerequisiteStage.Install);
-  }
+  const [index, setIndex] = useState(0);
+  const [device, setDevice] = useState<RemoteDevice | null>(null);
+  const step = STEPS[index];
 
   function restart() {
-    setDeviceKind(null);
-    setStage(PrerequisiteStage.SelectDevice);
+    setDevice(null);
+    setIndex(0);
   }
 
   return (
@@ -216,137 +116,50 @@ export function RemoteBackendPrerequisiteGuide({
         aria-label={t("app.remoteBackendGuide.progressLabel")}
         className="remote-backend-progress"
       >
-        {PROGRESS_STAGES.map((progressStage, index) => {
-          const isCurrent = stage === progressStage;
-          // A step is reachable again only once it has been passed: the
-          // current step is already where the operator is, and a step ahead
-          // has not been earned yet (its section requires state — a chosen
-          // device — that later stages may not have produced).
-          const isCompleted = PROGRESS_STAGES.indexOf(stage) > index;
-          return (
-            <li
-              aria-current={isCurrent ? "step" : undefined}
-              className={isCurrent ? "is-active" : ""}
-              key={progressStage}
-            >
-              {isCompleted ? (
-                <Button
-                  aria-label={t(RETURN_TO_STAGE_LABEL_KEY[progressStage])}
-                  onClick={() => setStage(progressStage)}
-                  variant="row"
-                >
-                  {index + 1}
-                </Button>
-              ) : (
-                <span aria-disabled="true">{index + 1}</span>
-              )}
-            </li>
-          );
-        })}
+        {STEPS.map(({ title }, at) => (
+          <li aria-current={at === index ? "step" : undefined} className={at === index ? "is-active" : ""} key={title}>
+            {/* Only a passed step can be returned to: a later one still needs what this one asks. */}
+            {at < index
+              ? <Button aria-label={t(title)} onClick={() => setIndex(at)} variant="row">{at + 1}</Button>
+              : <span aria-disabled="true">{at + 1}</span>}
+          </li>
+        ))}
       </Grid>
-
-      {stage === PrerequisiteStage.SelectDevice ? (
-        <Grid as="section" columns="implicit" gap="normal" className="remote-backend-stage">
-          <strong>{t("app.remoteBackendGuide.chooseDeviceTitle")}</strong>
-          <p>{t("app.remoteBackendGuide.chooseDeviceDetail")}</p>
-          <Grid columns="implicit" gap="tight" className="remote-device-options">
-            {Object.values(DEVICE_OPTIONS).map((option) => (
-              <Button
-                key={option.kind}
-                onClick={() => selectDevice(option.kind)}
-                variant="secondary"
-              >
-                {option.icon}
-                {option.label}
-              </Button>
-            ))}
-          </Grid>
-        </Grid>
-      ) : null}
-
-      {stage === PrerequisiteStage.Install && device !== null ? (
-        <Grid as="section" columns="implicit" gap="normal" className="remote-backend-stage">
-          <span className="kicker">
-            {t("app.remoteBackendGuide.installKicker", {
-              device: device.label,
-            })}
-          </span>
-          <strong>{t("app.remoteBackendGuide.installTitle")}</strong>
-          <p>{t("app.remoteBackendGuide.installDetail")}</p>
-          <a
-            className="btn btn--primary remote-backend-install-link"
-            href={device.downloadUrl}
-            rel="noopener noreferrer"
-            target="_blank"
-          >
-            {t("app.remoteBackendGuide.downloadTailscale")}
-          </a>
-          <Row align="center" gap="tight" wrap="wrap" className="remote-backend-stage-actions">
-            <Button onClick={restart} variant="secondary">
-              {t("app.remoteBackendGuide.changeDevice")}
-            </Button>
-            <Button
-              onClick={() => setStage(PrerequisiteStage.SignIn)}
-              variant="primary"
-            >
-              {t("app.remoteBackendGuide.installedConfirmation")}
-            </Button>
-          </Row>
-        </Grid>
-      ) : null}
-
-      {stage === PrerequisiteStage.SignIn && device !== null ? (
-        <Grid as="section" columns="implicit" gap="normal" className="remote-backend-stage">
-          <strong>{t("app.remoteBackendGuide.signInTitle")}</strong>
-          <p>{t("app.remoteBackendGuide.signInDetail")}</p>
-          {device.signInMethod === SignInMethod.Cli ? (
-            <>
-              <p>{t("app.remoteBackendGuide.signInCliGuidance")}</p>
-              <code>{t("app.remoteBackendGuide.signInCliCommand")}</code>
-            </>
-          ) : (
-            <p>{t("app.remoteBackendGuide.signInAppGuidance")}</p>
-          )}
-          <Row align="center" gap="tight" wrap="wrap" className="remote-backend-stage-actions">
-            <Button onClick={restart} variant="secondary">
-              {t("app.remoteBackendGuide.changeDevice")}
-            </Button>
-            <Button
-              onClick={() => setStage(PrerequisiteStage.VerifyDevice)}
-              variant="primary"
-            >
-              {t("app.remoteBackendGuide.signInConfirmation")}
-            </Button>
-          </Row>
-        </Grid>
-      ) : null}
-
-      {stage === PrerequisiteStage.VerifyDevice ? (
-        <Grid as="section" columns="implicit" gap="normal" className="remote-backend-stage">
-          <strong>{t("app.remoteBackendGuide.verifyDeviceTitle")}</strong>
-          <p>{t("app.remoteBackendGuide.verifyDeviceDetail")}</p>
-          <Row align="center" gap="tight" wrap="wrap" className="remote-backend-stage-actions">
-            <Button onClick={restart} variant="secondary">
-              {t("app.remoteBackendGuide.changeDevice")}
-            </Button>
-            <Button
-              onClick={() => setStage(PrerequisiteStage.Ready)}
-              variant="primary"
-            >
-              {t("app.remoteBackendGuide.deviceVisibleConfirmation")}
-            </Button>
-          </Row>
-        </Grid>
-      ) : null}
-
-      {stage === PrerequisiteStage.Ready ? (
-        <Grid as="section" columns="implicit" gap="normal" className="remote-backend-stage">
+      <Grid as="section" columns="implicit" gap="normal" className="remote-backend-stage">
+        {step?.detail === undefined ? <>
           {children}
-          <Button onClick={restart} variant="secondary">
-            {t("app.remoteBackendGuide.startOver")}
-          </Button>
-        </Grid>
-      ) : null}
+          <Button onClick={restart} variant="secondary">{t("app.remoteBackendGuide.startOver")}</Button>
+        </> : <>
+          {index === 1 ? <span className="kicker">{t("app.remoteBackendGuide.installKicker", { device: device?.label ?? "" })}</span> : null}
+          <strong>{t(step.title)}</strong>
+          <p>{t(step.detail)}</p>
+          {index === 0 ? (
+            <Grid columns="implicit" gap="tight" className="remote-device-options">
+              {DEVICES.map((option) => (
+                <Button key={option.label} onClick={() => { setDevice(option); setIndex(1); }} variant="secondary">
+                  {option.icon}
+                  {option.label}
+                </Button>
+              ))}
+            </Grid>
+          ) : null}
+          {index === 1 ? (
+            <a className="btn btn--primary remote-backend-install-link" href={device?.downloadUrl} rel="noopener noreferrer" target="_blank">
+              {t("app.remoteBackendGuide.downloadTailscale")}
+            </a>
+          ) : null}
+          {index !== 2 ? null : device?.signsInByCommand ? <>
+            <p>{t("app.remoteBackendGuide.signInCliGuidance")}</p>
+            <code>{t("app.remoteBackendGuide.signInCliCommand")}</code>
+          </> : <p>{t("app.remoteBackendGuide.signInAppGuidance")}</p>}
+          {step.confirm === undefined ? null : (
+            <Row align="center" gap="tight" wrap="wrap" className="remote-backend-stage-actions">
+              <Button onClick={restart} variant="secondary">{t("app.remoteBackendGuide.changeDevice")}</Button>
+              <Button onClick={() => setIndex(index + 1)} variant="primary">{t(step.confirm)}</Button>
+            </Row>
+          )}
+        </>}
+      </Grid>
     </Grid>
   );
 }

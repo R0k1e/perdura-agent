@@ -29,6 +29,16 @@ const PLUGIN_CONFIG_FORM_ID = "plugin-config-editor-form";
  */
 export const PluginConfigSaveSlotContext = createContext<HTMLElement | null>(null);
 
+/** One labelled control of an editor. */
+export function PluginConfigField({ children, label }: { children: ReactNode; label: string }) {
+  return (
+    <Grid as="label" columns="implicit" gap="tight" className="plugin-config-field">
+      <span>{label}</span>
+      {children}
+    </Grid>
+  );
+}
+
 /**
  * The single save-bearing form for every plugin configuration editor. It owns the
  * submit control so that no editor can grow its own variant, and it renders that

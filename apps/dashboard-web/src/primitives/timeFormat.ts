@@ -169,24 +169,8 @@ function crossesYear(epochMillis: number, now: number, timeZone: string | undefi
  * "Jan 5, 14:22" for a same-year instant, "Jan 5, 2024, 14:22" once the year
  * differs from `now`'s. The general-purpose absolute label.
  */
-export function formatAbsoluteInstant(
-  epochSeconds: number | null | undefined,
-  now: number = Date.now(),
-): string {
-  if (!isRecordedInstant(epochSeconds)) {
-    return t("primitives.timeFormat.unrecorded");
-  }
-  const timeZone = timeZoneOption();
-  const instantMillis = epochSeconds * 1000;
-  const showYear = crossesYear(instantMillis, now, timeZone);
-  return dateTimeFormat(getLocale(), {
-    year: showYear ? "numeric" : undefined,
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZone,
-  }).format(instantMillis);
+export function formatAbsoluteInstant(epochSeconds: number | null | undefined, now: number = Date.now()): string {
+  return formatDayInstant(epochSeconds, now, { hour: "2-digit", minute: "2-digit" });
 }
 
 /**
@@ -194,20 +178,19 @@ export function formatAbsoluteInstant(
  * `now`'s. Used where only the day matters — the events density axis' day
  * window label, and the `date` half of `formatLifecycleParts`.
  */
-export function formatDateInstant(
-  epochSeconds: number | null | undefined,
-  now: number = Date.now(),
-): string {
-  if (!isRecordedInstant(epochSeconds)) {
-    return t("primitives.timeFormat.unrecorded");
-  }
+export function formatDateInstant(epochSeconds: number | null | undefined, now: number = Date.now()): string {
+  return formatDayInstant(epochSeconds, now, {});
+}
+
+function formatDayInstant(epochSeconds: number | null | undefined, now: number, clock: Intl.DateTimeFormatOptions): string {
+  if (!isRecordedInstant(epochSeconds)) return t("primitives.timeFormat.unrecorded");
   const timeZone = timeZoneOption();
   const instantMillis = epochSeconds * 1000;
-  const showYear = crossesYear(instantMillis, now, timeZone);
   return dateTimeFormat(getLocale(), {
-    year: showYear ? "numeric" : undefined,
+    year: crossesYear(instantMillis, now, timeZone) ? "numeric" : undefined,
     month: "short",
     day: "numeric",
+    ...clock,
     timeZone,
   }).format(instantMillis);
 }
@@ -275,7 +258,7 @@ export function formatRelativeInstant(
 
 // --- Lifecycle triple ---------------------------------------------------
 
-export type LifecycleTimestampParts = Readonly<{
+type LifecycleTimestampParts = Readonly<{
   date: string;
   dateTime: string;
   time: string;
@@ -310,5 +293,3 @@ export function formatLifecycleParts(
     }).format(instant),
   };
 }
-
-// --- Sorting --------------------------------------------------------------

@@ -1,6 +1,7 @@
-import { Cluster, Grid, Text } from "@/primitives/StyleUtilities";
+import { Cluster, Grid } from "@/primitives/StyleUtilities";
 import { QrCode } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   getPluginConfigUiApiV1PluginsNameVersionConfigGet,
   getPluginImContractUiApiV1PluginsNameImContractGet,
@@ -11,13 +12,9 @@ import {
 } from "@/generated/ui/client";
 import {
   DashboardIMSetupSessionStatusView,
-  type DashboardIMSetupContractViewOutput,
   type DashboardIMSetupSessionStatusViewOutput,
   type DashboardIMProfileConfigViewOutput,
-  type DashboardIMPresenceViewOutput,
   type DashboardIMPluginConfigViewOutput,
-  type JsonObjectOutput,
-  type PluginConfigEntryRemovalOutput,
 } from "@/generated/ui/schemas";
 import type { ApiClient } from "@/infra/platform/apiClient";
 import { localizedText, t } from "@/infra/i18n";
@@ -31,20 +28,14 @@ import { DisclosurePanel } from "@/primitives/DisclosurePanel";
 import { useAction } from "@/primitives/useAction";
 import { Button } from "@/primitives/Button";
 import { CheckboxControl } from "@/primitives/CheckboxControl";
-import { PluginConfigForm } from "./PluginConfigForm";
+import { PluginConfigField, PluginConfigForm } from "./PluginConfigForm";
 import { PluginIMPresenceCard } from "./PluginIMPresenceCard";
 import type { PluginConfigSaveHandler } from "./PluginConfigEditor";
-import { pluginConfigDraftView } from "./PluginConfigEditor";
-import {
-  PluginInheritedConfigEntry,
-  PluginRemovedConfigEntry,
-} from "./PluginConfigEntry";
-import {
-  pluginConfigEntries,
-  pluginConfigEntryGroups,
-  pluginConfigWithField,
-} from "./pluginConfigOrigin";
+import { PluginAncestorEntries, usePluginConfigEntries } from "./PluginConfigEntry";
+import { pluginConfigEntries } from "./pluginConfigOrigin";
+import { CARD_QR_COLORS, useQrImage } from "@/primitives/useQrImage";
 
+const SETUP_QR = { color: CARD_QR_COLORS, width: 220 };
 const IM_PROFILES_FIELD = "profiles";
 const IM_PROFILE_IDENTITY = "name";
 const IM_SETUP_OWNER = { owner_id: "instance", scope: "instance" as const };
@@ -62,100 +53,25 @@ export function PluginIMConfigurationEditor({
   routeApi: ApiClient;
   view: DashboardIMPluginConfigViewOutput;
 }) {
-  // The editor holds this scope's own connections. What reaches it from an
-  // ancestor is rendered beside them and is not part of what it writes back.
-  const [profiles, setProfiles] = useState<readonly DashboardIMProfileConfigViewOutput[]>(
-    () => pluginConfigEntries(
-      view.local_values,
-      IM_PROFILES_FIELD,
-      IM_PROFILE_IDENTITY,
-    ).map((entry) => entry as unknown as DashboardIMProfileConfigViewOutput),
-  );
-  const [removals, setRemovals] = useState<readonly PluginConfigEntryRemovalOutput[]>(
-    view.removals,
-  );
-  const [contract, setContract] = useState<DashboardIMSetupContractViewOutput | null>(null);
+  const list = usePluginConfigEntries<DashboardIMProfileConfigViewOutput>(view, IM_PROFILES_FIELD, view.values.profiles);
+  const { entries: profiles, setEntries: setProfiles, update: updateProfile } = list;
+  const contractQuery = useQuery({
+    queryKey: ["plugins", "im-contract", routeApi.rootUrl(), view.name],
+    queryFn: ({ signal }) => getPluginImContractUiApiV1PluginsNameImContractGet(view.name, { signal }, routeApi.fetch),
+  });
+  const contract = contractQuery.data ?? null;
+  const presenceQuery = useQuery({
+    queryKey: ["plugins", "im-presence", routeApi.rootUrl()],
+    queryFn: ({ signal }) => readImPresenceUiApiV1PluginsImPresenceGet({ signal }, routeApi.fetch),
+    refetchInterval: IM_PRESENCE_REFRESH_MS,
+  });
+  const presence = presenceQuery.isError ? [] : presenceQuery.data ?? [];
   const [session, setSession] = useState<DashboardIMSetupSessionStatusViewOutput | null>(null);
   const [sessionProfileName, setSessionProfileName] = useState<string | null>(null);
   const [sessionSubscriptionRevision, setSessionSubscriptionRevision] = useState(0);
-  const [qrImage, setQrImage] = useState("");
-  const { busy: sessionBusy, failure: error, run, setFailure: setError } = useAction();
-  const [presence, setPresence] = useState<readonly DashboardIMPresenceViewOutput[]>([]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const read = () => {
-      void readImPresenceUiApiV1PluginsImPresenceGet(undefined, routeApi.fetch)
-        .then((rows) => {
-          if (!cancelled) {
-            setPresence(rows);
-          }
-        })
-        .catch(() => {
-          if (!cancelled) {
-            setPresence([]);
-          }
-        });
-    };
-    read();
-    const timer = window.setInterval(read, IM_PRESENCE_REFRESH_MS);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [routeApi.fetch]);
-
-  useEffect(() => {
-    let cancelled = false;
-    setContract(null);
-    setError(null);
-    void getPluginImContractUiApiV1PluginsNameImContractGet(
-      view.name,
-      undefined,
-      routeApi.fetch,
-    ).then((value) => {
-      if (!cancelled) {
-        setContract(value);
-      }
-    }).catch((reason: unknown) => {
-      if (!cancelled) {
-        setError(reason);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [routeApi.fetch, view.name]);
-
-  useEffect(() => {
-    let cancelled = false;
-    if (session?.qr_content === undefined || session.qr_content === null || session.qr_content === "") {
-      setQrImage("");
-      return () => {
-        cancelled = true;
-      };
-    }
-    void import("qrcode")
-      .then((module) => module.toDataURL(session.qr_content ?? "", {
-        color: { dark: "#26221d", light: "#ffffff" },
-        errorCorrectionLevel: "M",
-        margin: 1,
-        width: 220,
-      }))
-      .then((value) => {
-        if (!cancelled) {
-          setQrImage(value);
-        }
-      })
-      .catch((reason: unknown) => {
-        if (!cancelled) {
-          setError(reason);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [session?.qr_content]);
+  const { busy: sessionBusy, failure, run, setFailure: setError } = useAction();
+  const { image: qrImage, failure: qrFailure } = useQrImage(session?.qr_content ?? "", SETUP_QR);
+  const error = failure ?? contractQuery.error ?? qrFailure;
 
   useEffect(() => {
     if (session?.session_id === undefined || session.session_id === "") {
@@ -261,35 +177,16 @@ export function PluginIMConfigurationEditor({
     });
   }
 
-  function updateProfileField(index: number, key: string, value: string): void {
-    setProfiles(profiles.map((profile, profileIndex) =>
-      profileIndex === index
-        ? { ...profile, fields: { ...profile.fields, [key]: value } }
-        : profile,
-    ));
-  }
-
-  const localValues: JsonObjectOutput = pluginConfigWithField(
-    { ...view.local_values },
-    IM_PROFILES_FIELD,
-    profiles,
-  );
-  const groups = pluginConfigEntryGroups(
-    pluginConfigDraftView(view, localValues, removals),
-    view.values.profiles as unknown as readonly Record<string, unknown>[],
-    IM_PROFILES_FIELD,
-  );
-
   return (
     <PluginConfigForm
       busy={busy}
       editorKind="im"
       hasFields
-      onSubmit={() => onSave({ removals, values: localValues })}
+      onSubmit={() => onSave(list.draft)}
     >
       {contract === null && error === null ? <p className="status-note">{t("plugins.detail.loadingIMContract")}</p> : null}
       <FailureNote failure={error} />
-      {profiles.length === 0 && groups.inherited.length === 0 && groups.removed.length === 0 ? (
+      {list.empty ? (
         <Grid columns="implicit" gap="normal" className="plugin-detail-inline-state">
           <p className="status-note">{t("plugins.detail.noIMProfiles")}</p>
           <Button
@@ -318,11 +215,7 @@ export function PluginIMConfigurationEditor({
           <Cluster as="label" wrap="nowrap" gap="tight" className="perdura-text-metadata plugin-config-check">
             <CheckboxControl
               checked={profile.enabled}
-              onChange={(event) => setProfiles(profiles.map((candidate, profileIndex) =>
-                profileIndex === index
-                  ? { ...candidate, enabled: event.target.checked }
-                  : candidate,
-              ))}
+              onChange={({ target: { checked } }) => updateProfile(index, (current) => ({ ...current, enabled: checked }))}
             />
             <span>{t("plugins.detail.useConnection")}</span>
           </Cluster>
@@ -334,11 +227,10 @@ export function PluginIMConfigurationEditor({
           {(() => {
             const fields = (contract?.fields ?? []).filter(field => !field.system_written);
             const renderField = (field: NonNullable<typeof contract>["fields"][number]) => (
-              <Grid as="label" columns="implicit" gap="tight" className="plugin-config-field" key={field.key}>
-                <span>{localizedText(field.label)}{field.required ? ` (${t("plugins.detail.requiredField")})` : ""}</span>
+              <PluginConfigField key={field.key} label={`${localizedText(field.label)}${field.required ? ` (${t("plugins.detail.requiredField")})` : ""}`}>
                 <input
                   className="field"
-                  onChange={(event) => updateProfileField(index, field.key, event.target.value)}
+                  onChange={({ target: { value } }) => updateProfile(index, (current) => ({ ...current, fields: { ...current.fields, [field.key]: value } }))}
                   placeholder={profile.secret_refs?.[field.key] ? t("plugins.detail.storedValuePresent") : ""}
                   required={field.required && profile.secret_refs?.[field.key] === undefined}
                   type={field.secret ? "password" : "text"}
@@ -346,7 +238,7 @@ export function PluginIMConfigurationEditor({
                 />
                 {localizedText(field.helper) === "" ? null : <small>{localizedText(field.helper)}</small>}
                 {localizedText(field.validation_hint) === "" ? null : <small>{localizedText(field.validation_hint)}</small>}
-              </Grid>
+              </PluginConfigField>
             );
             return <>
               {fields.filter(field => !field.advanced).map(renderField)}
@@ -393,37 +285,10 @@ export function PluginIMConfigurationEditor({
           ) : null}
         </Grid>
       ))}
-      {groups.inherited.map(({ entry, scope, contextOrigin }) => (
-        <PluginInheritedConfigEntry
-          entry={entry}
-          entryKey={String(entry[IM_PROFILE_IDENTITY])}
-          fieldName={IM_PROFILES_FIELD}
-          key={`inherited-${String(entry[IM_PROFILE_IDENTITY])}`}
-          onRemove={(removal) => setRemovals((current) => [...current, removal])}
-          scope={scope}
-          contextOrigin={contextOrigin}
-          summary={(profile) => (
-            <Text as="p" role="supporting" className="plugin-capability-note">
-              {t("plugins.detail.imInheritedSummary", {
-                state: profile.enabled === true
-                  ? t("plugins.detail.enabled")
-                  : t("plugins.detail.disabled"),
-              })}
-            </Text>
-          )}
-        />
-      ))}
-      {groups.removed.map((entryKey) => (
-        <PluginRemovedConfigEntry
-          entryKey={entryKey}
-          fieldName={IM_PROFILES_FIELD}
-          key={`removed-${entryKey}`}
-          onRestore={(removal) => setRemovals((current) => current.filter(
-            (candidate) => candidate.entry_key !== removal.entry_key
-              || candidate.field_name !== removal.field_name,
-          ))}
-        />
-      ))}
+      <PluginAncestorEntries
+        list={list}
+        summary={(profile) => t("plugins.detail.imInheritedSummary", { state: t(profile.enabled ? "plugins.detail.enabled" : "plugins.detail.disabled") })}
+      />
     </PluginConfigForm>
   );
 }

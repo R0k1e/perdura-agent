@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createQueryRoot } from "../../../tests/support/queryRoot";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/infra/eventSourceLifecycle", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/infra/eventSourceLifecycle")>(),
@@ -210,7 +210,7 @@ describe("PluginIMConfigurationEditor", () => {
     try {
       for (const locale of [Locale.EN, Locale.ZH_CN]) {
         setLocale(locale);
-        const container = document.createElement("div"), root = createRoot(container);
+        const container = document.createElement("div"), root = createQueryRoot(container);
         try {
           await act(async () => root.render(<PluginConfigEditor busy={false} onSave={vi.fn()} routeApi={routeApi} view={view} />));
           await act(async () => Promise.resolve());
@@ -232,7 +232,7 @@ describe("PluginIMConfigurationEditor", () => {
   it("uses only Plugin-owned contract, session, refresh, and SSE endpoints", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const root = createRoot(container);
+    const root = createQueryRoot(container);
     await act(async () => root.render(
       <PluginConfigEditor
         busy={false}
@@ -292,7 +292,7 @@ describe("PluginIMConfigurationEditor", () => {
     }
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const root = createRoot(container);
+    const root = createQueryRoot(container);
     await act(async () => root.render(
       <PluginConfigEditor
         busy={false}
@@ -320,7 +320,7 @@ describe("PluginIMConfigurationEditor", () => {
     }
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const root = createRoot(container);
+    const root = createQueryRoot(container);
     await act(async () => root.render(
       <PluginConfigEditor
         busy={false}
@@ -352,7 +352,7 @@ describe("PluginIMConfigurationEditor", () => {
   it("closes after stream errors and rebuilds same-id refresh", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const root = createRoot(container);
+    const root = createQueryRoot(container);
     await act(async () => root.render(
       <PluginConfigEditor
         busy={false}
@@ -406,7 +406,7 @@ describe("PluginIMConfigurationEditor", () => {
     ];
     const currentView = parsePluginConfigView({ ...GATEWAY_COMMON, name: "weixin", local_values: { profiles }, values: { profiles } });
     routeApi.fetch.mockResolvedValue(Response.json({ ...GATEWAY_COMMON, name: "weixin", local_values: { profiles: [{ ...profiles[0], fields: { account_id: "account-42", base_url: "https://before.example" }, secret_refs: { token: { kind: "opaque_secret_ref", name: "saved-reference" } }, account_identity: { principal: "account-42", service: "weixin" } }] } }));
-    const container = document.createElement("div"), root = createRoot(container);
+    const container = document.createElement("div"), root = createQueryRoot(container);
     const save = vi.fn(async () => undefined);
     try {
       await act(async () => root.render(<PluginConfigEditor busy={false} onSave={save} routeApi={routeApi} view={currentView} />));
@@ -437,7 +437,7 @@ describe("PluginIMConfigurationEditor", () => {
     async (state) => {
       const container = document.createElement("div");
       document.body.appendChild(container);
-      const root = createRoot(container);
+      const root = createQueryRoot(container);
       await act(async () => root.render(
         <PluginConfigEditor
           busy={false}
@@ -473,7 +473,7 @@ describe("PluginIMConfigurationEditor", () => {
   it("clears profile draft and active session when the IM view identity changes", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const root = createRoot(container);
+    const root = createQueryRoot(container);
     await act(async () => root.render(
       <PluginConfigEditor
         busy={false}
@@ -516,7 +516,7 @@ describe("PluginIMConfigurationEditor", () => {
   it("keeps the active session when the same IM runtime projection updates", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const root = createRoot(container);
+    const root = createQueryRoot(container);
     await act(async () => root.render(
       <PluginConfigEditor
         busy={false}

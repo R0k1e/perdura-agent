@@ -1,9 +1,11 @@
 import { Cluster, Grid, Text } from "@/primitives/StyleUtilities";
 import { ArrowSquareOut } from "@phosphor-icons/react";
-import { useEffect, useState } from "react";
 import type { DashboardIMPresenceViewOutput } from "@/generated/ui/schemas";
 import { t } from "@/infra/i18n";
 import { formatAbsoluteInstant } from "@/primitives/timeFormat";
+import { CARD_QR_COLORS, useQrImage } from "@/primitives/useQrImage";
+
+const PRESENCE_QR = { color: CARD_QR_COLORS, width: 180 };
 
 /**
  * One live IM connection as a person needs it: which bot to write to, and
@@ -12,39 +14,9 @@ import { formatAbsoluteInstant } from "@/primitives/timeFormat";
  * one the person opens.
  */
 export function PluginIMPresenceCard({ presence }: { presence: DashboardIMPresenceViewOutput }) {
-  const [qrImage, setQrImage] = useState("");
   const openUrl = presence.awaiting_first_message ? presence.open_url : "";
 
-  useEffect(() => {
-    let cancelled = false;
-    if (openUrl === "") {
-      setQrImage("");
-      return () => {
-        cancelled = true;
-      };
-    }
-    void import("qrcode")
-      .then((module) => module.toDataURL(openUrl, {
-        color: { dark: "#26221d", light: "#ffffff" },
-        errorCorrectionLevel: "M",
-        margin: 1,
-        width: 180,
-      }))
-      .then((value) => {
-        if (!cancelled) {
-          setQrImage(value);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setQrImage("");
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [openUrl]);
-
+  const { image: qrImage } = useQrImage(openUrl, PRESENCE_QR);
   const botName = presence.bot_name === "" ? presence.name : presence.bot_name;
   return (
     <Grid as="section" columns="single" gap="normal"
