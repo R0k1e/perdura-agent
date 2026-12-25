@@ -193,7 +193,8 @@ async def test_try_again_retries_the_failed_request_without_a_message(
                 what="the Agent to report the failed WorkItem and finish inference",
             )
             (item,) = reported_state.work_items
-            assert item.cancellation_outcome is WorkCancellationOutcome.FAILED
+            (end,) = reported_state.ends_of(item.work_item_id)
+            assert end.cancellation is WorkCancellationOutcome.FAILED
             reported_revision = await _revision(host, reported)
             assert (
                 await _retry(host, reported, "try-stale", reported_revision + 1) == 409

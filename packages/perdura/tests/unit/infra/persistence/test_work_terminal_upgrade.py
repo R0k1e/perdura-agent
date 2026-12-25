@@ -9,9 +9,11 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from perdura.abi.execution.run_owned_operations import WorkCancellationOutcome
 from perdura.infra.persistence.instance.generation_upgrade_runner import (
     run_message_log_generation_upgrades,
 )
+from perdura.infra.persistence.message_log.object_rows import SQLiteRows
 from perdura.infra.persistence.message_log.payload_bytes import (
     decode_payload_bytes,
     encode_payload_bytes,
@@ -19,30 +21,26 @@ from perdura.infra.persistence.message_log.payload_bytes import (
 from perdura.infra.persistence.message_log.released_upgrade import (
     RELEASED_UPGRADE_TRANSFORMS,
 )
-from perdura.infra.persistence.message_log.released_upgrade.stored_records import (
-    released_owner,
-)
-from perdura.infra.persistence.message_log.released_upgrade.work_terminal_index import (
-    materialize_work_terminal_index,
+from perdura.infra.persistence.message_log.released_upgrade.context_rows import (
+    write_context_rows,
 )
 from perdura.infra.persistence.message_log.schema import (
     CURRENT_MESSAGE_LOG_GENERATION,
     read_store_generation,
-    validate_existing_store,
 )
-from perdura.infra.persistence.message_log.work_terminal import (
-    first_work_terminal_after_on,
-    latest_work_terminal_on,
-    read_work_terminal_on,
+from perdura.kernel.context.rows import WORK_TERMINAL
+from perdura.kernel.context.work.end_rows import (
+    ends_of,
+    last_end,
+    next_end,
+    read_end,
 )
 from perdura.kernel.context.work.records import (
-    WorkCancellationOutcome,
     WorkPhase,
     WorkReturn,
 )
-from perdura.kernel.context.work.terminal import WorkTerminal
-from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
-from perdura.primitive.identities import ContextId, LogPosition, MessageId, WorkItemId
+from perdura.kernel.messaging.rows import RowReader
+from perdura.primitive.identities import LogPosition, MessageId, WorkItemId
 
 _RELEASED = Path(__file__).parents[3] / "fixtures/persisted/released_step_work_1"
 
@@ -70,20 +68,10 @@ def _ends(store: Path) -> list[tuple[int, str, float, WorkItemId, WorkReturn | N
         return ends
 
 
-def _next_end(
-    connection: sqlite3.Connection,
-    owner: ContextId,
-    item: WorkItemId,
-    after: int,
-    through: int,
-) -> WorkTerminal | None:
-    return first_work_terminal_after_on(
-        connection,
-        context_id=owner,
-        work_item_id=item,
-        after=LogPosition(after),
-        through=LogPosition(through),
-    )
+def _rows(connection: sqlite3.Connection) -> RowReader:
+    """The rows an upgraded store holds."""
+
+    return RowReader(SQLiteRows(connection, LogPosition(0)))
 
 
 async def _upgrade(root: Path) -> tuple[Path, ...]:
@@ -109,14 +97,9 @@ async def test_the_ends_a_released_store_holds_stay_readable(
     for store in await _upgrade(root):
         assert read_store_generation(store) == CURRENT_MESSAGE_LOG_GENERATION
         with closing(sqlite3.connect(store)) as connection:
-            (through,) = connection.execute(
-                "SELECT max(seq) FROM message_log"
-            ).fetchone()
-            ((owner,),) = connection.execute(
-                "SELECT key FROM object WHERE kind = 'context'"
-            ).fetchall()
+            rows = _rows(connection)
             for position, message_id, at, item, returned in stated[store]:
-                end = _next_end(connection, owner, item, 0, through)
+                end = next_end(rows, item, after=LogPosition(0))
                 assert end is not None
                 assert (end.position, end.terminal_message_id, end.occurred_at) == (
                     position,
@@ -125,15 +108,8 @@ async def test_the_ends_a_released_store_holds_stay_readable(
                 )
                 assert end.phase is WorkPhase.COMPLETED
                 assert end.returned == returned
-                assert end == read_work_terminal_on(
-                    connection,
-                    context_id=owner,
-                    work_item_id=item,
-                    terminal_message_id=MessageId(message_id),
-                    through=LogPosition(through),
-                )
-            indexed = connection.execute("SELECT count(*) FROM work_terminal")
-            assert indexed.fetchone() == (len(stated[store]),)
+                assert end == read_end(rows, item, MessageId(message_id))
+            assert len(rows.all(WORK_TERMINAL)) == len(stated[store])
 
 
 def _append(
@@ -172,7 +148,7 @@ def test_each_end_of_a_released_item_that_was_taken_up_again_is_kept(
     ((first, first_id, _at, item, _returned),) = _ends(copy)
     with closing(sqlite3.connect(copy)) as connection:
         for transform in RELEASED_UPGRADE_TRANSFORMS:
-            if transform is materialize_work_terminal_index:
+            if transform is write_context_rows:
                 break
             transform(connection)
         ((payload,),) = connection.execute(
@@ -184,49 +160,21 @@ def test_each_end_of_a_released_item_that_was_taken_up_again_is_kept(
         third = _append(
             connection, "cancelled", "work.cancelled", encode_payload_bytes(bare)
         )
-        materialize_work_terminal_index(connection)
+        write_context_rows(connection)
 
-        owner = released_owner(connection)
-        assert owner is not None
-        context_id = ContextId(str(owner.owner_id))
-        ends = []
-        after = 0
-        while (
-            end := _next_end(connection, context_id, item, after, third)
-        ) is not None:
-            ends.append(end)
-            after = end.position
-        latest = latest_work_terminal_on(
-            connection,
-            context_id=context_id,
-            work_item_id=item,
-            through=LogPosition(second),
-        )
+        rows = _rows(connection)
+        ends = ends_of(rows, item)
+        latest = last_end(rows, item)
 
     assert [end.position for end in ends] == [first, second, third]
     assert ends[0].terminal_message_id == first_id
     assert ends[1].returned == ends[0].returned
     assert ends[2].phase is WorkPhase.CANCELLED
     assert ends[2].cancellation is WorkCancellationOutcome.ABANDONED
-    assert latest == ends[1]
+    assert latest == ends[2]
 
 
 def _ends_read_only(store: Path, tmp_path: Path) -> bool:
     copy = tmp_path / "looked-at.db"
     shutil.copy(store, copy)
     return bool(_ends(copy))
-
-
-async def test_a_store_without_the_index_is_refused(tmp_path: Path) -> None:
-    root = tmp_path / "instance"
-    shutil.copytree(_RELEASED / "children_told/instance", root, symlinks=True)
-    store = (await _upgrade(root))[0]
-    validate_existing_store(store)
-    with closing(sqlite3.connect(store)) as connection:
-        connection.execute("DROP INDEX idx_work_terminal_item_position")
-        connection.commit()
-
-    with pytest.raises(
-        LegacyRuntimeStateDetected, match="work_terminal_projection_schema_mismatch"
-    ):
-        validate_existing_store(store)

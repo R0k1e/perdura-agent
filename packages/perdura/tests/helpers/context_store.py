@@ -149,3 +149,17 @@ async def open_context_store(
     store = ContextStore(log, context_id)
     await store.step(lambda tx: tx.put(*rows))
     return store
+
+
+async def reopen_context_store(
+    path: Path, *, context_id: ContextId = CONTEXT
+) -> ContextStore:
+    """The store as a Host opens it after a restart."""
+
+    log = await SQLiteMessageLog.open(
+        path,
+        definitions=context_message_registry(),
+        scope=MessageScope.CONTEXT,
+        owner_id=LogOwnerId(str(context_id)),
+    )
+    return ContextStore(log, context_id)

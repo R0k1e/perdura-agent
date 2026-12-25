@@ -45,6 +45,7 @@ from perdura.kernel.context.rows import (
     WORK_ITEM,
 )
 from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK, START_WORK
+from perdura.kernel.context.work.end_rows import last_end
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
@@ -280,7 +281,12 @@ def _ref_record(rows: RowReader, ref: str) -> JsonObject | EndedCodeRun:
         return {"ref": ref, "inference_note": note.text}
     item = rows.get(WORK_ITEM, ref)
     if item is not None:
-        return {"ref": ref, "work_item": item.model_dump(mode="json")}
+        ended = last_end(rows, item.work_item_id)
+        return {
+            "ref": ref,
+            "work_item": item.model_dump(mode="json"),
+            **({} if ended is None else {"last_end": ended.model_dump(mode="json")}),
+        }
     return {"ref": ref, "missing": "No record with this id is kept in this Context."}
 
 

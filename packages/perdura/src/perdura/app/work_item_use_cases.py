@@ -22,7 +22,7 @@ from perdura.app.application_boundary import (
     boundary_result,
 )
 from perdura.app.context_actor_access import ContextLogAdvanceSubscription
-from perdura.app.context_delegation import delegation_result, operator_delegation
+from perdura.app.context_delegation import operator_delegation
 from perdura.app.context_row_reads import OperatorRowReads
 from perdura.app.reclaimed_workspace_reopening import (
     OperatorWorkspaceSenders,
@@ -36,6 +36,7 @@ from perdura.contracts.public.work_items import (
 from perdura.kernel.context.delegation import ReceiveDelegation
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.rows import WORK_ITEM
+from perdura.kernel.context.work.end_rows import last_end
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
@@ -79,18 +80,18 @@ def _reading(rows: RowReader, work_item_id: WorkItemId) -> WorkItemResultView:
     item = rows.get(WORK_ITEM, str(work_item_id))
     if item is None:
         raise LookupError("No such WorkItem in this Context")
-    ended = delegation_result(item)
-    returned = ended["returned"]
+    ended = last_end(rows, work_item_id)
+    returned = None if ended is None else ended.returned
     return WorkItemResultView(
         context_id=item.context_id,
         work_item_id=item.work_item_id,
         task=item.goal,
         phase=item.phase.value,
-        outcome=None if ended["outcome"] is None else str(ended["outcome"]),
-        result=returned.get("value") if isinstance(returned, dict) else None,
-        note=item.cancellation_note,
+        outcome=None if ended is None or not item.phase.is_terminal else ended.outcome,
+        result=None if returned is None else returned.value,
+        note=None if ended is None else ended.cancellation_note,
         progress=item.progress,
-        files=() if not item.results else item.results[-1].files,
+        files=() if ended is None else ended.files,
     )
 
 

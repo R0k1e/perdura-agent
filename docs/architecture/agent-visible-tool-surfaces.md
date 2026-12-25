@@ -1362,7 +1362,7 @@ the owner reopens the item before it can observe the completion. The returned
 value and publication attachment references are those of that terminal.
 A send attaches
 files with `files=`. Pass the completed result's attachment selectors to
-`files=` to announce the delivery with its exact versions. `start()` also
+`files=` to announce the delivery with its exact versions. `reopen()` also
 reopens completed work. Cancelled work stays final. `update()` edits ready or
 active fields only: `progress=` reaches the delegator's snapshot and the
 Dashboard without waking anyone, and `waiting_for=` declares the object the

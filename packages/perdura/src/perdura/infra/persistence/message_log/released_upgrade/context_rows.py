@@ -14,12 +14,23 @@ from collections.abc import Iterable, Iterator, Mapping
 
 from perdura.abi.execution.syscall import CodeRunOperationOrigin
 from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
+from perdura.abi.notice.message_name import MessageName
 from perdura.kernel.context import rows as kinds
 from perdura.kernel.context.code_run_state import CodeGoalRevision
+from perdura.kernel.context.message_migrations import CONTEXT_MESSAGE_MIGRATIONS
 from perdura.kernel.context.rows import ContextTransaction
+from perdura.kernel.context.work.messages import WORK_CANCELLED, WORK_COMPLETED
+from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
+from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.messaging.rows import RowReader, StoredKind
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.primitive.identities import MessageId
+from perdura.primitive.identities import (
+    ContextId,
+    LogPosition,
+    MessageId,
+    OccurredAt,
+    SchemaVersion,
+)
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
 
 from ..object_rows import SQLiteRows
@@ -75,8 +86,11 @@ _OPERATIONS = "context.operation"
 _OPEN_OPERATIONS = "context.current_operation"
 # What a new Host reads from its installed definitions instead.
 _DEFINITION_PINS = "context.definition_pin"
-_WORK_EVENTS = ("work.created", "work.started", "work.completed", "work.cancelled")
-_WORK_ENDS = ("work.completed", "work.cancelled")
+_WORK_ENDS: Mapping[MessageName, type[WorkCompleted | WorkCancelled]] = {
+    WORK_COMPLETED: WorkCompleted,
+    WORK_CANCELLED: WorkCancelled,
+}
+_WORK_EVENTS = ("work.created", "work.started", *_WORK_ENDS)
 _FACT = TypeAdapter(dict[str, JsonValue])
 
 
@@ -159,6 +173,40 @@ def _work_clocks(connection: sqlite3.Connection) -> Mapping[str, StoredJson]:
             events = clock.get("events")
             clock["events"] = [*(events if isinstance(events, list) else ()), at]
     return clocks
+
+
+def _work_ends(
+    connection: sqlite3.Connection, context_id: ContextId
+) -> Iterator[WorkTerminal]:
+    """How each WorkItem ended, each time, as the facts say it."""
+
+    for position, message_id, name, at, version, payload in connection.execute(
+        "SELECT seq, message_id, name, occurred_at, schema_version, data_json "
+        "FROM message_log WHERE name IN (?, ?) ORDER BY seq",
+        tuple(_WORK_ENDS),
+    ):
+        body = _FACT.validate_json(decode_payload_bytes(payload))
+        migration = CONTEXT_MESSAGE_MIGRATIONS.get(name)
+        if migration is not None:
+            body = migration.migrate_from(
+                body, from_version=SchemaVersion(version)
+            ).payload
+        yield WorkTerminal.from_fact(
+            context_id=context_id,
+            position=LogPosition(position),
+            message_id=MessageId(message_id),
+            occurred_at=OccurredAt(at),
+            fact=_WORK_ENDS[name].model_validate(body),
+        )
+
+
+def _work_item(body: StoredJson, clock: StoredJson | None) -> StoredJson:
+    """The item, with when its facts were committed. Its end says how it ended."""
+
+    kept = {
+        name: value for name, value in body.items() if name != "cancellation_outcome"
+    }
+    return kept if clock is None else {**kept, "clock": dict(clock)}
 
 
 def _goal_revision(connection: sqlite3.Connection) -> int:
@@ -304,11 +352,9 @@ def write_context_rows(connection: sqlite3.Connection) -> None:
         )
     clocks = _work_clocks(connection)
     for record in tuple(released_records(connection, "context.work_item")):
-        clock = clocks.get(record.key)
-        rows.put(
-            kinds.WORK_ITEM,
-            record.fields if clock is None else {**record.fields, "clock": dict(clock)},
-        )
+        rows.put(kinds.WORK_ITEM, _work_item(record.fields, clocks.get(record.key)))
+    for end in _work_ends(connection, ContextId(owner.owner_id)):
+        rows.put_row(end)
     for body in _results(connection, "result_version"):
         rows.put(kinds.RESULT_VERSION, body)
     for body in _results(connection, "result_publication"):

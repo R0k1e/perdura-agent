@@ -18,7 +18,6 @@ from helpers.row_commands import commit, refuse
 from helpers.work_rows import held_item, queued_inference, resource, work_item
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_inbox_delivery import InputClaimKind
-from perdura.abi.execution.run_owned_operations import WorkCancellationOutcome
 from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.resource_attachment import ResourceAttachment
@@ -524,7 +523,6 @@ async def test_only_the_delegator_asks_the_owner_to_stop(tmp_path: Path) -> None
                 update={"request_message_id": MessageId("request-2")}
             ),
             phase=WorkPhase.CANCELLED,
-            cancellation_outcome=WorkCancellationOutcome.ABANDONED,
         ),
     )
 

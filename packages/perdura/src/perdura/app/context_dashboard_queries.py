@@ -139,11 +139,11 @@ from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import addressed_inference
+from perdura.kernel.context.work.end_rows import ends_of
 from perdura.kernel.context.work.records import (
     WorkItemRecord,
     WorkPhase,
 )
-from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.context.workspace import workspace_of
 from perdura.kernel.execution.usage import (
     ModelPrices,
@@ -213,16 +213,6 @@ class ContextDashboardReadPort(Protocol):
         identities: tuple[MessageId, ...],
     ) -> tuple[int, dict[MessageId, int]]:
         """Where the Context last changed what it declares, and each fact named."""
-        ...
-
-    async def work_ends(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        work_item_id: WorkItemId,
-        through: LogPosition,
-    ) -> tuple[WorkTerminal, ...]:
-        """Every time a WorkItem ended, the first first."""
         ...
 
 
@@ -792,13 +782,18 @@ class ContextDashboardQueries:
         )
         ended: tuple[MessageId, ...] = ()
         if item.clock.terminal_at is not None:
-            ends = await self._port.work_ends(call, owner, item.work_item_id, position)
+            ends = await self._ask(
+                call, owner, partial(ends_of, work_item_id=item.work_item_id)
+            )
             newest = {
                 end.phase: end.terminal_message_id
                 for end in ends
-                if end.phase is WorkPhase.CANCELLED
-                or end.publication is not None
-                or end.legacy_result is not None
+                if end.position <= position
+                and (
+                    end.phase is WorkPhase.CANCELLED
+                    or end.publication is not None
+                    or end.legacy_result is not None
+                )
             }
             ended = tuple(newest.values())
         return DashboardHomeWork(
@@ -1270,12 +1265,16 @@ class ContextDashboardQueries:
         item = directory.by_item.get(item_id)
         if item is None:
             raise LookupError("Work item has no receipt")
-        ends = await self._port.work_ends(call, context_id, item_id, page.position)
+        ends = await self._ask(call, context_id, partial(ends_of, work_item_id=item_id))
         base_facts = await self._receipt_activity.receipt_facts(
             call,
             context_id,
             (
-                *(end.terminal_message_id for end in ends),
+                *(
+                    end.terminal_message_id
+                    for end in ends
+                    if end.position <= page.position
+                ),
                 *directory.evidence[item_id],
             ),
             high_water=page.position,

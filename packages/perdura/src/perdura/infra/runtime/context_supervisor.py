@@ -87,7 +87,6 @@ from perdura.kernel.context.plugin_commands import UpgradeContextBuiltinPlugins
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import ContextTransaction, context_of
 from perdura.kernel.context.value_rows import committed_digests
-from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
@@ -131,7 +130,6 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     RuntimeComponentId,
-    WorkItemId,
 )
 from pydantic import ValidationError
 from returns.result import Failure
@@ -917,38 +915,6 @@ class ContextSupervisor:
     ) -> MessageLogPage:
         async with self._log(context_id) as log:
             return await log.read_after(position, limit=limit)
-
-    async def first_work_terminal_after(
-        self,
-        context_id: ContextId,
-        work_item_id: WorkItemId,
-        *,
-        after: LogPosition,
-        through: LogPosition,
-    ) -> WorkTerminal | None:
-        async with self._log(context_id) as log:
-            return await log.first_work_terminal_after(
-                work_item_id, after=after, through=through
-            )
-
-    async def read_work_terminal(
-        self,
-        context_id: ContextId,
-        work_item_id: WorkItemId,
-        terminal_message_id: MessageId,
-        *,
-        through: LogPosition,
-    ) -> WorkTerminal | None:
-        async with self._log(context_id) as log:
-            return await log.read_work_terminal(
-                work_item_id, terminal_message_id, through=through
-            )
-
-    async def latest_work_terminal(
-        self, context_id: ContextId, work_item_id: WorkItemId, *, through: LogPosition
-    ) -> WorkTerminal | None:
-        async with self._log(context_id) as log:
-            return await log.latest_work_terminal(work_item_id, through=through)
 
     async def read_by_name(
         self,

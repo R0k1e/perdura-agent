@@ -79,6 +79,7 @@ from perdura.kernel.context.rows import (
     TURN,
     VALUE,
     WORK_ITEM,
+    WORK_TERMINAL,
     active_inference,
     addressed_inference,
     context_record,
@@ -92,6 +93,7 @@ from perdura.kernel.context.work.publications import (
     ResultPublication,
 )
 from perdura.kernel.context.work.records import WorkItemRecord
+from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.delivery.send_rows import open_sends
 from perdura.kernel.delivery.sends import Send, send_of
 from perdura.kernel.execution.grounded_write_gate import GroundedWriteVersion
@@ -605,6 +607,11 @@ class ContextView:
             for item in self._where(WORK_ITEM, "live")
             if item.context_id == self.record.context_id
         )
+
+    def ends_of(self, work_item_id: WorkItemId) -> tuple[WorkTerminal, ...]:
+        """Each time this item ended, the first first."""
+
+        return self._where(WORK_TERMINAL, "work_item", str(work_item_id))
 
     @property
     def delegations(self) -> tuple[DelegationRecord, ...]:

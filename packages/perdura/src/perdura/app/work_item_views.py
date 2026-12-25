@@ -23,6 +23,7 @@ from perdura.kernel.context.rows import (
     RESULT_PUBLICATION,
     WORK_ITEM,
 )
+from perdura.kernel.context.work.end_rows import current_end
 from perdura.kernel.context.work.records import WorkItemRecord, WorkRef
 from perdura.kernel.execution.agent_projection import message_preview
 from perdura.kernel.messaging.rows import RowReader
@@ -71,6 +72,7 @@ def work_item_detail(
     item = rows.get(WORK_ITEM, str(work_item_id))
     if item is None:
         raise LookupError(f"WorkItem does not exist: {work_item_id}")
+    ended = current_end(rows, item)
     code_runs = tuple(
         code_run_view(rows, require_code_run(rows, str(run.code_run_id)))
         for run in code_run_figures(rows, work_item_id)
@@ -99,8 +101,8 @@ def work_item_detail(
             None,
         ),
         cancellation_outcome=None
-        if item.cancellation_outcome is None
-        else item.cancellation_outcome.value,
+        if ended is None or ended.cancellation is None
+        else ended.cancellation.value,
         evidence=tuple(_evidence(rows, ref) for ref in item.refs),
         code_runs=code_runs,
     )

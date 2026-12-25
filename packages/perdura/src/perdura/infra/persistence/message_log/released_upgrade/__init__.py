@@ -42,7 +42,7 @@ from .retired_work import convert_retired_work
 from .seal import seal_released_upgrade
 from .settled_inbox import settle_inbox
 from .value_index import index_values
-from .work_terminal_index import materialize_work_terminal_index
+from .wait_positions import materialize_wait_positions
 from .workspace_delegations import delegate_open_hand_offs
 
 RELEASED_UPGRADE_TRANSFORMS: tuple[StructuralUpgrade, ...] = (
@@ -51,7 +51,7 @@ RELEASED_UPGRADE_TRANSFORMS: tuple[StructuralUpgrade, ...] = (
     retire_waits_and_event_actions,
     materialize_grounded_write_versions,
     materialize_pending_event_firings,
-    materialize_work_terminal_index,
+    materialize_wait_positions,
     build_inbox,
     move_results,
     index_values,

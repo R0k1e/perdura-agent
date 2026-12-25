@@ -20196,6 +20196,17 @@
             "title": "Message Name",
             "type": "string"
           },
+          "named": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NamedObject"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a record that names an object of its store, that object."
+          },
           "occurred_at": {
             "minimum": 0.0,
             "title": "Occurred At",
@@ -20209,17 +20220,6 @@
             "minimum": 0.0,
             "title": "Position",
             "type": "integer"
-          },
-          "posted": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/RecordedPost"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "For a record that names a Message, that Message beside it."
           },
           "reply_to": {
             "anyOf": [
@@ -20781,6 +20781,38 @@
           }
         },
         "title": "ModelSettingsView",
+        "type": "object"
+      },
+      "NamedObject": {
+        "additionalProperties": false,
+        "description": "The object of its store that a record names and does not repeat.",
+        "properties": {
+          "kind": {
+            "description": "The kind of the object, such as message.",
+            "title": "Kind",
+            "type": "string"
+          },
+          "stored": {
+            "$ref": "#/components/schemas/perdura__primitive__json__JsonValue-Output",
+            "description": "What its stored row says, absent if it cannot."
+          },
+          "unreadable": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the row cannot say it: missing or damaged.",
+            "title": "Unreadable"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "NamedObject",
         "type": "object"
       },
       "NetworkEndpointPermissionObject": {
@@ -23798,30 +23830,6 @@
         ],
         "title": "ReasoningEffort",
         "type": "string"
-      },
-      "RecordedPost": {
-        "additionalProperties": false,
-        "description": "The Message of a Channel that a record names and does not repeat.",
-        "properties": {
-          "message": {
-            "$ref": "#/components/schemas/perdura__primitive__json__JsonValue-Output",
-            "description": "What its stored row says, absent if it cannot."
-          },
-          "unreadable": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Why the row cannot say it: missing or damaged.",
-            "title": "Unreadable"
-          }
-        },
-        "title": "RecordedPost",
-        "type": "object"
       },
       "ReferenceMode": {
         "enum": [

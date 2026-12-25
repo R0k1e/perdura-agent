@@ -22,8 +22,10 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.rows import WORK_ITEM
+from perdura.kernel.context.work.end_rows import last_end
 from perdura.kernel.context.work.models import CompleteWorkItem
 from perdura.kernel.context.work.records import WorkDelegation, WorkItemRecord
+from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.resource.models import (
     ByteCount,
     ResourceRecord,
@@ -125,6 +127,14 @@ def subscribes(
         ),
         registered_message_id=MessageId(f"{name}:registered"),
     )
+
+
+async def held_end(store: ContextStore, name: str) -> WorkTerminal:
+    """How this item ended last."""
+
+    end = await store.read(lambda rows: last_end(rows, WorkItemId(name)))
+    assert end is not None
+    return end
 
 
 async def held_item(store: ContextStore, name: str) -> WorkItemRecord:

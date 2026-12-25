@@ -173,9 +173,10 @@ async def test_wait_takes_first_terminal_after_request_even_when_owner_reopens(
             )
             current_item = completed.work_item(item.work_item_id)
             assert current_item.phase is WorkPhase.COMPLETED
+            newest_end = completed.ends_of(item.work_item_id)[-1]
             assert (
-                current_item.returned is not None
-                and current_item.returned.value == "second"
+                newest_end.returned is not None
+                and newest_end.returned.value == "second"
             )
             first_publication, second_publication = completed.publications_of(
                 item.work_item_id
@@ -290,7 +291,8 @@ async def test_delegation_refuses_a_missing_committed_owner_terminal(
             (item,) = completed.work_items
             assert item.phase is WorkPhase.COMPLETED
             assert item.terminal_message_id is not None
-            assert item.returned is not None and item.returned.value == "committed"
+            (end,) = completed.ends_of(item.work_item_id)
+            assert end.returned is not None and end.returned.value == "committed"
             delegator = await view_context(runtime, personal)
             (record,) = delegator.delegations
             assert record.work_item_id == item.work_item_id
@@ -306,8 +308,14 @@ async def test_delegation_refuses_a_missing_committed_owner_terminal(
                         (item.terminal_message_id,),
                     ).fetchall()
                     assert len(facts) == 1
+                    # The row goes as a store removes one: with its lookups.
+                    connection.execute(
+                        "DELETE FROM object_lookup WHERE number IN (SELECT number "
+                        "FROM object WHERE kind = 'work_terminal' AND key = ?)",
+                        (item.terminal_message_id,),
+                    )
                     deleted = connection.execute(
-                        "DELETE FROM work_terminal WHERE terminal_message_id = ?",
+                        "DELETE FROM object WHERE kind = 'work_terminal' AND key = ?",
                         (item.terminal_message_id,),
                     )
                     assert deleted.rowcount == 1
@@ -337,7 +345,8 @@ async def test_delegation_refuses_a_missing_committed_owner_terminal(
             with closing(sqlite3.connect(database)) as connection:
                 assert (
                     connection.execute(
-                        "SELECT position FROM work_terminal WHERE terminal_message_id = ?",
+                        "SELECT number FROM object "
+                        "WHERE kind = 'work_terminal' AND key = ?",
                         (item.terminal_message_id,),
                     ).fetchone()
                     is None

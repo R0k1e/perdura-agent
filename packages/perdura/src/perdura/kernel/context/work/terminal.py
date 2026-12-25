@@ -1,10 +1,11 @@
-"""The immutable observation of one WorkItem's committed terminal transition."""
+"""How a WorkItem ended: one row for each time, which nothing changes later."""
 
 from __future__ import annotations
 
 from typing import Self
 
 from perdura.abi.execution.run_owned_operations import WorkCancellationOutcome
+from perdura.abi.execution.source_version import SourceRead
 from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
 from perdura.kernel.context.work.publications import ResultPublication
 from perdura.kernel.context.work.records import WorkPhase, WorkResultHead, WorkReturn
@@ -15,11 +16,15 @@ from perdura.primitive.identities import (
     OccurredAt,
     WorkItemId,
 )
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class WorkTerminal(BaseModel):
-    """One compact owner projection; publication references keep their exact versions."""
+    """One end of a WorkItem: when it was, and what it brought or why it was cancelled.
+
+    An item that is taken up again and ends once more has another row. The log
+    entry of an end names it, and publication references keep their versions.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -31,7 +36,14 @@ class WorkTerminal(BaseModel):
     phase: WorkPhase
     publication: ResultPublication | None = None
     legacy_result: WorkResultHead | None = None
-    returned: WorkReturn | None = None
+    # The value the owner returned with a completion, if it returned one.
+    returned: WorkReturn | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # The source versions the result rests on, as the completion named them.
+    sources: tuple[SourceRead, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
     cancellation: WorkCancellationOutcome | None = None
     cancellation_note: str | None = None
 
@@ -41,8 +53,7 @@ class WorkTerminal(BaseModel):
             raise ValueError("Work terminal requires a positioned terminal fact")
         if self.phase is WorkPhase.CANCELLED:
             if self.cancellation is None or any(
-                value is not None
-                for value in (self.publication, self.legacy_result, self.returned)
+                (self.publication, self.legacy_result, self.returned, self.sources)
             ):
                 raise ValueError("Cancelled Work terminal has no completed result")
         elif self.cancellation is not None or self.cancellation_note is not None:
@@ -59,6 +70,20 @@ class WorkTerminal(BaseModel):
             raise ValueError("Work publication belongs to another WorkItem")
         return self
 
+    @property
+    def outcome(self) -> str:
+        """What the end is called where somebody waits for it or asks for it."""
+
+        return "completed" if self.cancellation is None else self.cancellation.value
+
+    @property
+    def files(self) -> tuple[str, ...]:
+        """The names of the files this end delivered."""
+
+        if self.publication is not None:
+            return tuple(ref.name for ref in self.publication.refs)
+        return () if self.legacy_result is None else self.legacy_result.files
+
     @classmethod
     def from_fact(
         cls,
@@ -68,7 +93,11 @@ class WorkTerminal(BaseModel):
         message_id: MessageId,
         occurred_at: OccurredAt,
         fact: WorkCompleted | WorkCancelled,
+        returned: WorkReturn | None = None,
+        sources: tuple[SourceRead, ...] = (),
     ) -> Self:
+        """The end this fact records, with what the fact leaves to its row."""
+
         if isinstance(fact, WorkCancelled):
             return cls(
                 context_id=context_id,
@@ -98,5 +127,6 @@ class WorkTerminal(BaseModel):
                 file_count=len(fact.result.resources),
                 files=tuple(resource.name for resource in fact.result.resources),
             ),
-            returned=fact.returned,
+            returned=returned,
+            sources=sources,
         )

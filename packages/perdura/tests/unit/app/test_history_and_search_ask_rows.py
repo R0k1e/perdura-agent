@@ -44,9 +44,10 @@ from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.rows import CODE_RUN_RECORD, CODE_RUN_SETTLEMENT, WORK_ITEM
-from perdura.kernel.context.work.commands import CREATE_WORK
-from perdura.kernel.context.work.models import CreateWorkItem
+from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK
+from perdura.kernel.context.work.models import CompleteWorkItem, CreateWorkItem
 from perdura.kernel.context.work.origin import WorkItemOrigin
+from perdura.kernel.context.work.records import WorkReturn
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.message_log import PositionedMessage
 from perdura.primitive.identities import (
@@ -241,7 +242,22 @@ async def test_refs_read_the_records_a_context_entry_names(tmp_path: Path) -> No
     assert note["inference_note"] == "Vendor B is cheaper."
     held = await context.read(lambda rows: rows.get(WORK_ITEM, "report"))
     assert work["work_item"] == held.model_dump(mode="json")
+    assert "last_end" not in work
     assert "missing" in gone
+
+    await context.happens(
+        COMPLETE_WORK,
+        CompleteWorkItem(
+            work_item_id=WorkItemId("report"),
+            returned=WorkReturn(value={"cheaper": "B"}),
+            message_id=MessageId("report-ended"),
+            occurred_at=OccurredAt(context.time),
+        ),
+    )
+    page = await _Reads(context).history(refs=("report",))
+    (work,) = cast("list", page["items"])
+    assert work["last_end"]["terminal_message_id"] == "report-ended"
+    assert work["last_end"]["returned"] == {"value": {"cheaper": "B"}}
     await context.close()
 
 

@@ -13,6 +13,9 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.conversation_runs import post_directed_message
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
@@ -21,7 +24,9 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.messaging.idempotency import derive_intent_digest
+from perdura.primitive.identities import WorkItemId
 from perdura.primitive.object_identity import ObjectKind, short_id_from_digest
 from perdura.sdk import (
     ContextCreateRequest,
@@ -84,7 +89,9 @@ async def test_a_delegated_task_returns_its_result_to_the_operator(
                     "    await item.complete(result={'total': 'twelve'})\n"
                     "except Exception as refused:\n"
                     "    print(type(refused).__name__)\n"
-                    "await item.complete(result={'total': 12})",
+                    "listed = me.agentdir / 'march.csv'\n"
+                    "listed.write_text('12 rows')\n"
+                    "await item.complete(result={'total': 12}, files=[listed])",
                 )
             )
             inference.enqueue_response("Counted.")
@@ -117,6 +124,39 @@ async def test_a_delegated_task_returns_its_result_to_the_operator(
                 "completed",
                 {"total": 12},
             )
+            assert list(view.files) == ["march.csv"]
+
+            # The view shows the last end: one that is cancelled has no value.
+            inference.enqueue_response(
+                execute_python_turn(
+                    "Take the count back.",
+                    f"item = me.get({work_item_id!r})\n"
+                    "await item.reopen()\n"
+                    "await item.cancel(note='The month is not over')",
+                )
+            )
+            inference.enqueue_response("Taken back.")
+            await post_directed_message(host, context, "March is not over yet")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda now: now.work_item(WorkItemId(work_item_id)).phase
+                is WorkPhase.CANCELLED,
+                what="the item to be cancelled",
+            )
+            last = await host.sdk.contexts.work_item(ContextId(context), work_item_id)
+            assert isinstance(last, Success), last
+            view = last.unwrap()
+            assert (view.outcome, view.result, view.note, view.files) == (
+                "abandoned",
+                None,
+                "The month is not over",
+                [],
+            )
+            # The earlier end is still in the history of the item.
+            first, _second = state.ends_of(WorkItemId(work_item_id))
+            assert first.returned is not None
+            assert first.returned.value == {"total": 12}
 
 
 @pytest.mark.anyio

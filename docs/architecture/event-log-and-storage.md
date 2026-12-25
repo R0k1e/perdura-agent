@@ -50,10 +50,21 @@ The text and the files of a posted Message are in its row only. The fact
 `communication.message_posted` names the Message by its own identity and states
 its Channel; `context.message_received` names the source Message and its
 Channel, an input repeats that fact, and a context entry the Agent did not
-rewrite names the Message; none repeats the text. Raw history
-and the diagnostics export show each such record as stored and, beside it in
-`posted`, the Message read from its row; a missing or damaged row is named there
-and the record stays. A page reads at most one row for each of its records.
+rewrite names the Message; none repeats the text.
+
+Each time a WorkItem ends, that end is one row, `work_terminal`, found by the
+fact that ended it. It holds the returned value or the cancellation, the source
+versions the result rests on and the immutable result references. The fact
+`work.completed` names it by its own identity and does not repeat the value;
+the item names its current end. The row, the item and the fact commit in one
+transaction, and no later change touches an end. A reader takes the first end
+after a position of its owner's log or one end by its identity, so native waits
+and delegation settlement page no log.
+
+Raw history and the diagnostics export show each record that names a row as
+stored and, beside it in `named`, the kind and the content of that row; a
+missing or damaged row is named there and the record stays. A page reads at
+most one row for each of its records.
 
 `inference.prompt_recorded` keeps each request of a native inference, and each
 naming request, as the Provider adapter received it. Its row holds no long
@@ -315,19 +326,10 @@ current ones, which earlier releases never ran. Held occurrences remain
 available for resume. The migration writes the
 keyed current-state projection and reseals the root on the unpublished copy;
 the fire facts keep their original bytes. Dispatch reads the current projection.
-It then (`work_terminal_index`) indexes every retained
-WorkItem terminal fact by its actual owner-local log position and terminal
-Message identity. It also records the actual request position of retained
-native WorkItem waits. New Context commits write the terminal projection in
-the same transaction as the fact, with immutable result publication references
-and the exact returned value or cancellation. The owner checks the required
-table and index at admission, and checks each returned record's identity and
-payload digest. A reader selects the first terminal after its owner-local
-cursor up to a committed position of the Context or reads one known terminal ID.
-Opening the Context does not assemble the historical terminals, and native
-waits and delegation settlement do not page the raw log to locate them.
-The migration preserves the source Message bytes and materializes the index
-on the unpublished copy.
+It then (`wait_positions`) records the actual request position of retained
+native WorkItem waits. The object merge below writes the row of every end from
+the retained terminal facts, at the log position each has, and leaves the bytes
+of those facts as they are.
 Then it packs each long Message record.
 Before the object merge (`active_work`) it stores each WorkItem a released
 build left created, which it recorded as `ready`, as active, since a WorkItem

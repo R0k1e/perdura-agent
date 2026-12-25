@@ -34,7 +34,6 @@ from perdura.kernel.communication.pending_requests import answerable, open_reque
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
@@ -54,7 +53,6 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     ResourceId,
-    WorkItemId,
 )
 
 # How long a read waits on an opening before giving the owner's ordinary refusal.
@@ -179,27 +177,6 @@ class LocalOperatorContextReads:
                 context_id, through, identities
             )
         )
-
-    async def work_ends(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        work_item_id: WorkItemId,
-        through: LogPosition,
-    ) -> tuple[WorkTerminal, ...]:
-        """Every time a WorkItem ended, the first first."""
-
-        self.authorize_operator_call(call)
-        ends: list[WorkTerminal] = []
-        after = LogPosition(0)
-        while (
-            end := await self._contexts.first_work_terminal_after(
-                context_id, work_item_id, after=after, through=through
-            )
-        ) is not None:
-            ends.append(end)
-            after = end.position
-        return tuple(ends)
 
     async def _require_served(self, context_id: ContextId) -> None:
         """Refuse, with the cause, a Context that cannot serve.

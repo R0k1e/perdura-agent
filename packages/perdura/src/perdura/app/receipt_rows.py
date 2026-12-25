@@ -82,6 +82,7 @@ from perdura.kernel.context.rows import (
     active_inference,
     addressed_inference,
 )
+from perdura.kernel.context.work.end_rows import current_end
 from perdura.kernel.context.work.records import (
     WorkItemRecord,
     WorkPhase,
@@ -626,6 +627,7 @@ def _item_receipt(
     ):
         events.add(lifecycle.settled_at)
     unread = receipts.unread[item_id]
+    ended = current_end(rows, item)
     spoken = max((card.latest for card in cards), key=_at, default=None)
     named = (
         None if spoken is None else spoken.message_id,
@@ -657,7 +659,7 @@ def _item_receipt(
                 default=None,
             ),
             latest_inference=None,
-            cancellation_note=item.cancellation_note,
+            cancellation_note=None if ended is None else ended.cancellation_note,
             pending_requests=request_views(rows.context.context_id, tuple(open_cards)),
             summary=summary,
             outcome=receipt_outcome(rows, item, last, len(open_cards)),

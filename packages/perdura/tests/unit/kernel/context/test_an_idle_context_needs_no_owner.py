@@ -12,7 +12,7 @@ from helpers.conversation_rows import (
 )
 from helpers.inbox_entries import inbox_entry
 from helpers.row_commands import commit
-from helpers.work_rows import queued_inference, subscribes, work_item
+from helpers.work_rows import completes, queued_inference, subscribes, work_item
 from perdura.abi.context import ContextControlAction, ContextLifecycle
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.python_value import PythonValueId
@@ -65,7 +65,9 @@ from perdura.kernel.context.scheduling.models import (
 )
 from perdura.kernel.context.section_rows import read_sections
 from perdura.kernel.context.value_index import StoredValue, ValueKind
-from perdura.kernel.context.work.records import WorkPhase
+from perdura.kernel.context.work.commands import COMPLETE_WORK
+from perdura.kernel.context.work.item_rows import WORK_COMMANDS
+from perdura.kernel.context.work.records import WorkPhase, WorkReturn
 from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.failure import RunFailure
@@ -235,6 +237,20 @@ async def test_what_code_left_behind_needs_no_owner(tmp_path: Path) -> None:
             version=SourceVersion(kind=SourceVersionKind.DIGEST, value="1" * 64),
             code_run_id=CodeRunId("one"),
         ),
+    )
+    assert await _work(store) is None
+    await store.log.close()
+
+
+async def test_work_that_ended_needs_no_owner(tmp_path: Path) -> None:
+    store = await _open(tmp_path, work_item("item"))
+    assert await _work(store) == "work_item"
+    await commit(
+        store,
+        WORK_COMMANDS,
+        COMPLETE_WORK,
+        completes("item", "done", returned=WorkReturn(value="kept")),
+        command_id="done",
     )
     assert await _work(store) is None
     await store.log.close()

@@ -14,8 +14,8 @@ from perdura.infra.persistence.message_log.codec import (
     decode_history_record,
     stored_row,
 )
+from perdura.infra.persistence.message_log.named_objects import with_named_object
 from perdura.infra.persistence.message_log.object_rows import SQLiteRows
-from perdura.infra.persistence.message_log.recorded_posts import with_recorded_post
 from perdura.infra.persistence.message_log.schema import (
     HIGH_WATER_QUERY,
     readonly_uri,
@@ -110,7 +110,7 @@ class SqliteDiagnosticsMessageLogReader:
             for row in connection.execute(
                 "SELECT * FROM message_log WHERE seq <= ? ORDER BY seq", (position,)
             ):
-                yield with_recorded_post(
+                yield with_named_object(
                     rows,
                     decode_history_record(
                         stored_row(row, path=self._path, scope=MessageScope.CONTEXT),
@@ -164,7 +164,7 @@ def code_run_ids(record: DiagnosticsMessageRecord) -> frozenset[str]:
 def _said_by(record: DiagnosticsMessageRecord) -> JsonValue:
     """The record's own fields and those of the Message it names."""
 
-    return [record.data, None if record.posted is None else record.posted.message]
+    return [record.data, None if record.named is None else record.named.stored]
 
 
 def _collect_origins(value: JsonValue, key: str, found: set[str]) -> None:

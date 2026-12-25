@@ -243,9 +243,6 @@ class ReadPort:
     async def receipt_positions(self, call, context_id, through, identities):
         return 0, {}
 
-    async def work_ends(self, *_asked):
-        return ()
-
     async def workspace_folder(self, call, context_id):
         return None
 

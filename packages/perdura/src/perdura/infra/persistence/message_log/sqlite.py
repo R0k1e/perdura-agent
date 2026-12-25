@@ -38,7 +38,7 @@ from perdura.abi.notice.message_history import (
 )
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.infra.persistence.instance.store_layout import store_resources_root
-from perdura.infra.persistence.message_log.recorded_posts import with_recorded_post
+from perdura.infra.persistence.message_log.named_objects import with_named_object
 from perdura.infra.persistence.message_log.store_publication import (
     MessageLogStoreAlreadyExists,
     StoreIdentity,
@@ -75,8 +75,6 @@ from perdura.kernel.context.work.messages import (
     WORK_CREATED,
     WORK_STARTED,
 )
-from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
-from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.messaging.command import (
     Command,
     CommandFingerprint,
@@ -128,12 +126,10 @@ from perdura.kernel.syscall.readiness import terminal_readiness
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
-    ContextId,
     LogPosition,
     MessageId,
     OccurredAt,
     SchemaVersion,
-    WorkItemId,
 )
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -170,12 +166,6 @@ from .schema import (
     validate_existing_store,
 )
 from .step_observations import RetainedStepCapture, hydrate_step_exit
-from .work_terminal import (
-    first_work_terminal_after_on,
-    latest_work_terminal_on,
-    read_work_terminal_on,
-    write_work_terminal_on,
-)
 
 # `execute` retries only a locked-database condition (`sqlite3.
 # OperationalError`), and only this many total attempts. This bound is a fixed
@@ -687,54 +677,6 @@ class SQLiteMessageLog:
                 ),
             )
 
-    async def first_work_terminal_after(
-        self, work_item_id: WorkItemId, *, after: LogPosition, through: LogPosition
-    ) -> WorkTerminal | None:
-        async with self._operation("SQLiteMessageLog.first_work_terminal_after"):
-            return await run_on_connection_thread(
-                self._connection,
-                partial(
-                    first_work_terminal_after_on,
-                    context_id=ContextId(str(self._owner_id)),
-                    work_item_id=work_item_id,
-                    after=after,
-                    through=through,
-                ),
-            )
-
-    async def read_work_terminal(
-        self,
-        work_item_id: WorkItemId,
-        terminal_message_id: MessageId,
-        *,
-        through: LogPosition,
-    ) -> WorkTerminal | None:
-        async with self._operation("SQLiteMessageLog.read_work_terminal"):
-            return await run_on_connection_thread(
-                self._connection,
-                partial(
-                    read_work_terminal_on,
-                    context_id=ContextId(str(self._owner_id)),
-                    work_item_id=work_item_id,
-                    terminal_message_id=terminal_message_id,
-                    through=through,
-                ),
-            )
-
-    async def latest_work_terminal(
-        self, work_item_id: WorkItemId, *, through: LogPosition
-    ) -> WorkTerminal | None:
-        async with self._operation("SQLiteMessageLog.latest_work_terminal"):
-            return await run_on_connection_thread(
-                self._connection,
-                partial(
-                    latest_work_terminal_on,
-                    context_id=ContextId(str(self._owner_id)),
-                    work_item_id=work_item_id,
-                    through=through,
-                ),
-            )
-
     async def validate_typed_history(self) -> None:
         """Validate every retained Message against the installed registry."""
 
@@ -839,31 +781,8 @@ class SQLiteMessageLog:
                 f"path={self._path} started_at={tx.start_position} "
                 f"appended_at={positions[0]}"
             )
-        if self._scope is MessageScope.CONTEXT:
-            self._write_work_terminals_on(connection, positions, messages)
         self._write_tombstones_on(connection, tuple(tx.tombstones))
         return positions
-
-    def _write_work_terminals_on(
-        self,
-        connection: sqlite3.Connection,
-        positions: tuple[LogPosition, ...],
-        messages: tuple[Message, ...],
-    ) -> None:
-        """Index each end of a WorkItem, which its delegator takes in order."""
-
-        for position, message in zip(positions, messages, strict=True):
-            if isinstance(message.data, WorkCompleted | WorkCancelled):
-                write_work_terminal_on(
-                    connection,
-                    WorkTerminal.from_fact(
-                        context_id=ContextId(str(self._owner_id)),
-                        position=position,
-                        message_id=message.meta.id,
-                        occurred_at=message.meta.at,
-                        fact=message.data,
-                    ),
-                )
 
     async def read_rows[ReadT](
         self, read: Callable[[RowStore, LogPosition], ReadT]
@@ -1293,7 +1212,7 @@ class SQLiteMessageLog:
                 rows = RowReader(
                     SQLiteRows(connection, after, owner_database=self._path)
                 )
-                return tuple(with_recorded_post(rows, record) for record in page)
+                return tuple(with_named_object(rows, record) for record in page)
 
             records = await run_on_connection_thread(
                 self._connection, beside_their_posts

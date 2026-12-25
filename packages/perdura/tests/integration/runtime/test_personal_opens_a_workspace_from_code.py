@@ -57,9 +57,11 @@ async def test_personal_opens_a_workspace_and_takes_its_result(
                 if entry.intent.parent_context_id == ContextId(personal_id)
             )
             assert opened.layer is AgentRole.WORKSPACE
-            (task,) = (await view_context(runtime, opened.context_id)).work_items
-            assert task.returned is not None
-            assert task.returned.value == 42
+            workspace = await view_context(runtime, opened.context_id)
+            (task,) = workspace.work_items
+            (end,) = workspace.ends_of(task.work_item_id)
+            assert end.returned is not None
+            assert end.returned.value == 42
 
 
 __all__: list[str] = []

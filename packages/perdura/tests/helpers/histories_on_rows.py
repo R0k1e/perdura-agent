@@ -401,9 +401,6 @@ class DashboardReads:
         found = {identity: await log.get(identity) for identity in identities}
         return 0, {key: int(row[0]) for key, row in found.items() if row}
 
-    async def work_ends(self, *_asked: object) -> tuple[()]:
-        return ()
-
 
 class Workspaces(DashboardReads):
     """Personal and the workspaces it opened, as the directory lists them."""

@@ -105,6 +105,7 @@ from perdura.kernel.context.work.publications import (
     StoredResultVersion,
 )
 from perdura.kernel.context.work.records import WorkItemRecord
+from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.execution.grounded_write_gate import GroundedWriteVersion
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
 from perdura.kernel.inbox.models import InboxEntry
@@ -539,6 +540,13 @@ WORK_ITEM = RowKind(
         ),
     },
 )
+# One row for each time an item ended, found by the fact that ended it.
+WORK_TERMINAL = RowKind(
+    "work_terminal",
+    (WorkTerminal,),
+    lambda row: (str(row.terminal_message_id),),
+    lookups={"work_item": lambda row: str(row.work_item_id)},
+)
 DELEGATION = RowKind(
     "delegation",
     (DelegationRecord,),
@@ -664,6 +672,7 @@ CONTEXT_KINDS = KindTable(
     CODE_RUN_ARCHIVE,
     OPERATION,
     WORK_ITEM,
+    WORK_TERMINAL,
     DELEGATION,
     RESULT_VERSION,
     RESULT_PUBLICATION,
@@ -947,6 +956,7 @@ __all__ = [
     "VALUE",
     "WORKSPACE_GRANTS",
     "WORK_ITEM",
+    "WORK_TERMINAL",
     "ContextTransaction",
     "active_inference",
     "addressed_inference",

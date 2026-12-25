@@ -16,6 +16,7 @@ from helpers.row_commands import commit, refuse
 from helpers.work_rows import (
     completes,
     delivered,
+    held_end,
     held_item,
     resource,
     subscribes,
@@ -688,7 +689,8 @@ async def test_a_completion_returns_the_shape_its_delegator_declared(
         command_id="done",
     )
     item = await held_item(store, "plan")
-    assert item.returned == WorkReturn(value={"title": "x"})
+    end = await held_end(store, "plan")
+    assert end.returned == WorkReturn(value={"title": "x"})
     assert item.terminal_message_id == MessageId("done")
     await refuse(
         store,
@@ -732,7 +734,8 @@ async def test_a_cancelled_item_says_how_it_ended(tmp_path: Path) -> None:
         ),
     ]
     item = await held_item(store, "plan")
-    assert (item.phase, item.cancellation_outcome, item.cancellation_note) == (
+    end = await held_end(store, "plan")
+    assert (item.phase, end.cancellation, end.cancellation_note) == (
         WorkPhase.CANCELLED,
         WorkCancellationOutcome.FAILED,
         "No access",

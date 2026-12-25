@@ -120,6 +120,7 @@ from perdura.kernel.context.rows import (
     SUBSCRIPTION,
     WORK_ITEM,
 )
+from perdura.kernel.context.work.end_rows import next_end, read_end
 from perdura.kernel.context.work.records import (
     WorkItemRecord,
     WorkParentRef,
@@ -200,46 +201,14 @@ def _receive_command(sent: DelegationSent, at: OccurredAt) -> Command:
     )
 
 
-def delegation_result(item: WorkItemRecord) -> JsonObject:
-    """How a delegated WorkItem ended, as its delegator reads it."""
-
-    outcome: str | None
-    if item.phase is WorkPhase.COMPLETED:
-        outcome = "completed"
-    elif item.phase is WorkPhase.CANCELLED:
-        outcome = (
-            "abandoned"
-            if item.cancellation_outcome is None
-            else item.cancellation_outcome.value
-        )
-    else:
-        outcome = None
-    return {
-        "outcome": outcome,
-        "returned": None
-        if item.returned is None
-        else item.returned.model_dump(mode="json"),
-        "note": item.cancellation_note,
-        "progress": item.progress,
-        "files": [] if not item.results else list(item.results[-1].files),
-    }
-
-
 def terminal_result(ended: WorkTerminal) -> JsonObject:
     """How a WorkItem ended at one committed transition, reopened since or not."""
 
-    if ended.cancellation is not None:
-        return {
-            "outcome": ended.cancellation.value,
-            "returned": None,
-            "note": ended.cancellation_note,
-        }
+    returned = ended.returned
     return {
-        "outcome": "completed",
-        "returned": None
-        if ended.returned is None
-        else ended.returned.model_dump(mode="json"),
-        "note": None,
+        "outcome": ended.outcome,
+        "returned": None if returned is None else returned.model_dump(mode="json"),
+        "note": ended.cancellation_note,
     }
 
 
@@ -290,7 +259,6 @@ class _Owner:
     """An Agent that owns delegated WorkItems, with those items, at one position."""
 
     context: ContextMetadata
-    position: LogPosition
     items: dict[WorkItemId, WorkItemRecord]
     # Set when it stopped and left at least one of these items open.
     stopped: StoppedAgent | None
@@ -306,12 +274,24 @@ def _owner(
     items = {item.work_item_id: item for item in held if item is not None}
     return _Owner(
         context=rows.context,
-        position=rows.position,
         items=items,
         stopped=None
         if all(item.phase.is_terminal for item in items.values())
         else stopped_agent(rows, definitions),
     )
+
+
+def _end_to_take(
+    rows: ContextRows, *, work_item_id: WorkItemId, known: DelegationOutcome | None
+) -> WorkTerminal | None:
+    """The first end after the one the delegator knows, so that it skips none."""
+
+    if known is None:
+        return next_end(rows, work_item_id, after=LogPosition(0))
+    delivered = read_end(rows, work_item_id, known.terminal_message_id)
+    if delivered is None:
+        raise ValueError("Delegation outcome has no committed owner terminal")
+    return next_end(rows, work_item_id, after=delivered.position)
 
 
 def _knows_the_end(record: DelegationRecord, item: WorkItemRecord) -> bool:
@@ -434,24 +414,6 @@ class ContextDelegationActorPort(ContextQuestions, Protocol):
     async def get_message(
         self, context_id: ContextId, message_id: MessageId
     ) -> PositionedMessage | None: ...
-
-    async def first_work_terminal_after(
-        self,
-        context_id: ContextId,
-        work_item_id: WorkItemId,
-        *,
-        after: LogPosition,
-        through: LogPosition,
-    ) -> WorkTerminal | None: ...
-
-    async def read_work_terminal(
-        self,
-        context_id: ContextId,
-        work_item_id: WorkItemId,
-        terminal_message_id: MessageId,
-        *,
-        through: LogPosition,
-    ) -> WorkTerminal | None: ...
 
 
 class ContextDelegations:
@@ -809,12 +771,8 @@ class ContextDelegations:
         parent = record.parent
         if parent is None or item.phase.is_terminal:
             return
-        position, own = await self._contexts.read(
-            delegator_id,
-            lambda rows: (
-                rows.position,
-                rows.get(WORK_ITEM, str(parent.work_item_id)),
-            ),
+        own = await self._contexts.read(
+            delegator_id, lambda rows: rows.get(WORK_ITEM, str(parent.work_item_id))
         )
         if (
             own is None
@@ -822,11 +780,13 @@ class ContextDelegations:
             or own.terminal_message_id is None
         ):
             return
-        cancelled = await self._contexts.read_work_terminal(
+        cancelled = await self._contexts.read(
             delegator_id,
-            own.work_item_id,
-            own.terminal_message_id,
-            through=position,
+            partial(
+                read_end,
+                work_item_id=own.work_item_id,
+                terminal_message_id=own.terminal_message_id,
+            ),
         )
         if cancelled is None:
             raise ValueError("Cancelled WorkItem has no committed terminal projection")
@@ -857,22 +817,9 @@ class ContextDelegations:
             or item.work_item_id != record.work_item_id
         ):
             raise DelegationRefused("WorkItem delegation has another owner or request")
-        after = LogPosition(0)
-        if record.outcome is not None:
-            delivered = await self._contexts.read_work_terminal(
-                record.receiver_context_id,
-                item.work_item_id,
-                record.outcome.terminal_message_id,
-                through=owner.position,
-            )
-            if delivered is None:
-                raise ValueError("Delegation outcome has no committed owner terminal")
-            after = delivered.position
-        terminal = await self._contexts.first_work_terminal_after(
+        terminal = await self._contexts.read(
             record.receiver_context_id,
-            item.work_item_id,
-            after=after,
-            through=owner.position,
+            partial(_end_to_take, work_item_id=item.work_item_id, known=record.outcome),
         )
         if terminal is None:
             if item.phase.is_terminal and (
@@ -1368,7 +1315,6 @@ __all__ = [
     "Attach",
     "ContextDelegations",
     "DelegationRefused",
-    "delegation_result",
     "operator_delegation",
     "terminal_result",
 ]

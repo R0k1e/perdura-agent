@@ -5,10 +5,6 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Annotated
 
-from perdura.abi.execution.run_owned_operations import (
-    WorkCancellationOutcome,
-)
-from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.work_claim import validate_claim
 from perdura.abi.notice.message import ExternalProtocolData
 from perdura.kernel.context.work.origin import WorkItemOrigin
@@ -196,11 +192,6 @@ class WorkItemRecord(BaseModel):
     # permanent gap for pre-existing history, not a value to back-fill from
     # `goal`.
     origin: WorkItemOrigin = WorkItemOrigin.AGENT
-    # How a cancelled WorkItem ended, written by `reduce_work_cancelled` from
-    # the `work.cancelled` fact; None while the item is not cancelled. A
-    # record cancelled before this field existed decodes with None: its
-    # outcome is not back-filled.
-    cancellation_outcome: WorkCancellationOutcome | None = None
     # What the owner declared this item waits for; cleared when it ends.
     waiting_for: WorkWait | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -211,24 +202,13 @@ class WorkItemRecord(BaseModel):
     delegation: WorkDelegation | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    # The value the latest completion returned, if it returned one.
-    returned: WorkReturn | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
-    # The source versions the latest result rests on, as its completion named.
-    sources: tuple[SourceRead, ...] = Field(
-        default=(), exclude_if=lambda value: not value
-    )
-    # The fact that last ended this item; cleared when it starts again.
+    # The fact that ended this item, whose row says how it ended; cleared when
+    # the item starts again.
     terminal_message_id: MessageId | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     clock: WorkClock = Field(
         default=WorkClock(), exclude_if=lambda value: value == WorkClock()
-    )
-    # The owner's account of a cancelled item.
-    cancellation_note: str | None = Field(
-        default=None, exclude_if=lambda value: value is None
     )
 
     @field_validator("done_when", mode="before")

@@ -7,7 +7,10 @@ from perdura.infra.persistence.structure_digests.structure import PersistedStruc
 
 ROWS: dict[str, PersistedStructure] = {
     "work_item": PersistedStructure(
-        digest="e3a13ee7d3d5f5bc04a77ff43037e8eec87736f99ae71d2d40f257c5d76bb989"  # pragma: allowlist secret
+        digest="7e7dc0900155aaeb12bd5c2f4e5a1ff64602f42fda11875649f703164b6193f8"  # pragma: allowlist secret
+    ),
+    "work_terminal": PersistedStructure(
+        digest="fe6cc18b424c129e34d469b1e403ca158729250bf4bc351cfcd513323248449b"  # pragma: allowlist secret
     ),
     "delegation": PersistedStructure(
         digest="5691f7417dd4b8450202d65ebd88d3e37b5bc20be0b2e3e4efea843aa2dc4cc1"  # pragma: allowlist secret
@@ -49,7 +52,7 @@ STRUCTURES: dict[MessageName, PersistedStructure] = {
         digest="da4bcf654abd697f179f171322b79ebc1f88a83e64f7555eeb87a7936412bf80"
     ),
     MessageName("work.completed"): PersistedStructure(
-        digest="b3c9bd10c659644917af4791568f80625e4e9e44fab4993fb048fae091afc2b5"
+        digest="42a81b21b1e5ae3ebb45684bd2be82b5e33911a7c0b4246fa1a09eeac00b03c3"
     ),
     MessageName("work.created"): PersistedStructure(
         digest="6f8f5df35b83fe266b24ff31df71796a44a166302b1cf5874f02d95ec8236de8"

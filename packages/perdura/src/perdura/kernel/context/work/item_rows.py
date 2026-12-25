@@ -8,6 +8,7 @@ reads the terminal fact and records it once, in its own store.
 
 from __future__ import annotations
 
+from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.notice.message import Message
 from perdura.abi.plugin.events import WorkItemEventPhase, WorkItemEventValue
 from perdura.abi.result_reference import ResultVersionRef
@@ -73,6 +74,7 @@ from perdura.kernel.context.work.records import (
     WorkPhase,
     WorkRef,
     WorkResultHead,
+    WorkReturn,
     WorkWaitKind,
 )
 from perdura.kernel.context.work.refusal_sentences import (
@@ -87,6 +89,7 @@ from perdura.kernel.context.work.state import (
     WorkTransitionError,
     require_phase,
 )
+from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.context.work.wait_rows import end_waits, wait_ended
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
@@ -120,6 +123,45 @@ def commit_fact(
     stored = item.model_copy(update={"clock": clock})
     tx.put(stored)
     return stored
+
+
+def commit_end(
+    tx: ContextTransaction,
+    item: WorkItemRecord,
+    fact: Message,
+    *,
+    returned: WorkReturn | None = None,
+    sources: tuple[SourceRead, ...] = (),
+) -> WorkItemRecord:
+    """Append the fact that ends an item, with the row of this end."""
+
+    if not isinstance(fact.data, WorkCompleted | WorkCancelled):
+        raise TypeError(f"This fact ends no WorkItem; name={fact.meta.name!r}")
+    ended = commit_fact(
+        tx,
+        item.model_copy(
+            update={
+                "phase": WorkPhase.COMPLETED
+                if isinstance(fact.data, WorkCompleted)
+                else WorkPhase.CANCELLED,
+                "waiting_for": None,
+                "terminal_message_id": fact.meta.id,
+            }
+        ),
+        fact,
+    )
+    tx.put(
+        WorkTerminal.from_fact(
+            context_id=ended.context_id,
+            position=ended.clock.position,
+            message_id=fact.meta.id,
+            occurred_at=fact.meta.at,
+            fact=fact.data,
+            returned=returned,
+            sources=sources,
+        )
+    )
+    return ended
 
 
 def new_item(
@@ -264,32 +306,20 @@ def complete_work(tx: ContextTransaction, data: CompleteWorkItem) -> None:
             done_when=item.done_when,
         )
     )
-    completed = item.model_copy(
-        update={
-            "phase": WorkPhase.COMPLETED,
-            "waiting_for": None,
-            "returned": data.returned,
-            "sources": data.sources,
-            "terminal_message_id": data.message_id,
-            "cancellation_note": None,
-            "results": item.results
-            if result is None
-            else (
-                *item.results,
-                WorkResultHead(
-                    version=result.version,
-                    message_id=data.message_id,
-                    title=result.title,
-                    completed_at=data.occurred_at,
-                    file_count=len(result.resources),
-                    files=tuple(resource.name for resource in result.resources),
-                ),
-            ),
-        }
-    )
-    commit_fact(
+    delivered = item
+    if result is not None:
+        head = WorkResultHead(
+            version=result.version,
+            message_id=data.message_id,
+            title=result.title,
+            completed_at=data.occurred_at,
+            file_count=len(result.resources),
+            files=tuple(resource.name for resource in result.resources),
+        )
+        delivered = item.model_copy(update={"results": (*item.results, head)})
+    completed = commit_end(
         tx,
-        completed,
+        delivered,
         message(
             WORK_COMPLETED,
             data.message_id,
@@ -298,11 +328,11 @@ def complete_work(tx: ContextTransaction, data: CompleteWorkItem) -> None:
                 work_item_id=item.work_item_id,
                 result=result,
                 publication=publication,
-                returned=data.returned,
-                sources=data.sources,
                 context_change=_owner_change(item, WorkChangeTransition.COMPLETED),
             ),
         ),
+        returned=data.returned,
+        sources=data.sources,
     )
     _tell_ended(
         tx,
@@ -339,15 +369,6 @@ def cancel_work(tx: ContextTransaction, data: CancelWorkItem) -> None:
                 item.goal, note_chars=WORK_CANCELLATION_NOTE_CHARS
             ),
         )
-    cancelled = item.model_copy(
-        update={
-            "phase": WorkPhase.CANCELLED,
-            "cancellation_outcome": data.result,
-            "cancellation_note": note,
-            "terminal_message_id": data.message_id,
-            "waiting_for": None,
-        }
-    )
     fact = message(
         WORK_CANCELLED,
         data.message_id,
@@ -359,7 +380,7 @@ def cancel_work(tx: ContextTransaction, data: CancelWorkItem) -> None:
             note=note,
         ),
     )
-    commit_fact(tx, cancelled, fact)
+    cancelled = commit_end(tx, item, fact)
     line = _change_line(
         item,
         WorkChangeTransition.CANCELLED,
@@ -529,6 +550,7 @@ WORK_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {
 __all__ = [
     "WORK_COMMANDS",
     "cancel_work",
+    "commit_end",
     "commit_fact",
     "complete_work",
     "create_work",

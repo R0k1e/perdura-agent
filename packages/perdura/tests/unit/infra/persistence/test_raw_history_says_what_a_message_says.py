@@ -83,13 +83,13 @@ async def _shown(store: ContextStore, database: Path) -> list[MessageHistoryReco
         tuple(SqliteDiagnosticsMessageLogReader(database).iter_records())
         == page.records
     )
-    return [record for record in page.records if record.posted is not None]
+    return [record for record in page.records if record.named is not None]
 
 
 def _text(record: MessageHistoryRecord) -> object:
-    assert record.posted is not None
-    assert record.posted.unreadable is None
-    message = record.posted.message
+    assert record.named is not None
+    assert record.named.unreadable is None
+    message = record.named.stored
     assert isinstance(message, dict)
     content = message["content"]
     assert isinstance(content, dict)
@@ -131,12 +131,12 @@ async def test_a_record_stays_when_its_message_cannot_be_read(tmp_path: Path) ->
 
     for record, name, reason in (
         (damaged, "damaged", "differs from its checksum"),
-        (missing, "missing", "holds no Message row"),
+        (missing, "missing", "holds no such row"),
     ):
         assert record.message_id == name
-        assert record.posted is not None
-        assert record.posted.message is None
-        assert reason in str(record.posted.unreadable)
+        assert record.named is not None
+        assert record.named.stored is None
+        assert reason in str(record.named.unreadable)
     assert _text(whole) == "whole"
 
 

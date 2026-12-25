@@ -134,8 +134,9 @@ async def test_a_task_reopens_the_child_perdura_closed_with_its_variables(
                 )
                 assert workspace.record.lifecycle is ContextLifecycle.OPEN
             assert [
-                None if item.returned is None else item.returned.value
+                None if end.returned is None else end.returned.value
                 for item in child.work_items
+                for end in child.ends_of(item.work_item_id)
             ] == [20, 21]
             # A Workspace persists while its idle child closes.
             workspace = await view_context(

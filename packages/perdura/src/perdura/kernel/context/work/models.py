@@ -193,16 +193,12 @@ class WorkUpdated(WorkExecutionTrace):
 
 
 class WorkCompleted(WorkExecutionTrace):
+    """An item was completed. The row of this end holds the returned value."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
     work_item_id: WorkItemId
     result: WorkResultVersion | None = None
     publication: ResultPublication | None = None
-    returned: WorkReturn | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
-    sources: tuple[SourceRead, ...] = Field(
-        default=(), exclude_if=lambda value: not value
-    )
     context_change: ContextChanged | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

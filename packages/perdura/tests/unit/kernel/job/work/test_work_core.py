@@ -8,7 +8,7 @@ import pytest
 from helpers.context_store import CONTEXT, ContextStore, open_context_store
 from helpers.row_commands import refuse
 from helpers.work_item_grounding import grounding_refs
-from helpers.work_rows import completes, held_item, work_item
+from helpers.work_rows import completes, held_end, held_item, work_item
 from perdura.abi.execution.run_owned_operations import WorkCancellationOutcome
 from perdura.abi.resource_attachment import SubmittedResource
 from perdura.kernel.context.work.commands import (
@@ -116,7 +116,6 @@ async def test_a_cancel_carries_the_outcome_it_was_given(tmp_path: Path) -> None
     """CANCEL-OUTCOME-002/003/007: the kernel's own rule and fact."""
 
     store = await _store(tmp_path, work_item("work-1"), work_item("work-2"))
-    assert (await held_item(store, "work-1")).cancellation_outcome is None
 
     abandoned = await _cancelled(store, _cancel("work-1", "abandoned"))
     failed = await _cancelled(
@@ -137,25 +136,11 @@ async def test_a_cancel_carries_the_outcome_it_was_given(tmp_path: Path) -> None
     first = await held_item(store, "work-1")
     second = await held_item(store, "work-2")
     assert first.phase is second.phase is WorkPhase.CANCELLED
-    assert first.cancellation_outcome is WorkCancellationOutcome.ABANDONED
-    assert second.cancellation_outcome is WorkCancellationOutcome.FAILED
+    abandoned_end = await held_end(store, "work-1")
+    failed_end = await held_end(store, "work-2")
+    assert abandoned_end.cancellation is WorkCancellationOutcome.ABANDONED
+    assert failed_end.cancellation is WorkCancellationOutcome.FAILED
     await store.log.close()
-
-
-def test_a_record_cancelled_before_it_stated_an_outcome_decodes() -> None:
-    """A stored record without the field decodes with no stated outcome."""
-
-    stored = work_item(
-        "work-1",
-        phase=WorkPhase.CANCELLED,
-        cancellation_outcome=WorkCancellationOutcome.FAILED,
-    ).model_dump(mode="json")
-    del stored["cancellation_outcome"]
-
-    decoded = WorkItemRecord.model_validate(stored)
-
-    assert decoded.phase is WorkPhase.CANCELLED
-    assert decoded.cancellation_outcome is None
 
 
 @pytest.mark.parametrize(

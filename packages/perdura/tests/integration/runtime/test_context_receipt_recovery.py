@@ -2,12 +2,11 @@
 
 import asyncio
 import shutil
-import sqlite3
 from multiprocessing.connection import Connection
 from pathlib import Path
 
+import aiosqlite
 import httpx
-import perdura.infra.persistence.message_log.sqlite as sqlite_adapter
 import pytest
 from helpers.context_definitions import context_message_registry
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
@@ -17,7 +16,6 @@ from helpers.recorded_run import run_and_record
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.primitive.identities import ContextId, MessageId
 from pydantic import BaseModel, ConfigDict
@@ -34,27 +32,45 @@ class _ReceiptCut(BaseModel):
     completion: MessageId
 
 
+async def _written_end(database: aiosqlite.Connection) -> _ReceiptCut | None:
+    """The completion this open transaction wrote, as row and as fact."""
+
+    tables = await database.execute_fetchall(
+        "SELECT 1 FROM sqlite_master WHERE name = 'object'"
+    )
+    if not tuple(tables):
+        return None
+    found = await database.execute_fetchall(
+        "SELECT owner.key, fact.message_id FROM object AS end "
+        "JOIN message_log AS fact ON fact.message_id = end.key "
+        "JOIN object AS owner ON owner.kind = 'context' "
+        "WHERE end.kind = 'work_terminal'"
+    )
+    return next(
+        (
+            _ReceiptCut(context_id=ContextId(owner), completion=MessageId(fact))
+            for owner, fact in found
+        ),
+        None,
+    )
+
+
 def _crash_between_fact_and_receipt(
     root: Path, connection: Connection, cut: str
 ) -> None:
     if cut != "native-before-receipt":
         raise ValueError("Unexpected receipt cut")
-    write = sqlite_adapter.write_work_terminal_on
+    commit = aiosqlite.Connection.commit
 
-    def write_at_cut(database: sqlite3.Connection, terminal: WorkTerminal) -> None:
-        write(database, terminal)
-        hold_host_at_cut(
-            connection,
-            _ReceiptCut(
-                context_id=terminal.context_id, completion=terminal.terminal_message_id
-            )
-            .model_dump_json()
-            .encode(),
-        )
+    async def commit_at_cut(database: aiosqlite.Connection) -> None:
+        written = await _written_end(database)
+        if written is not None:
+            hold_host_at_cut(connection, written.model_dump_json().encode())
+        await commit(database)
 
     async def run() -> None:
         with pytest.MonkeyPatch.context() as monkeypatch:
-            monkeypatch.setattr(sqlite_adapter, "write_work_terminal_on", write_at_cut)
+            monkeypatch.setattr(aiosqlite.Connection, "commit", commit_at_cut)
             program = (
                 'item = await work.create("Atomic receipt", done_when="The item is completed.")\n'
                 "await item.complete()\n"

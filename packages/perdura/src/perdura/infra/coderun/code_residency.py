@@ -21,6 +21,7 @@ from perdura.abi.execution.expected_failure import expected_syscall_error
 from perdura.abi.execution.handle_work import EffectEntry
 from perdura.abi.execution.process_boundary import ProcessBoundaryKind
 from perdura.abi.execution.run_inbox_delivery import InputClaimKind
+from perdura.abi.execution.run_owned_operations import WorkCancellationOutcome
 from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.sandbox_policy import NO_REQUEST_FLAGS, RequestFlags
 from perdura.abi.execution.source_version import SourceRead
@@ -247,13 +248,13 @@ from perdura.kernel.context.rows import (
     WORK_ITEM,
     context_of,
 )
+from perdura.kernel.context.work.end_rows import current_end, next_end, read_end
 from perdura.kernel.context.work.projection import (
     work_item_handle_data,
     work_terminal_data,
 )
 from perdura.kernel.context.work.publications import PublishedResult
 from perdura.kernel.context.work.records import (
-    WorkCancellationOutcome,
     WorkItemRecord,
     WorkPhase,
 )
@@ -331,6 +332,20 @@ def _work_item_value(item: WorkItemRecord) -> JsonObject:
         "phase": item.phase.value,
         **({} if item.progress is None else {"progress": item.progress}),
     }
+
+
+def _awaited_end(
+    rows: RowReader, item: WorkItemRecord, after: LogPosition
+) -> WorkTerminal | None:
+    """The first end since the wait began, or the one the item rests in."""
+
+    ended = next_end(rows, item.work_item_id, after=after)
+    if ended is not None or not item.phase.is_terminal:
+        return ended
+    ended = current_end(rows, item)
+    if ended is None or ended.phase != item.phase:
+        raise ValueError("Current WorkItem has no matching terminal fact")
+    return ended
 
 
 def _delegated_item_value(
@@ -1481,11 +1496,13 @@ class ContextCodeEffects:
                     if settling is not None:
                         outcome, claimed_input = settling.outcome, settling.claimed
                         if outcome is not None:
-                            terminal = await runtime.contexts.read_work_terminal(
+                            terminal = await runtime.contexts.read(
                                 request.context_id,
-                                item.work_item_id,
-                                outcome.terminal_message_id,
-                                through=target.position,
+                                partial(
+                                    read_end,
+                                    work_item_id=item.work_item_id,
+                                    terminal_message_id=outcome.terminal_message_id,
+                                ),
                             )
                             if (
                                 terminal is None
@@ -1527,31 +1544,10 @@ class ContextCodeEffects:
                                 cursor = operation.request_position
                             else:
                                 cursor = target.position
-                        terminal = await runtime.contexts.first_work_terminal_after(
+                        terminal = await runtime.contexts.read(
                             request.context_id,
-                            item.work_item_id,
-                            after=cursor,
-                            through=target.position,
+                            partial(_awaited_end, item=item, after=cursor),
                         )
-                        if terminal is None and item.phase.is_terminal:
-                            terminal = (
-                                await runtime.contexts.latest_work_terminal(
-                                    request.context_id,
-                                    item.work_item_id,
-                                    through=target.position,
-                                )
-                                if item.terminal_message_id is None
-                                else await runtime.contexts.read_work_terminal(
-                                    request.context_id,
-                                    item.work_item_id,
-                                    item.terminal_message_id,
-                                    through=target.position,
-                                )
-                            )
-                            if terminal is None or terminal.phase != item.phase:
-                                raise ValueError(
-                                    "Current WorkItem has no matching terminal fact"
-                                )
                         if terminal is not None:
                             return {
                                 **await runtime.contexts.read(

@@ -52,6 +52,7 @@ from perdura.kernel.context.source_basis import (
     is_url,
     maintained_entries,
 )
+from perdura.kernel.context.work.end_rows import last_end
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import MessageId, OperationId
@@ -134,7 +135,8 @@ def cited_reads(
         return entry_reads(rows, entry)
     item = rows.get(WORK_ITEM, reference)
     if item is not None:
-        return item.sources
+        ended = last_end(rows, item.work_item_id)
+        return () if ended is None else ended.sources
     operation = rows.get(OPERATION, reference)
     return () if operation is None else operation.sources
 
