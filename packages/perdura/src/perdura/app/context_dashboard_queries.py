@@ -1270,6 +1270,17 @@ class ContextDashboardQueries:
         item = directory.by_item.get(item_id)
         if item is None:
             raise LookupError("Work item has no receipt")
+        ends = await self._port.work_ends(call, context_id, item_id, page.position)
+        base_facts = await self._receipt_activity.receipt_facts(
+            call,
+            context_id,
+            (
+                *(end.terminal_message_id for end in ends),
+                *directory.evidence[item_id],
+            ),
+            high_water=page.position,
+        )
+        cut_times = tuple(sorted(OccurredAt(fact.recorded_at) for fact in base_facts))
         served = await self._ask(
             call,
             context_id,
@@ -1279,19 +1290,29 @@ class ContextDashboardQueries:
                 stopped=item.outcome is DashboardReceiptOutcome.NOT_FINISHED,
                 redact=self._redact_failure,
                 firing_limit=self._receipt_activity.candidate_budget,
+                cut_times=cut_times,
             ),
         )
-        ends = await self._port.work_ends(call, context_id, item_id, page.position)
-        facts = await self._receipt_activity.receipt_facts(
-            call,
-            context_id,
-            (
-                *(end.terminal_message_id for end in ends),
-                *directory.evidence[item_id],
-                *served.firing_ids,
-                *(() if served.stopped_by is None else (served.stopped_by,)),
-            ),
-            high_water=page.position,
+        extra_ids = (
+            *served.firing_ids,
+            *(() if served.stopped_by is None else (served.stopped_by,)),
+        )
+        extra_facts = (
+            await self._receipt_activity.receipt_facts(
+                call,
+                context_id,
+                extra_ids,
+                high_water=page.position,
+            )
+            if extra_ids
+            else ()
+        )
+        by_fact_id = {fact.message_id: fact for fact in (*base_facts, *extra_facts)}
+        facts = tuple(
+            sorted(
+                by_fact_id.values(),
+                key=lambda fact: (fact.recorded_at, fact.source_seq),
+            )
         )
         activity, counts = await receipt_code_run_groups(
             facts,
@@ -1315,6 +1336,7 @@ class ContextDashboardQueries:
             ),
             activity=activity,
             code_run_counts=counts,
+            event_fire_counts=dict(served.event_fire_counts),
             stopped_run=served.stopped,
             cancellation_note=item.cancellation_note,
             compatibility=directory.opening_item == item_id,

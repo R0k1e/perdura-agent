@@ -83,6 +83,7 @@ class DashboardItemReceipt(_ReceiptView):
     item: DashboardReceiptRow
     activity: tuple[DashboardWorkActivityItem, ...]
     code_run_counts: dict[MessageId, int]
+    event_fire_counts: dict[MessageId, int] = Field(default_factory=dict)
     stopped_run: DashboardInferenceSummaryView | None
     cancellation_note: str | None
     compatibility: bool

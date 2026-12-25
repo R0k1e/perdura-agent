@@ -42,7 +42,7 @@ export function useReceipt(api: ApiClient | null, target: ReceiptTarget | null) 
     workspace: data.workspace_title,
     workItem: data.item.goal,
     summary: data.item.summary,
-    record: jobRecord(data.activity, () => data.stopped_run?.inference_id ?? null, data.code_run_counts),
+    record: jobRecord(data.activity, () => data.stopped_run?.inference_id ?? null, data.code_run_counts, data.event_fire_counts),
     stopCause,
     results: data.item.results,
     outcome: {

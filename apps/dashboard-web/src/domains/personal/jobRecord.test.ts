@@ -78,4 +78,36 @@ describe("the record of a job", () => {
     const rows = jobRecord(items, never);
     expect(rows.map(row => row.kind)).toEqual(["fact", "code_runs", "fact", "code_runs", "fact", "fact"]);
   });
+
+  it("folds endpoint firings using exact backend fire counts beyond 256", () => {
+    seq = 0;
+    const first = fact("event_fired", {
+      message_id: "fire-1",
+      recorded_at: 100,
+      event_id: "sub-a",
+      source_kind: "timer",
+      source: { kind: "timer", interval_seconds: 1, max_fires: 300 },
+      action_kind: "code",
+      detail: { context_id: "owner", event_id: "sub-a" },
+    });
+    const run = fact("code_run", { inference_id: null, code_run_id: "r-1", recorded_at: 100.1, inference_wake_message_id: "fire-1" });
+    const last = fact("event_fired", {
+      message_id: "fire-300",
+      recorded_at: 399,
+      event_id: "sub-a",
+      source_kind: "timer",
+      source: { kind: "timer", interval_seconds: 1, max_fires: 300 },
+      action_kind: "code",
+      detail: { context_id: "owner", event_id: "sub-a" },
+    });
+    const rows = jobRecord([first, run, last], never, {}, { "fire-1": 299 });
+    expect(rows).toHaveLength(1);
+    const [only] = rows;
+    expect(only?.kind).toBe("fired");
+    if (only?.kind !== "fired") throw new Error("Expected folded fired row");
+    expect(only.count).toBe(300);
+    expect(only.last.recorded_at - only.at).toBe(299);
+    const parts = recordRowParts(only, activityLine, null);
+    expect(parts.after).toContain("300");
+  });
 });

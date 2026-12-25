@@ -715,6 +715,7 @@ class CodeRunFigures(BaseModel):
     inference_id: OperationId | None = None
     run_id: RunId | None = None
     turn_message_id: MessageId | None = None
+    subscription_id: SubscriptionId | None = None
     fired_message_id: MessageId | None = None
     claim_id: MessageId | None = None
     submitted_at: OccurredAt

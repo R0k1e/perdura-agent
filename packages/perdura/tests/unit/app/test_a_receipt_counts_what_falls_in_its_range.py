@@ -14,7 +14,6 @@ from helpers.histories_on_rows import (
     open_worked_context,
 )
 from helpers.long_context_reads import call_context
-from helpers.python_values import encoded_python_value
 from perdura.abi.execution.run_owned_operations import EventOperation
 from perdura.abi.plugin.events import (
     EventFunctionAction,
@@ -30,29 +29,25 @@ from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_activity_queries import ContextActivityQueries
 from perdura.app.context_dashboard_queries import ContextDashboardQueries
-from perdura.contracts.dashboard.activity import DashboardWorkActivityEventFired
-from perdura.kernel.context.code_run_definitions import (
-    CLAIM_CODE_RUN,
-    SETTLE_CODE_RUN,
-    ClaimCodeRun,
-    SettleCodeRun,
-    SubmitCodeRun,
+from perdura.contracts.dashboard.activity import (
+    DashboardWorkActivityCodeRun,
+    DashboardWorkActivityEventFired,
 )
 from perdura.kernel.context.code_run_state import (
-    SUBMIT_CODE_RUN,
     CodeRunClaim,
-    CodeRunOutcome,
-    CodeRunSettlement,
-    CodeRunSubmission,
+    CodeRunOrigin,
+    CodeRunRecord,
     code_run_id_forms,
     event_code_command_id,
 )
 from perdura.kernel.context.events.messages import EVENT_FIRED
 from perdura.kernel.context.events.models import EventFired, EventSubscriptionRecord
-from perdura.kernel.context.events.pending_firings import PendingEventFiring
-from perdura.kernel.context.rows import CODE_RUN_RECORD, ContextTransaction
+from perdura.kernel.context.rows import (
+    CODE_RUN_RECORD,
+    ContextTransaction,
+    context_record,
+)
 from perdura.kernel.context.work.records import WorkClock, WorkItemRecord, WorkPhase
-from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -185,12 +180,13 @@ async def test_every_page_states_the_same_sums_for_the_same_work(
     assert period.cost == pytest.approx(sum(item["cost"] for item in summaries))
 
 
-async def test_item_receipt_reads_only_its_own_firings_by_id_and_bounds_count(
+async def test_item_receipt_reports_exact_count_for_300_firings_without_scanning(
     tmp_path: Path,
 ) -> None:
     owner = ContextId("workspace-firings")
     item_a, item_b = WorkItemId("item-a"), WorkItemId("item-b")
     sub_a, sub_other = SubscriptionId("sub-a"), SubscriptionId("sub-other")
+    total_firings = 300
     personal = await open_worked_context(tmp_path / "personal.db", context_id=PERSONAL)
     workspace = await open_worked_context(
         tmp_path / "workspace.db",
@@ -209,8 +205,8 @@ async def test_item_receipt_reads_only_its_own_firings_by_id_and_bounds_count(
                     phase=WorkPhase.COMPLETED,
                     clock=WorkClock(
                         created_at=OccurredAt(base_time + 1.0),
-                        updated_at=OccurredAt(base_time + 30.0),
-                        terminal_at=OccurredAt(base_time + 30.0),
+                        updated_at=OccurredAt(base_time + 400.0),
+                        terminal_at=OccurredAt(base_time + 400.0),
                     ),
                 ),
                 WorkItemRecord(
@@ -235,7 +231,7 @@ async def test_item_receipt_reads_only_its_own_firings_by_id_and_bounds_count(
                         action=EventFunctionAction(name="tick", code="print('tick')"),
                     ),
                     registered_message_id=MessageId("reg-sub-a"),
-                    fire_count=5,
+                    fire_count=total_firings,
                 ),
                 EventSubscriptionRecord(
                     subscription=EventSubscription(
@@ -278,84 +274,44 @@ async def test_item_receipt_reads_only_its_own_firings_by_id_and_bounds_count(
 
         await workspace.store.step(attach_item)
 
-        for ordinal in range(1, 6):
-            fired_at = OccurredAt(base_time + 10.0 + ordinal)
-            fire_id = MessageId(f"fire-a-{ordinal}")
-            fired = EventFired(
-                subscription_id=sub_a,
-                source=TimerEventValue(
-                    schedule_id=ScheduleId(f"sched-a-{ordinal}"),
-                    fired_at=fired_at,
-                    fire_ordinal=FireOrdinal(ordinal),
-                ),
-                action=EventFunctionAction(name="tick", code="print('tick')"),
-            )
+        # Seed 300 real EventFired facts and 300 subscription CodeRunRecords (> 256).
 
-            def commit_fire(
-                tx: ContextTransaction, _id=fire_id, _f=fired, _at=fired_at
-            ) -> None:
-                pos = tx.fact(_id, EVENT_FIRED, _f, at=_at, source=SOURCE)
+        def commit_300_fires(tx: ContextTransaction) -> None:
+            for ordinal in range(1, total_firings + 1):
+                fired_at = OccurredAt(base_time + 10.0 + ordinal)
+                fire_id = MessageId(f"fire-a-{ordinal}")
+                fired = EventFired(
+                    subscription_id=sub_a,
+                    source=TimerEventValue(
+                        schedule_id=ScheduleId(f"sched-a-{ordinal}"),
+                        fired_at=fired_at,
+                        fire_ordinal=FireOrdinal(ordinal),
+                    ),
+                    action=EventFunctionAction(name="tick", code="print('tick')"),
+                )
+                tx.fact(fire_id, EVENT_FIRED, fired, at=fired_at, source=SOURCE)
+                code_run_id, _ = code_run_id_forms(event_code_command_id(fire_id))
+                sub_msg_id = MessageId(f"sub-run-{ordinal}:submitted")
                 tx.put(
-                    PendingEventFiring(
-                        message_id=_id,
-                        position=pos,
+                    CodeRunRecord(
+                        seq=ordinal + 10,
+                        code_run_id=code_run_id,
+                        submitted_message_id=sub_msg_id,
+                        submitted_at=OccurredAt(fired_at + 0.05),
+                        origin=CodeRunOrigin.SUBSCRIPTION,
+                        title="crate-timer",
                         subscription_id=sub_a,
-                        action=EventFunctionAction(name="tick", code="print('tick')"),
-                        source=_f.source,
-                        goal_revision=0,
+                        fired_message_id=fire_id,
+                        settled_at=OccurredAt(fired_at + 0.1),
                     )
                 )
 
-            await workspace.store.step(commit_fire)
-            code_run_id, _ = code_run_id_forms(event_code_command_id(fire_id))
-            await workspace.happens(
-                SUBMIT_CODE_RUN,
-                SubmitCodeRun(
-                    submission=CodeRunSubmission(
-                        code_run_id=code_run_id,
-                        context_id=owner,
-                        canonical_code="print('tick')",
-                        inputs=CodeRuntimePreparation(args=encoded_python_value({})),
-                        goal_revision=0,
-                        subscription_id=sub_a,
-                    ),
-                    message_id=MessageId(f"sub-run-{ordinal}:submitted"),
-                    occurred_at=OccurredAt(fired_at + 0.05),
-                    source=SOURCE,
-                ),
-            )
-            sub_claim = CodeRunClaim(
-                code_run_id=code_run_id,
-                context_id=owner,
-                claim_id=MessageId(f"sub-run-{ordinal}:claimed"),
-                goal_revision=0,
-            )
-            await workspace.happens(
-                CLAIM_CODE_RUN,
-                ClaimCodeRun(
-                    claim=sub_claim,
-                    message_id=sub_claim.claim_id,
-                    occurred_at=OccurredAt(fired_at + 0.06),
-                    source=SOURCE,
-                ),
-            )
-            await workspace.happens(
-                SETTLE_CODE_RUN,
-                SettleCodeRun(
-                    settlement=CodeRunSettlement(
-                        claim=sub_claim, outcome=CodeRunOutcome.SUCCEEDED
-                    ),
-                    awaited=False,
-                    message_id=MessageId(f"sub-run-{ordinal}:settled"),
-                    occurred_at=OccurredAt(fired_at + 0.1),
-                    source=SOURCE,
-                ),
-            )
+        await workspace.store.step(commit_300_fires)
 
         # Many firings of another subscription must never be scanned.
         def commit_other_fires(tx: ContextTransaction) -> None:
             for ordinal in range(1, 51):
-                at = OccurredAt(base_time + 100.0 + ordinal)
+                at = OccurredAt(base_time + 500.0 + ordinal)
                 tx.fact(
                     MessageId(f"fire-other-{ordinal}"),
                     EVENT_FIRED,
@@ -390,21 +346,180 @@ async def test_item_receipt_reads_only_its_own_firings_by_id_and_bounds_count(
 
         reads = _CountingReads(personal.store, workspace.store)
         dashboard_reads = Workspaces(personal.store, workspace.store)
-        # Bound to 2 firings: must never scan EVENT_FIRED and returns newest 2.
+        # Default candidate_budget=256 with 300 firings: must never scan EVENT_FIRED,
+        # reads only the oldest and newest endpoint firings, and reports exact total 300.
         query = dashboard_queries(
             dashboard_reads,
-            clock=lambda: OccurredAt(base_time + 500.0),
-            activity_queries=ContextActivityQueries(reads, candidate_budget=2),
+            clock=lambda: OccurredAt(base_time + 1000.0),
+            activity_queries=ContextActivityQueries(reads),
         )
         receipt = await query.item_receipt(call_context(), owner, item_a)
-        fired_ids = [
-            item.message_id
+        fired_items = [
+            item
             for item in receipt.activity
             if isinstance(item, DashboardWorkActivityEventFired)
         ]
         assert reads.named_pages == 0
-        assert fired_ids == [MessageId("fire-a-4"), MessageId("fire-a-5")]
+        assert [item.message_id for item in fired_items] == [
+            MessageId("fire-a-1"),
+            MessageId("fire-a-300"),
+        ]
+        assert receipt.compatibility is False
+        assert receipt.event_fire_counts == {MessageId("fire-a-1"): 299}
+        total_reported = sum(
+            receipt.event_fire_counts.get(item.message_id, 1) for item in fired_items
+        )
+        assert total_reported == 300
         assert not any(str(mid).startswith("fire-other-") for mid in reads.messages)
     finally:
         await workspace.store.log.close()
         await personal.store.log.close()
+
+    # Opening-item path (compatibility=True, single WorkItem opened with no person message)
+    # also folds 300 firings to exact total 300 and exact CodeRun count 301 without scanning.
+    opening_owner = ContextId("workspace-opening-firings")
+    opening_item_id = WorkItemId("item-opening")
+    sub_opening = SubscriptionId("sub-opening")
+    personal_o = await open_worked_context(
+        tmp_path / "personal-opening.db", context_id=PERSONAL
+    )
+    opening_ws = await open_worked_context(
+        tmp_path / "workspace-opening.db",
+        context_id=opening_owner,
+        parent=PERSONAL,
+        layer=AgentRole.WORKSPACE,
+    )
+    try:
+        o_base = opening_ws.time
+        o_record = await opening_ws.store.read(context_record)
+        assert o_record.opened_message_id is not None
+        opener = await opening_ws.goes_on(o_record.opened_message_id)
+
+        await opening_ws.store.step(
+            lambda tx: tx.put(
+                WorkItemRecord(
+                    context_id=opening_owner,
+                    work_item_id=opening_item_id,
+                    goal="Count crates from opening",
+                    phase=WorkPhase.COMPLETED,
+                    clock=WorkClock(
+                        created_at=OccurredAt(o_base + 1.0),
+                        updated_at=OccurredAt(o_base + 400.0),
+                        terminal_at=OccurredAt(o_base + 400.0),
+                    ),
+                ),
+                EventSubscriptionRecord(
+                    subscription=EventSubscription(
+                        subscription_id=sub_opening,
+                        owner_context_id=opening_owner,
+                        origin=EventSubscriptionOrigin.AGENT,
+                        name="opening-timer",
+                        source=TimerEverySource(seconds=1.0),
+                        filesystem_source=None,
+                        action=EventFunctionAction(name="tick", code="print('tick')"),
+                    ),
+                    registered_message_id=MessageId("reg-sub-opening"),
+                    fire_count=total_firings,
+                ),
+            )
+        )
+
+        async def register_opening_sub(claim: CodeRunClaim) -> None:
+            op = await opening_ws.calls(claim, EventOperation.REGISTER.value, {})
+            await opening_ws.returns(op, {"subscription_id": str(sub_opening)})
+
+        await opening_ws.thinks_and_runs(
+            "run-opening",
+            opener,
+            UsageMetrics(
+                input_tokens=100,
+                output_tokens=10,
+                total_cost=0.001,
+                cost_basis=CostBasis.PRICE_TABLE,
+            ),
+            ran=1.0,
+            during=register_opening_sub,
+        )
+
+        def attach_opening_item(tx: ContextTransaction) -> None:
+            record = tx.get(CODE_RUN_RECORD, "run-opening")
+            assert record is not None
+            tx.put(record.model_copy(update={"work_item_ids": (opening_item_id,)}))
+
+        await opening_ws.store.step(attach_opening_item)
+
+        def commit_opening_fires(tx: ContextTransaction) -> None:
+            for ordinal in range(1, total_firings + 1):
+                fired_at = OccurredAt(o_base + 10.0 + ordinal)
+                fire_id = MessageId(f"fire-o-{ordinal}")
+                fired = EventFired(
+                    subscription_id=sub_opening,
+                    source=TimerEventValue(
+                        schedule_id=ScheduleId(f"sched-o-{ordinal}"),
+                        fired_at=fired_at,
+                        fire_ordinal=FireOrdinal(ordinal),
+                    ),
+                    action=EventFunctionAction(name="tick", code="print('tick')"),
+                )
+                tx.fact(fire_id, EVENT_FIRED, fired, at=fired_at, source=SOURCE)
+                code_run_id, _ = code_run_id_forms(event_code_command_id(fire_id))
+                tx.put(
+                    CodeRunRecord(
+                        seq=ordinal + 10,
+                        code_run_id=code_run_id,
+                        submitted_message_id=MessageId(
+                            f"o-sub-run-{ordinal}:submitted"
+                        ),
+                        submitted_at=OccurredAt(fired_at + 0.05),
+                        origin=CodeRunOrigin.SUBSCRIPTION,
+                        title="opening-timer",
+                        subscription_id=sub_opening,
+                        fired_message_id=fire_id,
+                        settled_at=OccurredAt(fired_at + 0.1),
+                    )
+                )
+
+        await opening_ws.store.step(commit_opening_fires)
+
+        opening_reads = _CountingReads(personal_o.store, opening_ws.store)
+        opening_query = dashboard_queries(
+            Workspaces(personal_o.store, opening_ws.store),
+            clock=lambda: OccurredAt(o_base + 1000.0),
+            activity_queries=ContextActivityQueries(opening_reads),
+        )
+        opening_receipt = await opening_query.item_receipt(
+            call_context(), opening_owner, opening_item_id
+        )
+        opening_fired = [
+            item
+            for item in opening_receipt.activity
+            if isinstance(item, DashboardWorkActivityEventFired)
+        ]
+        opening_code_runs = [
+            item
+            for item in opening_receipt.activity
+            if isinstance(item, DashboardWorkActivityCodeRun)
+        ]
+        assert opening_receipt.compatibility is True
+        assert opening_reads.named_pages == 0
+        assert [item.message_id for item in opening_fired] == [
+            MessageId("fire-o-1"),
+            MessageId("fire-o-300"),
+        ]
+        assert opening_receipt.event_fire_counts == {MessageId("fire-o-1"): 299}
+        assert (
+            sum(
+                opening_receipt.event_fire_counts.get(item.message_id, 1)
+                for item in opening_fired
+            )
+            == 300
+        )
+        assert opening_receipt.item.summary.code_run_count == 301
+        assert all(
+            run.inference_wake_message_id == MessageId("fire-o-1")
+            for run in opening_code_runs
+            if run.recorded_at > opening_fired[0].recorded_at
+        )
+    finally:
+        await opening_ws.store.log.close()
+        await personal_o.store.log.close()

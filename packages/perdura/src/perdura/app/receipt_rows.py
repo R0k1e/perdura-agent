@@ -6,6 +6,7 @@ when the log opened the Context or whom Personal opened it for, comes with it.
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -743,6 +744,7 @@ class ServedCodeRuns(NamedTuple):
     stopped: DashboardInferenceSummaryView | None
     stopped_by: MessageId | None
     firing_ids: tuple[MessageId, ...] = ()
+    event_fire_counts: tuple[tuple[MessageId, int], ...] = ()
 
 
 def _item_subscription_runs(
@@ -751,8 +753,8 @@ def _item_subscription_runs(
     *,
     work_item_id: WorkItemId,
     limit: int,
-) -> tuple[CodeRunFigures, ...]:
-    """Bounded newest CodeRuns of agent subscriptions registered for one item."""
+) -> tuple[tuple[CodeRunFigures, ...], dict[SubscriptionId, int]]:
+    """CodeRuns of agent subscriptions registered for one item, bounded to endpoints when large."""
 
     subscriptions: list[SubscriptionId] = []
     seen_subscriptions: set[SubscriptionId] = set()
@@ -778,55 +780,161 @@ def _item_subscription_runs(
                 seen_subscriptions.add(record.subscription.subscription_id)
                 subscriptions.append(record.subscription.subscription_id)
     if not subscriptions or limit < 1:
-        return ()
+        return (), {}
     extra: list[CodeRunFigures] = []
+    collapsed_totals: dict[SubscriptionId, int] = {}
     for subscription_id in subscriptions:
-        page = rows.page(
-            CODE_RUN_RECORD,
-            RowPage(
-                lookup=("source", str(subscription_id)),
-                limit=limit,
-                newest_first=True,
-            ),
-        )
-        for _, record in page:
-            extra.append(CodeRunFigures.model_validate(record))
-    return tuple(extra)
+        lookup = ("source", str(subscription_id))
+        total = rows.count(CODE_RUN_RECORD, "source", str(subscription_id))
+        if total == 0:
+            continue
+        if total <= limit:
+            page = rows.page(
+                CODE_RUN_RECORD,
+                RowPage(lookup=lookup, limit=limit),
+            )
+            for _, record in page:
+                extra.append(CodeRunFigures.model_validate(record))
+        else:
+            # Read only oldest and newest endpoints; exact count comes from the lookup.
+            oldest = rows.page(CODE_RUN_RECORD, RowPage(lookup=lookup, limit=1))
+            newest = rows.page(
+                CODE_RUN_RECORD,
+                RowPage(lookup=lookup, limit=1, newest_first=True),
+            )
+            seen_ids: set[str] = set()
+            for _, record in (*oldest, *newest):
+                key = str(record.code_run_id)
+                if key not in seen_ids:
+                    seen_ids.add(key)
+                    extra.append(CodeRunFigures.model_validate(record))
+            collapsed_totals[subscription_id] = total
+    return tuple(extra), collapsed_totals
 
 
-def _receipt_firing_ids(
+def _firing_of_run(
+    rows: ContextRows, run: CodeRunFigures
+) -> tuple[SubscriptionId | None, MessageId] | None:
+    """The agent subscription and EventFired message id that triggered one CodeRun."""
+
+    if run.fired_message_id is not None:
+        return run.subscription_id, run.fired_message_id
+    address = code_run_public_execution_id(run)
+    if address is None:
+        return None
+    waker = require_inference(rows, address).origin.input_message_id
+    if waker is None:
+        return None
+    entry = find_input(rows, waker)
+    if entry is None or entry.name != EVENT_FIRED:
+        return None
+    fired = EventFired.model_validate(entry.body)
+    record = rows.get(SUBSCRIPTION, str(fired.subscription_id))
+    if (
+        record is not None
+        and record.subscription.origin is EventSubscriptionOrigin.AGENT
+    ):
+        return fired.subscription_id, waker
+    return None
+
+
+def _fold_firing_runs(
     rows: ContextRows,
     served: tuple[CodeRunFigures, ...],
     *,
+    cut_times: tuple[OccurredAt, ...],
+    collapsed_totals: dict[SubscriptionId, int],
     limit: int,
-) -> tuple[MessageId, ...]:
-    """Exact EventFired message ids named by the receipt's CodeRuns, bounded."""
+) -> tuple[
+    tuple[CodeRunFigures, ...],
+    tuple[MessageId, ...],
+    tuple[tuple[MessageId, int], ...],
+]:
+    """Fold consecutive firings of one subscription to endpoint messages plus exact counts."""
 
-    if limit < 1:
-        return ()
-    found: dict[MessageId, None] = {}
-    for run in served:
-        if run.fired_message_id is not None:
-            found[run.fired_message_id] = None
+    if limit < 1 or not served:
+        return served, (), ()
+    ordered = tuple(sorted(served, key=lambda run: (run.submitted_at, run.seq)))
+    kept_runs: list[CodeRunFigures] = []
+    # Each group is (subscription_id, runs, fire_ids, cut_bucket).
+    groups: list[
+        tuple[
+            SubscriptionId | None,
+            list[CodeRunFigures],
+            list[MessageId],
+            int,
+        ]
+    ] = []
+    non_firing: list[CodeRunFigures] = []
+    active_group: (
+        tuple[SubscriptionId | None, list[CodeRunFigures], list[MessageId], int] | None
+    ) = None
+    for run in ordered:
+        firing = _firing_of_run(rows, run)
+        if firing is None:
+            active_group = None
+            non_firing.append(run)
             continue
-        address = code_run_public_execution_id(run)
-        if address is None:
-            continue
-        waker = require_inference(rows, address).origin.input_message_id
-        if waker is None or waker in found:
-            continue
-        entry = find_input(rows, waker)
-        if entry is None or entry.name != EVENT_FIRED:
-            continue
-        fired = EventFired.model_validate(entry.body)
-        record = rows.get(SUBSCRIPTION, str(fired.subscription_id))
+        sub_id, fire_id = firing
+        bucket = bisect_right(cut_times, run.submitted_at)
         if (
-            record is not None
-            and record.subscription.origin is EventSubscriptionOrigin.AGENT
+            active_group is not None
+            and sub_id is not None
+            and active_group[0] == sub_id
+            and active_group[3] == bucket
         ):
-            found[waker] = None
-    ordered = tuple(found)
-    return ordered[-limit:]
+            active_group[1].append(run)
+            active_group[2].append(fire_id)
+        else:
+            active_group = (sub_id, [run], [fire_id], bucket)
+            groups.append(active_group)
+
+    # Distribute any lookup-collapsed subscription total across its endpoint group(s).
+    sub_group_indices: defaultdict[SubscriptionId, list[int]] = defaultdict(list)
+    for idx, (sub_id, _runs, _fires, _bucket) in enumerate(groups):
+        if sub_id is not None and sub_id in collapsed_totals:
+            sub_group_indices[sub_id].append(idx)
+
+    selected_groups = groups[-limit:]
+    selected_offset = len(groups) - len(selected_groups)
+    kept_runs.extend(non_firing)
+    firing_ids: list[MessageId] = []
+    fire_counts: list[tuple[MessageId, int]] = []
+    seen_fires: set[MessageId] = set()
+
+    for rel_idx, (sub_id, runs, fires, _bucket) in enumerate(selected_groups):
+        abs_idx = selected_offset + rel_idx
+        unique_fires = list(dict.fromkeys(fires))
+        total_fires = len(unique_fires)
+        if sub_id is not None and sub_id in collapsed_totals:
+            indices = sub_group_indices[sub_id]
+            if len(indices) == 1:
+                total_fires = collapsed_totals[sub_id]
+            elif abs_idx == indices[0]:
+                total_fires = max(1, collapsed_totals[sub_id] - (len(indices) - 1))
+        first_fire, last_fire = unique_fires[0], unique_fires[-1]
+        if total_fires > 1 and first_fire != last_fire:
+            if first_fire not in seen_fires:
+                seen_fires.add(first_fire)
+                firing_ids.append(first_fire)
+                if total_fires - 1 > 1:
+                    fire_counts.append((first_fire, total_fires - 1))
+            if last_fire not in seen_fires:
+                seen_fires.add(last_fire)
+                firing_ids.append(last_fire)
+            kept_runs.append(runs[0])
+            if runs[-1].code_run_id != runs[0].code_run_id:
+                kept_runs.append(runs[-1])
+        else:
+            if first_fire not in seen_fires:
+                seen_fires.add(first_fire)
+                firing_ids.append(first_fire)
+                if total_fires > 1:
+                    fire_counts.append((first_fire, total_fires))
+            kept_runs.extend(runs)
+
+    kept_sorted = tuple(sorted(kept_runs, key=lambda run: (run.submitted_at, run.seq)))
+    return kept_sorted, tuple(firing_ids), tuple(fire_counts)
 
 
 def served_code_runs(
@@ -836,12 +944,14 @@ def served_code_runs(
     stopped: bool,
     redact: Redact,
     firing_limit: int = 256,
+    cut_times: tuple[OccurredAt, ...] = (),
 ) -> ServedCodeRuns:
     """The CodeRuns that served an item, or all of them for the opening one."""
 
     served = code_run_figures(rows, work_item_id)
+    collapsed_totals: dict[SubscriptionId, int] = {}
     if work_item_id is not None:
-        extra = _item_subscription_runs(
+        extra, collapsed_totals = _item_subscription_runs(
             rows, served, work_item_id=work_item_id, limit=firing_limit
         )
         if extra:
@@ -849,11 +959,17 @@ def served_code_runs(
             for run in extra:
                 by_id.setdefault(run.code_run_id, run)
             served = tuple(sorted(by_id.values(), key=lambda run: run.seq))
-    firing_ids = _receipt_firing_ids(rows, served, limit=firing_limit)
     if not served:
-        return ServedCodeRuns(None, None, None, firing_ids)
-    index = ReceiptCodeRunIndex.of(rows, served)
+        return ServedCodeRuns(None, None, None)
     last = served[-1]
+    kept_runs, firing_ids, fire_counts = _fold_firing_runs(
+        rows,
+        served,
+        cut_times=cut_times,
+        collapsed_totals=collapsed_totals,
+        limit=firing_limit,
+    )
+    index = ReceiptCodeRunIndex.of(rows, kept_runs)
     address = code_run_public_execution_id(last)
     inference = (
         None if not stopped or address is None else require_inference(rows, address)
@@ -864,12 +980,13 @@ def served_code_runs(
         or inference.lifecycle.phase
         not in (InferencePhase.FAILED, InferencePhase.CANCELLED)
     ):
-        return ServedCodeRuns(index, None, None, firing_ids)
+        return ServedCodeRuns(index, None, None, firing_ids, fire_counts)
     return ServedCodeRuns(
         index,
         inference_summaries(rows, (inference,), redact=redact)[0],
         require_code_run(rows, str(last.code_run_id)).settled_message_id,
         firing_ids,
+        fire_counts,
     )
 
 

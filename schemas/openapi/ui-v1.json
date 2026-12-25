@@ -10343,6 +10343,16 @@
             "title": "Compatibility",
             "type": "boolean"
           },
+          "event_fire_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "minLength": 1
+            },
+            "title": "Event Fire Counts",
+            "type": "object"
+          },
           "item": {
             "$ref": "#/components/schemas/DashboardReceiptRow"
           },

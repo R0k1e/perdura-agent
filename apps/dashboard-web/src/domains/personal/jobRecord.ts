@@ -41,7 +41,7 @@ export function finalStops(items: readonly ActivityItem[], stoppedRunOf: (contex
  * finally stopped on. Ordinary CodeRuns between two rows are one count row;
  * repeated firings of one subscription with nothing between them are one row.
  */
-export function jobRecord(items: readonly ActivityItem[], stoppedRunOf: (contextId: string) => string | null, codeRunCounts: Readonly<Record<string, number>> = {}): RecordRow[] {
+export function jobRecord(items: readonly ActivityItem[], stoppedRunOf: (contextId: string) => string | null, codeRunCounts: Readonly<Record<string, number>> = {}, eventFireCounts: Readonly<Record<string, number>> = {}): RecordRow[] {
   const stops = finalStops(items, stoppedRunOf);
   const stoppedCodeRuns = new Set([...stops].map(stop => stop.kind === "code_run_outcome" ? stop.code_run_id : ""));
   const ordered = [...new Map(items.map(item => [identity(item), item])).values()].sort((left, right) => left.recorded_at - right.recorded_at || left.source_seq - right.source_seq || (left.source_subposition ?? 0) - (right.source_subposition ?? 0));
@@ -65,16 +65,17 @@ export function jobRecord(items: readonly ActivityItem[], stoppedRunOf: (context
       continue;
     }
     if (item.kind === "event_fired") {
+      const count = eventFireCounts[item.message_id] ?? 1;
       const previous = rows.at(-1);
       if (previous?.kind === "fired" && previous.item.context_id === item.context_id && previous.item.event_id === item.event_id
         && (pending === null || pending.wake === previous.last.message_id)) {
         // The CodeRuns that answered the previous wake are part of this group.
         pending = null;
-        rows[rows.length - 1] = { ...previous, last: item, count: previous.count + 1 };
+        rows[rows.length - 1] = { ...previous, last: item, count: previous.count + count };
         continue;
       }
       settleCodeRuns();
-      rows.push({ kind: "fired", key: identity(item), at: item.recorded_at, item, last: item, count: 1 });
+      rows.push({ kind: "fired", key: identity(item), at: item.recorded_at, item, last: item, count });
       continue;
     }
     const cancelled = item.kind === "work_change" && item.message_name === "work.cancelled";
